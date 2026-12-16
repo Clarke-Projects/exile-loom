@@ -5,7 +5,7 @@ set -euo pipefail
 cd "$(dirname -- "$0")/.."
 root=$PWD
 out="$root/releases"
-revision="\${1:?run tools/release_check.sh; a verified source commit is required}"
+revision="${1:?run tools/release_check.sh; a verified source commit is required}"
 [[ "$#" == 2 ]] || { echo 'Missing initial current pointer; use the release gate.' >&2; exit 1; }
 initial_current="$2"
 clean_revision() {
