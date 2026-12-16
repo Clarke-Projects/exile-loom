@@ -1,0 +1,40 @@
+#!/usr/bin/env bash
+# Full native regression matrix. All app state, windows and captures use
+# disposable per-run locations. Never attach to the live desktop.
+set -euo pipefail
+out="${1:?pass an output directory}"
+mkdir -p "$out"; out="$(cd "$out" && pwd)"
+cd "$(dirname "$0")/.."
+cargo test --locked --offline --workspace >"$out/rust-tests.log" 2>&1 || { cat "$out/rust-tests.log"; exit 1; }
+cargo build --locked --offline -p desktop -p demon-planner-mcp >"$out/build.log" 2>&1 || { cat "$out/build.log"; exit 1; }
+if grep -E '^warning:' "$out/build.log" "$out/rust-tests.log"; then
+  printf '%s\\n' 'Rust compiler warnings block native promotion.' >&2
+  exit 1
+fi
+cargo xtask verify >"$out/catalog.log" 2>&1 || { cat "$out/catalog.log"; exit 1; }
+cargo test --locked --offline -p demon-planner-mcp verified_catalog_exact_and_prefix -- --ignored >"$out/mcp-real-catalog.log" 2>&1 || { cat "$out/mcp-real-catalog.log"; exit 1; }
+sha256sum target/debug/desktop target/debug/demon-planner-mcp >"$out/binaries.sha256"
+tools/theme_qa.sh "$out/themes"
+tmp="$(mktemp -d)"
+"${XVFB:-Xvfb}" -displayfd 3 -screen 0 1280x900x24 -nolisten tcp 3>"$tmp/display" >"$tmp/xvfb.log" 2>&1 & xv=$!
+trap 'kill "$xv" "${wm:-}" 2>/dev/null || true' EXIT
+for i in {1..70}; do test -s "$tmp/display" && break; sleep .1; done
+test -s "$tmp/display" || { cat "$tmp/xvfb.log"; exit 1; }
+export DISPLAY=":$(cat "$tmp/display")" GDK_BACKEND=x11 GSK_RENDERER=cairo XDG_CONFIG_HOME="$tmp/config" XDG_DATA_HOME="$tmp/data" GTK_A11Y=none GIO_USE_VFS=local GTK_THEME=Breeze-Dark G_DEBUG=fatal-warnings
+run(){
+  cargo test --locked --offline -p desktop "$1" -- --ignored >"$out/$1.log" 2>&1 || { cat "$out/$1.log"; exit 1; }
+  grep -q '1 passed' "$out/$1.log"
+  printf '%s: OK\n' "$1"
+}
+for t in native_diff_swaps_rendered_slot native_navigation_active_and_wrapped native_passive_widgets native_overview_character_sheet_evidence native_overview_one_page_navigation native_workbench_regal_endpoint native_workbench_transmute_annul_and_restore native_editable_draft_gear_skill_and_base_level native_roadmap_socket_evidence native_scoped_attribute_choice_follows_active_weapon native_manual_test_log_keeps_exact_units_and_values native_codex_class_layouts_keep_ascendancies_separate native_codex_keeps_readable_stats_visible_with_item_art; do run "$t"; done
+if [[ "${PROFILE_SWITCH_QA:-0}" == 1 ]]; then run native_full_session_profile_switching_isolated; fi
+if [[ -n "${OPENBOX:-}" ]]; then
+  cfg=()
+  [[ -z "${OPENBOX_CONFIG:-}" ]] || cfg=(--config-file "$OPENBOX_CONFIG")
+  env LD_LIBRARY_PATH="${OPENBOX_LIBDIR:-}" "$OPENBOX" "${cfg[@]}" >"$out/openbox.log" 2>&1 & wm=$!
+  for i in {1..50}; do xprop -root _NET_SUPPORTING_WM_CHECK | grep -q 'window id #' && break; sleep .12; done
+  xprop -root _NET_SUPPORTING_WM_CHECK | grep -q 'window id #'
+  run native_titlebar_actions
+else
+  printf '%s\n' 'Window manager test skipped: set OPENBOX for the private display.' | tee "$out/window-manager.log"
+fi

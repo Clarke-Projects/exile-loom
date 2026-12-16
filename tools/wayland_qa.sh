@@ -1,0 +1,41 @@
+#!/usr/bin/env bash
+# Verify launch and title-bar routing in a private KWin Wayland session.
+set -euo pipefail
+out="${1:?pass an output directory}"
+mkdir -p "$out"; out="$(cd "$out" && pwd)"
+cd "$(dirname "$0")/.."
+cargo build --locked --offline -p desktop > "$out/build.log" 2>&1 || { cat "$out/build.log"; exit 1; }
+T="$(mktemp -d)"
+trap 'rm -rf -- "$T"' EXIT
+mkdir -m 700 "$T/run"
+mkdir "$T/config" "$T/data" "$T/cache" "$T/state"
+export XDG_RUNTIME_DIR="$T/run" XDG_CONFIG_HOME="$T/config" XDG_DATA_HOME="$T/data" XDG_CACHE_HOME="$T/cache" XDG_STATE_HOME="$T/state"
+export XDG_SESSION_TYPE=wayland WAYLAND_DISPLAY="" DISPLAY="" GTK_A11Y=none GIO_USE_VFS=local
+export GTK_THEME=Breeze-Dark XDG_CURRENT_DESKTOP=KDE
+ulimit -c 0
+mkdir -p "$T/config/xdg-desktop-portal"
+printf '[preferred]\ndefault=kde;gtk\norg.freedesktop.impl.portal.Settings=gtk\n' > "$T/config/xdg-desktop-portal/portals.conf"
+if ! dbus-run-session -- bash -c '
+kwin_wayland --virtual --width 1280 --height 800 --socket plannerqa \
+    --no-lockscreen --no-global-shortcuts >"$1/compositor.log" 2>&1 &
+K=$!
+trap "kill $K 2>/dev/null || true" EXIT
+for i in {1..100}; do test -S "$XDG_RUNTIME_DIR/plannerqa" && break; sleep .1; done
+test -S "$XDG_RUNTIME_DIR/plannerqa" || exit 2
+export WAYLAND_DISPLAY=plannerqa GDK_BACKEND=wayland QT_QPA_PLATFORM=wayland
+# Only this temporary D-Bus instance receives our temporary socket and profile.
+# Never pass --systemd here; it could update the running desktop session.
+dbus-update-activation-environment WAYLAND_DISPLAY DISPLAY GDK_BACKEND QT_QPA_PLATFORM XDG_RUNTIME_DIR XDG_CONFIG_HOME XDG_DATA_HOME XDG_CACHE_HOME XDG_STATE_HOME XDG_CURRENT_DESKTOP XDG_SESSION_TYPE
+export G_DEBUG=fatal-warnings
+env -u GSK_RENDERER -u GDK_DISABLE timeout 35 target/debug/desktop --smoke > "$1/default.log" 2>&1 || exit 3
+grep -q "all ten pages" "$1/default.log" || exit 3
+env -u GSK_RENDERER -u GDK_DISABLE timeout 35 target/debug/desktop --gamepad --smoke > "$1/controller-opt-in.log" 2>&1 || exit 4
+grep -q "all ten pages" "$1/controller-opt-in.log" || exit 4
+env GDK_DISABLE=vulkan cargo test --locked --offline -p desktop native_titlebar_actions -- --ignored > "$1/titlebar.log" 2>&1 || exit 5
+grep -q "1 passed" "$1/titlebar.log" || exit 5
+' _ "$out" > "$out/wayland.log" 2>&1; then
+    cat "$out/default.log" "$out/controller-opt-in.log" "$out/titlebar.log" "$out/wayland.log" 2>/dev/null || true
+    exit 1
+fi
+echo 'Wayland: all ten pages launched on default settings; optional controller startup and native window actions passed.'
+
