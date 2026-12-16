@@ -1,6 +1,6 @@
 # Pinned Spectre catalog
 
-Exile Loom's **Codex → Spectres** tab is a read-only offline view of the project's pinned Spectre source. Search by visible name, exact native ID, tags or recorded capture location; filter by family; sort by name or Spirit; select an individual variant to inspect it. Identical display names are not shared identities. The active build and save data are not altered.
+Exile Loom's **Codex → Spectres** tab is a read-only offline view of the project's pinned Spectre source. Search by visible name, exact native ID, tags or recorded capture location; filter by family, action type and recorded damage type; sort by name or Spirit; select an individual variant to inspect it. Identical display names are not shared identities. The active build and save data are not altered.
 
 ## Version, exact joins, and coverage
 
@@ -11,6 +11,14 @@ Exile Loom's **Codex → Spectres** tab is a read-only offline view of the proje
 - PoB2 Spectre body fields supply the template, including distinct bound Spectre resistances and Spirit reservation before build modifiers. Examples: Plague Harvester has 84 Spirit, life multiplier ×2, fire resistance −30% and a 1.755 s template attack-time field; its exact dash skill has a declared 12,000 ms cooldown and animation-based timing. These are source attributes, not measured behaviour or an effective build result.
 - Armour/evasion use the template multipliers directly, consistent with the [pinned calculator](https://github.com/PathOfBuildingCommunity/PathOfBuilding-PoE2/blob/v0.26.0/src/Modules/CalcPerform.lua); missing is not zero. Energy shield fraction refers to the source's base life. Movement is shown as a raw source value. Exact base life at a configured level, life regeneration, final modifiers, AI rotation, in-game bindability, encounter location verification and observed DPS are not inferred. No wider game-completeness claim beyond the pinned source.
 - The [Spectre community wiki](https://poe2spectrewiki.com/), [historical Compendium](https://docs.google.com/spreadsheets/d/1oadXSCHczpyCgRxzTk3nRBeeOLlefZAzKM3ijwmWevY/edit?gid=0), and [PoE2DB](https://poe2db.tw/us/Bind_Spectre) remain supplemental research references. None is used to silently fill missing values in the pinned build or bundled wholesale.
+
+## Action and damage filters
+
+Choose **Attacks** plus **Fire**, for example, to find variants with at least one pinned action that satisfies **both** conditions. A Fire spell plus a different untyped attack does not match. The same filters are available wherever the shared Spectre browser is embedded. The detail pane lists recorded damage types and the exact source stat IDs per action.
+
+There are **423 of 1,565** distinct actions with explicit damage-type evidence in the pinned stat sets. The exporter checks positive maximum base-damage, conversion and gained-as stat IDs. It disregards damage-disabled stat sets and does not report a base type fully converted away by that stat set. Names, damage-themed tags, visual effects, ailments, resistances and the absence of an alternative damage type do not qualify. Unrecorded basic-attack damage is not marked Physical by assumption. Missing evidence is not proof of no damage or no matching action in the running game. Filters do not model equipment, conditional effects, behaviour or final damage.
+
+Examples checked against exact IDs: Cultist Archer's Rain of Spores has positive Physical-to-Chaos conversion on an Attack. Sea-tribe Caster matches Cold + Spell but not Cold + Attack. The Vault Lurker's poison/visual effect alone does not establish Chaos hit damage.
 
 ## Reproduce
 

@@ -11,7 +11,7 @@ pub const SOURCE_RELEASE: &str = "Path of Building Community PoE2 v0.26.0";
 pub const SOURCE_SHA: &str = "60dbf6517f8845868090d148e38ea3f858c8a1e368a7230c6cae4cb6b906c89d";
 const ACTIONS_SHA: &str = "1fe29d11a5339c4a1ee13289794fe04fcf0ac078697efd7672b356f48498dbb3";
 const REPOE_SHA: &str = "39ca1cded54ea2d097faceb079451169d8ddfdbcd13c4f19d9a7c81806ad267b";
-const PROJECTION_SHA: &str = "1ef31cc4644025615edaf4d86932f1e07727630376176dab9e6b205be042a976";
+const PROJECTION_SHA: &str = "1f7d0405059991960dacf74582dc607da09aa8363648a8533a855d5682077236";
 const PACKED: &[u8] = include_bytes!("../../../sources/spectres-v0.26.0.json.gz");
 
 #[derive(Debug, Deserialize)]
@@ -48,6 +48,8 @@ pub struct Action {
     pub pob_name: Option<String>,
     pub game_name: Option<String>,
     pub classified_types: Vec<String>,
+    /// Positive, explicit damage stats grouped by their recorded damage type.
+    pub damage_evidence: BTreeMap<DamageType, Vec<String>>,
     /// Raw pinned RePoE timing. Not an actual use rate or animation duration.
     pub cast_time_ms: u32,
     pub cooldown_ms: Option<u32>,
@@ -73,6 +75,7 @@ pub struct Coverage {
     pub duplicate_definitions: Vec<Duplicate>,
     pub distinct_action_ids: usize,
     pub resolved_action_ids: usize,
+    pub action_ids_with_damage_evidence: usize,
     pub pob_named_action_ids: usize,
     pub named_action_ids: usize,
     pub action_ids_with_cooldown: usize,
@@ -119,7 +122,7 @@ fn decode() -> std::result::Result<Catalog, String> {
         .iter()
         .flat_map(|r| r.actions.iter().map(String::as_str))
         .collect::<BTreeSet<_>>();
-    if catalog.schema != 1
+    if catalog.schema != 2
         || catalog.catalog_release != crate::DATASET
         || catalog.source_release != SOURCE_RELEASE
         || catalog.source_sha256 != SOURCE_SHA
@@ -149,6 +152,16 @@ fn decode() -> std::result::Result<Catalog, String> {
             .any(|r| r.definitions < 2 || catalog.lookup(&r.id).is_none())
         || refs.len() != coverage.distinct_action_ids
         || catalog.action_details.len() != coverage.resolved_action_ids
+        || catalog
+            .action_details
+            .values()
+            .filter(|a| !a.damage_evidence.is_empty())
+            .count()
+            != coverage.action_ids_with_damage_evidence
+        || catalog
+            .action_details
+            .values()
+            .any(|a| a.damage_evidence.values().any(Vec::is_empty))
         || refs.len() != coverage.resolved_action_ids + coverage.unresolved_action_ids
         || catalog
             .action_details
@@ -197,6 +210,83 @@ pub enum Order {
     MostSpirit,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum DamageType {
+    Physical,
+    Fire,
+    Cold,
+    Lightning,
+    Chaos,
+}
+
+impl DamageType {
+    pub const ALL: [Self; 5] = [
+        Self::Physical,
+        Self::Fire,
+        Self::Cold,
+        Self::Lightning,
+        Self::Chaos,
+    ];
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Physical => "Physical",
+            Self::Fire => "Fire",
+            Self::Cold => "Cold",
+            Self::Lightning => "Lightning",
+            Self::Chaos => "Chaos",
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum ActionKind {
+    Attack,
+    Spell,
+    Unclassified,
+}
+
+impl ActionKind {
+    fn matches(self, action: &Action) -> bool {
+        let has = |needle| action.classified_types.iter().any(|t| t == needle);
+        match self {
+            Self::Attack => has("Attack"),
+            Self::Spell => has("Spell"),
+            Self::Unclassified => !has("Attack") && !has("Spell"),
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum DamageFilter {
+    Recorded(DamageType),
+    Unrecorded,
+}
+
+#[derive(Clone, Copy, Default)]
+pub struct ActionFilter {
+    pub kind: Option<ActionKind>,
+    pub damage: Option<DamageFilter>,
+}
+
+impl ActionFilter {
+    pub fn matches(self, action: &Action) -> bool {
+        self.kind.is_none_or(|k| k.matches(action))
+            && match self.damage {
+                None => true,
+                Some(DamageFilter::Recorded(element)) => {
+                    action.damage_evidence.contains_key(&element)
+                }
+                Some(DamageFilter::Unrecorded) => action.damage_evidence.is_empty(),
+            }
+    }
+
+    pub fn is_active(self) -> bool {
+        self.kind.is_some() || self.damage.is_some()
+    }
+}
+
 impl Catalog {
     pub fn lookup(&self, native_id: &str) -> Option<&Spectre> {
         self.rows
@@ -214,6 +304,16 @@ impl Catalog {
     }
 
     pub fn search(&self, query: &str, family: Option<&str>, order: Order) -> Vec<&Spectre> {
+        self.search_actions(query, family, order, ActionFilter::default())
+    }
+
+    pub fn search_actions(
+        &self,
+        query: &str,
+        family: Option<&str>,
+        order: Order,
+        filter: ActionFilter,
+    ) -> Vec<&Spectre> {
         let q = query.to_lowercase();
         let terms = q.split_whitespace().collect::<Vec<_>>();
         let mut rows = self
@@ -221,6 +321,10 @@ impl Catalog {
             .iter()
             .filter(|r| {
                 family.is_none_or(|f| f == r.family)
+                    && (!filter.is_active()
+                        || r.actions
+                            .iter()
+                            .any(|id| self.action(id).is_some_and(|action| filter.matches(action))))
                     && (terms.is_empty()
                         || terms.iter().all(|term| {
                             [r.name.as_str(), r.id.as_str(), r.family.as_str()]
@@ -284,6 +388,68 @@ mod tests {
         assert!(
             c.search("plague harvester", Some("Humanoid"), Order::Name)
                 .is_empty()
+        );
+    }
+
+    #[test]
+    fn damage_and_action_kind_must_match_the_same_exact_action() {
+        let c = load().unwrap();
+        assert_eq!(c.coverage.action_ids_with_damage_evidence, 423);
+        let example = "Metadata/Monsters/CrazedCannibalPicts/PictFemaleBow";
+        let chaos = DamageFilter::Recorded(DamageType::Chaos);
+        let att = ActionFilter {
+            kind: Some(ActionKind::Attack),
+            damage: Some(chaos),
+        };
+        let spell = ActionFilter {
+            kind: Some(ActionKind::Spell),
+            damage: Some(chaos),
+        };
+        assert_eq!(
+            c.search_actions(example, None, Order::Name, att)[0].id,
+            example
+        );
+        assert_eq!(
+            c.search_actions(example, None, Order::Name, spell)[0].id,
+            example, // Cultist also has a separately recorded Chaos spell.
+        );
+        assert_eq!(
+            c.action("AzmeriPictBowRainOfSpores")
+                .unwrap()
+                .damage_evidence[&DamageType::Chaos],
+            ["active_skill_base_physical_damage_%_to_convert_to_chaos"]
+        );
+        let caster = "Metadata/Monsters/BloodClan/BloodClanCaster";
+        let cold = DamageFilter::Recorded(DamageType::Cold);
+        let cold_attack = ActionFilter {
+            damage: Some(cold),
+            ..att
+        };
+        let cold_spell = ActionFilter {
+            damage: Some(cold),
+            ..spell
+        };
+        assert!(
+            !c.search_actions(caster, None, Order::Name, cold_spell)
+                .is_empty()
+        );
+        assert!(
+            c.search_actions(caster, None, Order::Name, cold_attack)
+                .is_empty()
+        );
+        assert!(
+            c.action("MeleeSpiderViperStrike")
+                .unwrap()
+                .damage_evidence
+                .is_empty(),
+            "poison and hit-effect color must not imply chaos hit damage"
+        );
+        assert!(
+            c.action("DeliriumDemonColdSpear")
+                .unwrap()
+                .damage_evidence
+                .is_empty(),
+            "a stat set explicitly marked no damage must not qualify"
         );
     }
 

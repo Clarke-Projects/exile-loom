@@ -52,6 +52,37 @@ def arr(body, field):
         raise ValueError(f"unsupported array syntax: {field}")
     return [json.loads(v) for v in re.findall(QUOTED, match[1])]
 
+DAMAGE_TYPES = ("physical", "fire", "cold", "lightning", "chaos")
+DAMAGE_EVIDENCE = re.compile(
+    r"(?:(?:spell|attack|secondary)_maximum_base_(physical|fire|cold|lightning|chaos)_damage"
+    r"|active_skill_base_(?:physical|fire|cold|lightning|chaos|all)_damage_%_to_"
+    r"(?:convert_to|gain_as)_(physical|fire|cold|lightning|chaos))"
+)
+
+def damage_evidence(stat_sets):
+    # Positive numeric damage stats only. Never infer from names, skill tags,
+    # visuals, ailments, resistances, or the absence of a conversion stat.
+    evidence = defaultdict(set)
+    for statset in stat_sets:
+        stats = statset.get("static", {}).get("stats", ())
+        if any(s["id"] == "base_deal_no_damage" and s.get("value", 0) > 0 for s in stats):
+            continue
+        converted = defaultdict(float)
+        for stat in stats:
+            m = re.fullmatch(r"active_skill_base_([a-z]+)_damage_%_to_convert_to_[a-z]+", stat["id"])
+            if m and stat.get("value", 0) > 0:
+                converted[m[1]] += stat["value"]
+        for stat in stats:
+            match = DAMAGE_EVIDENCE.fullmatch(stat["id"])
+            if not match or not stat.get("value", 0) > 0:
+                continue
+            element = match[1] or match[2]
+            # Do not advertise a base type that this set fully converts away.
+            if match[1] and converted[element] >= 100:
+                continue
+            evidence[element].add(stat["id"])
+    return {element: sorted(evidence[element]) for element in DAMAGE_TYPES if evidence[element]}
+
 def project(source, skill_source, repoe):
     raw = defaultdict(list)
     for key, body in blocks(source, "minions"):
@@ -140,6 +171,7 @@ def project(source, skill_source, repoe):
             "game_name": skill.get("display_name") or None,
             "classified_types": skill.get("types", []),
             "cast_time_ms": cast_ms,
+            "damage_evidence": damage_evidence(stat_sets),
             "cooldown_ms": static.get("cooldown"),
             "stored_uses": static.get("stored_uses"),
             "uses_animation_length": any(
@@ -148,7 +180,7 @@ def project(source, skill_source, repoe):
             ),
         }
     return {
-        "schema": 1,
+        "schema": 2,
         "catalog_release": "poe2-1.0.0.4-native-seed-v1",
         "source_release": "Path of Building Community PoE2 v0.26.0",
         "source_url": ORIGIN + "Spectres.lua",
@@ -164,6 +196,7 @@ def project(source, skill_source, repoe):
             "duplicate_definitions": duplicates,
             "distinct_action_ids": len(references),
             "resolved_action_ids": len(action_details),
+            "action_ids_with_damage_evidence": sum(bool(r["damage_evidence"]) for r in action_details.values()),
             "pob_named_action_ids": sum(bool(r["pob_name"]) for r in action_details.values()),
             "named_action_ids": sum(bool(r["pob_name"] or r["game_name"]) for r in action_details.values()),
             "action_ids_with_cooldown": sum(r["cooldown_ms"] is not None for r in action_details.values()),

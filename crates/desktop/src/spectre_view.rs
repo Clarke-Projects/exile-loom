@@ -1,6 +1,8 @@
 //! Read-only browser over patch-pinned Spectre records.
 use crate::{content, heading, label, scrolled, vertical};
-use catalog::spectres::{Catalog, Order, Spectre};
+use catalog::spectres::{
+    ActionFilter, ActionKind, Catalog, DamageFilter, DamageType, Order, Spectre,
+};
 use gtk::prelude::*;
 use gtk4 as gtk;
 use std::cell::{Cell, RefCell};
@@ -84,6 +86,16 @@ fn render_detail(catalog: &Catalog, row: &Spectre) -> String {
                     "zero (no usable timing)".into()
                 }
             ));
+            let elements = action
+                .damage_evidence
+                .keys()
+                .map(|t| t.label())
+                .collect::<Vec<_>>();
+            if elements.is_empty() {
+                out.push_str(" · damage type not recorded here");
+            } else {
+                out.push_str(&format!(" · recorded damage: {}", elements.join(" / ")));
+            }
             if let Some(ms) = action.cooldown_ms {
                 out.push_str(&format!(" · cooldown field {ms} ms"));
             }
@@ -101,6 +113,13 @@ fn render_detail(catalog: &Catalog, row: &Spectre) -> String {
                 out.push_str(&format!(" · game label {name}"));
             }
             out.push('\n');
+            for (element, stats) in &action.damage_evidence {
+                out.push_str(&format!(
+                    "  {} evidence: {}\n",
+                    element.label(),
+                    stats.join(", ")
+                ));
+            }
         } else {
             out.push_str(&format!("• {id} · detail not in pinned skill data\n"));
         }
@@ -128,14 +147,14 @@ fn build(catalog: &'static Catalog) -> gtk::Box {
     root.append(&heading("Spectres"));
     let c = &catalog.coverage;
     let coverage = label(&format!(
-        "{} pinned native IDs from {} source definitions ({} duplicate IDs). {} of {} distinct action IDs matched an exact skill record; {} unresolved. {} have a name; {} have a recorded cooldown field. The source pin is not a claim of exhaustive in-game capture coverage.",
+        "{} pinned native IDs from {} source definitions ({} duplicate IDs). {} of {} distinct action IDs matched an exact skill record; {} unresolved. {} have explicit damage-type evidence; {} have a recorded cooldown field. Missing evidence is not evidence that a Spectre lacks a damage type.",
         c.unique_native_ids,
         c.source_definitions,
         c.duplicate_definitions.len(),
         c.resolved_action_ids,
         c.distinct_action_ids,
         c.unresolved_action_ids,
-        c.named_action_ids,
+        c.action_ids_with_damage_evidence,
         c.action_ids_with_cooldown
     ));
     coverage.add_css_class("planner-note");
@@ -154,18 +173,34 @@ fn build(catalog: &'static Catalog) -> gtk::Box {
     let family = gtk::DropDown::from_strings(&choices);
     family.set_widget_name("spectre-family");
     family.update_property(&[gtk::accessible::Property::Label("Spectre family")]);
+    let action_kind =
+        gtk::DropDown::from_strings(&["Any action", "Attacks", "Spells", "Unclassified actions"]);
+    action_kind.set_widget_name("spectre-action-kind");
+    action_kind.update_property(&[gtk::accessible::Property::Label("Spectre action type")]);
+    let damage_choices = std::iter::once("Any damage type")
+        .chain(DamageType::ALL.into_iter().map(DamageType::label))
+        .chain(std::iter::once("No damage-type evidence"))
+        .collect::<Vec<_>>();
+    let damage = gtk::DropDown::from_strings(&damage_choices);
+    damage.set_widget_name("spectre-action-damage");
+    damage.update_property(&[gtk::accessible::Property::Label(
+        "Recorded action damage type",
+    )]);
+    damage.set_tooltip_text(Some("Matches explicit damage stats on the same recorded action, not the Spectre's resistances or a build's final damage."));
     let order =
         gtk::DropDown::from_strings(&["Name", "Spirit: low to high", "Spirit: high to low"]);
     order.set_widget_name("spectre-order");
     order.update_property(&[gtk::accessible::Property::Label("Sort Spectres")]);
     let controls = gtk::FlowBox::builder()
         .homogeneous(false)
-        .max_children_per_line(5)
+        .max_children_per_line(4)
         .selection_mode(gtk::SelectionMode::None)
         .column_spacing(6)
         .row_spacing(4)
         .build();
     controls.insert(&family, -1);
+    controls.insert(&action_kind, -1);
+    controls.insert(&damage, -1);
     controls.insert(&order, -1);
     let previous = gtk::Button::with_label("Previous page");
     let next = gtk::Button::with_label("Next page");
@@ -213,6 +248,8 @@ fn build(catalog: &'static Catalog) -> gtk::Box {
     let render: Rc<dyn Fn()> = {
         let search = search.downgrade();
         let family = family.downgrade();
+        let action_kind = action_kind.downgrade();
+        let damage = damage.downgrade();
         let order = order.downgrade();
         let list = list.downgrade();
         let status = status.downgrade();
@@ -223,6 +260,8 @@ fn build(catalog: &'static Catalog) -> gtk::Box {
             let (
                 Some(search),
                 Some(family),
+                Some(action_kind),
+                Some(damage),
                 Some(order),
                 Some(list),
                 Some(status),
@@ -231,6 +270,8 @@ fn build(catalog: &'static Catalog) -> gtk::Box {
             ) = (
                 search.upgrade(),
                 family.upgrade(),
+                action_kind.upgrade(),
+                damage.upgrade(),
                 order.upgrade(),
                 list.upgrade(),
                 status.upgrade(),
@@ -240,7 +281,22 @@ fn build(catalog: &'static Catalog) -> gtk::Box {
             else {
                 return;
             };
-            let rows = catalog.search(
+            let filter = ActionFilter {
+                kind: match action_kind.selected() {
+                    1 => Some(ActionKind::Attack),
+                    2 => Some(ActionKind::Spell),
+                    3 => Some(ActionKind::Unclassified),
+                    _ => None,
+                },
+                damage: match damage.selected() {
+                    1..=5 => Some(DamageFilter::Recorded(
+                        DamageType::ALL[damage.selected() as usize - 1],
+                    )),
+                    6 => Some(DamageFilter::Unrecorded),
+                    _ => None,
+                },
+            };
+            let rows = catalog.search_actions(
                 &search.text(),
                 (family.selected() as usize)
                     .checked_sub(1)
@@ -250,6 +306,7 @@ fn build(catalog: &'static Catalog) -> gtk::Box {
                     2 => Order::MostSpirit,
                     _ => Order::Name,
                 },
+                filter,
             );
             page.set(page.get().min(rows.len().saturating_sub(1) / PAGE_SIZE));
             let offset = page.get() * PAGE_SIZE;
@@ -295,7 +352,7 @@ fn build(catalog: &'static Catalog) -> gtk::Box {
             render();
         });
     }
-    for control in [family, order] {
+    for control in [family, action_kind, damage, order] {
         let page = page.clone();
         let render = render.clone();
         control.connect_selected_notify(move |_| {
@@ -388,6 +445,28 @@ mod tests {
         );
         family.set_selected(family_index("Humanoid"));
         assert_eq!(tally.text(), "0–0 of 0");
+        family.set_selected(0);
+        query.set_text("Metadata/Monsters/CrazedCannibalPicts/PictFemaleBow");
+        let kind = get("spectre-action-kind")
+            .downcast::<gtk::DropDown>()
+            .unwrap();
+        let damage = get("spectre-action-damage")
+            .downcast::<gtk::DropDown>()
+            .unwrap();
+        kind.set_selected(1);
+        damage.set_selected(5);
+        assert!(tally.text().starts_with("1–"), "{tally:?}");
+        let text = detail.buffer().text(
+            &detail.buffer().start_iter(),
+            &detail.buffer().end_iter(),
+            false,
+        );
+        assert!(text.contains("recorded damage: Chaos"), "{text}");
+        query.set_text("Metadata/Monsters/BloodClan/BloodClanCaster");
+        damage.set_selected(3);
+        assert_eq!(tally.text(), "0–0 of 0");
+        kind.set_selected(2);
+        assert_eq!(tally.text(), "1–1 of 1");
         win.close();
     }
 
