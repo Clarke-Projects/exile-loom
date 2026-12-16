@@ -398,6 +398,33 @@ fn route_text(state: &RouteState) -> String {
     }
 }
 
+/// One-line label for a Find Routes option: point cost plus a shortened node
+/// chain, in the spirit of the HTML draft panel.
+fn route_label(data: &Tree, r: &passive_route::Route) -> String {
+    let names: Vec<String> = r
+        .nodes
+        .iter()
+        .map(|id| {
+            data.nodes
+                .iter()
+                .find(|n| &n.id == id)
+                .map_or_else(|| id.to_string(), |n| n.name.clone())
+        })
+        .collect();
+    let head = names
+        .iter()
+        .take(4)
+        .map(String::as_str)
+        .collect::<Vec<_>>()
+        .join(" → ");
+    let tail = if names.len() > 4 {
+        format!(" → … {} nodes", names.len())
+    } else {
+        String::new()
+    };
+    format!("{} pts · {head}{tail}", r.cost())
+}
+
 pub struct PassiveEdit {
     pub state: RouteState,
     pub save: Rc<dyn Fn(&RouteState) -> Result<(), String>>,
@@ -560,7 +587,11 @@ fn page_inner(release: &Path, build: &Value, edit: Option<PassiveEdit>, inline: 
         // "Class start" and the initial camera can never disagree with the
         // graph. The static table stays only as a fallback for views where
         // the graph cannot be built (unknown/empty class).
-        .or_else(|| RouteGraph::new(&data, class).ok().map(|g| g.root().to_owned()))
+        .or_else(|| {
+            RouteGraph::new(&data, class)
+                .ok()
+                .map(|g| g.root().to_owned())
+        })
         .or_else(|| start_id(class).map(str::to_owned));
     let class_root = root_id.and_then(|id| data.nodes.iter().position(|n| n.id == id));
     let status = gtk::Label::new(None);
@@ -610,6 +641,29 @@ fn page_inner(release: &Path, build: &Value, edit: Option<PassiveEdit>, inline: 
         "Mark for attention without spending points — the HTML planner's Marked key. Shift-click on the tree does the same.",
     ));
     mark_btn.set_sensitive(false);
+    // Undo/redo for the planned route (HTML commit()/undo-redo stacks).
+    let undo_btn = gtk::Button::with_label("Undo");
+    undo_btn.set_tooltip_text(Some("Undo the last route change (Ctrl+Z)."));
+    undo_btn.set_sensitive(false);
+    let redo_btn = gtk::Button::with_label("Redo");
+    redo_btn.set_tooltip_text(Some("Redo the undone change (Ctrl+Y or Ctrl+Shift+Z)."));
+    redo_btn.set_sensitive(false);
+    let undo_cell: Rc<RefCell<Option<Rc<dyn Fn()>>>> = Rc::new(RefCell::new(None));
+    let redo_cell: Rc<RefCell<Option<Rc<dyn Fn()>>>> = Rc::new(RefCell::new(None));
+    // Find Routes (HTML routeOptions/applyRoute): options computed from the
+    // current allocation, applied as whole routes under budget validation.
+    let routes_btn = gtk::Button::with_label("Find routes");
+    routes_btn.set_tooltip_text(Some(
+        "Shortest route from the current allocation plus distinct alternatives — the HTML planner's Find Routes.",
+    ));
+    routes_btn.set_sensitive(false);
+    let routes_store: Rc<RefCell<Vec<passive_route::Route>>> = Rc::new(RefCell::new(Vec::new()));
+    let routes_list = gtk::ListBox::new();
+    routes_list.add_css_class("boxed-list");
+    routes_list.update_property(&[gtk::accessible::Property::Label("Route options")]);
+    let routes_scroll = scrolled(&routes_list);
+    routes_scroll.set_min_content_height(96);
+    routes_scroll.set_visible(false);
     let editor_controls = edit.as_ref().map(|(_, state, _)| {
         let row = gtk::Box::new(gtk::Orientation::Horizontal, 8);
         let budget = gtk::SpinButton::with_range(0., f64::from(MAX_BUDGET), 1.);
@@ -624,6 +678,8 @@ fn page_inner(release: &Path, build: &Value, edit: Option<PassiveEdit>, inline: 
         row.append(&label("Planning budget"));
         row.append(&budget);
         row.append(&apply);
+        row.append(&undo_btn);
+        row.append(&redo_btn);
         row.append(&progress);
         shell.append(&row);
         (budget, apply, progress)
@@ -678,7 +734,9 @@ fn page_inner(release: &Path, build: &Value, edit: Option<PassiveEdit>, inline: 
     };
     legend.append(&zoom_label);
     legend.append(&hud_key("<span foreground=\"#f0c67b\">●</span> Allocated"));
-    legend.append(&hud_key("<span foreground=\"#b9ecba\">●</span> Can allocate"));
+    legend.append(&hud_key(
+        "<span foreground=\"#b9ecba\">●</span> Can allocate",
+    ));
     legend.append(&hud_key("<span foreground=\"#eec3ff\">●</span> Marked"));
     if !inline {
         overlay.add_overlay(&legend);
@@ -711,6 +769,8 @@ fn page_inner(release: &Path, build: &Value, edit: Option<PassiveEdit>, inline: 
     if edit.is_some() {
         side.append(&spend);
         side.append(&mark_btn);
+        side.append(&routes_btn);
+        side.append(&routes_scroll);
         side.append(&attrs);
         side.append(&attr);
         side.append(&route_message);
@@ -823,8 +883,8 @@ fn page_inner(release: &Path, build: &Value, edit: Option<PassiveEdit>, inline: 
                 if x < -40. || y < -40. || x > w + 40. || y > h + 40. {
                     return;
                 }
-                let r = node_radius(&n.kind, index[i].generic_attribute, index[i].start, p.z)
-                    + grow;
+                let r =
+                    node_radius(&n.kind, index[i].generic_attribute, index[i].start, p.z) + grow;
                 let glow = target.append_cairo(&viewport);
                 glow.set_source_rgb(rgb.0, rgb.1, rgb.2);
                 glow.set_line_width(width);
@@ -884,6 +944,87 @@ fn page_inner(release: &Path, build: &Value, edit: Option<PassiveEdit>, inline: 
         } else {
             None
         };
+        // Campaign-reward ring around the Infernalist portrait — the HTML
+        // planner's campaign.js drawMarkers(): 14 fixed slots taken from the
+        // owner's screenshot, normalised to unit offsets around the portrait
+        // centre (1056, 729) at radius 447, placed on the portrait's screen
+        // radius. The ring appears once the portrait carries it (HTML:
+        // radius >= 72 px) and each marker hides when clipped by the viewport.
+        // Native campaign claims are not linked to slots yet, so every marker
+        // renders in the HTML "unmatched" state (desaturated gold).
+        let ring_draw: Rc<dyn Fn(&gtk::Snapshot, &Projection, f64, f64)> = {
+            let (data, index) = (data.clone(), index.clone());
+            let visible = witch_portrait.is_some();
+            let root = class_root;
+            const MARKER_SLOTS: [(f64, f64, &str); 14] = [
+                (1226., 294., ""),
+                (1292., 322., ""),
+                (1352., 365., ""),
+                (1520., 689., ""),
+                (1522., 765., "?"),
+                (1355., 1095., "3"),
+                (1293., 1134., ""),
+                (1227., 1166., ""),
+                (951., 1189., "1"),
+                (900., 1172., "2"),
+                (848., 1151., ""),
+                (802., 1125., "2"),
+                (756., 1092., "2"),
+                (716., 1056., "2"),
+            ];
+            Rc::new(move |target, p, w, h| {
+                if !visible {
+                    return;
+                }
+                let Some(root) = root else {
+                    return;
+                };
+                let n = &data.nodes[root];
+                let (x, y) = p.to_screen(n.x, n.y);
+                let r = node_radius(
+                    &n.kind,
+                    index[root].generic_attribute,
+                    index[root].start,
+                    p.z,
+                );
+                if r < 72. {
+                    return;
+                }
+                let size = (r * 0.098).clamp(9., 42.);
+                let glow =
+                    target.append_cairo(&gtk::graphene::Rect::new(0., 0., w as f32, h as f32));
+                for &(mx, my, glyph) in &MARKER_SLOTS {
+                    let px = x + r * (mx - 1056.) / 447.;
+                    let py = y + r * (my - 729.) / 447.;
+                    if px < size / 2. || px > w - size / 2. || py < size / 2. || py > h - size / 2.
+                    {
+                        continue;
+                    }
+                    glow.set_source_rgb(0.34, 0.30, 0.19);
+                    glow.arc(px, py, size / 2., 0., TAU);
+                    let _ = glow.fill();
+                    glow.set_source_rgb(0.60, 0.55, 0.42);
+                    glow.set_line_width(1.2);
+                    glow.arc(px, py, size / 2. - 0.6, 0., TAU);
+                    let _ = glow.stroke();
+                    let label = if glyph.is_empty() { "·" } else { glyph };
+                    glow.select_font_face(
+                        "Serif",
+                        gtk::cairo::FontSlant::Normal,
+                        gtk::cairo::FontWeight::Bold,
+                    );
+                    glow.set_font_size(size * 0.58);
+                    if let Ok(ext) = glow.text_extents(label) {
+                        glow.set_source_rgb(0.70, 0.63, 0.47);
+                        glow.move_to(
+                            px - ext.width() / 2. - ext.x_bearing(),
+                            py - ext.height() / 2. - ext.y_bearing(),
+                        );
+                        let _ = glow.show_text(label);
+                    }
+                }
+            })
+        };
 
         let initial = Cell::new(true);
         area.set_draw_func(move |widget, target, w, h| {
@@ -932,8 +1073,7 @@ fn page_inner(release: &Path, build: &Value, edit: Option<PassiveEdit>, inline: 
                     camera.zoom = scale / base;
                     view.set(camera);
                     if let Some(zl) = zl.upgrade() {
-                        let z =
-                            ((w.min(h) as f64) / (2.15 * extent) * camera.zoom).max(1e-8);
+                        let z = ((w.min(h) as f64) / (2.15 * extent) * camera.zoom).max(1e-8);
                         zl.set_text(&format!("{}%", (z * 1000.).round() as i64));
                     }
                 }
@@ -998,6 +1138,7 @@ fn page_inner(release: &Path, build: &Value, edit: Option<PassiveEdit>, inline: 
                         let _ = glow.stroke();
                     }
                     overlay_draw(target, &p, w as f64, h as f64);
+                    ring_draw(target, &p, w as f64, h as f64);
                     return;
                 }
                 // One visible raster per frame. Passing every stroke/sprite
@@ -1183,6 +1324,7 @@ fn page_inner(release: &Path, build: &Value, edit: Option<PassiveEdit>, inline: 
                     );
                 }
                 overlay_draw(target, &p, w as f64, h as f64);
+                ring_draw(target, &p, w as f64, h as f64);
             });
         });
     }
@@ -1281,6 +1423,12 @@ fn page_inner(release: &Path, build: &Value, edit: Option<PassiveEdit>, inline: 
             .map(|(g, state, _)| (g.clone(), state.clone()));
         let action = spend.downgrade();
         let action_mark = mark_btn.downgrade();
+        let action_routes = routes_btn.downgrade();
+        let routes_panel = (
+            routes_list.downgrade(),
+            routes_scroll.downgrade(),
+            routes_store.clone(),
+        );
         let notice = route_message.downgrade();
         let attr_picker = attrs.downgrade();
         let attr_apply = attr.downgrade();
@@ -1343,8 +1491,30 @@ fn page_inner(release: &Path, build: &Value, edit: Option<PassiveEdit>, inline: 
                 b.set_sensitive(allowed.is_ok());
                 if let Some(mb) = action_mark.upgrade() {
                     let marked = state.borrow().marks.contains(n.id.as_str());
-                    mb.set_label(if marked { "Unmark passive" } else { "Mark passive" });
+                    mb.set_label(if marked {
+                        "Unmark passive"
+                    } else {
+                        "Mark passive"
+                    });
                     mb.set_sensitive(g.toggle_mark(&state.borrow(), &n.id).is_ok());
+                }
+                // HTML findRoutes: offered only when a real route exists from
+                // the current allocation to an unallocated node.
+                if let Some(rb) = action_routes.upgrade() {
+                    rb.set_sensitive(!on
+                        && g.shortest_route(&state.borrow(), &n.id)
+                            .is_ok_and(|r| r.is_some()));
+                }
+                // HTML navigate() drops the route draft whenever the
+                // selection or the state changes — stale options must never
+                // be applicable.
+                {
+                    let (list_ref, scroll_ref, store_ref) = &routes_panel;
+                    if let (Some(l), Some(s)) = (list_ref.upgrade(), scroll_ref.upgrade()) {
+                        crate::clear(&l);
+                        s.set_visible(false);
+                    }
+                    store_ref.borrow_mut().clear();
                 }
                 if let Some(l) = notice.upgrade() {
                     l.set_text(allowed.err().map(|e| e.note()).unwrap_or(""));
@@ -1403,9 +1573,28 @@ fn page_inner(release: &Path, build: &Value, edit: Option<PassiveEdit>, inline: 
     {
         let keys = gtk::EventControllerKey::new();
         {
-            let sh = shift_held.clone();
-            keys.connect_key_pressed(move |_, _, _, mods| {
-                sh.set(mods.contains(gtk::gdk::ModifierType::SHIFT_MASK));
+            let (sh, un, re) = (
+                shift_held.clone(),
+                undo_cell.clone(),
+                redo_cell.clone(),
+            );
+            keys.connect_key_pressed(move |_, key, _, mods| {
+                let shift = mods.contains(gtk::gdk::ModifierType::SHIFT_MASK);
+                sh.set(shift);
+                if mods.contains(gtk::gdk::ModifierType::CONTROL_MASK) {
+                    // HTML undo/redo contract: Ctrl+Z undo, Ctrl+Y or
+                    // Ctrl+Shift+Z redo.
+                    let acted = match key {
+                        gtk::gdk::Key::z if !shift => un.borrow().clone().map(|f| f()),
+                        gtk::gdk::Key::z | gtk::gdk::Key::y => {
+                            re.borrow().clone().map(|f| f())
+                        }
+                        _ => None,
+                    };
+                    if acted.is_some() {
+                        return gtk::glib::Propagation::Stop;
+                    }
+                }
                 gtk::glib::Propagation::Proceed
             });
         }
@@ -1644,7 +1833,24 @@ fn page_inner(release: &Path, build: &Value, edit: Option<PassiveEdit>, inline: 
         });
     }
     if let Some(((g, state, save), (budget, apply, progress))) = edit.zip(editor_controls) {
-        let sync = {
+        // Undo/redo history of the planned route, mirroring the HTML
+        // commit()/undo stacks: every recorded change pushes a snapshot and a
+        // fresh change after an undo drops the redo branch.
+        let history: Rc<RefCell<(Vec<RouteState>, usize)>> =
+            Rc::new(RefCell::new((vec![state.borrow().clone()], 0)));
+        let refresh_history = {
+            let (h, ub, rb) = (history.clone(), undo_btn.downgrade(), redo_btn.downgrade());
+            Rc::new(move || {
+                let h = h.borrow();
+                if let Some(ub) = ub.upgrade() {
+                    ub.set_sensitive(h.1 > 0);
+                }
+                if let Some(rb) = rb.upgrade() {
+                    rb.set_sensitive(h.1 + 1 < h.0.len());
+                }
+            })
+        };
+        let apply_state: Rc<dyn Fn(Result<RouteState, passive_route::Error>, bool)> = {
             let (g, state, saved, ids, picked, progress, redraw, fit_plan, inspect, report) = (
                 g.clone(),
                 state.clone(),
@@ -1658,7 +1864,9 @@ fn page_inner(release: &Path, build: &Value, edit: Option<PassiveEdit>, inline: 
                 route_message.downgrade(),
             );
             let revision = revision.clone();
-            Rc::new(move |next: Result<RouteState, passive_route::Error>| {
+            let history = history.clone();
+            let refresh_history = refresh_history.clone();
+            Rc::new(move |next, record| {
                 let next = match next {
                     Ok(next) => next,
                     Err(e) => {
@@ -1677,9 +1885,17 @@ fn page_inner(release: &Path, build: &Value, edit: Option<PassiveEdit>, inline: 
                     }
                     return;
                 }
+                if record {
+                    let mut h = history.borrow_mut();
+                    let cut = h.1 + 1;
+                    h.0.truncate(cut);
+                    h.0.push(next.clone());
+                    h.1 = h.0.len() - 1;
+                }
                 ids.replace(next.allocated.clone());
                 revision.set(revision.get().wrapping_add(1));
                 state.replace(next);
+                refresh_history();
                 if let Some(progress) = progress.upgrade() {
                     progress.set_text(&route_text(&state.borrow()));
                 }
@@ -1693,6 +1909,48 @@ fn page_inner(release: &Path, build: &Value, edit: Option<PassiveEdit>, inline: 
                 }
             })
         };
+        let sync = {
+            let apply_state = apply_state.clone();
+            Rc::new(move |next: Result<RouteState, passive_route::Error>| {
+                apply_state(next, true)
+            })
+        };
+        {
+            // Undo/redo actions for the buttons and the Ctrl+Z/Ctrl+Y keys.
+            let (apply_state, history) = (apply_state.clone(), history.clone());
+            let go: Rc<dyn Fn(bool)> = Rc::new(move |undo| {
+                let target = {
+                    let mut h = history.borrow_mut();
+                    if undo {
+                        if h.1 == 0 {
+                            return;
+                        }
+                        h.1 -= 1;
+                    } else {
+                        if h.1 + 1 >= h.0.len() {
+                            return;
+                        }
+                        h.1 += 1;
+                    }
+                    h.0[h.1].clone()
+                };
+                // record=false: the history index already points at this state.
+                apply_state(Ok(target), false);
+            });
+            let undo_fn: Rc<dyn Fn()> = {
+                let go = go.clone();
+                Rc::new(move || go(true))
+            };
+            let redo_fn: Rc<dyn Fn()> = {
+                let go = go.clone();
+                Rc::new(move || go(false))
+            };
+            *undo_cell.borrow_mut() = Some(undo_fn.clone());
+            *redo_cell.borrow_mut() = Some(redo_fn.clone());
+            let (u2, r2) = (undo_fn.clone(), redo_fn.clone());
+            undo_btn.connect_clicked(move |_| u2());
+            redo_btn.connect_clicked(move |_| r2());
+        }
         {
             let (state, g, sync) = (state.clone(), g.clone(), sync.clone());
             apply.connect_clicked(move |_| {
@@ -1723,13 +1981,14 @@ fn page_inner(release: &Path, build: &Value, edit: Option<PassiveEdit>, inline: 
         let picked = picked.clone();
         let data = data.clone();
         // Clone the editing handles before the spend closure moves them.
-        let (mark_g, mark_state, mark_sync, mark_data) = (
-            g.clone(),
-            state.clone(),
-            sync.clone(),
-            data.clone(),
-        );
+        let (mark_g, mark_state, mark_sync, mark_data) =
+            (g.clone(), state.clone(), sync.clone(), data.clone());
         let picked_for_mark = picked.clone();
+        let picked_for_routes = picked.clone();
+        // Clones for the Find Routes wiring below, taken before the
+        // spend/mark closures move the originals.
+        let (route_g, route_state, route_sync, route_data) =
+            (g.clone(), state.clone(), sync.clone(), data.clone());
         spend.connect_clicked(move |_| {
             if let Some(i) = picked.get() {
                 let next = g.toggle(&state.borrow(), &data.nodes[i].id);
@@ -1745,7 +2004,11 @@ fn page_inner(release: &Path, build: &Value, edit: Option<PassiveEdit>, inline: 
                 let id = mark_data.nodes[i].id.clone();
                 let name = mark_data.nodes[i].name.clone();
                 let marked = mark_state.borrow().marks.contains(id.as_str());
-                match mark_g.toggle_mark(&mark_state.borrow(), &id) {
+                // Bind before the match: the scrutinee's state borrow would
+                // otherwise live across the arm, and mark_sync re-enters the
+                // same RefCell via apply_state.
+                let marked_result = mark_g.toggle_mark(&mark_state.borrow(), &id);
+                match marked_result {
                     Ok(next) => {
                         mark_sync(Ok(next));
                         // After sync (which re-runs inspect) so the mark
@@ -1774,9 +2037,122 @@ fn page_inner(release: &Path, build: &Value, edit: Option<PassiveEdit>, inline: 
                 }
             });
         }
+        // Find Routes: compute the options for the picked node (HTML
+        // findRoutes/routeOptions) and apply the chosen route as a whole
+        // under budget validation (applyRoute).
+        {
+            let (g, state, data, notice) = (
+                route_g.clone(),
+                route_state.clone(),
+                route_data.clone(),
+                route_message.downgrade(),
+            );
+            let (list, scroll, store) = (
+                routes_list.downgrade(),
+                routes_scroll.downgrade(),
+                routes_store.clone(),
+            );
+            let picked_routes = picked_for_routes.clone();
+            routes_btn.connect_clicked(move |_| {
+                let (Some(list), Some(scroll), Some(notice)) =
+                    (list.upgrade(), scroll.upgrade(), notice.upgrade())
+                else {
+                    return;
+                };
+                let Some(i) = picked_routes.get() else {
+                    return;
+                };
+                let id = data.nodes[i].id.clone();
+                let name = data.nodes[i].name.clone();
+                let options = g.route_options(&state.borrow(), &id, 5);
+                match options {
+                    Ok(options) if !options.is_empty() => {
+                        let count = options.len();
+                        crate::clear(&list);
+                        for r in &options {
+                            list.append(&gtk::Label::new(Some(&route_label(&data, r))));
+                        }
+                        *store.borrow_mut() = options;
+                        scroll.set_visible(true);
+                        notice.set_text(&format!(
+                            "{count} route(s) to {name} — select one to apply."
+                        ));
+                    }
+                    Ok(_) => {
+                        crate::clear(&list);
+                        store.borrow_mut().clear();
+                        scroll.set_visible(false);
+                        notice.set_text(
+                            "No new route from this route start. Choose another allocated node as the start.",
+                        );
+                    }
+                    Err(e) => notice.set_text(e.note()),
+                }
+            });
+        }
+        {
+            let (g, state, sync, data, store, notice) = (
+                route_g.clone(),
+                route_state.clone(),
+                route_sync.clone(),
+                route_data.clone(),
+                routes_store.clone(),
+                route_message.downgrade(),
+            );
+            let (list, scroll, btn) = (
+                routes_list.downgrade(),
+                routes_scroll.downgrade(),
+                routes_btn.downgrade(),
+            );
+            routes_list.connect_row_activated(move |_, row| {
+                let Some(route) = store.borrow().get(row.index() as usize).cloned() else {
+                    return;
+                };
+                let single = route.nodes.len() == 1;
+                let last = route.nodes.last().cloned().unwrap_or_default();
+                let last_name = data
+                    .nodes
+                    .iter()
+                    .find(|n| n.id == last)
+                    .map(|n| n.name.clone())
+                    .unwrap_or(last);
+                // Bind before the match: sync re-enters the same RefCell.
+                let applied = g.apply_route(&state.borrow(), &route);
+                match applied {
+                    Ok(next) => {
+                        sync(Ok(next));
+                        if let Some(l) = list.upgrade() {
+                            crate::clear(&l);
+                        }
+                        store.borrow_mut().clear();
+                        if let Some(s) = scroll.upgrade() {
+                            s.set_visible(false);
+                        }
+                        if let Some(b) = btn.upgrade() {
+                            b.set_label("Find routes");
+                        }
+                        if let Some(l) = notice.upgrade() {
+                            let message = if single {
+                                format!("Allocated {last_name}.")
+                            } else {
+                                "Added the selected route. Previous allocations were kept."
+                                    .to_string()
+                            };
+                            l.set_text(&message);
+                        }
+                    }
+                    Err(e) => {
+                        if let Some(l) = notice.upgrade() {
+                            l.set_text(e.note());
+                        }
+                    }
+                }
+            });
+        }
     }
     {
-        let (class_root, view, data, inspect) = (class_root, view.clone(), data.clone(), inspect.clone());
+        let (class_root, view, data, inspect) =
+            (class_root, view.clone(), data.clone(), inspect.clone());
         center.connect_clicked(move |_| {
             if let Some(i) = class_root {
                 // HTML jumpTo parity: re-centre on the class start without the
@@ -1999,6 +2375,120 @@ mod gtk_tests {
                 .iter()
                 .any(|w| w.is::<gtk::SpinButton>())
         );
+        win.close();
+    }
+
+    #[test]
+    #[ignore = "requires a local GTK display"]
+    fn native_passive_undo_routes_and_marks_wiring() {
+        gtk::init().unwrap();
+        let db = catalog::default_release();
+        let saved = Rc::new(RefCell::new(Vec::<RouteState>::new()));
+        let capture = saved.clone();
+        let editable = page_editable(
+            &db,
+            &serde_json::json!({"character_class":"Witch","name":"QA Routes","tree":[]}),
+            Some(PassiveEdit {
+                state: RouteState::default(),
+                save: Rc::new(move |state| {
+                    capture.borrow_mut().push(state.clone());
+                    Ok(())
+                }),
+            }),
+        );
+        let win = gtk::Window::builder()
+            .child(&editable)
+            .default_width(1230)
+            .default_height(770)
+            .build();
+        crate::build_view::install_theme(&win);
+        win.present();
+        let all = widgets(editable.upcast_ref());
+        let button = |text: &str| {
+            all.iter()
+                .find_map(|w| {
+                    w.clone()
+                        .downcast::<gtk::Button>()
+                        .ok()
+                        .filter(|b| b.label().as_deref() == Some(text))
+                })
+                .unwrap_or_else(|| panic!("missing button {text}"))
+        };
+        let search = all
+            .iter()
+            .find_map(|w| w.clone().downcast::<gtk::SearchEntry>().ok())
+            .unwrap();
+        let spin = all
+            .iter()
+            .find_map(|w| w.clone().downcast::<gtk::SpinButton>().ok())
+            .unwrap();
+        let pick = |id: &str| {
+            search.set_text(id);
+            search.emit_by_name::<()>("search-changed", &[]);
+            search.emit_by_name::<()>("activate", &[]);
+        };
+        // The route-editing controls exist but stay inert until there is
+        // something to undo/redo or a route to compute.
+        let undo = button("Undo");
+        let redo = button("Redo");
+        let routes = button("Find routes");
+        assert!(!undo.is_sensitive());
+        assert!(!redo.is_sensitive());
+        assert!(!routes.is_sensitive());
+        spin.set_value(3.);
+        button("Set point budget").emit_clicked();
+        // Budget changes are recorded like any other commit (HTML parity).
+        assert!(undo.is_sensitive());
+        pick("44871");
+        assert!(routes.is_sensitive(), "a route from the start to 44871 exists");
+        button("Allocate passive").emit_clicked();
+        assert!(saved.borrow().last().unwrap().allocated.contains("44871"));
+        assert!(undo.is_sensitive() && !redo.is_sensitive());
+        undo.emit_clicked();
+        assert!(!saved.borrow().last().unwrap().allocated.contains("44871"));
+        assert!(redo.is_sensitive());
+        redo.emit_clicked();
+        assert!(saved.borrow().last().unwrap().allocated.contains("44871"));
+        // Find Routes computes the options for the picked node and applies the
+        // selected one as a whole route under budget validation (the HTML
+        // findRoutes/applyRoute contract).
+        pick("56216");
+        assert!(routes.is_sensitive());
+        routes.emit_clicked();
+        let route_list = all
+            .iter()
+            .find_map(|w| {
+                let list = w.clone().downcast::<gtk::ListBox>().ok()?;
+                let mut row = list.first_child();
+                while let Some(r) = row {
+                    let has_pts = widgets(&r).iter().any(|x| {
+                        x.downcast_ref::<gtk::Label>()
+                            .is_some_and(|l| l.text().contains(" pts · "))
+                    });
+                    if has_pts {
+                        return Some(list);
+                    }
+                    row = r.next_sibling();
+                }
+                None
+            })
+            .expect("a route-options list with point costs");
+        assert!(
+            all.iter().any(|w| w
+                .downcast_ref::<gtk::Label>()
+                .is_some_and(|l| l.text().contains("select one to apply"))),
+            "the notice names the goal and the option count"
+        );
+        let first = route_list.first_child().unwrap();
+        let row_obj: gtk::glib::Object = first.upcast();
+        route_list.emit_by_name::<()>("row-activated", &[&row_obj]);
+        for _ in 0..8 {
+            gtk::glib::MainContext::default().iteration(false);
+        }
+        let last = saved.borrow().last().cloned().unwrap();
+        assert!(last.allocated.contains("56216"), "the route applied whole");
+        assert!(last.allocated.len() <= 3);
+        assert!(undo.is_sensitive());
         win.close();
     }
 }
