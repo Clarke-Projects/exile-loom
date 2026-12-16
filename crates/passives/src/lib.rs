@@ -27,6 +27,11 @@ impl Attribute {
 pub struct RouteState {
     pub budget: Option<u16>,
     pub allocated: BTreeSet<String>,
+    /// Nodes the owner marked for attention without spending points — the
+    /// HTML planner's `state.marks` ("Marked. No points changed."). Marks are
+    /// independent of allocation: marking or refunding never removes a mark,
+    /// and marks never consume budget or affect connectivity validation.
+    pub marks: BTreeSet<String>,
     pub attributes: BTreeMap<String, Attribute>,
 }
 
@@ -37,15 +42,16 @@ impl RouteState {
             .iter()
             .map(|(k, v)| (k, v.name()))
             .collect::<BTreeMap<_, _>>();
-        serde_json::json!({"budget":self.budget,"allocated":self.allocated,"attributes":attrs})
+        serde_json::json!({"budget":self.budget,"allocated":self.allocated,"marks":self.marks,"attributes":attrs})
     }
     pub fn from_json(v: &Value) -> Result<Self, String> {
         let o = v
             .as_object()
             .filter(|o| {
-                (o.len() == 2 || o.len() == 3)
-                    && o.keys()
-                        .all(|k| matches!(k.as_str(), "budget" | "allocated" | "attributes"))
+                (o.len() == 2 || o.len() == 3 || o.len() == 4)
+                    && o.keys().all(|k| {
+                        matches!(k.as_str(), "budget" | "allocated" | "marks" | "attributes")
+                    })
             })
             .ok_or("Malformed passive route object.")?;
         let budget = match o.get("budget") {
@@ -74,6 +80,19 @@ impl RouteState {
         if ids.len() > usize::from(budget.unwrap_or(0)) {
             return Err("Passive budget exceeded.".into());
         }
+        // Older drafts predate marks; an absent or null `marks` stays empty.
+        let mut marks = BTreeSet::new();
+        if let Some(raw) = o.get("marks").filter(|v| !v.is_null()) {
+            for v in raw.as_array().ok_or("Malformed passive marks.")? {
+                let id = v
+                    .as_str()
+                    .filter(|id| id.parse::<u32>().is_ok_and(|n| n.to_string() == *id))
+                    .ok_or("Invalid passive mark.")?;
+                if !marks.insert(id.to_string()) {
+                    return Err("Repeated passive mark.".into());
+                }
+            }
+        }
         let mut attributes = BTreeMap::new();
         if let Some(raw) = o.get("attributes") {
             for (id, value) in raw
@@ -94,6 +113,7 @@ impl RouteState {
         Ok(Self {
             budget,
             allocated,
+            marks,
             attributes,
         })
     }
@@ -398,6 +418,23 @@ impl RouteGraph {
         Ok(next)
     }
 
+    /// Toggle a planning mark on `id` without spending points — the native
+    /// equivalent of the HTML planner's `mark()` ("Marked <name>. No points
+    /// changed."). The class start is not markable, exactly like the HTML.
+    /// Marks survive refunds and never affect budget or connectivity.
+    pub fn toggle_mark(&self, state: &RouteState, id: &str) -> Result<RouteState, Error> {
+        self.validate(state)?;
+        if id == self.root {
+            return Err(Error::Start);
+        }
+        let mut next = state.clone();
+        if !next.marks.remove(id) {
+            next.marks.insert(id.to_owned());
+        }
+        self.validate(&next)?;
+        Ok(next)
+    }
+
     /// The owned boundary: the class start plus every allocated passive. Routes
     /// extend outward from here; owned nodes are never re-allocated.
     fn owned_set(&self, state: &RouteState) -> BTreeSet<String> {
@@ -584,9 +621,28 @@ mod tests {
         let s = RouteState {
             budget: Some(2),
             allocated: BTreeSet::from(["42".into()]),
+            marks: BTreeSet::new(),
             attributes: BTreeMap::new(),
         };
         assert_eq!(RouteState::from_json(&s.to_json()).unwrap(), s);
+        // A draft saved before marks existed stays loadable.
+        let legacy = serde_json::json!({"budget":2,"allocated":["42"]});
+        assert_eq!(RouteState::from_json(&legacy).unwrap(), s);
+        let marked = RouteState {
+            budget: Some(2),
+            allocated: BTreeSet::from(["42".into()]),
+            marks: BTreeSet::from(["7".into(), "9".into()]),
+            attributes: BTreeMap::new(),
+        };
+        assert_eq!(RouteState::from_json(&marked.to_json()).unwrap(), marked);
+        assert!(
+            RouteState::from_json(&serde_json::json!({"budget":2,"allocated":["42"],"marks":["07"]}))
+                .is_err()
+        );
+        assert!(
+            RouteState::from_json(&serde_json::json!({"budget":2,"allocated":["42"],"marks":["7","7"]}))
+                .is_err()
+        );
         assert!(
             RouteState::from_json(&serde_json::json!({"budget":2,"allocated":["42","42"]}))
                 .is_err()
@@ -740,6 +796,32 @@ mod tests {
             ],
             edges: vec![(0, 1), (1, 2), (1, 3), (2, 4), (3, 4)],
         }
+    }
+    /// Marks cost no points, survive refunds, and never touch the class start.
+    #[test]
+    fn marks_are_point_free_and_sticky() {
+        let graph = RouteGraph::new(&diamond(), "Witch").unwrap();
+        let state = graph.set_budget(&RouteState::default(), 3).unwrap();
+        assert_eq!(
+            graph.toggle_mark(&state, graph.root()),
+            Err(Error::Start),
+            "the class start is not markable, like the HTML"
+        );
+        let marked = graph.toggle_mark(&state, "11").unwrap();
+        assert_eq!(marked.marks, BTreeSet::from(["11".to_string()]));
+        assert_eq!(marked.allocated, state.allocated, "marks spend nothing");
+        assert_eq!(marked.budget, state.budget);
+        // Allocation and later refund both keep the mark.
+        let alloc = graph.toggle(&marked, "11").unwrap();
+        let refunded = graph.toggle(&alloc, "11").unwrap();
+        assert_eq!(refunded.marks, marked.marks);
+        let unmarked = graph.toggle_mark(&refunded, "11").unwrap();
+        assert!(unmarked.marks.is_empty());
+        // Marks round-trip through the saved-draft JSON.
+        assert_eq!(
+            RouteState::from_json(&marked.to_json()).unwrap(),
+            marked
+        );
     }
     #[test]
     fn route_planner_shortest_and_alternatives() {
