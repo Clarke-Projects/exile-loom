@@ -34,6 +34,17 @@ pub struct Build {
     payload: Option<Value>,
 }
 impl Build {
+    pub fn no_active() -> Self {
+        Self {
+            id: -1,
+            name: String::new(),
+            class: String::new(),
+            ascendancy: String::new(),
+            snapshot: false,
+            archived: false,
+            payload: None,
+        }
+    }
     pub fn original() -> Self {
         Self {
             id: 0,
@@ -235,7 +246,7 @@ impl Store {
                 tx.execute_batch("ALTER TABLE builds ADD COLUMN payload TEXT;")?;
                 tx.execute("UPDATE builds SET payload=?1 WHERE snapshot=1", [BUNDLED])?;
             }
-            2..=10 => {}
+            2..=11 => {}
             _ => {
                 return Err(
                     "Unsupported builds database schema; it has been left untouched.".into(),
@@ -282,6 +293,9 @@ impl Store {
                 PRAGMA user_version=10;",
             )?;
         }
+        if version < 11 {
+            tx.execute_batch("ALTER TABLE preferences ADD COLUMN builtin_visible INTEGER NOT NULL DEFAULT 1 CHECK(builtin_visible IN (0,1)); PRAGMA user_version=11;")?;
+        }
         tx.commit()?;
         let result = Self { db };
         result.list()?;
@@ -317,7 +331,11 @@ impl Store {
         Ok(b)
     }
     pub fn list(&self) -> Result<Vec<Build>> {
-        let mut b = vec![self.builtin_plan()?];
+        let mut b = if self.example_visible()? {
+            vec![self.builtin_plan()?]
+        } else {
+            Vec::new()
+        };
         let mut q=self.db.prepare("SELECT id,name,class,ascendancy,snapshot,archived,dataset,tree,payload FROM builds ORDER BY class,name COLLATE NOCASE,id")?;
         for entry in q.query_map([], |r| {
             Ok((
@@ -376,15 +394,61 @@ impl Store {
                 r.get(0)
             })?)
     }
+    pub fn example_visible(&self) -> Result<bool> {
+        Ok(self.db.query_row(
+            "SELECT builtin_visible FROM preferences WHERE id=1",
+            [],
+            |row| row.get(0),
+        )?)
+    }
+    pub fn restore_example(&self) -> Result<Build> {
+        let tx = rusqlite::Transaction::new_unchecked(
+            &self.db,
+            rusqlite::TransactionBehavior::Immediate,
+        )?;
+        if self.example_visible()? {
+            return Err("The Demon Magus example is already in the library.".into());
+        }
+        let example = self.builtin_plan()?;
+        tx.execute(
+            "UPDATE preferences SET builtin_visible=1, active=0 WHERE id=1",
+            [],
+        )?;
+        tx.commit()?;
+        Ok(example)
+    }
+    pub fn active_build(&self) -> Result<Build> {
+        let id = self.active()?;
+        Ok(self
+            .list()?
+            .into_iter()
+            .find(|f| f.id == id && !f.archived)
+            .unwrap_or_else(Build::no_active))
+    }
+    fn fallback_id(&self) -> Result<i64> {
+        if self.example_visible()? {
+            return Ok(0);
+        }
+        Ok(self
+            .db
+            .query_row(
+                "SELECT id FROM builds WHERE archived=0 ORDER BY id LIMIT 1",
+                [],
+                |row| row.get(0),
+            )
+            .optional()?
+            .unwrap_or(-1))
+    }
     pub fn select(&self, id: i64) -> Result<()> {
         let tx = self.db.unchecked_transaction()?;
-        if id != 0
-            && tx
-                .query_row("SELECT archived FROM builds WHERE id=?1", [id], |r| {
-                    r.get::<_, bool>(0)
-                })
-                .optional()?
-                != Some(false)
+        if (id == 0 && !self.example_visible()?)
+            || (id != 0
+                && tx
+                    .query_row("SELECT archived FROM builds WHERE id=?1", [id], |r| {
+                        r.get::<_, bool>(0)
+                    })
+                    .optional()?
+                    != Some(false))
         {
             return Err("The build is not available to open.".into());
         }
@@ -676,6 +740,9 @@ impl Store {
     ) -> Result<i64> {
         validate_worksheet(release, doc)?;
         let tx = self.db.unchecked_transaction()?;
+        if id == 0 && !self.example_visible()? {
+            return Err("The Demon Magus example was removed.".into());
+        }
         if id != 0 {
             let payload: Option<String> = tx
                 .query_row(
@@ -1150,6 +1217,9 @@ impl Store {
             rusqlite::TransactionBehavior::Immediate,
         )?;
         let changed = if source.id == 0 {
+            if !self.example_visible()? {
+                return Err("The Demon Magus example was removed.".into());
+            }
             let stored = Self::read_builtin_gem_edits(&tx)?;
             let previous = source.payload.as_ref().and_then(|v| v.get(gem_picker::KEY));
             if stored.as_ref() != previous {
@@ -1202,6 +1272,9 @@ impl Store {
             &self.db,
             rusqlite::TransactionBehavior::Immediate,
         )?;
+        if !self.example_visible()? {
+            return Err("The Demon Magus example was removed.".into());
+        }
         let stored = Self::read_builtin_gem_edits(&tx)?;
         let previous = source.payload.as_ref().and_then(|v| v.get(gem_picker::KEY));
         if stored.as_ref() != previous {
@@ -1308,8 +1381,8 @@ impl Store {
         }
         if archived {
             tx.execute(
-                "UPDATE preferences SET active=0 WHERE id=1 AND active=?1",
-                [id],
+                "UPDATE preferences SET active=?2 WHERE id=1 AND active=?1",
+                params![id, self.fallback_id()?],
             )?;
         }
         tx.commit()?;
@@ -1503,7 +1576,7 @@ mod tests {
         assert_eq!(
             s.db.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0))
                 .unwrap(),
-            10
+            11
         );
         drop(s);
         std::fs::remove_dir_all(folder).unwrap();
@@ -1523,7 +1596,7 @@ mod tests {
             assert_ne!(copy.id, 0);
             store
                 .db
-                .execute_batch("DROP TABLE builtin_gem_edits; DROP TABLE captured_gem_edits; PRAGMA user_version=8;")
+                .execute_batch("DROP TABLE builtin_gem_edits; DROP TABLE captured_gem_edits; ALTER TABLE preferences DROP COLUMN builtin_visible; PRAGMA user_version=8;")
                 .unwrap();
         }
         let status = gem_picker::Target {

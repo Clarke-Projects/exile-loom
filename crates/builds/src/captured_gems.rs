@@ -235,6 +235,9 @@ impl Store {
             return Err("This build has no editable in-game gem record.".into());
         }
         let tx = Transaction::new_unchecked(&self.db, TransactionBehavior::Immediate)?;
+        if !self.example_visible()? {
+            return Err("The Demon Magus example was removed.".into());
+        }
         let mut edits = stored(&tx, build, set)?;
         let current = render(set, &edits)?;
         if current != expected_rows {

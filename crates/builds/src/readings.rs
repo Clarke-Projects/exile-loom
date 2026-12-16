@@ -129,6 +129,9 @@ impl Store {
     pub fn append_reading(&self, id: i64, record: &Reading) -> Result<()> {
         let safe = Reading::from_json(&record.to_json())?;
         let tx = self.db.unchecked_transaction()?;
+        if id == 0 && !self.example_visible()? {
+            return Err("The Demon Magus example was removed.".into());
+        }
         if id != 0 {
             let row: Option<(bool, Option<String>)> = tx
                 .query_row(

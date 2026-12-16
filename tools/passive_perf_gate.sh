@@ -12,7 +12,7 @@ trap 'rm -rf -- "$D"' EXIT
 mkdir -m 700 "$D/run"
 mkdir "$D/config" "$D/data" "$D/cache"
 cargo test --locked --offline -p desktop native_passive_perf --no-run >"$D/build.log" 2>&1 || { cat "$D/build.log" >&2; exit 1; }
-BIN="$(sed -nE 's|^.*\((target/debug/deps/desktop-[^ ]+)\)$|\1|p' "$D/build.log" | tail -1)"
+BIN="$(sed -nE 's|^.*\((.*debug/deps/desktop-[^/)]+)\)$|\1|p' "$D/build.log" | tail -1)"
 test -x "$BIN"
 export XDG_RUNTIME_DIR="$D/run" XDG_CONFIG_HOME="$D/config" XDG_DATA_HOME="$D/data" XDG_CACHE_HOME="$D/cache"
 export XDG_SESSION_TYPE=wayland WAYLAND_DISPLAY="" DISPLAY="" GTK_A11Y=none GIO_USE_VFS=local

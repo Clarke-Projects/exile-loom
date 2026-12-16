@@ -8,7 +8,7 @@ tmp=$(mktemp -d /tmp/treeqa.XXXXXX)
 echo "TMP=$tmp"
 export DISPLAY=:0 GDK_BACKEND=x11 GSK_RENDERER=cairo
 export XDG_CONFIG_HOME="$tmp/config" XDG_DATA_HOME="$tmp/data" GTK_A11Y=none
-target/debug/desktop --page=tree >"$tmp/tree.log" 2>&1 &
+"${CARGO_TARGET_DIR:-target}/debug/desktop" --page=tree >"$tmp/tree.log" 2>&1 &
 app=$!
 win=""
 for i in $(seq 1 60); do

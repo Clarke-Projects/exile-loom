@@ -15,7 +15,7 @@ if [ -n "${OPENBOX_CONFIG:-}" ]; then cfg=(--config-file "$OPENBOX_CONFIG"); els
 env LD_LIBRARY_PATH="${OPENBOX_LIBDIR:-}" "${OPENBOX:-openbox}" "${cfg[@]}" >"$tmp/wm.log" 2>&1 & wm=$!
 for i in {1..50}; do xprop -root _NET_SUPPORTING_WM_CHECK | grep -q 'window id #' && break; sleep .1; done
 xprop -root _NET_SUPPORTING_WM_CHECK | grep -q 'window id #' || { cat "$tmp/wm.log"; exit 1; }
-target/debug/desktop >"$tmp/gtk.log" 2>&1 & app=$!
+"${CARGO_TARGET_DIR:-target}/debug/desktop" >"$tmp/gtk.log" 2>&1 & app=$!
 for i in {1..70}; do win="$(xdotool search --onlyvisible --name 'Demon Magus' 2>/dev/null | tail -1 || true)"; test -n "$win" && break; sleep .1; done
 test -n "$win"
 sleep .5

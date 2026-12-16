@@ -11,7 +11,22 @@ pub fn header(win: &gtk::ApplicationWindow) -> gtk::HeaderBar {
     let banner = gtk::HeaderBar::builder().show_title_buttons(false).build();
     let title = gtk::Label::new(Some("Demon Magus · PoE2 Planner"));
     title.add_css_class("planner-brand");
-    banner.set_title_widget(Some(&title));
+    let brand = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+    let bytes =
+        gtk::glib::Bytes::from_static(include_bytes!("../../../assets/branding/planner.svg"));
+    let stream = gtk::gio::MemoryInputStream::from_bytes(&bytes);
+    if let Ok(pixbuf) = gtk::gdk_pixbuf::Pixbuf::from_stream_at_scale(
+        &stream,
+        22,
+        22,
+        true,
+        gtk::gio::Cancellable::NONE,
+    ) {
+        let texture = gtk::gdk::Texture::for_pixbuf(&pixbuf);
+        brand.append(&gtk::Image::from_paintable(Some(&texture)));
+    }
+    brand.append(&title);
+    banner.set_title_widget(Some(&brand));
     let buttons = gtk::Box::new(gtk::Orientation::Horizontal, 5);
     buttons.set_margin_start(7);
     buttons.append(&button(win, Control::Minimize, "Minimize"));

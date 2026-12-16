@@ -1,6 +1,6 @@
 # Native Builds and window chrome
 
-The app starts in **Builds**. Search and filter by class; create an empty build for a playable class and optional compatible ascendancy; open, duplicate, rename, archive and restore local records. The protected Demon Magus row is not archived or renamed. A duplicate holds its own saved copy of the bundled input JSON (raw values, not calculated totals); a later change to the bundled plan does not rewrite it. Opening a record selects its Overview, gear, gems and passive tree together. New builds deliberately contain no items, skills or allocations. Build editing and migration/import/export across applications are not shipped in this slice.
+The app starts in **Builds**. Search and filter by class; create an empty build for a playable class and optional compatible ascendancy; open, duplicate, rename, archive and restore local records. The bundled Demon Magus example cannot be archived or renamed, but can be deleted from the local library. A duplicate holds its own saved copy of the bundled input JSON (raw values, not calculated totals); a later change to the bundled plan does not rewrite it. Opening a record selects its Overview, gear, gems and passive tree together. New builds deliberately contain no items, skills or allocations. Build editing and migration/import/export across applications are not shipped in this slice.
 
 Records and selected ID persist in SQLite under XDG data. A copied plan gets its own socket worksheet file; the original worksheet is left in place. The original HTML app still uses its separate browser storage. The database refuses unknown schemas and initializes a read-only UI fallback rather than rewriting the file. The class list comes from the pinned offline projection, with placeholder/non-playable classes omitted.
 
@@ -29,8 +29,12 @@ The archive is reversible; archive/restore does not touch the live game or HTML.
 To remove a local build, choose **Delete…** on its row and confirm. To find an
 archived build first, enable **Show archived**. Deletion removes the selected
 record and its saved planner data; it does not touch other builds. Export a
-backup first if you might want it again. The bundled Demon Magus plan is
-protected and becomes active if you delete the currently open local build.
+backup first if you might want it again. The bundled example uses the same confirmation flow. Removing it also clears
+its local overlays, including captured gem edits (not included in portable
+backups); the immutable shipped example remains available only through
+**Restore Demon Magus example**. It does not reappear on restart. If the
+active build is deleted, the app selects another unarchived one or displays
+an empty workspace.
 
 ## Gem edits in the current plan
 

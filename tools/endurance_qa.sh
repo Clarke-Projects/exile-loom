@@ -17,7 +17,7 @@ i=0; failed=0
 while :; do
  i=$((i+1))
  # Identify and run the latest completed build from the native checkout.
- binary=target/debug/desktop
+ binary="${CARGO_TARGET_DIR:-target}/debug/desktop"
  before="$(sha256sum "$binary" | cut -d' ' -f1)"
  theme=Breeze-Dark
  if ((i%3==0)); then theme=Adwaita; fi

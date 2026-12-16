@@ -23,7 +23,7 @@ cargo build --locked --offline --release -p desktop -p demon-planner-mcp
 layouts="$root/data/layouts-73854d1d-v1"
 if [[ ! -d "$layouts" ]]; then cargo xtask stage-layouts "$layouts"; fi
 cargo xtask verify-layouts "$layouts"
-python3 tools/stage_linux_bundle.py --binary target/release/desktop --mcp-binary target/release/demon-planner-mcp --layouts "$layouts" --output-root "$incoming" --no-archive --source-revision "$revision"
+python3 tools/stage_linux_bundle.py --binary "${CARGO_TARGET_DIR:-target}/release/desktop" --mcp-binary "${CARGO_TARGET_DIR:-target}/release/demon-planner-mcp" --layouts "$layouts" --output-root "$incoming" --no-archive --source-revision "$revision"
 tmp="$(mktemp -d)"
 "${XVFB:-Xvfb}" -displayfd 3 -screen 0 1280x900x24 -nolisten tcp 3>"$tmp/display" >"$tmp/xvfb.log" 2>&1 & xv=$!
 trap 'kill "$xv" 2>/dev/null || true' EXIT

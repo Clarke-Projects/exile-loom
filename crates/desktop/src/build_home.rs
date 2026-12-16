@@ -459,9 +459,12 @@ fn confirm_delete(
     body.append(&label(
         "This permanently removes the local build and its saved planner data. It cannot be undone. Export a backup first if you want to keep a copy.",
     ));
+    if build.id == 0 {
+        body.append(&label("You can restore a clean bundled example later. Local in-game gem edits are removed and are not included in build exports."));
+    }
     if store.active().ok() == Some(build.id) {
         body.append(&styled(
-            "Demon Magus will become the active build.",
+            "Another available build will open. If none remain, the library stays empty.",
             "planner-note",
         ));
     }
@@ -528,7 +531,7 @@ pub fn page(
     hero.append(&styled("LOCAL BUILD LIBRARY", "kicker"));
     hero.append(&heading("Builds"));
     hero.append(&styled(
-        "Open the bundled Demon Magus plan, keep a separate copy, or start a new character.",
+        "Open, create, or import a build. You can also add the bundled Demon Magus example.",
         "planner-note",
     ));
     b.append(&hero);
@@ -551,8 +554,10 @@ pub fn page(
     let new = gtk::Button::with_label("New build");
     new.add_css_class("suggested-action");
     let copy = gtk::Button::with_label("Copy Demon Magus");
+    let restore = gtk::Button::with_label("Restore Demon Magus example");
     actions.append(&new);
     actions.append(&copy);
+    actions.append(&restore);
     let import = gtk::Button::with_label("Import backup");
     import.set_sensitive(persistent);
     actions.append(&import);
@@ -566,6 +571,7 @@ pub fn page(
     b.append(&actions);
     new.set_sensitive(persistent);
     copy.set_sensitive(persistent);
+    restore.set_sensitive(persistent);
     let status = styled(
         warning,
         if persistent {
@@ -580,6 +586,8 @@ pub fn page(
     let hook = Rc::new(RefCell::new(None::<std::rc::Weak<dyn Fn()>>));
     let refresh: Refresh = {
         let rows = rows.downgrade();
+        let copy = copy.downgrade();
+        let restore = restore.downgrade();
         let search = search.downgrade();
         let filter = filter.downgrade();
         let show_archived = show_archived.downgrade();
@@ -621,6 +629,12 @@ pub fn page(
                     return;
                 }
             };
+            if let Some(copy) = copy.upgrade() {
+                copy.set_visible(f.iter().any(|b| b.id == 0));
+            }
+            if let Some(restore) = restore.upgrade() {
+                restore.set_visible(!f.iter().any(|b| b.id == 0));
+            }
             let mut last = String::new();
             let mut shown = 0;
             for x in f {
@@ -728,6 +742,26 @@ pub fn page(
                             }
                         }));
                     }
+                    let (s, delete_on, delete_refresh, br, w, delete_status) = (
+                        store.clone(),
+                        on.clone(),
+                        rise.clone(),
+                        x.clone(),
+                        win.downgrade(),
+                        status.clone(),
+                    );
+                    line.append(&button("Delete…", move || {
+                        if let Some(w) = w.upgrade() {
+                            confirm_delete(
+                                &w,
+                                s.clone(),
+                                br.clone(),
+                                delete_status.clone(),
+                                delete_on.clone(),
+                                delete_refresh.clone(),
+                            );
+                        }
+                    }));
                     if x.id != 0 {
                         let (s, rename_on, rename_refresh, br, w) = (
                             store.clone(),
@@ -750,26 +784,6 @@ pub fn page(
                                 );
                             }
                         }));
-                        let (s, delete_on, delete_refresh, br, w, delete_status) = (
-                            store.clone(),
-                            on.clone(),
-                            rise.clone(),
-                            x.clone(),
-                            win.downgrade(),
-                            status.clone(),
-                        );
-                        line.append(&button("Delete…", move || {
-                            if let Some(w) = w.upgrade() {
-                                confirm_delete(
-                                    &w,
-                                    s.clone(),
-                                    br.clone(),
-                                    delete_status.clone(),
-                                    delete_on.clone(),
-                                    delete_refresh.clone(),
-                                );
-                            }
-                        }));
                         let (s, on, status, br) =
                             (store.clone(), on.clone(), status.clone(), x.clone());
                         line.append(&button(
@@ -778,7 +792,7 @@ pub fn page(
                                 action(&status, || {
                                     s.archive(br.id, !br.archived)?;
                                     if !br.archived && br.id == active {
-                                        on(s.builtin_plan()?, false);
+                                        on(s.active_build()?, false);
                                     }
                                     rise();
                                     Ok(())
@@ -791,7 +805,14 @@ pub fn page(
                 rows.append(&card);
             }
             if shown == 0 {
-                rows.append(&styled("No builds match your filters.", "planner-note"));
+                rows.append(&styled(
+                    if active < 0 {
+                        "No active build. Create or import a build, or restore the example."
+                    } else {
+                        "No builds match your filters."
+                    },
+                    "planner-note",
+                ));
             }
         })
     };
@@ -832,6 +853,16 @@ pub fn page(
             if let Some(w) = w.upgrade() {
                 pob_import(&w, &p, s.clone(), n.clone(), r.clone());
             }
+        });
+    }
+    {
+        let (s, r, o, status) = (store.clone(), refresh.clone(), on.clone(), status.clone());
+        restore.connect_clicked(move |_| {
+            action(&status, || {
+                o(s.restore_example()?, true);
+                r();
+                Ok(())
+            })
         });
     }
     for (widget, mode) in [(new, Edit::New), (copy, Edit::Copy)] {
@@ -992,7 +1023,7 @@ mod tests {
         host.set_child(Some(&page));
         host.present();
 
-        assert!(named_button(&within(&host, 0).unwrap(), "Delete…").is_none());
+        assert!(named_button(&within(&host, 0).unwrap(), "Delete…").is_some());
         assert!(within(&host, archived.id).is_none());
         let show = find(host.upcast_ref(), |w| {
             w.downcast_ref::<gtk::CheckButton>()
@@ -1021,7 +1052,12 @@ mod tests {
         assert!(within(&host, archived.id).is_some());
         assert!(switches.borrow().is_empty());
 
-        for (id, expected_active) in [(archived.id, active.id), (active.id, 0)] {
+        for (id, expected_active) in [
+            (archived.id, active.id),
+            (active.id, 0),
+            (0, keeper.id),
+            (keeper.id, -1),
+        ] {
             named_button(&within(&host, id).unwrap(), "Delete…")
                 .unwrap()
                 .emit_clicked();
@@ -1031,10 +1067,18 @@ mod tests {
                 .emit_clicked();
             assert!(!dialog.is_visible());
             assert!(within(&host, id).is_none());
-            assert!(within(&host, keeper.id).is_some());
+            assert_eq!(within(&host, keeper.id).is_some(), id != keeper.id);
             assert_eq!(store.active().unwrap(), expected_active);
         }
-        assert_eq!(switches.borrow().as_slice(), &[(0, false)]);
+        assert_eq!(
+            switches.borrow().as_slice(),
+            &[(0, false), (keeper.id, false), (-1, false)]
+        );
+        let restore = named_button(host.upcast_ref(), "Restore Demon Magus example").unwrap();
+        assert!(restore.is_visible());
+        restore.emit_clicked();
+        assert!(within(&host, 0).is_some());
+        assert_eq!(switches.borrow().last(), Some(&(0, true)));
         host.close();
     }
 }

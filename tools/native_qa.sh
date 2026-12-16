@@ -13,7 +13,7 @@ if grep -E '^warning:' "$out/build.log" "$out/rust-tests.log"; then
 fi
 cargo xtask verify >"$out/catalog.log" 2>&1 || { cat "$out/catalog.log"; exit 1; }
 cargo test --locked --offline -p demon-planner-mcp verified_catalog_exact_and_prefix -- --ignored >"$out/mcp-real-catalog.log" 2>&1 || { cat "$out/mcp-real-catalog.log"; exit 1; }
-sha256sum target/debug/desktop target/debug/demon-planner-mcp >"$out/binaries.sha256"
+sha256sum "${CARGO_TARGET_DIR:-target}/debug/desktop" "${CARGO_TARGET_DIR:-target}/debug/demon-planner-mcp" >"$out/binaries.sha256"
 tools/theme_qa.sh "$out/themes"
 tmp="$(mktemp -d)"
 "${XVFB:-Xvfb}" -displayfd 3 -screen 0 1280x900x24 -nolisten tcp 3>"$tmp/display" >"$tmp/xvfb.log" 2>&1 & xv=$!
@@ -26,7 +26,7 @@ run(){
   grep -q '1 passed' "$out/$1.log"
   printf '%s: OK\n' "$1"
 }
-for t in native_diff_swaps_rendered_slot native_navigation_active_and_wrapped native_passive_widgets native_passive_undo_routes_and_marks_wiring native_overview_character_sheet_evidence native_overview_one_page_navigation native_pob_duplicate_notice_keeps_active_workspace native_build_deletion_requires_confirmation_and_preserves_selection native_options_mcp_switch_and_probe native_options_and_gem_draft_entry native_capture_gems_stay_in_set_and_keep_archive_and_plan native_skill_socket_badges_stay_round native_fork_and_replace_active_skill_and_support native_workbench_regal_endpoint native_workbench_transmute_annul_and_restore native_editable_draft_gear_skill_and_base_level native_roadmap_socket_evidence native_scoped_attribute_choice_follows_active_weapon native_manual_test_log_keeps_exact_units_and_values native_codex_class_layouts_keep_ascendancies_separate native_codex_keeps_readable_stats_visible_with_item_art; do run "$t"; done
+for t in native_diff_swaps_rendered_slot native_navigation_active_and_wrapped native_passive_widgets native_passive_undo_routes_and_marks_wiring native_overview_character_sheet_evidence native_overview_one_page_navigation native_pob_duplicate_notice_keeps_active_workspace native_build_deletion_requires_confirmation_and_preserves_selection native_deleted_example_reopens_empty_workspace native_options_mcp_switch_and_probe native_options_and_gem_draft_entry native_capture_gems_stay_in_set_and_keep_archive_and_plan native_skill_socket_badges_stay_round native_fork_and_replace_active_skill_and_support native_workbench_regal_endpoint native_workbench_transmute_annul_and_restore native_editable_draft_gear_skill_and_base_level native_roadmap_socket_evidence native_scoped_attribute_choice_follows_active_weapon native_manual_test_log_keeps_exact_units_and_values native_codex_class_layouts_keep_ascendancies_separate native_codex_keeps_readable_stats_visible_with_item_art; do run "$t"; done
 if [[ "${PROFILE_SWITCH_QA:-0}" == 1 ]]; then run native_full_session_profile_switching_isolated; fi
 if [[ -n "${OPENBOX:-}" ]]; then
   cfg=()

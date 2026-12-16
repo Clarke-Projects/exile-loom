@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Verify launch and title-bar routing in a private KWin Wayland session.
 set -euo pipefail
+export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-target}"
 out="${1:?pass an output directory}"
 mkdir -p "$out"; out="$(cd "$out" && pwd)"
 cd "$(dirname "$0")/.."
@@ -27,9 +28,9 @@ export WAYLAND_DISPLAY=plannerqa GDK_BACKEND=wayland QT_QPA_PLATFORM=wayland
 # Never pass --systemd here; it could update the running desktop session.
 dbus-update-activation-environment WAYLAND_DISPLAY DISPLAY GDK_BACKEND QT_QPA_PLATFORM XDG_RUNTIME_DIR XDG_CONFIG_HOME XDG_DATA_HOME XDG_CACHE_HOME XDG_STATE_HOME XDG_CURRENT_DESKTOP XDG_SESSION_TYPE
 export G_DEBUG=fatal-warnings
-env -u GSK_RENDERER -u GDK_DISABLE timeout 35 target/debug/desktop --smoke > "$1/default.log" 2>&1 || exit 3
+env -u GSK_RENDERER -u GDK_DISABLE timeout 35 "${CARGO_TARGET_DIR:-target}/debug/desktop" --smoke > "$1/default.log" 2>&1 || exit 3
 grep -q "all ten pages" "$1/default.log" || exit 3
-env -u GSK_RENDERER -u GDK_DISABLE timeout 35 target/debug/desktop --gamepad --smoke > "$1/controller-opt-in.log" 2>&1 || exit 4
+env -u GSK_RENDERER -u GDK_DISABLE timeout 35 "${CARGO_TARGET_DIR:-target}/debug/desktop" --gamepad --smoke > "$1/controller-opt-in.log" 2>&1 || exit 4
 grep -q "all ten pages" "$1/controller-opt-in.log" || exit 4
 env GDK_DISABLE=vulkan cargo test --locked --offline -p desktop native_titlebar_actions -- --ignored > "$1/titlebar.log" 2>&1 || exit 5
 grep -q "1 passed" "$1/titlebar.log" || exit 5

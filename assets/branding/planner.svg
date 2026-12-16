@@ -1,0 +1,15 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 128 128">
+  <title>Crossed passive paths</title>
+  <rect x="3" y="3" width="122" height="122" rx="27" fill="#182920" stroke="#6D9F83" stroke-width="4"/>
+  <g fill="none" stroke="#90BDA3" stroke-width="8" stroke-linecap="round">
+    <path d="M22 39h18l48 50h18"/>
+    <path d="M22 89h18l48-50h18"/>
+  </g>
+  <path d="m64 47 17 17-17 17-17-17Z" fill="#F5CE80"/>
+  <g fill="#D1E6D7">
+    <circle cx="23" cy="39" r="5"/>
+    <circle cx="23" cy="89" r="5"/>
+    <circle cx="105" cy="39" r="5"/>
+    <circle cx="105" cy="89" r="5"/>
+  </g>
+</svg>

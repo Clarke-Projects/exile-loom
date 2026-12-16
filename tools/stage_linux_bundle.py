@@ -70,13 +70,7 @@ Terminal=false
 Categories=Game;
 StartupNotify=true
 """
-ICON = '''<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 128 128">
-  <rect x="7" y="7" width="114" height="114" rx="25" fill="#16271d" stroke="#719479" stroke-width="4"/>
-  <path d="M66 103c-19 0-33-12-33-30 0-13 9-24 14-30 1 11 5 15 9 16 2-17 11-27 21-35-2 17 2 24 11 34 8 8 10 16 8 24-3 13-15 21-30 21Z" fill="#deba6a"/>
-  <path d="M66 98c-10 0-18-8-17-17 1-7 5-13 11-18 1 6 4 9 7 11 5-6 7-11 7-15 6 7 11 13 10 20-1 11-9 19-18 19Z" fill="#824239"/>
-  <circle cx="94" cy="33" r="4" fill="#f3de9e"/>
-</svg>
-'''
+ICON = ROOT / "assets/branding/planner.svg"
 NOTES = """Demon Magus local Linux QA bundle
 =================================
 Run bin/demon-magus, not libexec/demon-magus directly.
@@ -186,7 +180,7 @@ def stage(binary, release, images, bundle, mcp_binary=None, layouts=None, source
         copy(mcp_binary, bundle / "libexec/demon-planner-mcp", 0o755)
         write(bundle / "bin/demon-planner-mcp", MCP_LAUNCHER, 0o755)
     write(bundle / f"share/applications/{APP_ID}.desktop", DESKTOP)
-    write(bundle / f"share/icons/hicolor/scalable/apps/{APP_ID}.svg", ICON)
+    copy(ICON, bundle / f"share/icons/hicolor/scalable/apps/{APP_ID}.svg")
     write(bundle / "LOCAL-QA.txt", NOTES)
     share = bundle / "share/demon-magus"
     for filename in ["manifest.json", *sorted(COUNTS)]:

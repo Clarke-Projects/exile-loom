@@ -13,7 +13,7 @@ for i in {1..70}; do test -s "$tmp/display" && break; sleep .1; done
 test -s "$tmp/display" || { cat "$tmp/xvfb.log"; exit 1; }
 export DISPLAY=":$(cat "$tmp/display")" GDK_BACKEND=x11 GSK_RENDERER=cairo XDG_CONFIG_HOME="$tmp/config" XDG_DATA_HOME="$tmp/data" GTK_A11Y=none GIO_USE_VFS=local
 for page in builds overview equipment gear-diff skills minions codex tree crafting loot-filters; do
- target/debug/desktop --page="$page" >"$tmp/$page.log" 2>&1 & app=$!
+ "${CARGO_TARGET_DIR:-target}/debug/desktop" --page="$page" >"$tmp/$page.log" 2>&1 & app=$!
  for i in {1..70}; do win="$(xdotool search --onlyvisible --name 'Demon Magus' 2>/dev/null | tail -1 || true)"; test -n "$win" && break; sleep .1; done
  test -n "$win" || { cat "$tmp/$page.log"; exit 1; }
  sleep .45
@@ -23,4 +23,4 @@ for page in builds overview equipment gear-diff skills minions codex tree crafti
  kill "$app"; wait "$app" || true
  if grep -Ei 'GtkGizmo.*slider.*reported min|Gtk-CRITICAL|Theme parser|application.*error' "$tmp/$page.log"; then exit 1; fi
 done
-target/debug/desktop --smoke
+"${CARGO_TARGET_DIR:-target}/debug/desktop" --smoke

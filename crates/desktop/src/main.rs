@@ -657,18 +657,9 @@ fn window_session(
                     ),
                 }
             };
-            let fallback = builds::Build::original();
             let current = store
-                .active()
-                .ok()
-                .and_then(|id| {
-                    store
-                        .list()
-                        .ok()?
-                        .into_iter()
-                        .find(|f| f.id == id && !f.archived)
-                })
-                .unwrap_or(fallback);
+                .active_build()
+                .unwrap_or_else(|_| builds::Build::no_active());
             let overview_slot = vertical(0);
             let minion_slot = vertical(0);
             let diff_slot = vertical(0);
@@ -736,6 +727,28 @@ fn window_session(
                     else {
                         return;
                     };
+                    if chosen.id < 0 {
+                        *filter_active.borrow_mut() = serde_json::Value::Null;
+                        context.set_text(&format!("No active build  ·  Offline{release_label}"));
+                        for slot in [&ov, &eq, &sk, &tr, &diff, &minions] {
+                            let panel = content();
+                            panel.append(&heading("No active build"));
+                            panel.append(&label(
+                                "Open, create, or import a build from the library.",
+                            ));
+                            let button = gtk::Button::with_label("Open Builds");
+                            let nav = stack.downgrade();
+                            button.connect_clicked(move |_| {
+                                if let Some(nav) = nav.upgrade() {
+                                    nav.set_visible_child_name("builds");
+                                }
+                            });
+                            panel.append(&button);
+                            replace_page(slot, &panel);
+                        }
+                        stack.set_visible_child_name("builds");
+                        return;
+                    }
                     let model = chosen.model(calc::planned());
                     *filter_active.borrow_mut() = model.clone();
                     context.set_text(&format!(
@@ -1701,6 +1714,54 @@ mod session_tests {
         window.close();
         drop(reopened);
         std::fs::remove_dir_all(&folder).unwrap();
+    }
+
+    #[test]
+    #[ignore = "requires a local GTK display"]
+    fn native_deleted_example_reopens_empty_workspace() {
+        gtk::init().unwrap();
+        let folder =
+            std::env::temp_dir().join(format!("demon-empty-window-{}", std::process::id()));
+        std::fs::create_dir(&folder).unwrap();
+        let path = folder.join("builds.sqlite");
+        {
+            let db = builds::Store::open(&path).unwrap();
+            assert_eq!(db.delete(0).unwrap().active_fallback.unwrap().id, -1);
+        }
+        let db = Rc::new(builds::Store::open(&path).unwrap());
+        let release = catalog::default_release();
+        let app = gtk::Application::builder()
+            .application_id("io.github.demonmagus.PlannerQA")
+            .flags(gtk::gio::ApplicationFlags::NON_UNIQUE)
+            .build();
+        app.register(None::<&gtk::gio::Cancellable>).unwrap();
+        window_session(&app, &release, false, None, false, Some(db.clone()));
+        let window = app.active_window().unwrap();
+        let root = window.child().unwrap();
+        let footer = || {
+            find(&root, |w| w.widget_name() == "active-build-context")
+                .unwrap()
+                .downcast::<gtk::Label>()
+                .unwrap()
+                .text()
+        };
+        assert!(footer().contains("No active build"));
+        assert!(find(&root, |w| w.widget_name() == "build-record-0").is_none());
+        let restore = find(&root, |w| {
+            w.downcast_ref::<gtk::Button>()
+                .is_some_and(|b| b.label().as_deref() == Some("Restore Demon Magus example"))
+        })
+        .unwrap()
+        .downcast::<gtk::Button>()
+        .unwrap();
+        assert!(restore.is_visible());
+        restore.emit_clicked();
+        settle();
+        assert!(footer().contains("Active build: Demon Magus"));
+        assert_eq!(db.active().unwrap(), 0);
+        window.close();
+        drop(db);
+        std::fs::remove_dir_all(folder).unwrap();
     }
 
     #[test]
