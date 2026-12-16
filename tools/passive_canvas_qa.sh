@@ -74,6 +74,22 @@ assert_route budget '' ''
 focus_node '#18845'
 node_click .45
 assert_route nonadjacent '' ''
+capture 'Unpreviewed route'
+# Find routes is the third inspector action for this exact Spell Damage node.
+click 885 601 .75
+capture 'Previewed route'
+assert_route preview '' ''
+cmp "$out/nonadjacent.txt" "$out/preview.txt"
+# Inspect the map, excluding its right inspector. Dashed route gold is
+# brighter/more yellow than existing solid allocation edges and node artwork.
+preview_pixels(){
+ magick "$1" -crop 720x332+22+340 +repage -depth 8 RGB:- |
+   python3 -c 'import sys; p=sys.stdin.buffer.read(); print(sum(r >= 247 and 209 <= g <= 230 and 70 <= b <= 122 for r,g,b in zip(p[::3],p[1::3],p[2::3])))'
+}
+unpreviewed=$(preview_pixels "$out/Unpreviewed route.png")
+previewed=$(preview_pixels "$out/Previewed route.png")
+test "$previewed" -gt "$((unpreviewed + 10))"
+printf 'preview overlay gold pixels: %s → %s; saved route unchanged\n' "$unpreviewed" "$previewed"
 focus_node '#4739'
 xdotool mousemove --window "$id" 389 "$(centre_y)" keydown Shift click 1 keyup Shift
 sleep .55; kill -0 "$app"
