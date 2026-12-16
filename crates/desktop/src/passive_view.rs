@@ -686,6 +686,9 @@ fn page_inner(release: &Path, build: &Value, edit: Option<PassiveEdit>, inline: 
     let route_apply = gtk::Button::with_label("Apply selected route");
     route_apply.set_visible(false);
     route_apply.set_sensitive(false);
+    let route_price = label("");
+    route_price.set_ellipsize(gtk::pango::EllipsizeMode::End);
+    route_price.set_wrap(false);
     let routes_list = gtk::ListBox::new();
     routes_list.set_activate_on_single_click(false);
     routes_list.add_css_class("boxed-list");
@@ -833,7 +836,6 @@ fn page_inner(release: &Path, build: &Value, edit: Option<PassiveEdit>, inline: 
         side.append(&mark_btn);
         side.append(&routes_btn);
         side.append(&routes_scroll);
-        side.append(&route_apply);
         side.append(&attrs);
         side.append(&attr);
         side.append(&route_message);
@@ -868,7 +870,22 @@ fn page_inner(release: &Path, build: &Value, edit: Option<PassiveEdit>, inline: 
         overlay.set_hexpand(true);
         overlay.set_vexpand(true);
         split.append(&overlay);
-        split.append(&inspector);
+        let right = vertical(4);
+        right.append(&inspector);
+        if edit.is_some() {
+            // Keep the action on screen even when the description or list
+            // fills the inspector. Only the body above this footer scrolls.
+            let footer = vertical(4);
+            footer.add_css_class("overview-tree-inspector");
+            footer.append(&route_price);
+            footer.append(&route_apply);
+            route_apply
+                .bind_property("visible", &footer, "visible")
+                .sync_create()
+                .build();
+            right.append(&footer);
+        }
+        split.append(&right);
         shell.append(&split);
     }
     let extent = data
@@ -2347,6 +2364,7 @@ fn page_inner(release: &Path, build: &Value, edit: Option<PassiveEdit>, inline: 
                 redraw.clone(),
                 route_apply.downgrade(),
             );
+            let price = route_price.downgrade();
             let (g, state, scroll) = (
                 route_g.clone(),
                 route_state.clone(),
@@ -2394,6 +2412,16 @@ fn page_inner(release: &Path, build: &Value, edit: Option<PassiveEdit>, inline: 
                 if let Some(button) = apply.upgrade() {
                     let valid = g.apply_route(&state.borrow(), &route);
                     button.set_sensitive(valid.is_ok());
+                    if let Some(price) = price.upgrade() {
+                        let cost = g.route_cost(&route);
+                        let text = if let Err(err) = valid.as_ref() {
+                            format!("{cost} pts · {}", err.note())
+                        } else {
+                            format!("{cost} pts · not spent")
+                        };
+                        price.set_text(&text);
+                        price.set_tooltip_text(Some(&text));
+                    }
                     button.set_tooltip_text(valid.err().map(|e| e.note()));
                 }
                 if let Some(scroll) = scroll.upgrade() {
