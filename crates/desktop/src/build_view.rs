@@ -1494,7 +1494,11 @@ pub fn overview_campaign(
         calc::requirements::Options {
             campaign_attributes: totals.attributes,
             campaign_resistances: totals.resistances,
-            ..Default::default()
+            // Reserved: campaign::Totals carries no act-penalty field (its
+            // resistances are documented "before caps and any user-entered
+            // penalty"), and the penalty must never be inferred from level.
+            // Explicit 0 until a recorded penalty source exists.
+            elemental_penalty: 0,
         },
     );
     let defences = calc::defences::evaluate(data, calc::defences::Options::default()).ok();

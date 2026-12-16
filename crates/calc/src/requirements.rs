@@ -236,6 +236,19 @@ pub fn evaluate(b: &Value, options: Options) -> Result<Report, &'static str> {
     if !(-100..=0).contains(&options.elemental_penalty) {
         return Err("Elemental penalty must be between -100 and 0");
     }
+    // Campaign bonuses come from user-confirmed records. Reject impossible
+    // values fail-closed instead of silently distorting the sheet; the range
+    // mirrors the penalty check so a typo can never enter the totals.
+    for value in options.campaign_attributes {
+        if !(-100..=100).contains(&value) {
+            return Err("Campaign attribute bonus must be between -100 and 100");
+        }
+    }
+    for value in options.campaign_resistances {
+        if !(-100..=100).contains(&value) {
+            return Err("Campaign resistance bonus must be between -100 and 100");
+        }
+    }
     let tree = b["tree"].as_array().ok_or("Missing tree allocation")?;
     let items = b["items"].as_array().ok_or("Missing equipment")?;
     let gs = b["gems"].as_array().ok_or("Missing gems")?;
@@ -255,19 +268,19 @@ pub fn evaluate(b: &Value, options: Options) -> Result<Report, &'static str> {
     }
     let mut notes = Vec::new();
     let mut sources = vec!["Pinned Witch class start and 75% base maximum resistances".into()];
-    for (name, value) in ["Strength", "Dexterity", "Intelligence"]
-        .into_iter()
-        .zip(options.campaign_attributes)
-    {
+    // Indexed loops over the const name lists: labels and the applied totals
+    // share one index space, so a future Options change cannot silently
+    // label only a subset of the applied campaign values.
+    const ATTRIBUTE_NAMES: [&str; 3] = ["Strength", "Dexterity", "Intelligence"];
+    const RESISTANCE_NAMES: [&str; 4] = ["Fire", "Cold", "Lightning", "Chaos"];
+    for (i, name) in ATTRIBUTE_NAMES.into_iter().enumerate() {
+        let value = options.campaign_attributes[i];
         if value != 0 {
             sources.push(format!("Recorded campaign reward: {value:+} {name}"));
         }
     }
-    for (i, (name, value)) in ["Fire", "Cold", "Lightning", "Chaos"]
-        .into_iter()
-        .zip(options.campaign_resistances)
-        .enumerate()
-    {
+    for (i, name) in RESISTANCE_NAMES.into_iter().enumerate() {
+        let value = options.campaign_resistances[i];
         if value != 0 {
             sources.push(format!(
                 "Recorded campaign reward: {value:+}% {name} resistance"
@@ -617,19 +630,31 @@ mod campaign_trace_test {
     fn campaign_options_are_in_totals_and_exact_stat_sources() {
         let b = crate::planned();
         let base = evaluate(&b, Options::default()).unwrap();
+        // Every entry non-zero: if a future Options change silently dropped
+        // a label, the missing-string assertion below fails (truncation guard).
         let changed = evaluate(
             &b,
             Options {
-                campaign_attributes: [5, 0, 0],
-                campaign_resistances: [10, 0, 0, 2],
+                campaign_attributes: [5, 7, 9],
+                campaign_resistances: [10, 20, 30, 2],
                 elemental_penalty: -20,
             },
         )
         .unwrap();
         assert_eq!(changed.attributes[0][0], base.attributes[0][0] + 5);
+        assert_eq!(changed.attributes[1][0], base.attributes[1][0] + 7);
+        assert_eq!(changed.attributes[2][0], base.attributes[2][0] + 9);
         assert_eq!(
             changed.resistances[0].uncapped[0],
             base.resistances[0].uncapped[0] - 10
+        );
+        assert_eq!(
+            changed.resistances[1].uncapped[0],
+            base.resistances[1].uncapped[0]
+        );
+        assert_eq!(
+            changed.resistances[2].uncapped[0],
+            base.resistances[2].uncapped[0] + 10
         );
         assert_eq!(
             changed.resistances[3].uncapped[0],
@@ -637,10 +662,15 @@ mod campaign_trace_test {
         );
         for expected in [
             "Recorded campaign reward: +5 Strength",
+            "Recorded campaign reward: +7 Dexterity",
+            "Recorded campaign reward: +9 Intelligence",
             "Recorded campaign reward: +10% Fire resistance",
+            "Recorded campaign reward: +20% Cold resistance",
+            "Recorded campaign reward: +30% Lightning resistance",
             "Recorded campaign reward: +2% Chaos resistance",
             "Recorded campaign penalty: -20% Fire resistance",
             "Recorded campaign penalty: -20% Cold resistance",
+            "Recorded campaign penalty: -20% Lightning resistance",
         ] {
             assert!(
                 changed.sources.iter().any(|source| source == expected),
@@ -652,6 +682,37 @@ mod campaign_trace_test {
                 .sources
                 .iter()
                 .any(|source| source.contains("penalty") && source.contains("Chaos"))
+        );
+    }
+    #[test]
+    fn campaign_bonus_out_of_range_is_rejected() {
+        let b = crate::planned();
+        let rejected = |attrs: [i64; 3], res: [i64; 4]| {
+            evaluate(
+                &b,
+                Options {
+                    campaign_attributes: attrs,
+                    campaign_resistances: res,
+                    ..Default::default()
+                },
+            )
+            .is_err()
+        };
+        assert!(rejected([101, 0, 0], [0; 4]));
+        assert!(rejected([0, -101, 0], [0; 4]));
+        assert!(rejected([0, 0, 0], [0, 0, 0, 101]));
+        assert!(rejected([0, 0, 0], [-101, 0, 0, 0]));
+        // The documented boundaries stay accepted.
+        assert!(
+            evaluate(
+                &b,
+                Options {
+                    campaign_attributes: [100, -100, 0],
+                    campaign_resistances: [100, -100, 0, 0],
+                    ..Default::default()
+                },
+            )
+            .is_ok()
         );
     }
 }
