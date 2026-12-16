@@ -376,6 +376,16 @@ fn fit(bounds: (f64, f64, f64, f64), w: i32, h: i32, extent: f64) -> View {
         zoom: z.clamp(0.35, 16.),
     }
 }
+/// Canvas click-to-allocate gate — the HTML planner's "Click an adjacent
+/// node to allocate it" contract: a plain click allocates only when the
+/// node is not allocated yet and sits in the affordable frontier (adjacent
+/// to the owned boundary with budget left). The start itself, allocated
+/// nodes (refund stays inspector-only), non-adjacent nodes and exhausted
+/// budgets only inspect — the gate never errors on them.
+fn canvas_alloc_gate(state: &RouteState, graph: &RouteGraph, id: &str) -> bool {
+    !state.allocated.contains(id) && graph.allocatable_frontier(state).contains(id)
+}
+
 fn start_id(class: &str) -> Option<&'static str> {
     match class {
         "Witch" | "Sorceress" => Some("54447"),
@@ -2134,8 +2144,7 @@ fn page_inner(release: &Path, build: &Value, edit: Option<PassiveEdit>, inline: 
                 let id = alloc_data.nodes[i].id.clone();
                 let allowed = {
                     let st = alloc_state.borrow();
-                    !st.allocated.contains(id.as_str())
-                        && alloc_g.allocatable_frontier(&st).contains(id.as_str())
+                    canvas_alloc_gate(&st, &alloc_g, &id)
                 };
                 if !allowed {
                     return false;
@@ -2380,6 +2389,68 @@ mod tests {
             copied.snapshot,
             "Copy Demon Magus stays a protected snapshot"
         );
+    }
+    #[test]
+    fn canvas_alloc_gate_matches_html_frontier_contract() {
+        // The canvas click-to-allocate contract (HTML: "Click an adjacent
+        // node to allocate it"): only unallocated frontier nodes allocate on
+        // a plain click; the start itself, allocated nodes (refund stays
+        // inspector-only), non-adjacent nodes and exhausted budgets stay quiet.
+        let db = catalog::default_release();
+        let tree = catalog::tree(&db).expect("official tree loads");
+        let graph = RouteGraph::new(&tree, "Witch").expect("Witch graph builds");
+        let root = graph.root().to_owned();
+
+        let state = RouteState {
+            budget: Some(5),
+            ..Default::default()
+        };
+        let frontier = graph.allocatable_frontier(&state);
+        assert!(!frontier.is_empty(), "class start has allocatable neighbours");
+        let neighbour = frontier.iter().next().unwrap().clone();
+        assert!(canvas_alloc_gate(&state, &graph, &neighbour));
+        assert!(!frontier.contains(&root), "start is never click-allocatable");
+        assert!(!canvas_alloc_gate(&state, &graph, &root));
+
+        // Once the start is allocated, its neighbours remain the frontier.
+        let owned = RouteState {
+            budget: Some(5),
+            allocated: BTreeSet::from([root.clone()]),
+            ..Default::default()
+        };
+        assert!(!canvas_alloc_gate(&owned, &graph, &root));
+        let next = graph
+            .allocatable_frontier(&owned)
+            .into_iter()
+            .next()
+            .expect("neighbours of an owned node stay allocatable");
+        assert!(canvas_alloc_gate(&owned, &graph, &next));
+
+        // No budget or spent budget: nothing allocates from the canvas.
+        assert!(graph
+            .allocatable_frontier(&RouteState::default())
+            .is_empty());
+        assert!(!canvas_alloc_gate(
+            &RouteState::default(),
+            &graph,
+            &neighbour
+        ));
+        let spent = RouteState {
+            budget: Some(0),
+            ..Default::default()
+        };
+        assert!(graph.allocatable_frontier(&spent).is_empty());
+        assert!(!canvas_alloc_gate(&spent, &graph, &neighbour));
+
+        // A node outside the frontier (not adjacent to the owned boundary)
+        // only inspects — the gate never errors on it.
+        let distant = tree
+            .nodes
+            .iter()
+            .find(|n| n.id != root && !frontier.contains(&n.id))
+            .map(|n| n.id.clone())
+            .expect("graph has nodes outside the frontier");
+        assert!(!canvas_alloc_gate(&state, &graph, &distant));
     }
 }
 
