@@ -2,7 +2,7 @@
 
 The GTK passive tab reads the same verified tree graph database as the native Codex. The bundled Demon Magus plan and imported references are read-only. To allocate your own route, use **Builds → New build**, open **Passive Tree**, enter a budget and select **Set point budget**. Blank builds start at the actual class root.
 
-On the published inspector-based workflow, select an adjacent passive and use **Allocate passive**. A canvas click alone inspects the node. **Refund passive** is deliberately separate so ordinary browsing cannot refund a node. **Undo**, **Redo** and **Find routes** operate on an editable route. Search by an exact ID with a leading `#`, or by the name/stat.
+On the editable **Passive graph**, click an adjacent passive to spend a point. The allocated node and its connections update immediately. Clicking an already allocated, disconnected or unaffordable node only inspects it. **Refund passive** in the inspector is deliberate and cannot disconnect the remaining route. **Shift-click** marks a node without spending, even after using search. **Undo**, **Redo** and **Find routes** operate on an editable route. Search by an exact ID with a leading `#`, or by the name/stat.
 
 - Scroll to zoom around the pointer; drag to pan. Click the minimap to reposition, and use its cyan outline to see the viewport.
 - **Whole tree**, **Main tree** and **Allocated only** filter the graph without mutating the plan. **Fit allocation** is unavailable for an empty plan. **Class start** jumps to the graph's actual class root.
@@ -21,6 +21,8 @@ GSK_RENDERER=cairo cargo test --offline -p desktop native_passive_widgets -- --i
 ```
 
 The opt-in test needs a local display, builds the actual GTK tree, selects Wildsurge through the inspector, checks its pinned icon crop, toggles allocated filtering, activates fit controls, and verifies a blank Warrior stays unallocated with an available class-start action.
+
+Run the packaged pointer regression on an isolated X11 window with `tools/passive_canvas_qa.sh <output-directory> <packaged-launcher>` (requires Xvfb, Openbox, xdotool, ImageMagick and sqlite3). Set `EXILE_RUN_CANVAS_QA=1` to run it against the staged package before updating the launcher. No existing build is touched.
 
 ## Current scoped builds
 

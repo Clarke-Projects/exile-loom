@@ -631,6 +631,14 @@ fn page_inner(release: &Path, build: &Value, edit: Option<PassiveEdit>, inline: 
         format!("{count}{class_note} · pinned official graph · read-only")
     });
     shell.append(&status);
+    if edit.is_none() && !inline {
+        // The bundled plan and imported references are protected read-only
+        // snapshots (owner P0). Point at the editable path instead of
+        // leaving a tree that silently refuses every allocation click.
+        shell.append(&label(
+            "This plan is read-only — bundled examples and imported references cannot be edited. To allocate points, open Builds → New build, then set the point budget on its Passive Tree page.",
+        ));
+    }
     if ids_initial.len() > known {
         shell.append(&label(&format!(
             "{} saved nodes do not exist in this graph revision and are not drawn.",
@@ -792,9 +800,11 @@ fn page_inner(release: &Path, build: &Value, edit: Option<PassiveEdit>, inline: 
     title.add_css_class("title-3");
     side.append(&title);
     let stats = label(if inline {
-        "Click a node to inspect it. Ctrl + wheel: zoom. Drag: pan. Shift-click marks."
+        "Click a node to inspect it. Ctrl + wheel: zoom. Drag: pan."
+    } else if edit.is_some() {
+        "Click an adjacent node to allocate. Wheel: zoom. Drag: pan. Shift-click marks. Refund from the inspector."
     } else {
-        "Click a node or pick a search result. Wheel: zoom. Drag: pan. Shift-click marks."
+        "Click a node or pick a search result to inspect it. Wheel: zoom. Drag: pan."
     });
     stats.set_selectable(true);
     side.append(&stats);
@@ -1639,19 +1649,14 @@ fn page_inner(release: &Path, build: &Value, edit: Option<PassiveEdit>, inline: 
         });
     }
     area.add_controller(drag);
-    // Shift tracking for the HTML canvas contract "Shift-click marks", plus
-    // the mark action the click handler routes through. The action cell is
-    // filled once the editing sync closure exists (further below); without a
-    // planned route the cell stays empty and shift-click falls back to plain
-    // inspection, exactly like the read-only HTML views.
-    let shift_held = Rc::new(Cell::new(false));
+    // Keyboard undo/redo on a focused tree. Pointer modifiers come from
+    // the click event itself, even when search still has keyboard focus.
     {
         let keys = gtk::EventControllerKey::new();
         {
-            let (sh, un, re) = (shift_held.clone(), undo_cell.clone(), redo_cell.clone());
+            let (un, re) = (undo_cell.clone(), redo_cell.clone());
             keys.connect_key_pressed(move |_, key, _, mods| {
                 let shift = mods.contains(gtk::gdk::ModifierType::SHIFT_MASK);
-                sh.set(shift);
                 if mods.contains(gtk::gdk::ModifierType::CONTROL_MASK) {
                     // HTML undo/redo contract: Ctrl+Z undo, Ctrl+Y or
                     // Ctrl+Shift+Z redo.
@@ -1667,15 +1672,13 @@ fn page_inner(release: &Path, build: &Value, edit: Option<PassiveEdit>, inline: 
                 gtk::glib::Propagation::Proceed
             });
         }
-        {
-            let sh = shift_held.clone();
-            keys.connect_key_released(move |_, _, _, mods| {
-                sh.set(mods.contains(gtk::gdk::ModifierType::SHIFT_MASK));
-            });
-        }
         area.add_controller(keys);
     }
     let mark_cell: Rc<RefCell<Option<Rc<dyn Fn(usize)>>>> = Rc::new(RefCell::new(None));
+    // Canvas click-to-allocate action (HTML: "Click an adjacent node to
+    // allocate it"). Filled once the editing handles exist (below); without
+    // a planned route the cell stays empty and plain clicks inspect only.
+    let allocate_cell: Rc<RefCell<Option<Rc<dyn Fn(usize) -> bool>>>> = Rc::new(RefCell::new(None));
     let scroll = gtk::EventControllerScroll::new(gtk::EventControllerScrollFlags::VERTICAL);
     {
         let (view, area, redraw) = (view.clone(), area.downgrade(), redraw.clone());
@@ -1736,11 +1739,11 @@ fn page_inner(release: &Path, build: &Value, edit: Option<PassiveEdit>, inline: 
             inspect.clone(),
             drag_moved.clone(),
         );
-        let (shift_held, mark_cell) = (shift_held.clone(), mark_cell.clone());
+        let (mark_cell, allocate_cell) = (mark_cell.clone(), allocate_cell.clone());
         let (marked_only, marks_rc) = (marked_only.clone(), marks_rc.clone());
         let spatial = spatial.clone();
         let geometry = index.clone();
-        click.connect_released(move |_, _, x, y| {
+        click.connect_released(move |gesture, _, x, y| {
             if moved.replace(false) {
                 return;
             }
@@ -1751,7 +1754,7 @@ fn page_inner(release: &Path, build: &Value, edit: Option<PassiveEdit>, inline: 
             let ids = ids.borrow();
             let (left, top) = p.to_world(x - 20., y - 20.);
             let (right, bottom) = p.to_world(x + 20., y + 20.);
-            if let Some((i, _)) = spatial
+            let closest = spatial
                 .nodes((left, top, right, bottom))
                 .into_iter()
                 .filter(|i| {
@@ -1772,18 +1775,29 @@ fn page_inner(release: &Path, build: &Value, edit: Option<PassiveEdit>, inline: 
                     ) + 3.)
                         .max(7.)
                 })
-                .min_by(|a, b| a.1.total_cmp(&b.1))
-            {
+                .min_by(|a, b| a.1.total_cmp(&b.1));
+            // The chosen index is owned. Applying a route or mark writes the
+            // same IDs, so release the hit-test borrow before any callbacks.
+            drop(ids);
+            if let Some((i, _)) = closest {
                 // HTML canvas contract: shift-click marks a node without
-                // spending points; a plain click inspects.
+                // spending points; a plain click allocates an adjacent,
+                // affordable node directly and otherwise inspects. Refunds
+                // stay inspector-only, so allocated nodes never refund here.
                 let mark = mark_cell.borrow().clone();
-                if shift_held.get() {
+                if gesture
+                    .current_event_state()
+                    .contains(gtk::gdk::ModifierType::SHIFT_MASK)
+                {
                     if let Some(mark) = mark {
                         mark(i);
                         return;
                     }
                 }
                 inspect(i, false);
+                if let Some(alloc) = allocate_cell.borrow().clone() {
+                    let _allocated = alloc(i);
+                }
             }
         });
     }
@@ -2108,6 +2122,35 @@ fn page_inner(release: &Path, build: &Value, edit: Option<PassiveEdit>, inline: 
         // spend/mark closures move the originals.
         let (route_g, route_state, route_sync, route_data) =
             (g.clone(), state.clone(), sync.clone(), data.clone());
+        // Canvas click-to-allocate shares the spend mechanism (HTML: "Click
+        // an adjacent node to allocate it"): the frontier gate keeps
+        // non-adjacent and already-allocated clicks inspection-only (quiet,
+        // no error spam); refunds stay inspector-only, which keeps reporting
+        // validation errors on the deliberate button path.
+        let (alloc_g, alloc_state, alloc_sync, alloc_data) =
+            (g.clone(), state.clone(), sync.clone(), data.clone());
+        {
+            let allocate: Rc<dyn Fn(usize) -> bool> = Rc::new(move |i| {
+                let id = alloc_data.nodes[i].id.clone();
+                let allowed = {
+                    let st = alloc_state.borrow();
+                    !st.allocated.contains(id.as_str())
+                        && alloc_g.allocatable_frontier(&st).contains(id.as_str())
+                };
+                if !allowed {
+                    return false;
+                }
+                let result = alloc_g.toggle(&alloc_state.borrow(), &id);
+                match result {
+                    Ok(next) => {
+                        alloc_sync(Ok(next));
+                        true
+                    }
+                    Err(_) => false,
+                }
+            });
+            *allocate_cell.borrow_mut() = Some(allocate);
+        }
         spend.connect_clicked(move |_| {
             if let Some(i) = picked.get() {
                 let next = g.toggle(&state.borrow(), &data.nodes[i].id);

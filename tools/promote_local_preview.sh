@@ -43,6 +43,10 @@ if [[ -n "${EXILE_HTML_PARITY_OUT:-}" ]]; then
         --html-root "$root/../My build" --bundle "$incoming/demon-magus-linux" \
         --output "$EXILE_HTML_PARITY_OUT"
 fi
+if [[ "${EXILE_RUN_CANVAS_QA:-0}" == 1 ]]; then
+    timeout 100 tools/passive_canvas_qa.sh "${EXILE_CANVAS_QA_OUT:-$tmp/canvas}" \
+        "$incoming/demon-magus-linux/bin/exile-loom"
+fi
 clean_revision
 [[ "$(readlink "$out/current" || true)" == "$initial_current" ]] ||
     { echo 'Another promotion changed the launcher during QA; no overwrite.' >&2; exit 1; }

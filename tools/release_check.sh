@@ -20,5 +20,8 @@ PASSIVE_QA_WINDOW_HEIGHT=883 PASSIVE_QA_WIDE_ZOOM=1 tools/passive_perf_gate.sh |
 if [[ "${EXILE_RUN_HTML_PARITY:-0}" == 1 ]]; then
     export EXILE_HTML_PARITY_OUT="$out/cross-app"
 fi
+if [[ "${EXILE_RUN_CANVAS_QA:-0}" == 1 ]]; then
+    export EXILE_CANVAS_QA_OUT="$out/canvas"
+fi
 tools/promote_local_preview.sh "$revision" "$initial_current" | tee "$out/promotion.log"
 
