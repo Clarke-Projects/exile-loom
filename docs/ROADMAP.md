@@ -1,7 +1,7 @@
 # Implementation roadmap and release gates
 Status: in progress — see the "Native QA checkpoint" below for what has landed as of 2026-12-16. [Architecture](ARCHITECTURE.md) · [Data contracts](DATA_CONTRACTS.md) · [Integrations](INTEGRATIONS.md).
 
-**Open owner-reported tasks:** [Native parity backlog and acceptance checks (EL-01–EL-06)](NATIVE_PARITY_TASKS.md).
+**Open owner-reported tasks:** [Native parity backlog and acceptance checks (EL-01–EL-08)](NATIVE_PARITY_TASKS.md).
 
 | Phase | Build | Release gate |
 |---|---|---|

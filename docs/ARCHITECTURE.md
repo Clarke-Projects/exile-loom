@@ -1,7 +1,7 @@
 # Exile Loom: architecture
 Status: proposed implementation baseline, 2026-12-16. [Hermess’s initial plan](../PLAN.md) is preserved. Use this document and [the roadmap](ROADMAP.md) for the next implementation. The existing offline planner remains usable and unchanged.
 
-**Open native parity work:** [Equipment tooltips and stats, Codex artwork and item-type sorting, database coverage, and Passive Tree UI](NATIVE_PARITY_TASKS.md).
+**Open native parity work:** [Equipment tooltips and stats, Codex artwork and item-type sorting, database coverage, Passive Tree UI, minion stats, and Spectre catalog](NATIVE_PARITY_TASKS.md).
 
 ## 1. Product and toolkit
 A compiled Rust Linux desktop app. No Electron, Tauri, WebKit, WebView, browser renderer, HTML/JS UI, background web server, account, or internet dependency for editing and calculations. Network use is an explicit action for imports or updates. Support multiple saved builds grouped by class; each build revision has a single composed gear + gems + tree + campaign + explicit weapon-set input. Planned, in-game and reference builds remain separate; comparisons never change the selected build.

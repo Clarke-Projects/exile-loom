@@ -7,7 +7,7 @@
 **Toolchain (verified on this machine):** `rustc`/`cargo` **1.99.1** · GTK **4.24.2** · libadwaita **1.10.0** · SQLite **3.55.0** · git **2.56.1**.
 **Division of labour:** HAL authors `crates/` + `docs/`; Hermes does QA / verification / planning. This plan is the shared north-star; `docs/` stay the implementation contract.
 
-**Open native parity tasks:** [EL-01–EL-06 and acceptance checks](docs/NATIVE_PARITY_TASKS.md).
+**Open native parity tasks:** [EL-01–EL-08 and acceptance checks](docs/NATIVE_PARITY_TASKS.md).
 
 ---
 
