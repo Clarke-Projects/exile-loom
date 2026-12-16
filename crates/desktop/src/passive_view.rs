@@ -554,8 +554,14 @@ fn page_inner(release: &Path, build: &Value, edit: Option<PassiveEdit>, inline: 
         .count();
     let root_id = edit
         .as_ref()
-        .map(|(g, _, _)| g.root())
-        .or_else(|| start_id(class));
+        .map(|(g, _, _)| g.root().to_owned())
+        // Data-driven class start: the official tree's `classStartIndex` is
+        // the same source the RouteGraph root uses, so the start marker,
+        // "Class start" and the initial camera can never disagree with the
+        // graph. The static table stays only as a fallback for views where
+        // the graph cannot be built (unknown/empty class).
+        .or_else(|| RouteGraph::new(&data, class).ok().map(|g| g.root().to_owned()))
+        .or_else(|| start_id(class).map(str::to_owned));
     let class_root = root_id.and_then(|id| data.nodes.iter().position(|n| n.id == id));
     let status = gtk::Label::new(None);
     status.set_xalign(0.);
@@ -599,6 +605,11 @@ fn page_inner(release: &Path, build: &Value, edit: Option<PassiveEdit>, inline: 
     let route_message = label("");
     let spend = gtk::Button::with_label("Allocate passive");
     spend.set_sensitive(false);
+    let mark_btn = gtk::Button::with_label("Mark passive");
+    mark_btn.set_tooltip_text(Some(
+        "Mark for attention without spending points — the HTML planner's Marked key. Shift-click on the tree does the same.",
+    ));
+    mark_btn.set_sensitive(false);
     let editor_controls = edit.as_ref().map(|(_, state, _)| {
         let row = gtk::Box::new(gtk::Orientation::Horizontal, 8);
         let budget = gtk::SpinButton::with_range(0., f64::from(MAX_BUDGET), 1.);
@@ -651,6 +662,27 @@ fn page_inner(release: &Path, build: &Value, edit: Option<PassiveEdit>, inline: 
     let overlay = gtk::Overlay::new();
     overlay.set_child(Some(&area));
     overlay.add_overlay(&mini);
+    // HTML-parity map HUD (tree.css .pt-map-hud): a zoom readout in the same
+    // `round(z*1000)%` format as the web planner plus the key colours. Real
+    // widgets keep the text crisp, selectable-free and accessible.
+    let zoom_label = gtk::Label::new(Some("100%"));
+    let legend = gtk::Box::new(gtk::Orientation::Horizontal, 10);
+    legend.set_halign(gtk::Align::Start);
+    legend.set_valign(gtk::Align::Start);
+    legend.set_margin_start(10);
+    legend.set_margin_top(8);
+    let hud_key = |markup: &str| {
+        let l = gtk::Label::new(None);
+        l.set_markup(markup);
+        l
+    };
+    legend.append(&zoom_label);
+    legend.append(&hud_key("<span foreground=\"#f0c67b\">●</span> Allocated"));
+    legend.append(&hud_key("<span foreground=\"#b9ecba\">●</span> Can allocate"));
+    legend.append(&hud_key("<span foreground=\"#eec3ff\">●</span> Marked"));
+    if !inline {
+        overlay.add_overlay(&legend);
+    }
     let side = vertical(6);
     side.set_size_request(205, 0);
     let portrait = gtk::Picture::new();
@@ -662,9 +694,9 @@ fn page_inner(release: &Path, build: &Value, edit: Option<PassiveEdit>, inline: 
     title.add_css_class("title-3");
     side.append(&title);
     let stats = label(if inline {
-        "Click a node to inspect it. Ctrl + wheel: zoom. Drag: pan."
+        "Click a node to inspect it. Ctrl + wheel: zoom. Drag: pan. Shift-click marks."
     } else {
-        "Click a node or pick a search result. Wheel: zoom. Drag: pan."
+        "Click a node or pick a search result. Wheel: zoom. Drag: pan. Shift-click marks."
     });
     stats.set_selectable(true);
     side.append(&stats);
@@ -678,6 +710,7 @@ fn page_inner(release: &Path, build: &Value, edit: Option<PassiveEdit>, inline: 
     attr.set_visible(false);
     if edit.is_some() {
         side.append(&spend);
+        side.append(&mark_btn);
         side.append(&attrs);
         side.append(&attr);
         side.append(&route_message);
@@ -726,17 +759,91 @@ fn page_inner(release: &Path, build: &Value, edit: Option<PassiveEdit>, inline: 
     let palette = Rc::new(RefCell::new(Palette::default()));
     let revision = Rc::new(Cell::new(0_u64));
     let redraw: Rc<dyn Fn()> = {
-        let (a, m) = (area.downgrade(), mini.downgrade());
+        let (a, m, zl) = (area.downgrade(), mini.downgrade(), zoom_label.downgrade());
+        let view = view.clone();
         Rc::new(move || {
-            if let Some(a) = a.upgrade() {
-                a.queue_draw();
+            let Some(a) = a.upgrade() else { return };
+            let z = Projection::new(view.get(), a.width(), a.height(), extent)
+                .z
+                .max(1e-8);
+            if let Some(zl) = zl.upgrade() {
+                zl.set_text(&format!("{}%", (z * 1000.).round() as i64));
             }
+            a.queue_draw();
             if let Some(m) = m.upgrade() {
                 m.queue_draw();
             }
         })
     };
+    // Can-allocate frontier + marks overlay: the HTML planner highlights
+    // allocatable neighbours ("CanAllocate" frame state) and owner marks
+    // (purple key). Rings are recorded onto the finished frame, so the scene
+    // caches stay untouched and panning/zooming never re-walks the graph.
+    // The frontier itself is cached per route revision (u64::MAX = cold).
+    let frontier_cache: Rc<RefCell<(u64, Rc<BTreeSet<String>>)>> =
+        Rc::new(RefCell::new((u64::MAX, Rc::new(BTreeSet::new()))));
+    let overlay_draw: Rc<dyn Fn(&gtk::Snapshot, &Projection, f64, f64)> = {
+        let (data, index, filter, ids, spatial) = (
+            data.clone(),
+            index.clone(),
+            filter.clone(),
+            ids.clone(),
+            spatial.clone(),
+        );
+        let edit = edit
+            .as_ref()
+            .map(|(g, state, _)| (g.clone(), state.clone()));
+        let revision = revision.clone();
+        let frontier_cache = frontier_cache.clone();
+        Rc::new(move |target, p, w, h| {
+            let Some((graph, state)) = edit.as_ref() else {
+                return;
+            };
+            let rev = revision.get();
+            let frontier: Rc<BTreeSet<String>> = {
+                let mut cached = frontier_cache.borrow_mut();
+                if cached.0 != rev {
+                    cached.1 = Rc::new(graph.allocatable_frontier(&state.borrow()));
+                    cached.0 = rev;
+                }
+                cached.1.clone()
+            };
+            let marks = state.borrow().marks.clone();
+            if frontier.is_empty() && marks.is_empty() {
+                return;
+            }
+            let ids = ids.borrow();
+            let viewport = gtk::graphene::Rect::new(0., 0., w as f32, h as f32);
+            let ring = |i: usize, grow: f64, rgb: (f64, f64, f64), width: f64| {
+                let n = &data.nodes[i];
+                if !visible(n, filter.get(), &ids) {
+                    return;
+                }
+                let (x, y) = p.to_screen(n.x, n.y);
+                if x < -40. || y < -40. || x > w + 40. || y > h + 40. {
+                    return;
+                }
+                let r = node_radius(&n.kind, index[i].generic_attribute, index[i].start, p.z)
+                    + grow;
+                let glow = target.append_cairo(&viewport);
+                glow.set_source_rgb(rgb.0, rgb.1, rgb.2);
+                glow.set_line_width(width);
+                glow.arc(x, y, r, 0., TAU);
+                let _ = glow.stroke();
+            };
+            for &i in &spatial.nodes(world_rect(*p, 40.)) {
+                let n = &data.nodes[i];
+                if frontier.contains(&n.id) {
+                    ring(i, 1.6, (0.725, 0.925, 0.729), 1.3);
+                }
+                if marks.contains(&n.id) {
+                    ring(i, 2.8, (0.933, 0.765, 1.0), 1.8);
+                }
+            }
+        })
+    };
     {
+        let zl = zoom_label.downgrade();
         let (data, index, art, ids, view, filter, picked) = (
             data.clone(),
             index.clone(),
@@ -772,7 +879,7 @@ fn page_inner(release: &Path, build: &Value, edit: Option<PassiveEdit>, inline: 
                 ))
             })
             .collect::<Vec<_>>();
-        let witch_portrait = if build["character_class"] == "Witch" {
+        let witch_portrait = if class == "Witch" {
             art.images.get("Witch").map(gtk::gdk::Texture::for_pixbuf)
         } else {
             None
@@ -814,15 +921,21 @@ fn page_inner(release: &Path, build: &Value, edit: Option<PassiveEdit>, inline: 
                         .min(f64::from(h) / 4250.)
                         .clamp(0.05, 0.46);
                     let mut camera = view.get();
-                    if active_ascendancy.is_some() || witch_portrait.is_some() {
-                        camera.x = 0.;
-                        camera.y = 0.;
-                    } else if let Some(i) = class_root {
+                    // HTML parity (resize()): the initial camera sits on the
+                    // class start node, not the wheel origin. The projected
+                    // ascendancy hub is centred at [0,0], so the start lands
+                    // at the top of the hub exactly like the web witch view.
+                    if let Some(i) = class_root {
                         camera.x = data.nodes[i].x;
                         camera.y = data.nodes[i].y;
                     }
                     camera.zoom = scale / base;
                     view.set(camera);
+                    if let Some(zl) = zl.upgrade() {
+                        let z =
+                            ((w.min(h) as f64) / (2.15 * extent) * camera.zoom).max(1e-8);
+                        zl.set_text(&format!("{}%", (z * 1000.).round() as i64));
+                    }
                 }
             }
             perf_draw(|| {
@@ -884,6 +997,7 @@ fn page_inner(release: &Path, build: &Value, edit: Option<PassiveEdit>, inline: 
                         glow.arc(x, y, r + 3.0, 0., TAU);
                         let _ = glow.stroke();
                     }
+                    overlay_draw(target, &p, w as f64, h as f64);
                     return;
                 }
                 // One visible raster per frame. Passing every stroke/sprite
@@ -1068,6 +1182,7 @@ fn page_inner(release: &Path, build: &Value, edit: Option<PassiveEdit>, inline: 
                         &gtk::graphene::Rect::new(0., 0., w as f32, h as f32),
                     );
                 }
+                overlay_draw(target, &p, w as f64, h as f64);
             });
         });
     }
@@ -1165,6 +1280,7 @@ fn page_inner(release: &Path, build: &Value, edit: Option<PassiveEdit>, inline: 
             .as_ref()
             .map(|(g, state, _)| (g.clone(), state.clone()));
         let action = spend.downgrade();
+        let action_mark = mark_btn.downgrade();
         let notice = route_message.downgrade();
         let attr_picker = attrs.downgrade();
         let attr_apply = attr.downgrade();
@@ -1225,6 +1341,11 @@ fn page_inner(release: &Path, build: &Value, edit: Option<PassiveEdit>, inline: 
                     "Allocate passive"
                 });
                 b.set_sensitive(allowed.is_ok());
+                if let Some(mb) = action_mark.upgrade() {
+                    let marked = state.borrow().marks.contains(n.id.as_str());
+                    mb.set_label(if marked { "Unmark passive" } else { "Mark passive" });
+                    mb.set_sensitive(g.toggle_mark(&state.borrow(), &n.id).is_ok());
+                }
                 if let Some(l) = notice.upgrade() {
                     l.set_text(allowed.err().map(|e| e.note()).unwrap_or(""));
                 }
@@ -1273,6 +1394,30 @@ fn page_inner(release: &Path, build: &Value, edit: Option<PassiveEdit>, inline: 
         });
     }
     area.add_controller(drag);
+    // Shift tracking for the HTML canvas contract "Shift-click marks", plus
+    // the mark action the click handler routes through. The action cell is
+    // filled once the editing sync closure exists (further below); without a
+    // planned route the cell stays empty and shift-click falls back to plain
+    // inspection, exactly like the read-only HTML views.
+    let shift_held = Rc::new(Cell::new(false));
+    {
+        let keys = gtk::EventControllerKey::new();
+        {
+            let sh = shift_held.clone();
+            keys.connect_key_pressed(move |_, _, _, mods| {
+                sh.set(mods.contains(gtk::gdk::ModifierType::SHIFT_MASK));
+                gtk::glib::Propagation::Proceed
+            });
+        }
+        {
+            let sh = shift_held.clone();
+            keys.connect_key_released(move |_, _, _, mods| {
+                sh.set(mods.contains(gtk::gdk::ModifierType::SHIFT_MASK));
+            });
+        }
+        area.add_controller(keys);
+    }
+    let mark_cell: Rc<RefCell<Option<Rc<dyn Fn(usize)>>>> = Rc::new(RefCell::new(None));
     let scroll = gtk::EventControllerScroll::new(gtk::EventControllerScrollFlags::VERTICAL);
     {
         let (view, area, redraw) = (view.clone(), area.downgrade(), redraw.clone());
@@ -1333,6 +1478,7 @@ fn page_inner(release: &Path, build: &Value, edit: Option<PassiveEdit>, inline: 
             inspect.clone(),
             drag_moved.clone(),
         );
+        let (shift_held, mark_cell) = (shift_held.clone(), mark_cell.clone());
         let spatial = spatial.clone();
         let geometry = index.clone();
         click.connect_released(move |_, _, x, y| {
@@ -1366,6 +1512,15 @@ fn page_inner(release: &Path, build: &Value, edit: Option<PassiveEdit>, inline: 
                 })
                 .min_by(|a, b| a.1.total_cmp(&b.1))
             {
+                // HTML canvas contract: shift-click marks a node without
+                // spending points; a plain click inspects.
+                let mark = mark_cell.borrow().clone();
+                if shift_held.get() {
+                    if let Some(mark) = mark {
+                        mark(i);
+                        return;
+                    }
+                }
                 inspect(i, false);
             }
         });
@@ -1567,18 +1722,76 @@ fn page_inner(release: &Path, build: &Value, edit: Option<PassiveEdit>, inline: 
         }
         let picked = picked.clone();
         let data = data.clone();
+        // Clone the editing handles before the spend closure moves them.
+        let (mark_g, mark_state, mark_sync, mark_data) = (
+            g.clone(),
+            state.clone(),
+            sync.clone(),
+            data.clone(),
+        );
+        let picked_for_mark = picked.clone();
         spend.connect_clicked(move |_| {
             if let Some(i) = picked.get() {
                 let next = g.toggle(&state.borrow(), &data.nodes[i].id);
                 sync(next);
             }
         });
-    }
-    center.connect_clicked(move |_| {
-        if let Some(i) = class_root {
-            inspect(i, true);
+        // Mark action shared by the inspector button and shift-clicks on the
+        // canvas. Marks cost no points and never touch the budget — the HTML
+        // planner's mark() ("Marked <name>. No points changed.").
+        {
+            let notice = route_message.downgrade();
+            let mark: Rc<dyn Fn(usize)> = Rc::new(move |i| {
+                let id = mark_data.nodes[i].id.clone();
+                let name = mark_data.nodes[i].name.clone();
+                let marked = mark_state.borrow().marks.contains(id.as_str());
+                match mark_g.toggle_mark(&mark_state.borrow(), &id) {
+                    Ok(next) => {
+                        mark_sync(Ok(next));
+                        // After sync (which re-runs inspect) so the mark
+                        // notice survives the refresh, like the HTML notice.
+                        let msg = if marked {
+                            format!("Unmarked {name}.")
+                        } else {
+                            format!("Marked {name}. No points changed.")
+                        };
+                        if let Some(l) = notice.upgrade() {
+                            l.set_text(&msg);
+                        }
+                    }
+                    Err(e) => {
+                        if let Some(l) = notice.upgrade() {
+                            l.set_text(e.note());
+                        }
+                    }
+                }
+            });
+            *mark_cell.borrow_mut() = Some(mark.clone());
+            let (picked2, cell) = (picked_for_mark, mark_cell.clone());
+            mark_btn.connect_clicked(move |_| {
+                if let (Some(i), Some(mark)) = (picked2.get(), cell.borrow().clone()) {
+                    mark(i);
+                }
+            });
         }
-    });
+    }
+    {
+        let (class_root, view, data, inspect) = (class_root, view.clone(), data.clone(), inspect.clone());
+        center.connect_clicked(move |_| {
+            if let Some(i) = class_root {
+                // HTML jumpTo parity: re-centre on the class start without the
+                // search close-up. Keep the current zoom when it already shows
+                // at least the whole wheel (zoom 1), otherwise fit.
+                let v = view.get();
+                view.set(View {
+                    x: data.nodes[i].x,
+                    y: data.nodes[i].y,
+                    zoom: v.zoom.max(1.),
+                });
+                inspect(i, false);
+            }
+        });
+    }
     shell
 }
 

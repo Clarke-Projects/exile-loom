@@ -443,6 +443,32 @@ impl RouteGraph {
         owned.extend(state.allocated.iter().cloned());
         owned
     }
+
+    /// Nodes the owner could allocate next: ordinarily allocatable, not yet
+    /// allocated, adjacent to the owned boundary and affordable within the
+    /// budget. This drives the HTML planner's "CanAllocate" frame state — the
+    /// renderer highlights exactly this set. Without a budget nothing is
+    /// allocatable (toggle would fail with NoBudget), so the frontier is empty.
+    pub fn allocatable_frontier(&self, state: &RouteState) -> BTreeSet<String> {
+        let Some(budget) = state.budget else {
+            return BTreeSet::new();
+        };
+        if state.allocated.len() >= usize::from(budget) {
+            return BTreeSet::new();
+        }
+        let mut out = BTreeSet::new();
+        for (id, neighbors) in &self.ordinary {
+            if id == &self.root || state.allocated.contains(id) {
+                continue;
+            }
+            if neighbors.contains(&self.root)
+                || neighbors.iter().any(|n| state.allocated.contains(n))
+            {
+                out.insert(id.clone());
+            }
+        }
+        out
+    }
     /// Breadth-first shortest route (fewest points) from the owned boundary to
     /// `goal`, optionally avoiding `blocked` nodes. Returns `None` when the goal
     /// is owned, blocked, not ordinarily allocatable, or unreachable. The route's
@@ -636,12 +662,16 @@ mod tests {
         };
         assert_eq!(RouteState::from_json(&marked.to_json()).unwrap(), marked);
         assert!(
-            RouteState::from_json(&serde_json::json!({"budget":2,"allocated":["42"],"marks":["07"]}))
-                .is_err()
+            RouteState::from_json(
+                &serde_json::json!({"budget":2,"allocated":["42"],"marks":["07"]})
+            )
+            .is_err()
         );
         assert!(
-            RouteState::from_json(&serde_json::json!({"budget":2,"allocated":["42"],"marks":["7","7"]}))
-                .is_err()
+            RouteState::from_json(
+                &serde_json::json!({"budget":2,"allocated":["42"],"marks":["7","7"]})
+            )
+            .is_err()
         );
         assert!(
             RouteState::from_json(&serde_json::json!({"budget":2,"allocated":["42","42"]}))
@@ -797,6 +827,32 @@ mod tests {
             edges: vec![(0, 1), (1, 2), (1, 3), (2, 4), (3, 4)],
         }
     }
+    /// Every node the frontier reports must actually be togg-allocatable, and
+    /// the frontier must freeze at the budget.
+    #[test]
+    fn frontier_matches_toggle_affordability() {
+        let graph = RouteGraph::new(&diamond(), "Witch").unwrap();
+        let empty = RouteState::default();
+        assert!(
+            graph.allocatable_frontier(&empty).is_empty(),
+            "without a budget nothing is allocatable"
+        );
+        let state = graph.set_budget(&empty, 3).unwrap();
+        // Only the start's direct neighbours are one point away.
+        assert_eq!(
+            graph.allocatable_frontier(&state),
+            BTreeSet::from(["11".to_string()])
+        );
+        let s2 = graph.toggle(&state, "11").unwrap();
+        // After allocating 11 the frontier grows to its neighbours, not 14.
+        assert_eq!(
+            graph.allocatable_frontier(&s2),
+            BTreeSet::from(["12".to_string(), "13".to_string()])
+        );
+        // A full budget freezes the frontier.
+        let full = graph.set_budget(&RouteState::default(), 0).unwrap();
+        assert!(graph.allocatable_frontier(&full).is_empty());
+    }
     /// Marks cost no points, survive refunds, and never touch the class start.
     #[test]
     fn marks_are_point_free_and_sticky() {
@@ -818,10 +874,7 @@ mod tests {
         let unmarked = graph.toggle_mark(&refunded, "11").unwrap();
         assert!(unmarked.marks.is_empty());
         // Marks round-trip through the saved-draft JSON.
-        assert_eq!(
-            RouteState::from_json(&marked.to_json()).unwrap(),
-            marked
-        );
+        assert_eq!(RouteState::from_json(&marked.to_json()).unwrap(), marked);
     }
     #[test]
     fn route_planner_shortest_and_alternatives() {
