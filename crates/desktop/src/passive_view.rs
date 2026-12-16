@@ -574,6 +574,16 @@ fn page_inner(release: &Path, build: &Value, edit: Option<PassiveEdit>, inline: 
         .map(|(_, state, _)| state.borrow().allocated.clone())
         .unwrap_or(baseline);
     let ids = Rc::new(RefCell::new(planned));
+    // Marked-nodes filter state (HTML search row: "Marked nodes" toggle plus
+    // the "N marked" counter). Marks only exist on editable drafts, so a
+    // read-only page keeps the empty set and the toggle stays insensitive.
+    let marked_only = Rc::new(Cell::new(false));
+    let marks_rc: Rc<RefCell<BTreeSet<String>>> = Rc::new(RefCell::new(
+        edit.as_ref()
+            .map(|(_, state, _)| state.borrow().marks.clone())
+            .unwrap_or_default(),
+    ));
+    let marked_count = gtk::Label::new(Some(&format!("{} marked", marks_rc.borrow().len())));
     let ids_initial = ids.borrow();
     let known = ids_initial
         .iter()
@@ -690,16 +700,33 @@ fn page_inner(release: &Path, build: &Value, edit: Option<PassiveEdit>, inline: 
         .hexpand(true)
         .build();
     let mode = gtk::DropDown::from_strings(&["Whole tree", "Main tree", "Allocated only"]);
+    let zoom_in = gtk::Button::with_label("Zoom in");
+    zoom_in.set_tooltip_text(Some(
+        "Zoom towards the centre — the HTML planner's Zoom in.",
+    ));
+    let zoom_out = gtk::Button::with_label("Zoom out");
+    zoom_out.set_tooltip_text(Some(
+        "Zoom out from the centre — the HTML planner's Zoom out.",
+    ));
     let reset = gtk::Button::with_label("Fit tree");
     let fit_plan = gtk::Button::with_label("Fit allocation");
     let center = gtk::Button::with_label("Class start");
+    let marked_toggle = gtk::CheckButton::with_label("Marked nodes");
+    marked_toggle.set_tooltip_text(Some(
+        "Show only marked nodes — the HTML planner's Marked nodes filter.",
+    ));
+    marked_toggle.set_sensitive(edit.is_some());
     fit_plan.set_sensitive(known != 0);
     center.set_sensitive(class_root.is_some());
     toolbar.append(&query);
     toolbar.append(&mode);
+    toolbar.append(&zoom_in);
+    toolbar.append(&zoom_out);
     toolbar.append(&reset);
     toolbar.append(&fit_plan);
     toolbar.append(&center);
+    toolbar.append(&marked_toggle);
+    toolbar.append(&marked_count);
     shell.append(&toolbar);
     let area = TreeCanvas::new();
     if inline {
@@ -850,6 +877,7 @@ fn page_inner(release: &Path, build: &Value, edit: Option<PassiveEdit>, inline: 
             ids.clone(),
             spatial.clone(),
         );
+        let (marked_only, marks_rc) = (marked_only.clone(), marks_rc.clone());
         let edit = edit
             .as_ref()
             .map(|(g, state, _)| (g.clone(), state.clone()));
@@ -876,7 +904,9 @@ fn page_inner(release: &Path, build: &Value, edit: Option<PassiveEdit>, inline: 
             let viewport = gtk::graphene::Rect::new(0., 0., w as f32, h as f32);
             let ring = |i: usize, grow: f64, rgb: (f64, f64, f64), width: f64| {
                 let n = &data.nodes[i];
-                if !visible(n, filter.get(), &ids) {
+                if !visible(n, filter.get(), &ids)
+                    || (marked_only.get() && !marks_rc.borrow().contains(&n.id))
+                {
                     return;
                 }
                 let (x, y) = p.to_screen(n.x, n.y);
@@ -913,6 +943,7 @@ fn page_inner(release: &Path, build: &Value, edit: Option<PassiveEdit>, inline: 
             filter.clone(),
             picked.clone(),
         );
+        let (marked_only, marks_rc) = (marked_only.clone(), marks_rc.clone());
         let (spatial, palette, revision) = (spatial.clone(), palette.clone(), revision.clone());
         let sprites = RefCell::new(SpriteCache::default());
         let edges = RefCell::new(EdgeCache::default());
@@ -1092,19 +1123,23 @@ fn page_inner(release: &Path, build: &Value, edit: Option<PassiveEdit>, inline: 
                         paint_panel(target, p, texture.as_ref(), *center, *width);
                     }
                 }
-                let cached_edges = overview.borrow_mut().paint(
-                    target,
-                    p,
-                    factor,
-                    current,
-                    revision.get(),
-                    &data,
-                    &palette,
-                    &spatial,
-                    all_bounds,
-                    &art,
-                    &index,
-                );
+                // Marked-only falls through to the inline raster path, which
+                // honours the toggle directly; the shared OverviewCache does
+                // not know about marks (its owner file stays untouched).
+                let cached_edges = !marked_only.get()
+                    && overview.borrow_mut().paint(
+                        target,
+                        p,
+                        factor,
+                        current,
+                        revision.get(),
+                        &data,
+                        &palette,
+                        &spatial,
+                        all_bounds,
+                        &art,
+                        &index,
+                    );
                 if cached_edges {
                     if let (Some(i), Some(art)) = (class_root, witch_portrait.as_ref()) {
                         let n = &data.nodes[i];
@@ -1126,6 +1161,7 @@ fn page_inner(release: &Path, build: &Value, edit: Option<PassiveEdit>, inline: 
                     }
                     if let Some(i) = picked.get()
                         && palette.visible(i, current)
+                        && !(marked_only.get() && !marks_rc.borrow().contains(&data.nodes[i].id))
                     {
                         let n = &data.nodes[i];
                         let (x, y) = p.to_screen(n.x, n.y);
@@ -1170,8 +1206,12 @@ fn page_inner(release: &Path, build: &Value, edit: Option<PassiveEdit>, inline: 
                         for &edge in &view_edges {
                             let (a, b) = data.edges[edge];
                             let (n, m) = (&data.nodes[a], &data.nodes[b]);
+                            let marks = marks_rc.borrow();
+                            let hidden = marked_only.get()
+                                && (!marks.contains(&n.id) || !marks.contains(&m.id));
                             if n.kind == "mastery"
                                 || m.kind == "mastery"
+                                || hidden
                                 || !palette.visible(a, current)
                                 || !palette.visible(b, current)
                             {
@@ -1205,7 +1245,9 @@ fn page_inner(release: &Path, build: &Value, edit: Option<PassiveEdit>, inline: 
                         } {
                             continue;
                         }
-                        if !palette.visible(i, current) {
+                        if !palette.visible(i, current)
+                            || (marked_only.get() && !marks_rc.borrow().contains(&data.nodes[i].id))
+                        {
                             continue;
                         }
                         let (x, y) = p.to_screen(n.x, n.y);
@@ -1346,13 +1388,22 @@ fn page_inner(release: &Path, build: &Value, edit: Option<PassiveEdit>, inline: 
             ids.clone(),
             area.downgrade(),
         );
+        let (marked_only, marks_rc) = (marked_only.clone(), marks_rc.clone());
         let (revision, palette) = (revision.clone(), palette.clone());
-        let mut backdrop: Option<((i32, i32, i32, Filter, u64), gtk::cairo::ImageSurface)> = None;
+        let mut backdrop: Option<((i32, i32, i32, Filter, u64, bool), gtk::cairo::ImageSurface)> =
+            None;
         mini.set_draw_func(move |widget, c, w, h| {
             perf_draw(|| {
                 let mini = mini_projection(w, h);
                 let factor = widget.scale_factor().clamp(1, 4);
-                let key = (w, h, factor, filter.get(), revision.get());
+                let key = (
+                    w,
+                    h,
+                    factor,
+                    filter.get(),
+                    revision.get(),
+                    marked_only.get(),
+                );
                 if !backdrop.as_ref().is_some_and(|(k, _)| *k == key)
                     && let Ok(s) = gtk::cairo::ImageSurface::create(
                         gtk::cairo::Format::ARgb32,
@@ -1367,7 +1418,9 @@ fn page_inner(release: &Path, build: &Value, edit: Option<PassiveEdit>, inline: 
                         canvas.set_source_rgba(0.05, 0.09, 0.08, 0.95);
                         let _ = canvas.paint();
                         for (i, n) in data.nodes.iter().enumerate() {
-                            if !flags.visible(i, key.3) {
+                            if !flags.visible(i, key.3)
+                                || (key.5 && !marks_rc.borrow().contains(&n.id))
+                            {
                                 continue;
                             }
                             let (x, y) = mini.to_screen(n.x, n.y);
@@ -1501,9 +1554,11 @@ fn page_inner(release: &Path, build: &Value, edit: Option<PassiveEdit>, inline: 
                 // HTML findRoutes: offered only when a real route exists from
                 // the current allocation to an unallocated node.
                 if let Some(rb) = action_routes.upgrade() {
-                    rb.set_sensitive(!on
-                        && g.shortest_route(&state.borrow(), &n.id)
-                            .is_ok_and(|r| r.is_some()));
+                    rb.set_sensitive(
+                        !on && g
+                            .shortest_route(&state.borrow(), &n.id)
+                            .is_ok_and(|r| r.is_some()),
+                    );
                 }
                 // HTML navigate() drops the route draft whenever the
                 // selection or the state changes — stale options must never
@@ -1573,11 +1628,7 @@ fn page_inner(release: &Path, build: &Value, edit: Option<PassiveEdit>, inline: 
     {
         let keys = gtk::EventControllerKey::new();
         {
-            let (sh, un, re) = (
-                shift_held.clone(),
-                undo_cell.clone(),
-                redo_cell.clone(),
-            );
+            let (sh, un, re) = (shift_held.clone(), undo_cell.clone(), redo_cell.clone());
             keys.connect_key_pressed(move |_, key, _, mods| {
                 let shift = mods.contains(gtk::gdk::ModifierType::SHIFT_MASK);
                 sh.set(shift);
@@ -1586,9 +1637,7 @@ fn page_inner(release: &Path, build: &Value, edit: Option<PassiveEdit>, inline: 
                     // Ctrl+Shift+Z redo.
                     let acted = match key {
                         gtk::gdk::Key::z if !shift => un.borrow().clone().map(|f| f()),
-                        gtk::gdk::Key::z | gtk::gdk::Key::y => {
-                            re.borrow().clone().map(|f| f())
-                        }
+                        gtk::gdk::Key::z | gtk::gdk::Key::y => re.borrow().clone().map(|f| f()),
                         _ => None,
                     };
                     if acted.is_some() {
@@ -1668,6 +1717,7 @@ fn page_inner(release: &Path, build: &Value, edit: Option<PassiveEdit>, inline: 
             drag_moved.clone(),
         );
         let (shift_held, mark_cell) = (shift_held.clone(), mark_cell.clone());
+        let (marked_only, marks_rc) = (marked_only.clone(), marks_rc.clone());
         let spatial = spatial.clone();
         let geometry = index.clone();
         click.connect_released(move |_, _, x, y| {
@@ -1684,7 +1734,10 @@ fn page_inner(release: &Path, build: &Value, edit: Option<PassiveEdit>, inline: 
             if let Some((i, _)) = spatial
                 .nodes((left, top, right, bottom))
                 .into_iter()
-                .filter(|i| visible(&data.nodes[*i], filter.get(), &ids))
+                .filter(|i| {
+                    visible(&data.nodes[*i], filter.get(), &ids)
+                        && !(marked_only.get() && !marks_rc.borrow().contains(&data.nodes[*i].id))
+                })
                 .map(|i| {
                     let n = &data.nodes[i];
                     let (nx, ny) = p.to_screen(n.x, n.y);
@@ -1813,6 +1866,47 @@ fn page_inner(release: &Path, build: &Value, edit: Option<PassiveEdit>, inline: 
         });
     }
     {
+        // HTML search row: the "Marked nodes" toggle filters the view to the
+        // marked nodes; the counter next to it tracks the mark set.
+        let (marked_only_t, redraw_t) = (marked_only.clone(), redraw.clone());
+        marked_toggle.connect_toggled(move |t| {
+            marked_only_t.set(t.is_active());
+            redraw_t();
+        });
+    }
+    {
+        // HTML toolbar: Zoom in / Zoom out, centre-anchored with the same
+        // clamp as the wheel handler (0.009–0.83 in normalized units).
+        let (view_z, area_z, redraw_z) = (view.clone(), area.downgrade(), redraw.clone());
+        let zoom_centered: Rc<dyn Fn(f64)> = Rc::new(move |mult: f64| {
+            let Some(a) = area_z.upgrade() else {
+                return;
+            };
+            let v = view_z.get();
+            let base = Projection::new(
+                View {
+                    x: 0.,
+                    y: 0.,
+                    zoom: 1.,
+                },
+                a.width(),
+                a.height(),
+                extent,
+            )
+            .z;
+            let z = (v.zoom * mult).clamp(0.009 / base, 0.83 / base);
+            view_z.set(View {
+                x: v.x,
+                y: v.y,
+                zoom: z,
+            });
+            redraw_z();
+        });
+        let (zin, zout) = (zoom_centered.clone(), zoom_centered);
+        zoom_in.connect_clicked(move |_| zin(1.3));
+        zoom_out.connect_clicked(move |_| zout(1.0 / 1.3));
+    }
+    {
         let (v, a, r) = (view.clone(), area.downgrade(), redraw.clone());
         reset.connect_clicked(move |_| {
             if let Some(a) = a.upgrade() {
@@ -1866,6 +1960,8 @@ fn page_inner(release: &Path, build: &Value, edit: Option<PassiveEdit>, inline: 
             let revision = revision.clone();
             let history = history.clone();
             let refresh_history = refresh_history.clone();
+            let marks_sync = marks_rc.clone();
+            let marked_count_sync = marked_count.downgrade();
             Rc::new(move |next, record| {
                 let next = match next {
                     Ok(next) => next,
@@ -1895,6 +1991,11 @@ fn page_inner(release: &Path, build: &Value, edit: Option<PassiveEdit>, inline: 
                 ids.replace(next.allocated.clone());
                 revision.set(revision.get().wrapping_add(1));
                 state.replace(next);
+                let marks_now = state.borrow().marks.clone();
+                marks_sync.replace(marks_now.clone());
+                if let Some(mc) = marked_count_sync.upgrade() {
+                    mc.set_text(&format!("{} marked", marks_now.len()));
+                }
                 refresh_history();
                 if let Some(progress) = progress.upgrade() {
                     progress.set_text(&route_text(&state.borrow()));
@@ -1911,9 +2012,7 @@ fn page_inner(release: &Path, build: &Value, edit: Option<PassiveEdit>, inline: 
         };
         let sync = {
             let apply_state = apply_state.clone();
-            Rc::new(move |next: Result<RouteState, passive_route::Error>| {
-                apply_state(next, true)
-            })
+            Rc::new(move |next: Result<RouteState, passive_route::Error>| apply_state(next, true))
         };
         {
             // Undo/redo actions for the buttons and the Ctrl+Z/Ctrl+Y keys.
@@ -2440,7 +2539,10 @@ mod gtk_tests {
         // Budget changes are recorded like any other commit (HTML parity).
         assert!(undo.is_sensitive());
         pick("44871");
-        assert!(routes.is_sensitive(), "a route from the start to 44871 exists");
+        assert!(
+            routes.is_sensitive(),
+            "a route from the start to 44871 exists"
+        );
         button("Allocate passive").emit_clicked();
         assert!(saved.borrow().last().unwrap().allocated.contains("44871"));
         assert!(undo.is_sensitive() && !redo.is_sensitive());
@@ -2489,6 +2591,33 @@ mod gtk_tests {
         assert!(last.allocated.contains("56216"), "the route applied whole");
         assert!(last.allocated.len() <= 3);
         assert!(undo.is_sensitive());
+        // Marked-nodes filter + counter (HTML search row), then the new
+        // centre-anchored Zoom in/out toolbar buttons.
+        let mark = button("Mark passive");
+        mark.emit_clicked();
+        assert!(saved.borrow().last().unwrap().marks.contains("56216"));
+        assert!(
+            all.iter().any(|w| w
+                .downcast_ref::<gtk::Label>()
+                .is_some_and(|l| l.text() == "1 marked")),
+            "the counter tracks the mark set"
+        );
+        let marked_toggle = all
+            .iter()
+            .find_map(|w| w.clone().downcast::<gtk::CheckButton>().ok())
+            .expect("Marked nodes toggle");
+        assert!(
+            marked_toggle.is_sensitive(),
+            "marks exist on editable drafts"
+        );
+        marked_toggle.set_active(true);
+        for _ in 0..4 {
+            gtk::glib::MainContext::default().iteration(false);
+        }
+        assert!(marked_toggle.is_active());
+        marked_toggle.set_active(false);
+        button("Zoom in").emit_clicked();
+        button("Zoom out").emit_clicked();
         win.close();
     }
 }
