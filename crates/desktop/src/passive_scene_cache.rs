@@ -516,8 +516,11 @@ pub(super) fn frame_texture(surface: gtk::cairo::ImageSurface) -> Option<gtk::gd
 
 // Render close to the high-density handoff so icon proportions stay
 // consistent as the view passes between the atlas and the live renderer.
-const OVERVIEW_Z: f64 = 0.04;
-const OVERVIEW_MAX_Z: f64 = 0.05;
+// Full-width panes preserve canvas height as the limiting dimension; keep
+// the exact-art atlas through the entire dense overview rather than falling
+// onto the live full-viewport Cairo renderer during a small zoom sweep.
+const OVERVIEW_Z: f64 = 0.048;
+const OVERVIEW_MAX_Z: f64 = 0.061;
 const OVERVIEW_BUDGET: usize = 48 * 1024 * 1024;
 
 /// World-registered low-zoom edges and exact icon art. Live portraits are
@@ -538,7 +541,7 @@ impl OverviewCache {
         &mut self,
         snapshot: &gtk::Snapshot,
         p: Projection,
-        factor: i32,
+        _factor: i32,
         filter: Filter,
         revision: u64,
         data: &Tree,
@@ -557,14 +560,15 @@ impl OverviewCache {
         let pad = 8.;
         let w = ((x1 - x0) * z + 2. * pad).ceil() as i32;
         let h = ((y1 - y0) * z + 2. * pad).ceil() as i32;
-        let factor = if factor == 1 && w.saturating_mul(h) < 1_200_000 {
+        let pixels = (w as usize).saturating_mul(h as usize);
+        // Prefer a 2× raster for crisp art, but drop the raster factor rather
+        // than abandon the entire cache if the HiDPI atlas exceeds one slot.
+        let factor = if pixels.saturating_mul(16) <= OVERVIEW_BUDGET / 2 {
             2
         } else {
-            factor.min(2)
+            1
         };
-        let bytes = (w as usize)
-            .saturating_mul(h as usize)
-            .saturating_mul((factor * factor * 4) as usize);
+        let bytes = pixels.saturating_mul((factor * factor * 4) as usize);
         if bytes > OVERVIEW_BUDGET / 2 || w <= 0 || h <= 0 {
             return false;
         }
@@ -705,29 +709,32 @@ impl OverviewCache {
     }
 }
 
-// At mid zoom the active viewport reuses fixed world-space tiles. Render at
-// the upper edge of the band, so nothing is enlarged, and give each tile a
-// sampling gutter so fractional camera positions don't expose texture seams.
+// Mid zoom reuses fixed world-space tiles containing the actual pinned node
+// art and links. Overscan covers large node frames; each world tile is clipped
+// back to its own territory so neighboring copies cannot darken overlaps.
 const EDGE_TILE: i32 = 512;
-const EDGE_PAD: i32 = 3;
-const EDGE_REFERENCE_Z: f64 = 0.1;
+const EDGE_PAD: i32 = 30;
+const EDGE_REFERENCE_Z: f64 = 0.145;
+const EDGE_MAX_Z: f64 = 0.19;
 const EDGE_WORLD: f64 = EDGE_TILE as f64 / EDGE_REFERENCE_Z;
 const EDGE_BUDGET: usize = 64 * 1024 * 1024;
 const EDGE_BUILDS_PER_FRAME: usize = 3;
 type EdgeKey = (i32, i32, i32, Filter, u64); // tx, ty, factor, filter, revision — no zoom bucket
 #[derive(Default)]
-pub(super) struct EdgeCache {
+pub(super) struct WorldTileCache {
     rows: std::collections::VecDeque<(EdgeKey, gtk::gdk::MemoryTexture)>,
     bytes: usize,
+    sprites: SpriteCache,
 }
 
-fn edge_raster(
+fn tile_raster(
     tile: (i32, i32),
     factor: i32,
     filter: Filter,
     data: &Tree,
     flags: &Palette,
     spatial: &Spatial,
+    nodes: Option<(&Art, &[Detail], &mut SpriteCache)>,
 ) -> Option<gtk::cairo::ImageSurface> {
     let logical = EDGE_TILE + EDGE_PAD * 2;
     let (frame, canvas) = scene_cache_frame(logical, logical, factor)?;
@@ -786,13 +793,88 @@ fn edge_raster(
         }
         let _ = canvas.stroke();
     }
+    if let Some((art, details, sprites)) = nodes {
+        let visible = spatial.nodes((
+            ox - bleed,
+            oy - bleed,
+            ox + EDGE_WORLD + bleed,
+            oy + EDGE_WORLD + bleed,
+        ));
+        let z = EDGE_REFERENCE_Z;
+        for mastery in [true, false] {
+            for &i in &visible {
+                let n = &data.nodes[i];
+                let d = &details[i];
+                if (n.kind == "mastery") != mastery || !flags.visible(i, filter) || d.start {
+                    continue;
+                }
+                let x = (n.x - ox) * z + pad;
+                let y = (n.y - oy) * z + pad;
+                let r = node_radius(&n.kind, d.generic_attribute, false, z);
+                if mastery {
+                    let _ = sprites.paint_scaled(
+                        art,
+                        &canvas,
+                        "mastery",
+                        d.mastery,
+                        None,
+                        x,
+                        y,
+                        r * 3.1,
+                        40,
+                        factor,
+                    );
+                    continue;
+                }
+                let on = flags.on[i];
+                let a = usize::from(on);
+                let small = !matches!(n.kind.as_str(), "keystone" | "notable" | "socket");
+                if !sprites.paint_scaled(
+                    art,
+                    &canvas,
+                    if on { "active" } else { "inactive" },
+                    d.icon[a],
+                    d.frame[a],
+                    x,
+                    y,
+                    r * if small { 1.85 } else { 2.1 },
+                    if small { 13 } else { 20 },
+                    factor,
+                ) {
+                    dot_color(
+                        &canvas,
+                        if on {
+                            0
+                        } else if n.kind == "socket" {
+                            1
+                        } else {
+                            3
+                        },
+                    );
+                    canvas.arc(x, y, r, 0., TAU);
+                    let _ = canvas.fill();
+                }
+                if on {
+                    let radius = r * 1.52 + 0.8;
+                    canvas.arc(x, y, radius, 0., TAU);
+                    canvas.set_source_rgba(0.15, 0.095, 0.045, 0.88);
+                    canvas.set_line_width(2.4);
+                    let _ = canvas.stroke();
+                    canvas.arc(x, y, radius, 0., TAU);
+                    canvas.set_source_rgb(1., 0.82, 0.45);
+                    canvas.set_line_width(1.4);
+                    let _ = canvas.stroke();
+                }
+            }
+        }
+    }
     drop(canvas);
     Some(frame)
 }
 fn tile_cost(factor: i32) -> usize {
     ((EDGE_TILE + EDGE_PAD * 2) as usize * factor as usize).pow(2) * 4
 }
-impl EdgeCache {
+impl WorldTileCache {
     #[allow(clippy::too_many_arguments)]
     pub(super) fn paint(
         &mut self,
@@ -804,16 +886,22 @@ impl EdgeCache {
         data: &Tree,
         flags: &Palette,
         spatial: &Spatial,
+        art: &Art,
+        detail: &[Detail],
     ) -> bool {
-        if !(0.046..EDGE_REFERENCE_Z).contains(&p.z) {
+        if !(OVERVIEW_MAX_Z..EDGE_MAX_Z).contains(&p.z) {
             return false;
         }
         let (a, b, c, d) = world_rect(p, 0.);
         let tile = |world: f64| (world / EDGE_WORLD).floor() as i32;
         let (x0, y0, x1, y1) = (tile(a), tile(b), tile(c), tile(d));
-        let factor = factor.clamp(1, 2);
-        let cost = tile_cost(factor);
         let count = i64::from(x1 - x0 + 1) * i64::from(y1 - y0 + 1);
+        let factor = if count > (EDGE_BUDGET / tile_cost(2)) as i64 {
+            1
+        } else {
+            factor.clamp(1, 2)
+        };
+        let cost = tile_cost(factor);
         if count <= 0 || count > (EDGE_BUDGET / cost) as i64 {
             return false;
         }
@@ -831,9 +919,16 @@ impl EdgeCache {
                         continue;
                     }
                     budget -= 1;
-                    let Some(texture) = edge_raster((tx, ty), factor, filter, data, flags, spatial)
-                        .and_then(frame_texture)
-                    else {
+                    let Some(texture) = tile_raster(
+                        (tx, ty),
+                        factor,
+                        filter,
+                        data,
+                        flags,
+                        spatial,
+                        Some((art, detail, &mut self.sprites)),
+                    )
+                    .and_then(frame_texture) else {
                         return false;
                     };
                     while self.bytes + cost > EDGE_BUDGET {
@@ -864,7 +959,7 @@ impl EdgeCache {
             }
         }
         // Cold tiles must not block a frame or leave gaps. Until every
-        // visible tile is ready, the same exact inline edge path is used.
+        // visible tile is ready, the same exact inline scene path is used.
         if touched != count {
             return false;
         }
@@ -896,26 +991,28 @@ mod edge_tests {
         };
         let data = Tree {
             nodes: vec![
-                node("a", EDGE_WORLD - 200., 1800.),
-                node("b", EDGE_WORLD + 300., 2200.),
+                node("a", EDGE_WORLD - 200., 180. / EDGE_REFERENCE_Z),
+                node("b", EDGE_WORLD + 300., 220. / EDGE_REFERENCE_Z),
             ],
             edges: vec![(0, 1)],
         };
         let mut flags = Palette::default();
         flags.update(1, &data, &BTreeSet::from(["a".into(), "b".into()]), None);
         let spatial = Spatial::new(&data);
-        let mut left = edge_raster((0, 0), 1, Filter::Whole, &data, &flags, &spatial).unwrap();
-        let mut right = edge_raster((1, 0), 1, Filter::Whole, &data, &flags, &spatial).unwrap();
+        let mut left =
+            tile_raster((0, 0), 1, Filter::Whole, &data, &flags, &spatial, None).unwrap();
+        let mut right =
+            tile_raster((1, 0), 1, Filter::Whole, &data, &flags, &spatial, None).unwrap();
         let (direct, ctx) = scene_cache_frame(EDGE_TILE * 2, EDGE_TILE, 1).unwrap();
         ctx.set_line_width(1.8);
         ctx.set_source_rgb(0.81, 0.62, 0.35);
         ctx.move_to(
             (EDGE_WORLD - 200.) * EDGE_REFERENCE_Z,
-            1800. * EDGE_REFERENCE_Z,
+            180. / EDGE_REFERENCE_Z * EDGE_REFERENCE_Z,
         );
         ctx.line_to(
             (EDGE_WORLD + 300.) * EDGE_REFERENCE_Z,
-            2200. * EDGE_REFERENCE_Z,
+            220. / EDGE_REFERENCE_Z * EDGE_REFERENCE_Z,
         );
         ctx.stroke().unwrap();
         drop(ctx);

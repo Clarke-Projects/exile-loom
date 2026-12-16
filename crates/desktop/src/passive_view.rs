@@ -1,7 +1,8 @@
 #[path = "passive_scene_cache.rs"]
 mod passive_scene_cache;
 use passive_scene_cache::{
-    EdgeCache, OverviewCache, Palette, Spatial, SpriteCache, TreeCanvas, frame_texture, world_rect,
+    OverviewCache, Palette, Spatial, SpriteCache, TreeCanvas, WorldTileCache, frame_texture,
+    world_rect,
 };
 #[cfg(test)]
 #[path = "passive_perf_probe.rs"]
@@ -1035,7 +1036,7 @@ fn page_inner(release: &Path, build: &Value, edit: Option<PassiveEdit>, inline: 
         let (marked_only, marks_rc) = (marked_only.clone(), marks_rc.clone());
         let (spatial, palette, revision) = (spatial.clone(), palette.clone(), revision.clone());
         let sprites = RefCell::new(SpriteCache::default());
-        let edges = RefCell::new(EdgeCache::default());
+        let edges = RefCell::new(WorldTileCache::default());
         let overview = RefCell::new(OverviewCache::default());
         let all_bounds = bounds(&data, |_| true).unwrap_or(map_bounds);
         let placement: Value = serde_json::from_str(include_str!(
@@ -1281,16 +1282,20 @@ fn page_inner(release: &Path, build: &Value, edit: Option<PassiveEdit>, inline: 
                 };
                 let c = &canvas;
                 let view_nodes = spatial.nodes(world_rect(p, 35.));
-                if !edges.borrow_mut().paint(
-                    target,
-                    p,
-                    factor,
-                    current,
-                    revision.get(),
-                    &data,
-                    &palette,
-                    &spatial,
-                ) {
+                let tiled = !marked_only.get()
+                    && edges.borrow_mut().paint(
+                        target,
+                        p,
+                        factor,
+                        current,
+                        revision.get(),
+                        &data,
+                        &palette,
+                        &spatial,
+                        &art,
+                        &index,
+                    );
+                if !tiled {
                     let view_edges = spatial.edges(world_rect(p, 0.));
                     for active in [false, true] {
                         c.set_line_width(if active { 1.8 } else { 0.8 });
@@ -1326,8 +1331,21 @@ fn page_inner(release: &Path, build: &Value, edit: Option<PassiveEdit>, inline: 
                         let _ = c.stroke();
                     }
                 }
-                let mut selected = None;
-                for layer in 0..3 {
+                let mut selected = if tiled {
+                    picked
+                        .get()
+                        .filter(|&i| palette.visible(i, current))
+                        .map(|i| {
+                            let n = &data.nodes[i];
+                            let d = &index[i];
+                            let (x, y) = p.to_screen(n.x, n.y);
+                            let r = node_radius(&n.kind, d.generic_attribute, d.start, p.z);
+                            (x, y, r)
+                        })
+                } else {
+                    None
+                };
+                for layer in if tiled { 2..3 } else { 0..3 } {
                     for &i in &view_nodes {
                         let n = &data.nodes[i];
                         let bits = &index[i];
