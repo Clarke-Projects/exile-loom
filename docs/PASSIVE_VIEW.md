@@ -1,6 +1,8 @@
 # Native passive-tree viewer
 
-The GTK passive tab reads the same verified tree graph database as the native Codex. The selected build supplies node IDs only; the viewer never writes allocations or implies nodes missing from that build. Blank builds use the real class start and show an unallocated graph.
+The GTK passive tab reads the same verified tree graph database as the native Codex. The bundled Demon Magus plan and imported references are read-only. To allocate your own route, use **Builds → New build**, open **Passive Tree**, enter a budget and select **Set point budget**. Blank builds start at the actual class root.
+
+On the published inspector-based workflow, select an adjacent passive and use **Allocate passive**. A canvas click alone inspects the node. **Refund passive** is deliberately separate so ordinary browsing cannot refund a node. **Undo**, **Redo** and **Find routes** operate on an editable route. Search by an exact ID with a leading `#`, or by the name/stat.
 
 - Scroll to zoom around the pointer; drag to pan. Click the minimap to reposition, and use its cyan outline to see the viewport.
 - **Whole tree**, **Main tree** and **Allocated only** filter the graph without mutating the plan. **Fit allocation** is unavailable for an empty plan. **Class start** jumps to the graph's actual class root.
@@ -9,7 +11,7 @@ The GTK passive tab reads the same verified tree graph database as the native Co
 
 ## Source and limits
 
-The graph comes from the pinned GGG export already regenerated into the native release database. The WebP sheets and atlas manifest in `assets/passive-tree/` are copied byte-for-byte from the sibling offline planner's pinned sprite pack. The app does not fetch replacements online. It uses official node positions and links, with straight line edges; themed ascendancy panels, click-to-allocate/refund, weapon-set editing, jewel assignment and curved orbit rendering are not reproduced here. The inspector follows base exported stat text; it does not calculate the selected skill or invent unspecified modifiers.
+The graph comes from the pinned GGG export already regenerated into the native release database. The WebP sheets and atlas manifest in `assets/passive-tree/` are copied byte-for-byte from the sibling offline planner's pinned sprite pack. The app does not fetch replacements online. It uses official node positions and links, with straight line edges. Themed ascendancy panels and curved orbit rendering are still open. Weapon routes and ordinary verified Sapphire assignments are scoped as described below. The inspector follows base exported stat text; it does not calculate the selected skill or invent unspecified modifiers.
 
 ## Validation
 
@@ -22,8 +24,7 @@ The opt-in test needs a local display, builds the actual GTK tree, selects Wilds
 
 ## Current scoped builds
 
-The earlier read-only checkpoint above still describes the protected Demon Magus
-fixture and imported references. New native builds can save a common route;
+New native builds can save a common route;
 the **Weapon routes** tab explicitly adds Set I/II paths inside the recorded
 budget. The active set from Equipment also updates the rendered route and
 character subtotals. Generic attribute choices on a scoped route are explicit,
