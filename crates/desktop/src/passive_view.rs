@@ -2293,6 +2293,28 @@ mod tests {
         assert!(parse_planned(&serde_json::json!({"tree":[]})).is_empty());
         assert_eq!(start_id("Druid"), Some("61525"));
     }
+    #[test]
+    fn new_build_chain_is_editable_copy_chain_is_protected() {
+        // Mirrors the "New build" dialog's save handler (build_home.rs):
+        // main.rs derives tree editability as `persistent && !chosen.snapshot`,
+        // so a created build must NOT be a snapshot or its Passive Tree page
+        // would render read-only. "Copy Demon Magus" passes copy=true, which
+        // pins the bundled plan as a protected snapshot on purpose.
+        let db = builds::Store::memory().unwrap();
+        let fresh = db
+            .create("Editable check", "Witch", "Infernalist", false)
+            .unwrap();
+        assert!(!fresh.snapshot, "New build must open an editable tree");
+        let dup = db.duplicate(&fresh, "Duplicate check").unwrap();
+        assert!(!dup.snapshot, "duplicating an editable build stays editable");
+        let copied = db
+            .create("Magus copy", "Witch", "Infernalist", true)
+            .unwrap();
+        assert!(
+            copied.snapshot,
+            "Copy Demon Magus stays a protected snapshot"
+        );
+    }
 }
 
 #[cfg(test)]
