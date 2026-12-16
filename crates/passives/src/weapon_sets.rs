@@ -1,6 +1,6 @@
 //! Exact graph topology for native shared and weapon-specific routes.
 //! This is not a class override, item bonus, jewel, or point-earning engine.
-use super::{MAX_BUDGET, RouteGraph, declares, flag, special};
+use super::{LEGACY_MAX_BUDGET, MAX_BUDGET, RouteGraph, declares, flag, special};
 use catalog::Tree;
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
@@ -51,8 +51,8 @@ pub struct Budget {
     pub per_set_cap: u16,
 }
 impl Budget {
-    fn validate(self) -> Result<(), Error> {
-        if self.shared_pool > MAX_BUDGET || self.per_set_cap > self.shared_pool {
+    fn validate_up_to(self, maximum: u16) -> Result<(), Error> {
+        if self.shared_pool > maximum || self.per_set_cap > self.shared_pool {
             return Err(Error::BadBudget);
         }
         Ok(())
@@ -211,7 +211,7 @@ pub struct WeaponRoutes {
 }
 impl WeaponRoutes {
     pub fn new(graph: &WeaponGraph, budget: Budget) -> Result<Self, Error> {
-        budget.validate()?;
+        budget.validate_up_to(MAX_BUDGET)?;
         Ok(Self {
             class: graph.class.clone(),
             budget,
@@ -235,6 +235,7 @@ impl WeaponRoutes {
             .collect()
     }
     pub fn set_budget(&self, budget: Budget, graph: &WeaponGraph) -> Result<Self, Error> {
+        budget.validate_up_to(MAX_BUDGET)?;
         let mut next = self.clone();
         next.budget = budget;
         next.validate(graph)?;
@@ -256,6 +257,13 @@ impl WeaponRoutes {
             next.scopes[scope.index()].insert(id.into());
         }
         next.validate(graph)?;
+        for set in Set::ALL {
+            if next.active(set).len() > usize::from(MAX_BUDGET)
+                && next.active(set).len() > self.active(set).len()
+            {
+                return Err(Error::PointLimit(set.scope()));
+            }
+        }
         Ok(next)
     }
     pub fn toggle(&self, id: &str, scope: Scope, graph: &WeaponGraph) -> Result<Self, Error> {
@@ -269,7 +277,7 @@ impl WeaponRoutes {
         if self.class != graph.class {
             return Err(Error::WrongClass);
         }
-        self.budget.validate()?;
+        self.budget.validate_up_to(LEGACY_MAX_BUDGET)?;
         let mut seen = BTreeSet::new();
         for scope in Scope::ALL {
             for id in self.allocated(scope) {
@@ -314,7 +322,7 @@ impl WeaponRoutes {
         let points = |key: &str| {
             v[key]
                 .as_u64()
-                .filter(|n| *n <= u64::from(MAX_BUDGET))
+                .filter(|n| *n <= u64::from(LEGACY_MAX_BUDGET))
                 .map(|n| n as u16)
                 .ok_or(Error::BadBudget)
         };
@@ -322,10 +330,15 @@ impl WeaponRoutes {
             shared_pool: points("sharedPool")?,
             per_set_cap: points("perSetCap")?,
         };
-        let mut state = Self::new(graph, budget)?;
+        budget.validate_up_to(LEGACY_MAX_BUDGET)?;
+        let mut state = Self {
+            class: graph.class.clone(),
+            budget,
+            scopes: std::array::from_fn(|_| BTreeSet::new()),
+        };
         for scope in Scope::ALL {
             let list = v[scope.key()].as_array().ok_or(Error::InvalidDocument)?;
-            if list.len() > usize::from(MAX_BUDGET) {
+            if list.len() > usize::from(LEGACY_MAX_BUDGET) {
                 return Err(Error::PointLimit(scope));
             }
             for id in list {

@@ -1,4 +1,6 @@
 //! Topology only, deliberately independent of GTK, build storage and calculations.
+mod ascendancy;
+use ascendancy::AscendancyGraph;
 pub mod jewels;
 pub mod tree_diff;
 pub mod weapon_sets;
@@ -6,7 +8,11 @@ use catalog::Tree;
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
-pub const MAX_BUDGET: u16 = 124;
+/// Baseline 1.0 planning ceilings. Weapon specialization is not an extra
+/// ordinary point pool; ascendancy is tracked separately.
+pub const MAX_BUDGET: u16 = 123;
+pub const MAX_ASCENDANCY_BUDGET: u16 = 8;
+const LEGACY_MAX_BUDGET: u16 = 124;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Attribute {
@@ -28,6 +34,8 @@ impl Attribute {
 pub struct RouteState {
     pub budget: Option<u16>,
     pub allocated: BTreeSet<String>,
+    /// Allocations on the chosen ascendancy's separate graph.
+    pub ascendancy: BTreeSet<String>,
     /// Nodes the owner marked for attention without spending points — the
     /// HTML planner's `state.marks` ("Marked. No points changed."). Marks are
     /// independent of allocation: marking or refunding never removes a mark,
@@ -43,15 +51,22 @@ impl RouteState {
             .iter()
             .map(|(k, v)| (k, v.name()))
             .collect::<BTreeMap<_, _>>();
-        serde_json::json!({"budget":self.budget,"allocated":self.allocated,"marks":self.marks,"attributes":attrs})
+        let mut value = serde_json::json!({"budget":self.budget,"allocated":self.allocated,"marks":self.marks,"attributes":attrs});
+        if !self.ascendancy.is_empty() {
+            value["ascendancy"] = serde_json::json!(self.ascendancy);
+        }
+        value
     }
     pub fn from_json(v: &Value) -> Result<Self, String> {
         let o = v
             .as_object()
             .filter(|o| {
-                (o.len() == 2 || o.len() == 3 || o.len() == 4)
+                (2..=5).contains(&o.len())
                     && o.keys().all(|k| {
-                        matches!(k.as_str(), "budget" | "allocated" | "marks" | "attributes")
+                        matches!(
+                            k.as_str(),
+                            "budget" | "allocated" | "marks" | "attributes" | "ascendancy"
+                        )
                     })
             })
             .ok_or("Malformed passive route object.")?;
@@ -59,7 +74,7 @@ impl RouteState {
             Some(Value::Null) => None,
             Some(v) => Some(
                 v.as_u64()
-                    .filter(|n| *n <= u64::from(MAX_BUDGET))
+                    .filter(|n| *n <= u64::from(LEGACY_MAX_BUDGET))
                     .ok_or("Invalid passive budget.")? as u16,
             ),
             None => return Err("Missing passive budget.".into()),
@@ -111,12 +126,39 @@ impl RouteState {
                 attributes.insert(id.to_owned(), kind);
             }
         }
+        let mut ascendancy = BTreeSet::new();
+        if let Some(raw) = o.get("ascendancy") {
+            for v in raw.as_array().ok_or("Malformed ascendancy passive IDs.")? {
+                let id = v
+                    .as_str()
+                    .filter(|id| id.parse::<u32>().is_ok_and(|n| n.to_string() == *id))
+                    .ok_or("Invalid ascendancy passive ID.")?;
+                if allocated.contains(id) || !ascendancy.insert(id.to_owned()) {
+                    return Err("Repeated passive ID across or within point pools.".into());
+                }
+            }
+        }
         Ok(Self {
             budget,
             allocated,
+            ascendancy,
             marks,
             attributes,
         })
+    }
+
+    /// Existing 124-point drafts are readable; they cannot spend above 123.
+    /// No allocations are deleted or truncated when they are reopened.
+    pub fn main_budget(&self) -> Option<u16> {
+        self.budget.map(|budget| budget.min(MAX_BUDGET))
+    }
+
+    pub fn contains(&self, id: &str) -> bool {
+        self.allocated.contains(id) || self.ascendancy.contains(id)
+    }
+
+    pub fn all_allocated(&self) -> BTreeSet<String> {
+        self.allocated.union(&self.ascendancy).cloned().collect()
     }
 }
 
@@ -146,6 +188,7 @@ pub enum Error {
     Disconnect,
     NoBudget,
     Budget,
+    AscendancyBudget,
     Attribute,
 }
 impl Error {
@@ -159,7 +202,8 @@ impl Error {
                 "Refund branches from the outside in; this passive still connects allocated nodes."
             }
             Self::NoBudget => "Set your planned point budget first.",
-            Self::Budget => "Points must fit your manually set budget (maximum 124).",
+            Self::Budget => "Points must fit your planning budget (123 maximum).",
+            Self::AscendancyBudget => "Ascendancy points have a separate limit of 8.",
             Self::Attribute => "Only an allocated generic attribute passive accepts a choice.",
         }
     }
@@ -190,9 +234,11 @@ fn flag(raw: &Value, k: &str) -> bool {
         .is_some_and(|v| !v.is_null() && v.as_bool() != Some(false))
 }
 fn special(raw: &Value) -> bool {
+    flag(raw, "ascendancyId") || nonstandard(raw)
+}
+fn nonstandard(raw: &Value) -> bool {
     [
         "isAscendancyStart",
-        "ascendancyId",
         "isMastery",
         "isJewelSocket",
         "isBlighted",
@@ -221,10 +267,18 @@ pub struct RouteGraph {
     root: String,
     ordinary: BTreeMap<String, BTreeSet<String>>,
     attributes: BTreeMap<String, u16>,
+    ascendancy: Option<AscendancyGraph>,
 }
 
 impl RouteGraph {
     pub fn new(data: &Tree, class: &str) -> Result<Self, Error> {
+        Self::with_ascendancy(data, class, "")
+    }
+
+    /// Build the main graph plus exactly the selected ascendancy. The pinned
+    /// start identifies its side graph; its link to the class start does not
+    /// grant cross-domain routing or consume an ascendancy point.
+    pub fn with_ascendancy(data: &Tree, class: &str, choice: &str) -> Result<Self, Error> {
         let ci = class_index(class).ok_or(Error::Start)?;
         let raw: Vec<Value> = data
             .nodes
@@ -295,10 +349,14 @@ impl RouteGraph {
                 (amount > 0).then(|| (n.id.clone(), amount))
             })
             .collect();
+        let ascendancy = (!choice.is_empty())
+            .then(|| AscendancyGraph::verified(data, &raw, class, choice))
+            .transpose()?;
         Ok(Self {
             root: root.into(),
             ordinary,
             attributes,
+            ascendancy,
         })
     }
 
@@ -349,23 +407,77 @@ impl RouteGraph {
     pub fn root(&self) -> &str {
         &self.root
     }
+    pub fn ascendancy_root(&self) -> Option<&str> {
+        self.ascendancy.as_ref().map(|g| g.root.as_str())
+    }
+
+    pub fn ascendancy_spent(&self, state: &RouteState) -> usize {
+        self.ascendancy.as_ref().map_or(0, |g| {
+            state
+                .ascendancy
+                .iter()
+                .filter(|id| !g.free.contains(*id))
+                .count()
+        })
+    }
+
     fn connected(&self, allocated: &BTreeSet<String>) -> bool {
-        let mut seen: BTreeSet<&str> = BTreeSet::new();
-        let mut queue = VecDeque::from([self.root.as_str()]);
-        while let Some(node) = queue.pop_front() {
-            if let Some(neighbors) = self.ordinary.get(node) {
-                for n in neighbors {
-                    if allocated.contains(n) && seen.insert(n) {
-                        queue.push_back(n);
+        connected(&self.ordinary, &self.root, allocated)
+    }
+
+    /// Rebuild the validated route from a known pinned build snapshot. Never
+    /// discard a node to force an imported snapshot to fit the editable graph.
+    pub fn seed_snapshot(&self, rows: &Value) -> Result<RouteState, Error> {
+        let mut route = RouteState {
+            budget: Some(MAX_BUDGET),
+            ..RouteState::default()
+        };
+        for row in rows.as_array().ok_or(Error::Unverified)? {
+            let id = row["id"].as_str().ok_or(Error::Unverified)?;
+            if self
+                .ascendancy
+                .as_ref()
+                .is_some_and(|g| g.adjacency.contains_key(id))
+            {
+                if !route.ascendancy.insert(id.to_owned()) {
+                    return Err(Error::Unverified);
+                }
+            } else {
+                if !self.ordinary.contains_key(id) || !route.allocated.insert(id.to_owned()) {
+                    return Err(Error::Unverified);
+                }
+                if let Some(amount) = self.attributes.get(id) {
+                    let explicit = row.get("attribute").filter(|choice| !choice.is_null());
+                    let choice = if let Some(explicit) = explicit {
+                        Some(
+                            Attribute::ALL
+                                .into_iter()
+                                .find(|attr| explicit.as_str() == Some(attr.name()))
+                                .ok_or(Error::Attribute)?,
+                        )
+                    } else {
+                        Attribute::ALL.into_iter().find(|attr| {
+                            let exact = format!("+{amount} to {}", attr.name());
+                            row["stats"]
+                                .as_array()
+                                .into_iter()
+                                .flatten()
+                                .any(|stat| stat.as_str() == Some(&exact))
+                        })
+                    };
+                    if let Some(choice) = choice {
+                        route.attributes.insert(id.to_owned(), choice);
                     }
                 }
             }
         }
-        seen.len() == allocated.len()
+        self.validate(&route)?;
+        Ok(route)
     }
+
     pub fn validate(&self, state: &RouteState) -> Result<(), Error> {
         if let Some(b) = state.budget {
-            if b > MAX_BUDGET || state.allocated.len() > usize::from(b) {
+            if b > LEGACY_MAX_BUDGET || state.allocated.len() > usize::from(b) {
                 return Err(Error::Budget);
             }
         } else if !state.allocated.is_empty() {
@@ -381,10 +493,24 @@ impl RouteGraph {
         if state.allocated.contains(&self.root) || !self.connected(&state.allocated) {
             return Err(Error::Unverified);
         }
+        if !state.ascendancy.is_empty() {
+            let graph = self.ascendancy.as_ref().ok_or(Error::Unverified)?;
+            if state.ascendancy.contains(&graph.root)
+                || !connected(&graph.adjacency, &graph.root, &state.ascendancy)
+            {
+                return Err(Error::Unverified);
+            }
+            if self.ascendancy_spent(state) > usize::from(MAX_ASCENDANCY_BUDGET) {
+                return Err(Error::AscendancyBudget);
+            }
+        }
         Ok(())
     }
     pub fn set_budget(&self, state: &RouteState, value: u16) -> Result<RouteState, Error> {
         self.validate(state)?;
+        if value > MAX_BUDGET {
+            return Err(Error::Budget);
+        }
         let mut next = state.clone();
         next.budget = Some(value);
         self.validate(&next)?;
@@ -392,12 +518,43 @@ impl RouteGraph {
     }
     pub fn toggle(&self, state: &RouteState, id: &str) -> Result<RouteState, Error> {
         self.validate(state)?;
+        if let Some(graph) = self
+            .ascendancy
+            .as_ref()
+            .filter(|g| g.adjacency.contains_key(id))
+        {
+            let neighbors = graph
+                .adjacency
+                .get(id)
+                .filter(|_| id != graph.root)
+                .ok_or(Error::Blocked)?;
+            let mut next = state.clone();
+            if next.ascendancy.remove(id) {
+                if !connected(&graph.adjacency, &graph.root, &next.ascendancy) {
+                    return Err(Error::Disconnect);
+                }
+            } else {
+                if !neighbors.contains(&graph.root)
+                    && !neighbors.iter().any(|n| next.ascendancy.contains(n))
+                {
+                    return Err(Error::NotAdjacent);
+                }
+                if !graph.free.contains(id)
+                    && self.ascendancy_spent(state) >= usize::from(MAX_ASCENDANCY_BUDGET)
+                {
+                    return Err(Error::AscendancyBudget);
+                }
+                next.ascendancy.insert(id.to_owned());
+            }
+            self.validate(&next)?;
+            return Ok(next);
+        }
         let neighbors = self
             .ordinary
             .get(id)
             .filter(|_| id != self.root)
             .ok_or(Error::Blocked)?;
-        let budget = state.budget.ok_or(Error::NoBudget)?;
+        let budget = state.main_budget().ok_or(Error::NoBudget)?;
         let mut next = state.clone();
         if next.allocated.remove(id) {
             next.attributes.remove(id);
@@ -436,37 +593,21 @@ impl RouteGraph {
         Ok(next)
     }
 
-    /// The owned boundary: the class start plus every allocated passive. Routes
-    /// extend outward from here; owned nodes are never re-allocated.
-    fn owned_set(&self, state: &RouteState) -> BTreeSet<String> {
-        let mut owned = BTreeSet::new();
-        owned.insert(self.root.clone());
-        owned.extend(state.allocated.iter().cloned());
-        owned
-    }
-
-    /// Nodes the owner could allocate next: ordinarily allocatable, not yet
-    /// allocated, adjacent to the owned boundary and affordable within the
-    /// budget. This drives the HTML planner's "CanAllocate" frame state — the
-    /// renderer highlights exactly this set. Without a budget nothing is
-    /// allocatable (toggle would fail with NoBudget), so the frontier is empty.
+    /// All adjacent unallocated nodes that are affordable in their own pool.
     pub fn allocatable_frontier(&self, state: &RouteState) -> BTreeSet<String> {
-        let Some(budget) = state.budget else {
-            return BTreeSet::new();
-        };
-        if state.allocated.len() >= usize::from(budget) {
-            return BTreeSet::new();
-        }
         let mut out = BTreeSet::new();
-        for (id, neighbors) in &self.ordinary {
-            if id == &self.root || state.allocated.contains(id) {
-                continue;
-            }
-            if neighbors.contains(&self.root)
-                || neighbors.iter().any(|n| state.allocated.contains(n))
-            {
-                out.insert(id.clone());
-            }
+        if state
+            .main_budget()
+            .is_some_and(|budget| state.allocated.len() < usize::from(budget))
+        {
+            out.extend(frontier(&self.ordinary, &self.root, &state.allocated));
+        }
+        if let Some(g) = &self.ascendancy {
+            let room = self.ascendancy_spent(state) < usize::from(MAX_ASCENDANCY_BUDGET);
+            out.extend(
+                frontier(&g.adjacency, &g.root, &state.ascendancy)
+                    .filter(|id| room || g.free.contains(id)),
+            );
         }
         out
     }
@@ -480,56 +621,62 @@ impl RouteGraph {
         goal: &str,
         blocked: &BTreeSet<String>,
     ) -> Option<Route> {
-        if goal == self.root
-            || state.allocated.contains(goal)
+        let (adjacency, root, allocated) = self.domain(state, goal);
+        if goal == root
+            || allocated.contains(goal)
             || blocked.contains(goal)
-            || !self.ordinary.contains_key(goal)
+            || !adjacency.contains_key(goal)
         {
             return None;
         }
-        let owned = self.owned_set(state);
-        // `prev` chains unallocated nodes back to a seed; `seed_owner` records
-        // the owned node each seed steps off from. Seeding walks the owned set in
-        // sorted order so results are deterministic.
+        let mut owned = allocated.clone();
+        owned.insert(root.to_owned());
+        // A paid node adds one point; a source-flagged free ascendancy
+        // passive adds zero. A stable priority queue yields the cheapest path.
         let mut prev: BTreeMap<String, String> = BTreeMap::new();
         let mut seed_owner: BTreeMap<String, String> = BTreeMap::new();
-        let mut seen: BTreeSet<String> = BTreeSet::new();
-        let mut queue: VecDeque<String> = VecDeque::new();
+        let mut distance: BTreeMap<String, usize> = BTreeMap::new();
+        let mut queue: BTreeSet<(usize, String)> = BTreeSet::new();
         for owner in &owned {
-            let Some(neighbours) = self.ordinary.get(owner) else {
+            let Some(neighbors) = adjacency.get(owner) else {
                 continue;
             };
-            for nb in neighbours {
-                if seen.contains(nb)
-                    || owned.contains(nb)
-                    || blocked.contains(nb)
-                    || !self.ordinary.contains_key(nb)
-                {
+            for nb in neighbors {
+                if owned.contains(nb) || blocked.contains(nb) || distance.contains_key(nb) {
                     continue;
                 }
-                seen.insert(nb.clone());
+                let cost = self.node_point_cost(nb);
+                distance.insert(nb.clone(), cost);
                 seed_owner.insert(nb.clone(), owner.clone());
-                queue.push_back(nb.clone());
+                queue.insert((cost, nb.clone()));
             }
         }
-        while let Some(node) = queue.pop_front() {
-            let Some(neighbours) = self.ordinary.get(&node) else {
+        let mut found = false;
+        while let Some((cost, node)) = queue.pop_first() {
+            if node == goal {
+                found = true;
+                break;
+            }
+            let Some(neighbors) = adjacency.get(&node) else {
                 continue;
             };
-            for nb in neighbours {
-                if seen.contains(nb)
-                    || owned.contains(nb)
-                    || blocked.contains(nb)
-                    || !self.ordinary.contains_key(nb)
-                {
+            for nb in neighbors {
+                if owned.contains(nb) || blocked.contains(nb) {
                     continue;
                 }
-                seen.insert(nb.clone());
+                let candidate = cost + self.node_point_cost(nb);
+                if let Some(old_cost) = distance.get(nb) {
+                    if candidate >= *old_cost {
+                        continue;
+                    }
+                    queue.remove(&(*old_cost, nb.clone()));
+                }
+                distance.insert(nb.clone(), candidate);
                 prev.insert(nb.clone(), node.clone());
-                queue.push_back(nb.clone());
+                queue.insert((candidate, nb.clone()));
             }
         }
-        if !seen.contains(goal) {
+        if !found {
             return None;
         }
         let mut nodes = vec![goal.to_owned()];
@@ -587,7 +734,7 @@ impl RouteGraph {
                 frontier.push(b);
             }
         }
-        accepted.sort_by_key(|r| (r.cost(), r.nodes.len()));
+        accepted.sort_by_key(|r| (self.route_cost(r), r.nodes.len()));
         Ok(accepted)
     }
     /// Allocate every node on `route`, in order, after re-verifying the route is
@@ -599,29 +746,92 @@ impl RouteGraph {
         if route.nodes.is_empty() {
             return Ok(state.clone());
         }
-        if route.from != self.root && !state.allocated.contains(&route.from) {
+        let (adjacency, root, allocated) = self.domain(state, &route.nodes[0]);
+        if route.from != root && !allocated.contains(&route.from) {
             return Err(Error::NotAdjacent);
-        }
-        let budget = state.budget.ok_or(Error::NoBudget)?;
-        if state.allocated.len() + route.nodes.len() > usize::from(budget) {
-            return Err(Error::Budget);
         }
         let mut next = state.clone();
         let mut parent = route.from.as_str();
         for node in &route.nodes {
-            let neighbours = self.ordinary.get(node).ok_or(Error::Blocked)?;
-            if next.allocated.contains(node) {
+            let neighbors = adjacency.get(node).ok_or(Error::Blocked)?;
+            if node == root || next.contains(node) {
                 return Err(Error::Unverified);
             }
-            if !neighbours.contains(parent) {
+            if !neighbors.contains(parent) {
                 return Err(Error::NotAdjacent);
             }
-            next.allocated.insert(node.clone());
+            next = self.toggle(&next, node)?;
             parent = node.as_str();
         }
-        self.validate(&next)?;
         Ok(next)
     }
+
+    pub fn route_cost(&self, route: &Route) -> usize {
+        route.nodes.iter().map(|id| self.node_point_cost(id)).sum()
+    }
+
+    fn node_point_cost(&self, id: &str) -> usize {
+        usize::from(
+            !self
+                .ascendancy
+                .as_ref()
+                .is_some_and(|g| g.free.contains(id)),
+        )
+    }
+
+    fn domain<'a>(
+        &'a self,
+        state: &'a RouteState,
+        id: &str,
+    ) -> (
+        &'a BTreeMap<String, BTreeSet<String>>,
+        &'a str,
+        &'a BTreeSet<String>,
+    ) {
+        if let Some(g) = self
+            .ascendancy
+            .as_ref()
+            .filter(|g| g.adjacency.contains_key(id))
+        {
+            (&g.adjacency, &g.root, &state.ascendancy)
+        } else {
+            (&self.ordinary, &self.root, &state.allocated)
+        }
+    }
+}
+
+fn connected(
+    adjacency: &BTreeMap<String, BTreeSet<String>>,
+    root: &str,
+    allocated: &BTreeSet<String>,
+) -> bool {
+    let mut seen: BTreeSet<&str> = BTreeSet::new();
+    let mut queue = VecDeque::from([root]);
+    while let Some(node) = queue.pop_front() {
+        if let Some(neighbors) = adjacency.get(node) {
+            for n in neighbors {
+                if allocated.contains(n) && seen.insert(n) {
+                    queue.push_back(n);
+                }
+            }
+        }
+    }
+    seen.len() == allocated.len()
+}
+
+fn frontier<'a>(
+    adjacency: &'a BTreeMap<String, BTreeSet<String>>,
+    root: &'a str,
+    allocated: &'a BTreeSet<String>,
+) -> impl Iterator<Item = String> + 'a {
+    adjacency
+        .iter()
+        .filter(move |(id, neighbors)| {
+            id.as_str() != root
+                && !allocated.contains(*id)
+                && (neighbors.contains(root) || neighbors.iter().any(|n| allocated.contains(n)))
+        })
+        .map(|(id, _)| id.clone())
 }
 
 #[cfg(test)]
@@ -650,6 +860,7 @@ mod tests {
             allocated: BTreeSet::from(["42".into()]),
             marks: BTreeSet::new(),
             attributes: BTreeMap::new(),
+            ..RouteState::default()
         };
         assert_eq!(RouteState::from_json(&s.to_json()).unwrap(), s);
         // A draft saved before marks existed stays loadable.
@@ -660,6 +871,7 @@ mod tests {
             allocated: BTreeSet::from(["42".into()]),
             marks: BTreeSet::from(["7".into(), "9".into()]),
             attributes: BTreeMap::new(),
+            ..RouteState::default()
         };
         assert_eq!(RouteState::from_json(&marked.to_json()).unwrap(), marked);
         assert!(
@@ -685,6 +897,109 @@ mod tests {
         assert!(
             RouteState::from_json(&serde_json::json!({"budget":2,"allocated":["042"]})).is_err()
         );
+    }
+    #[test]
+    fn pinned_demon_magus_is_an_editable_120_plus_8_route() {
+        let data = catalog::tree(&catalog::default_release()).unwrap();
+        let g = RouteGraph::with_ascendancy(&data, "Witch", "Infernalist").unwrap();
+        let model: Value =
+            serde_json::from_str(include_str!("../../../assets/preview/planned-input.json"))
+                .unwrap();
+        let plan = g.seed_snapshot(&model["tree"]).unwrap();
+        assert_eq!(plan.main_budget(), Some(123));
+        assert_eq!(plan.allocated.len(), 120);
+        assert_eq!(g.ascendancy_spent(&plan), 8);
+        assert_eq!(plan.all_allocated().len(), 128);
+        assert_eq!(g.ascendancy_root(), Some("32699"));
+        assert!(plan.ascendancy.contains("13174"));
+        let refunded = g.toggle(&plan, "13174").unwrap();
+        assert_eq!(refunded.allocated, plan.allocated);
+        assert_eq!(g.ascendancy_spent(&refunded), 7);
+        assert_eq!(g.toggle(&refunded, "13174"), Ok(plan.clone()));
+        let copy = RouteState::from_json(&plan.to_json()).unwrap();
+        assert_eq!(copy, plan);
+        assert!(
+            RouteGraph::new(&data, "Witch")
+                .unwrap()
+                .validate(&copy)
+                .is_err()
+        );
+        assert!(RouteGraph::with_ascendancy(&data, "Sorceress", "Infernalist").is_err());
+
+        let mut foreign = plan;
+        foreign.ascendancy.insert("8415".into());
+        assert_eq!(g.validate(&foreign), Err(Error::Unverified));
+    }
+
+    #[test]
+    fn separate_ascendancy_budget_and_graph_even_without_main_budget() {
+        let data = catalog::tree(&catalog::default_release()).unwrap();
+        let g = RouteGraph::with_ascendancy(&data, "Witch", "Witch1").unwrap();
+        let mut route = RouteState::default();
+        for id in [
+            "23880", "13174", "64379", "25239", "7793", "18348", "39470", "17754",
+        ] {
+            route = g.toggle(&route, id).unwrap();
+        }
+        assert!(route.allocated.is_empty());
+        assert_eq!(g.ascendancy_spent(&route), 8);
+        assert_eq!(g.toggle(&route, "24135"), Err(Error::AscendancyBudget));
+        assert_eq!(g.toggle(&route, "23880"), Err(Error::Disconnect));
+        assert!(g.allocatable_frontier(&route).is_empty());
+        let target = g
+            .shortest_route(&RouteState::default(), "13174")
+            .unwrap()
+            .unwrap();
+        assert_eq!(target.from, "32699");
+        assert_eq!(target.nodes, ["23880", "13174"]);
+        assert_eq!(g.route_cost(&target), 2);
+        let mut wrong = target;
+        wrong.from = g.root().into();
+        assert_eq!(
+            g.apply_route(&RouteState::default(), &wrong),
+            Err(Error::NotAdjacent)
+        );
+
+        let blood = RouteGraph::with_ascendancy(&data, "Witch", "Blood Mage").unwrap();
+        // Source-marked free nodes never consume either point pool.
+        let path = blood
+            .shortest_route(&RouteState::default(), "8415")
+            .unwrap()
+            .unwrap();
+        let next = blood.apply_route(&RouteState::default(), &path).unwrap();
+        assert_eq!(blood.ascendancy_spent(&next) + 1, next.ascendancy.len());
+        assert_eq!(blood.route_cost(&path), blood.ascendancy_spent(&next));
+    }
+
+    #[test]
+    fn legacy_main_budget_reads_but_never_allows_124th_spend() {
+        let data = catalog::tree(&catalog::default_release()).unwrap();
+        let g = RouteGraph::new(&data, "Witch").unwrap();
+        let old = serde_json::json!({"budget":124,"allocated":[]});
+        let mut state = RouteState::from_json(&old).unwrap();
+        assert_eq!(state.main_budget(), Some(123));
+        assert_eq!(g.set_budget(&state, 124), Err(Error::Budget));
+        for _ in 0..123 {
+            let id = g.allocatable_frontier(&state).into_iter().next().unwrap();
+            state = g.toggle(&state, &id).unwrap();
+        }
+        let target = g
+            .ordinary
+            .iter()
+            .find(|(id, neighbors)| {
+                id.as_str() != g.root()
+                    && !state.contains(id)
+                    && neighbors.iter().any(|n| state.contains(n))
+            })
+            .map(|(id, _)| id)
+            .unwrap();
+        assert!(g.allocatable_frontier(&state).is_empty());
+        assert_eq!(g.toggle(&state, target), Err(Error::Budget));
+        state.allocated.insert(target.clone()); // saved by an older release
+        assert_eq!(g.validate(&state), Ok(()));
+        assert!(RouteState::from_json(&state.to_json()).is_ok());
+        let reduced = g.toggle(&state, target).unwrap();
+        assert_eq!(reduced.allocated.len(), 123);
     }
     #[test]
     fn guarded_routes_and_refunds() {
