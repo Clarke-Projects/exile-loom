@@ -1,0 +1,13 @@
+# sources/official-tree.json.gz — GGG official passive-tree export
+# Pinned revision: 73854d1d3484e99dac5a4f82f3b6e0ab9ee45c18 (poe2-skilltree-export)
+#
+# AUTHORITATIVE PIN = sha256 of the DECOMPRESSED JSON (deterministic; the .gz
+# wrapper bytes vary with gzip mtime, so never pin the archive itself):
+765bcfa6f95d7361d8f0dbd820a38b32fe0a02ecf616bfbac75eba4b8e0f5966  official-tree.json (decompressed)
+#
+# .gz wrapper sha256 (reference only — NOT stable across re-compression):
+6e32263a44a239afa55d348a53098bf364bedf80db7c02951477315a7fa326f2  official-tree.json.gz
+#
+# Verify with:  zcat sources/official-tree.json.gz | sha256sum
+#   -> must equal 765bcfa6f95d7361d8f0dbd820a38b32fe0a02ecf616bfbac75eba4b8e0f5966
+# Content anchors: nodes=5593  classes=12  groups=2046

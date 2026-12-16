@@ -1,0 +1,19 @@
+# Rust build artifacts
+/target
+**/target/
+
+# Generated modular DBs — rebuilt via `cargo xtask build-data` (PLAN.md §8)
+/data/
+*.sqlite
+*.sqlite-wal
+*.sqlite-shm
+*.db
+
+# NOTE: the 34 MB source catalog (poe2.sqlite) is fetched, NOT committed (PLAN.md §8).
+# The pinned tree export (sources/*.json.gz) IS committed.
+
+# OS / editor
+.DS_Store
+*.swp
+.idea/
+.vscode/
