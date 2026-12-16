@@ -232,8 +232,12 @@ def compare(html, native):
     for token in ("Woe Bane", "Clasped Sceptre", "167", "67% increased Spirit", "Level 13 Heart of Ice"):
         assert token in html["hover"], token
     assert "rolls not recorded" in html["captured"]["ring2"]
-    assert "Heavy Belt" in html["headhunter"] and "gain its Modifiers for 60 seconds" in html["headhunter"]
-    assert native["headhunter"]["entries"][0]["id"] == "unique:189"
+    entry, = native["headhunter"]["entries"]
+    assert entry["id"] == "unique:189"
+    template, = entry["detail"]["templates"]
+    assert template["base"] == "Heavy Belt" and len(template["lines"]) == 7
+    html_lines = set(html["headhunter"].splitlines())
+    assert set(template["lines"]) <= html_lines, (template["lines"], html_lines)
     return {
         "equipmentNamesMatched": len(h),
         "exactTypedRollSetsMatched": len(plan["gear"]),
@@ -245,7 +249,7 @@ def compare(html, native):
         "entangleManaPerSecond": plan["mana"],
         "plannedSpirit": plan["spirit"],
         "htmlCaptureEvidence": ["Woe Bane hover", "Horror Beads", "Bones of Ullr", "unrecorded ring"],
-        "headhunter": "Actual HTML detail capture and native catalog ID; visual native check is separate.",
+        "headhunterTemplateLinesMatched": len(template["lines"]),
         "scope": "Bundled plans only. Rendered native UI, alternate captures, and editing require their own interaction checks.",
     }
 
