@@ -1,0 +1,55 @@
+# Local read-only MCP for the native planner
+
+Build locally: `cargo build --offline -p demon-planner-mcp`. Configure a stdio
+MCP client to launch the built executable by its absolute path. It does not
+install or register a client automatically. Example for clients that accept
+`mcpServers` JSON:
+
+```json
+{
+  "mcpServers": {
+    "demon-planner": {
+      "command": "/absolute/path/to/target/debug/demon-planner-mcp",
+      "args": ["--release", "/absolute/path/to/data/poe2-1.0.0.4-native-seed-v1"]
+    }
+  }
+}
+```
+
+Omit `args` for the bundled build and calculations only. An explicit trusted
+catalog release enables `catalog_lookup` after the same manifest/digest,
+SQLite integrity, and baseline counts check as the native app. The startup
+flag is not exposed as a tool argument. Use a project-built trusted release
+directory, not untrusted files downloaded from elsewhere.
+
+- `planned_profile`: the fixed bundled planned equipment, skills, passive allocation
+  and instill. Not the current character, editable profile library, or live game.
+- `planned_calculations`: one section at a time: `entangle`, `recovery`, `minions`,
+  `requirements`, `defences`, `freeze`, `thrashing_vines`, or `thunderstorm`. The endpoint uses the same native evaluators; Magus is per hit/cast
+  only. The tool does not infer a campaign penalty or gem unlocks.
+- `catalog_lookup`: one allowlisted module with exact literal ID/name or a
+  case-insensitive name prefix of at least three characters. Max ten rows;
+  exact lookups include bounded detail, prefix returns identification only.
+
+No network, process execution, writable catalog access, app-user records,
+arbitrary paths, or install behavior. Frames are capped at 16 KiB, responses at
+128 KiB. An oversized input closes that stdio session after a bounded error.
+Malformed JSON, unsupported methods and excess arguments return JSON-RPC
+errors. No task, write, resource, prompt, or subscription capability is exposed.
+
+Protocol: official [stdio transport](https://modelcontextprotocol.io/specification/2025-11-25/basic/transports),
+[lifecycle](https://modelcontextprotocol.io/specification/2025-11-25/basic/lifecycle)
+and [tool responses](https://modelcontextprotocol.io/specification/2025-11-25/server/tools).
+This is a handshake-era server supporting 2025-11-25 and 2025-06-18, not a 2026-era
+stateless server. Tests launch the real binary via pipes and drive JSON-RPC using
+a small Rust test client, not a third-party desktop MCP host. Run
+`cargo test --offline -p demon-planner-mcp`; add
+`-- --ignored` for the separate integration test using the real local release.
+
+## Optional packaged launcher
+
+Promoted local releases include `releases/current/bin/demon-planner-mcp`. Give
+an MCP client's stdio configuration the absolute path to this launcher as
+`command`, with no arguments. It opens only that bundle's verified catalog.
+The release smoke runs a real initialize/tools/list/catalog lookup of Entangle
+from outside the checkout. It never configures the client or reads build history.

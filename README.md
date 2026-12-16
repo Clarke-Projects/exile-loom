@@ -2,17 +2,28 @@
 
 A **native Rust** Linux desktop rebuild of the PoE2 "Ice Plant Demon Magus" build planner — **no Electron, no web runtime**. Modular databases (one per data domain) + modular calculation units (stats / damage / minions / sustain), ported from the sibling web planner with its **verified damage numbers as golden-test oracle**.
 
-> **Status:** Phase 0 — planning. The full architecture, data model (grounded in the live RePoE catalog + GGG tree export), crate layout, ETL pipeline, GUI options and roadmap live in **[PLAN.md](./PLAN.md)**.
+> **Status (2026-12-16):** Native planning preview. **Builds** is the startup page, with persistent class-based workspaces plus the protected Demon Magus plan. The native Entangle calculator matches the pinned fixture. The Overview is now a single one-page document — artwork-led banner, Build Guide, Equipment with the HTML-parity 16×8 inventory silhouette (planned/captured sets kept paired), Skill Gems and an inline read-only passive tree — plus both archived HTML comparison cards (character sheet, Ghazzy reference). The Passive Tree carries verified icon atlases, a minimap and allocation filters; its mid-zoom stall is fixed (draw ≈11 ms at review size — a clean @1080p + Deck-class re-measure is still pending per the roadmap). The route-planner backend (BFS shortest route, distinct alternatives, budget-validated whole-route apply) is landed and unit-tested; its UI wiring is pending. General build editing and the remaining parity gates are still ahead — see [Preview QA](docs/PREVIEW_QA.md) and the [roadmap](docs/ROADMAP.md).
 
-## Quick start (once scaffolded — see PLAN.md §7)
+- [Equipment sockets and augment provenance](docs/EQUIPMENT_SOCKETS.md)
+- [Native Builds and window controls](docs/BUILD_HOME.md)
+- [Passive tree viewer and art](docs/PASSIVE_VIEW.md)
+- [Data contracts and verified seed inputs](docs/DATA_CONTRACTS.md)
+- [Build imports, patch data, loot filters and MCP](docs/INTEGRATIONS.md)
+- [Item crafting simulator plan](docs/CRAFTING.md)
+- [Hermess’s original Phase 0 plan](PLAN.md) (unchanged for context; newer decisions are in the architecture)
+
+## Run the native preview
 ```sh
-cargo xtask build-data   # regenerate data/*.sqlite from sources/ (verifies checksums + row counts)
-cargo xtask verify       # assert module counts match the source catalog
-cargo run -p app         # launch the native app
+cargo xtask build-data   # regenerate modular SQLite databases from verified sources
+cargo xtask verify       # verify the generated baseline catalog
+cargo test --workspace  # run Rust tests
+cargo run -p desktop    # launch the native app
 ```
 
+You can open a page directly with `cargo run --offline -p desktop -- --page=tree`.
+
 ## Sources of truth
-- **Items / gems / affixes:** RePoE 1.0.0.4 catalog (`poe2.sqlite`, 34 MB — fetched, not committed; see PLAN.md §8).
+- **Items / gems / affixes:** Pinned local catalog at `../My build/poe2-data/poe2.sqlite` (34 MB, not committed). The seed build also uses the bundled official tree. Once Cargo dependencies are cached, build and run with `--offline`.
 - **Passive tree / classes:** GGG official tree export (`sources/official-tree.json.gz`, sha256-pinned, rev `73854d1d…`).
 - **Reference implementation:** the web planner in `../My build/` (HAL's `generate_planner.py` + editors). Its regression-tested damage figures are the acceptance criteria for the `calc` crate.
 
@@ -21,3 +32,16 @@ Verified on the target machine: `rustc 1.99.1`, `cargo 1.99.1`, `git 2.56.1`.
 
 ## License
 TBD (decide before the repo becomes public).
+
+
+## Current local preview
+
+From this checkout, open **Run Demon Magus** (or run `./Run\ Demon\ Magus`).
+It starts the last verified private bundle without invoking Cargo. The original
+HTML planner and installed loot filters are not changed. The status banner above
+documents the initial preview, not today's feature coverage. See
+[Preview QA](docs/PREVIEW_QA.md) for what has passed and what is not ready.
+
+For source development: `cargo build --locked --offline -p desktop` and
+`cargo test --locked --offline --workspace`. `--gamepad` is an opt-in navigation
+preview; full controller-only completion and physical Steam Deck are not verified.
