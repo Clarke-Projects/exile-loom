@@ -1,0 +1,537 @@
+use flate2::read::GzDecoder;
+use rusqlite::{Connection, OpenFlags, params};
+use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
+use std::collections::{BTreeMap, BTreeSet};
+use std::{
+    fs,
+    io::{Read, Write},
+    path::{Path, PathBuf},
+};
+
+pub type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
+pub const DATASET: &str = "poe2-1.0.0.4-native-seed-v1";
+pub const CATALOG_SHA: &str = "b7c6a17005d01c080b89b3f8cc30fdbf6332ba503fbcbc7cb20088e118425195";
+pub const TREE_SHA: &str = "765bcfa6f95d7361d8f0dbd820a38b32fe0a02ecf616bfbac75eba4b8e0f5966";
+pub const ROOT: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../..");
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Module {
+    Bases,
+    Uniques,
+    Prefixes,
+    Suffixes,
+    Specials,
+    Skills,
+    Supports,
+    Augments,
+    Other,
+}
+impl Module {
+    pub const ALL: [Self; 9] = [
+        Self::Bases,
+        Self::Uniques,
+        Self::Prefixes,
+        Self::Suffixes,
+        Self::Specials,
+        Self::Skills,
+        Self::Supports,
+        Self::Augments,
+        Self::Other,
+    ];
+    pub fn file(self) -> &'static str {
+        match self {
+            Self::Bases => "base-items.sqlite",
+            Self::Uniques => "uniques.sqlite",
+            Self::Prefixes => "prefixes.sqlite",
+            Self::Suffixes => "suffixes.sqlite",
+            Self::Specials => "special-mods.sqlite",
+            Self::Skills => "skill-gems.sqlite",
+            Self::Supports => "support-gems.sqlite",
+            Self::Augments => "augments.sqlite",
+            Self::Other => "reference.sqlite",
+        }
+    }
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Bases => "Base items",
+            Self::Uniques => "Uniques",
+            Self::Prefixes => "Prefixes",
+            Self::Suffixes => "Suffixes",
+            Self::Specials => "Special modifiers",
+            Self::Skills => "Skill and Spirit gems",
+            Self::Supports => "Supports",
+            Self::Augments => "Augments",
+            Self::Other => "Reference",
+        }
+    }
+    fn predicate(self) -> &'static str {
+        match self {
+            Self::Bases => "kind='Base items'",
+            Self::Uniques => "kind='Uniques'",
+            Self::Prefixes => "kind='Modifiers' AND category='Prefix'",
+            Self::Suffixes => "kind='Modifiers' AND category='Suffix'",
+            Self::Specials => "kind='Modifiers' AND category NOT IN ('Prefix','Suffix')",
+            Self::Skills => "kind IN ('Skills','Spirit gems')",
+            Self::Supports => "kind='Supports'",
+            Self::Augments => "kind='Augments'",
+            Self::Other => "kind IN ('Reference data','Other gems')",
+        }
+    }
+}
+
+fn read_only(path: &Path) -> Result<Connection> {
+    let c = Connection::open_with_flags(
+        path,
+        OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_URI,
+    )?;
+    c.execute_batch("PRAGMA query_only=ON; PRAGMA temp_store=MEMORY;")?;
+    Ok(c)
+}
+fn digest(path: &Path) -> Result<String> {
+    struct Sink(Sha256);
+    impl Write for Sink {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            self.0.update(buf);
+            Ok(buf.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+    let mut sink = Sink(Sha256::new());
+    std::io::copy(&mut fs::File::open(path)?, &mut sink)?;
+    Ok(format!("{:x}", sink.0.finalize()))
+}
+fn ro_uri(path: &Path) -> Result<String> {
+    let p = path.canonicalize()?;
+    let mut uri = String::from("file:");
+    for b in p.as_os_str().as_encoded_bytes() {
+        if b.is_ascii_alphanumeric() || b"/._-".contains(b) {
+            uri.push(*b as char);
+        } else {
+            uri.push_str(&format!("%{b:02X}"));
+        }
+    }
+    uri.push_str("?mode=ro&immutable=1");
+    Ok(uri)
+}
+pub fn default_release() -> PathBuf {
+    Path::new(ROOT).join("data").join(DATASET)
+}
+
+pub fn build_data(base: &Path, tree: &Path, release: &Path) -> Result<()> {
+    if release.exists() {
+        return verify(release);
+    }
+    if digest(base)? != CATALOG_SHA {
+        return Err("Source catalog SHA-256 does not match the baseline pin".into());
+    }
+    let mut raw = Vec::new();
+    GzDecoder::new(fs::File::open(tree)?)
+        .take(100_000_001)
+        .read_to_end(&mut raw)?;
+    if raw.len() > 100_000_000 || format!("{:x}", Sha256::digest(&raw)) != TREE_SHA {
+        return Err("Official tree content hash does not match the baseline pin".into());
+    }
+    let tree: Value = serde_json::from_slice(&raw)?;
+    let parent = release.parent().ok_or("release needs a parent directory")?;
+    fs::create_dir_all(parent)?;
+    let stage = parent.join(format!(".stage-{}-{DATASET}", std::process::id()));
+    fs::create_dir(&stage)?;
+    let outcome = (|| {
+        let uri = ro_uri(base)?;
+        for module in Module::ALL {
+            let c = Connection::open(stage.join(module.file()))?;
+            c.execute("ATTACH DATABASE ? AS seed", [&uri])?;
+            c.execute_batch(&format!(
+              "CREATE TABLE entries(id TEXT PRIMARY KEY NOT NULL,name TEXT NOT NULL,kind TEXT NOT NULL,category TEXT NOT NULL,detail_json TEXT NOT NULL,links_json TEXT NOT NULL);
+               INSERT INTO entries SELECT * FROM seed.entries WHERE {} ORDER BY id;
+               CREATE INDEX entry_name ON entries(name COLLATE NOCASE);",module.predicate()))?;
+        }
+        let pools = Connection::open(stage.join("item-pools.sqlite"))?;
+        pools.execute("ATTACH DATABASE ? AS seed", [&uri])?;
+        pools.execute_batch(
+            "CREATE TABLE base_pool(base_id TEXT PRIMARY KEY NOT NULL,pool_id TEXT NOT NULL);
+            INSERT INTO base_pool SELECT * FROM seed.base_pool ORDER BY base_id;
+            CREATE TABLE pool_mods AS SELECT * FROM seed.pool_mods ORDER BY pool_id, mod_id;
+            CREATE INDEX pool_items ON pool_mods(pool_id,generation,required_level,mod_id);",
+        )?;
+        write_tree(&stage, &tree)?;
+        let mut files = BTreeMap::new();
+        for entry in fs::read_dir(&stage)? {
+            let p = entry?.path();
+            files.insert(
+                p.file_name().unwrap().to_string_lossy().to_string(),
+                digest(&p)?,
+            );
+        }
+        fs::write(
+            stage.join("manifest.json"),
+            serde_json::to_vec_pretty(&json!({
+                "schema":1,"id":DATASET,"catalog_sha256":CATALOG_SHA,"tree_content_sha256":TREE_SHA,"files":files
+            }))?,
+        )?;
+        verify(&stage)?;
+        fs::rename(&stage, release)?;
+        Ok(())
+    })();
+    if outcome.is_err() {
+        let _ = fs::remove_dir_all(&stage);
+    }
+    outcome
+}
+fn write_tree(stage: &Path, tree: &Value) -> Result<()> {
+    let mut c = Connection::open(stage.join("tree-graph.sqlite"))?;
+    c.execute_batch("CREATE TABLE nodes(id TEXT PRIMARY KEY,name TEXT NOT NULL,x REAL,y REAL,kind TEXT NOT NULL,ascendancy TEXT,raw TEXT NOT NULL);
+       CREATE TABLE edges(a TEXT NOT NULL,b TEXT NOT NULL,PRIMARY KEY(a,b));
+       CREATE TABLE groups(id TEXT PRIMARY KEY,raw TEXT NOT NULL);
+       CREATE TABLE class_index(name TEXT PRIMARY KEY,raw TEXT NOT NULL);")?;
+    let t = c.transaction()?;
+    {
+        let items = tree["nodes"].as_object().ok_or("no official nodes")?;
+        let mut nodes = t.prepare("INSERT INTO nodes VALUES(?,?,?,?,?,?,?)")?;
+        let mut links = t.prepare("INSERT OR IGNORE INTO edges VALUES(?,?)")?;
+        let mut groups = t.prepare("INSERT INTO groups VALUES(?,?)")?;
+        let mut classes = t.prepare("INSERT INTO class_index VALUES(?,?)")?;
+        for (id, v) in items {
+            let has = |flag: &str| v[flag].as_bool() == Some(true);
+            let kind = if has("isKeystone") {
+                "keystone"
+            } else if has("isMastery") {
+                "mastery"
+            } else if has("isJewelSocket") {
+                "socket"
+            } else if has("isNotable") {
+                "notable"
+            } else {
+                "other"
+            };
+            nodes.execute(params![
+                id,
+                v["name"].as_str().unwrap_or(""),
+                v["x"].as_f64(),
+                v["y"].as_f64(),
+                kind,
+                v["ascendancyId"].as_str(),
+                v.to_string()
+            ])?;
+            for key in ["out", "in"] {
+                for dst in v[key]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(Value::as_str)
+                {
+                    if items.contains_key(dst) && id.as_str() != dst {
+                        let (lo, hi) = if id.as_str() < dst {
+                            (id.as_str(), dst)
+                        } else {
+                            (dst, id.as_str())
+                        };
+                        links.execute(params![lo, hi])?;
+                    }
+                }
+            }
+        }
+        for (id, v) in tree["groups"].as_object().ok_or("no official groups")? {
+            groups.execute(params![id, v.to_string()])?;
+        }
+        for v in tree["classes"].as_array().ok_or("no official classes")? {
+            classes.execute(params![
+                v["name"].as_str().ok_or("class missing name")?,
+                v.to_string()
+            ])?;
+        }
+    }
+    t.commit()?;
+    Ok(())
+}
+pub fn verify(release: &Path) -> Result<()> {
+    let mut metadata = Vec::new();
+    fs::File::open(release.join("manifest.json"))?
+        .take(65_537)
+        .read_to_end(&mut metadata)?;
+    if metadata.len() > 65_536 {
+        return Err("Seed release manifest is too large.".into());
+    }
+    let m: Value = serde_json::from_slice(&metadata)?;
+    if m["schema"] != 1
+        || m["id"] != DATASET
+        || m["catalog_sha256"] != CATALOG_SHA
+        || m["tree_content_sha256"] != TREE_SHA
+    {
+        return Err("Seed release manifest mismatch".into());
+    }
+    let expected = Module::ALL
+        .map(Module::file)
+        .into_iter()
+        .chain(["item-pools.sqlite", "tree-graph.sqlite"])
+        .collect::<BTreeSet<_>>();
+    let files = m["files"]
+        .as_object()
+        .ok_or("missing manifest file digests")?;
+    if files.keys().map(String::as_str).collect::<BTreeSet<_>>() != expected {
+        return Err("unexpected release files".into());
+    }
+    for (name, hash) in files {
+        if Some(digest(&release.join(name))?.as_str()) != hash.as_str() {
+            return Err(format!("invalid digest: {name}").into());
+        }
+    }
+    let count = |file: &str, table: &str| -> Result<i64> {
+        let db = read_only(&release.join(file))?;
+        let integrity: String = db.query_row("PRAGMA quick_check", [], |r| r.get(0))?;
+        if integrity != "ok" {
+            return Err(format!("SQLite integrity check failed for {file}").into());
+        }
+        Ok(db.query_row(&format!("SELECT count(*) FROM {table}"), [], |r| r.get(0))?)
+    };
+    let mut sum = 0;
+    for (module, expected) in Module::ALL
+        .into_iter()
+        .zip([3474, 517, 3074, 2820, 12803, 644, 708, 318, 356])
+    {
+        let actual = count(module.file(), "entries")?;
+        if actual != expected {
+            return Err(format!("{} expected {expected}, found {actual}", module.file()).into());
+        }
+        sum += actual;
+    }
+    if sum != 24714
+        || count("item-pools.sqlite", "base_pool")? != 2114
+        || count("item-pools.sqlite", "pool_mods")? != 102627
+        || count("tree-graph.sqlite", "nodes")? != 5593
+        || count("tree-graph.sqlite", "groups")? != 2046
+        || count("tree-graph.sqlite", "class_index")? != 12
+    {
+        return Err("release does not match the baseline count contract".into());
+    }
+    let anchor: BTreeMap<String, String> =
+        serde_json::from_str(include_str!("../../../sources/seed-row-fingerprints.json"))?;
+    let actual = semantic::fingerprints(release)?;
+    for (name, value) in &actual {
+        if anchor.get(name) != Some(value) {
+            return Err(format!("Pinned game content changed in {name}, even though the release manifest verifies. Do not edit the dataset in place.").into());
+        }
+    }
+    if anchor.len() != actual.len() {
+        return Err("Pinned semantic audit does not cover this release.".into());
+    }
+    Ok(())
+}
+
+#[derive(Clone, Debug)]
+pub struct Entry {
+    pub id: String,
+    pub name: String,
+    pub category: String,
+    pub detail: String,
+}
+#[derive(Clone, Debug)]
+pub struct Node {
+    pub id: String,
+    pub name: String,
+    pub x: f64,
+    pub y: f64,
+    pub kind: String,
+    pub raw: String,
+    pub ascendancy: Option<String>,
+}
+#[derive(Clone, Debug)]
+pub struct Tree {
+    pub nodes: Vec<Node>,
+    pub edges: Vec<(usize, usize)>,
+}
+/// Exact English base names used by the local filter and guide tools.
+pub fn base_names(release: &Path) -> Result<BTreeSet<String>> {
+    let c = read_only(&release.join(Module::Bases.file()))?;
+    let mut q = c.prepare("SELECT DISTINCT name FROM entries")?;
+    Ok(q.query_map([], |r| r.get(0))?
+        .collect::<rusqlite::Result<_>>()?)
+}
+pub fn search(release: &Path, module: Module, query: &str) -> Result<Vec<Entry>> {
+    let c = read_only(&release.join(module.file()))?;
+    let mut sql=c.prepare("SELECT id,name,category,detail_json FROM entries WHERE instr(lower(name),lower(?1))>0 OR instr(lower(id),lower(?1))>0 ORDER BY name COLLATE NOCASE,id LIMIT 180")?;
+    Ok(sql
+        .query_map([query.trim()], |r| {
+            Ok(Entry {
+                id: r.get(0)?,
+                name: r.get(1)?,
+                category: r.get(2)?,
+                detail: r.get(3)?,
+            })
+        })?
+        .collect::<rusqlite::Result<_>>()?)
+}
+pub fn exact(release: &Path, module: Module, id: &str) -> Result<Option<Entry>> {
+    use rusqlite::OptionalExtension;
+    let c = read_only(&release.join(module.file()))?;
+    Ok(c.query_row(
+        "SELECT id,name,category,detail_json FROM entries WHERE id=?1",
+        [id],
+        |r| {
+            Ok(Entry {
+                id: r.get(0)?,
+                name: r.get(1)?,
+                category: r.get(2)?,
+                detail: r.get(3)?,
+            })
+        },
+    )
+    .optional()?)
+}
+pub fn named(release: &Path, module: Module, name: &str) -> Result<Vec<Entry>> {
+    let c = read_only(&release.join(module.file()))?;
+    let mut q=c.prepare("SELECT id,name,category,detail_json FROM entries WHERE name=?1 COLLATE BINARY ORDER BY id LIMIT 2")?;
+    Ok(q.query_map([name], |r| {
+        Ok(Entry {
+            id: r.get(0)?,
+            name: r.get(1)?,
+            category: r.get(2)?,
+            detail: r.get(3)?,
+        })
+    })?
+    .collect::<rusqlite::Result<_>>()?)
+}
+pub fn class_attributes(release: &Path, class: &str) -> Result<[i64; 3]> {
+    let db = read_only(&release.join("tree-graph.sqlite"))?;
+    let raw: String = db.query_row("SELECT raw FROM class_index WHERE name=?1", [class], |r| {
+        r.get(0)
+    })?;
+    let v: Value = serde_json::from_str(&raw)?;
+    Ok([
+        v["base_str"].as_i64().ok_or("Missing class Strength")?,
+        v["base_dex"].as_i64().ok_or("Missing class Dexterity")?,
+        v["base_int"].as_i64().ok_or("Missing class Intelligence")?,
+    ])
+}
+/// Resolve an ascendancy against this class' actual pinned metadata.
+pub fn ascendancy_id(release: &Path, class: &str, name: &str) -> Result<Option<String>> {
+    if name.is_empty() {
+        return Ok(None);
+    }
+    let c = read_only(&release.join("tree-graph.sqlite"))?;
+    let raw: String = c.query_row("SELECT raw FROM class_index WHERE name=?1", [class], |r| {
+        r.get(0)
+    })?;
+    let d: Value = serde_json::from_str(&raw)?;
+    Ok(d["ascendancies"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .find(|r| r["name"] == name)
+        .and_then(|r| r["id"].as_str())
+        .map(str::to_owned))
+}
+/// Exact group centres used to draw same-orbit edges in the pinned export.
+pub fn passive_orbit_centres(release: &Path) -> Result<BTreeMap<u64, [f64; 2]>> {
+    let c = read_only(&release.join("tree-graph.sqlite"))?;
+    let mut q = c.prepare("SELECT id,raw FROM groups ORDER BY id")?;
+    let mut result = BTreeMap::new();
+    for row in q.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))? {
+        let (id, raw) = row?;
+        let data: Value = serde_json::from_str(&raw)?;
+        if let (Ok(id), Some(x), Some(y)) =
+            (id.parse::<u64>(), data["x"].as_f64(), data["y"].as_f64())
+        {
+            result.insert(id, [x, y]);
+        }
+    }
+    Ok(result)
+}
+pub fn tree(release: &Path) -> Result<Tree> {
+    let c = read_only(&release.join("tree-graph.sqlite"))?;
+    let mut q = c.prepare(
+        "SELECT id,name,x,y,kind,raw,ascendancy FROM nodes WHERE x IS NOT NULL AND y IS NOT NULL ORDER BY id",
+    )?;
+    let nodes: Vec<_> = q
+        .query_map([], |r| {
+            Ok(Node {
+                id: r.get(0)?,
+                name: r.get(1)?,
+                x: r.get(2)?,
+                y: r.get(3)?,
+                kind: r.get(4)?,
+                raw: r.get(5)?,
+                ascendancy: r.get(6)?,
+            })
+        })?
+        .collect::<rusqlite::Result<_>>()?;
+    let ids: BTreeMap<_, _> = nodes
+        .iter()
+        .enumerate()
+        .map(|(i, n)| (n.id.as_str(), i))
+        .collect();
+    let mut q = c.prepare("SELECT a,b FROM edges ORDER BY a,b")?;
+    let edges = q
+        .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?
+        .collect::<rusqlite::Result<Vec<_>>>()?
+        .into_iter()
+        .filter_map(|(a, b)| Some((*ids.get(a.as_str())?, *ids.get(b.as_str())?)))
+        .collect();
+    Ok(Tree { nodes, edges })
+}
+
+pub fn pool_candidates(
+    release: &Path,
+    base_id: &str,
+    ilvl: u16,
+) -> Result<Vec<(String, String, String, u16)>> {
+    let c = read_only(&release.join("item-pools.sqlite"))?;
+    for (schema, module) in [("p", Module::Prefixes), ("s", Module::Suffixes)] {
+        c.execute(
+            &format!("ATTACH DATABASE ? AS {schema}"),
+            [ro_uri(&release.join(module.file()))?],
+        )?;
+    }
+    let mut q=c.prepare("SELECT m.mod_id,coalesce(p.entries.name,s.entries.name),m.generation,m.required_level
+        FROM base_pool b JOIN pool_mods m USING(pool_id)
+        LEFT JOIN p.entries ON p.entries.id=m.mod_id AND m.generation='prefix'
+        LEFT JOIN s.entries ON s.entries.id=m.mod_id AND m.generation='suffix'
+        WHERE b.base_id=?1 AND m.required_level<=?2 AND coalesce(p.entries.name,s.entries.name) IS NOT NULL
+        ORDER BY m.generation,m.required_level DESC,m.mod_id")?;
+    Ok(q.query_map(params![base_id, ilvl], |r| {
+        Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
+    })?
+    .collect::<rusqlite::Result<_>>()?)
+}
+
+pub mod candidate;
+pub mod layouts;
+pub mod semantic;
+
+#[cfg(test)]
+mod integrity_tests {
+    use super::*;
+    #[test]
+    fn stable_content_detects_consistent_file_manifest_tamper() {
+        let src = default_release();
+        verify(&src).unwrap();
+        let dir = std::env::temp_dir().join(format!("demon-audit-tamper-{}", std::process::id()));
+        fs::create_dir(&dir).unwrap();
+        for f in fs::read_dir(&src).unwrap() {
+            let f = f.unwrap();
+            fs::copy(f.path(), dir.join(f.file_name())).unwrap();
+        }
+        let file = dir.join(Module::Bases.file());
+        let c = Connection::open(&file).unwrap();
+        assert_eq!(
+            c.execute(
+                "UPDATE entries SET name='Tampered Wand' WHERE name='Bone Wand'",
+                []
+            )
+            .unwrap(),
+            1
+        );
+        c.close().unwrap();
+        let mf = dir.join("manifest.json");
+        let mut v: Value = serde_json::from_slice(&fs::read(&mf).unwrap()).unwrap();
+        v["files"][Module::Bases.file()] = json!(digest(&file).unwrap());
+        fs::write(&mf, serde_json::to_vec(&v).unwrap()).unwrap();
+        let error = verify(&dir).unwrap_err().to_string();
+        fs::remove_dir_all(&dir).unwrap();
+        assert!(error.contains("Pinned game content changed"), "{error}");
+        assert_eq!(semantic::fingerprints(&src).unwrap().len(), 11);
+    }
+}

@@ -1,0 +1,177 @@
+.planner-app { background: #101914; color: #e2e8de; }
+.planner-app headerbar { background: #15231b; color: #f1e4c6; border-bottom: 1px solid #354c3c; box-shadow: none; }
+.planner-brand { color: #f2dfad; font-family: serif; font-weight: bold; font-size: 19px; }
+.planner-nav { background: #17241b; border-bottom: 1px solid #354b3c; padding: 5px 12px; }
+.planner-nav button { border-radius: 6px; padding: 6px 12px; color: #d7e4d8; background: transparent; border: 1px solid transparent; }
+.planner-nav button:hover { background: #283b2d; }
+.planner-nav button:checked { color: #ffe2a0; border-color: #9c8050; background: #3a3222; }
+.planner-app .title-1 { color: #f1dfb6; font-family: serif; font-size: 34px; font-weight: bold; }
+.planner-app .title-2 { color: #e9d39f; font-family: serif; font-size: 22px; font-weight: bold; }
+.kicker { color: #b1d0ba; font-size: 11px; font-weight: bold; letter-spacing: 2px; }
+.planner-note { color: #b9c9bd; }
+.plan-card { border: 1px solid #425a49; background: #1b2b21; border-radius: 10px; padding: 12px; }
+.plan-hero { border: 1px solid #52735a; background: #1b2d22; border-radius: 12px; padding: 16px; }
+.plan-metric { color: #f2d89e; font-size: 27px; font-weight: bold; }
+.plan-ice { color: #addceb; }
+.plan-gem { background: #18251d; border: 1px solid #415d4a; border-radius: 7px; padding: 6px; }
+.plan-footer { background: #132018; border-top: 1px solid #324a3b; color: #b3c4b8; padding: 5px 9px; font-size: 11px; }
+.planner-app entry, .planner-app dropdown button, .planner-app spinbutton { background: #17281e; color: #e2eadf; }
+.planner-app list { background: #17251c; color: #e4e9dc; }
+.planner-app row:selected { background: #365041; color: #fff3d4; }
+.planner-app textview, .planner-app textview text { background: #17231c; color: #dbebdb; }
+.planner-app notebook > header { background: #17241b; }
+.planner-app notebook tab:checked { background: #3e3524; color: #ffe2a0; }
+.planner-app frame { border-radius: 6px; border-color: #425849; }
+.planner-app button:focus-visible,
+.planner-app entry:focus-visible,
+.planner-app dropdown:focus-visible,
+.planner-app spinbutton:focus-visible,
+.planner-app searchentry:focus-visible,
+.planner-app row:focus-visible,
+.planner-app textview:focus-visible,
+.planner-app expander > title:focus-visible,
+.planner-app drawingarea:focus-visible { outline: 2px solid #a9e3eb; outline-offset: -2px; }
+.planner-app button { color: #e6ecdf; background: #243629; border-color: #506b56; }
+.planner-app button:hover { color: #fff3d4; background: #31503b; }
+.planner-app button:disabled { color: #9ba99e; background: #202c24; }
+.planner-app headerbar button { color: #d7dbc8; background: transparent; border-color: transparent; }
+.planner-app headerbar button:hover { background: #3a4b3b; }
+.hero-art { opacity: 0.83; border-radius: 7px; }
+.planner-app notebook, .planner-app notebook > stack, .planner-app notebook viewport { background: #142019; color: #e2e8de; border-color: #3e5747; }
+.planner-app notebook > header tabs tab { color: #bfd1c4; border-color: #455e4d; }
+.planner-app notebook > header tabs tab:checked { color: #ffe2a0; border-color: #9c8050; }
+.planner-app paned > separator { background: #405748; border-color: #405748; }
+.planner-app .boxed-list { border-color: #445d4e; }
+.planner-app .native-window-control { min-width: 32px; min-height: 31px; border: 1px solid #536a58; border-radius: 6px; background: #22362a; }
+.planner-app .native-window-control:hover { background: #346148; border-color: #839680; }
+.planner-app .native-window-close:hover { background: #8d3936; border-color: #d78c81; }
+.planner-app .active-build { border-color: #9c8050; background: #24372a; }
+.planner-app .build-error { color: #ffb1a3; }
+.planner-app .suggested-action { background: #315740; border-color: #6b9478; color: #f0fff2; }
+
+/* Breeze can combine a 6px cross-axis minimum, 10px of border and
+   -18px of margins on GtkGizmo's scrollbar slider (-2px). Override
+   geometry for our windows, without changing the user's theme. */
+.planner-app scrollbar trough { margin: 0; padding: 1px; border-width: 0; }
+.planner-app scrollbar slider {
+    margin: 0; padding: 0; border: 0; border-radius: 6px;
+    background-image: none; background-color: #5a7662; box-shadow: none;
+    min-width: 8px; min-height: 24px;
+}
+.planner-app scrollbar.horizontal slider { min-width: 24px; min-height: 8px; }
+.planner-app scrollbar:hover trough slider {
+    background-image: none; background-color: #7a9b82; box-shadow: none;
+}
+.planner-app scrollbar:hover trough slider:hover,
+.planner-app scrollbar.dragging slider {
+    background-image: none; background-color: #a4bf9e; box-shadow: none;
+}
+.planner-app .gear-slot {
+    min-height: 75px;
+    color: #e6ecdf;
+    background: #19291e;
+    border: 1px solid #425a49;
+    border-radius: 7px;
+    padding: 5px;
+}
+.planner-app .gear-slot:checked {
+    color: #f9e3ac;
+    background: #303724;
+    border: 2px solid #aa8f59;
+}
+.planner-app .skill-pill,
+.planner-app .skill-pill-cold {
+    border: 1px solid #6b9478;
+    color: #d3f0d7;
+    background: #203728;
+    border-radius: 12px;
+    padding: 3px 8px;
+    font-size: 11px;
+}
+.planner-app .skill-pill-cold {
+    border-color: #75b8cb;
+    color: #b6eef9;
+    background: #17323c;
+}
+
+.planner-app .armory-sockets {
+    margin: 2px; padding: 1px 3px; border-radius: 6px;
+    color: #ffefbf; background: #182920; border: 1px solid #a48a56;
+    font-weight: bold; font-size: 11px;
+}
+
+/* Editorial build Overview, not a row of full-window cards. */
+.overview-banner { border: 1px solid #587b65; border-radius: 12px; background: #15241d; }
+.overview-banner-copy {
+    padding: 20px 24px;
+    background-image: linear-gradient(to right, #112019 0%, alpha(#112019, 0.88) 27%, alpha(#112019, 0.19) 64%, transparent 100%);
+}
+.overview-banner .title-1 { font-size: 41px; }
+.overview-rail {
+    background: #19271e; border: 1px solid #465d4e; border-radius: 9px; padding: 9px;
+}
+.planner-app .overview-rail button {
+    background: transparent; border-color: transparent; padding: 4px 5px;
+}
+.planner-app .overview-rail button:hover { background: #2a4333; }
+.overview-chapter {
+    background: #151f19; border: 1px solid #425a4a; border-radius: 11px; padding: 17px;
+}
+.overview-calculator {
+    background: #172821; border: 1px solid #456353; border-radius: 9px; padding: 12px;
+}
+.overview-sheet { background: #16231c; }
+.overview-tree { padding: 4px; }
+
+.overview-stat { padding: 5px 8px; border: 1px solid #425e4d; border-radius: 6px; background: #192b21; }
+.overview-stat-value { font-weight: bold; color: #eee1bd; }
+.overview-stat-detail { font-size: 11px; color: #b6c8ba; }
+.overview-stat.stat-fire { background: #31231e; border-color: #704439; color: #ffc0a8; }
+.overview-stat.stat-cold { background: #1c3038; border-color: #3a6470; color: #b9e8f7; }
+.overview-stat.stat-lightning { background: #302d1c; border-color: #665c32; color: #f5df99; }
+.overview-stat.stat-chaos { background: #2a2435; border-color: #625071; color: #e7c7f7; }
+.overview-stat.stat-dex { background: #203328; border-color: #405f4c; color: #c3eccb; }
+.overview-gem-tile { background: #19271f; border: 1px solid #405a4b; border-radius: 7px; padding: 5px; }
+.overview-gem-name { font-family: serif; font-weight: bold; color: #f0dfb8; }
+.overview-support { border: 1px solid #43594b; border-radius: 5px; padding: 3px 4px; background: #17241d; }
+.planner-app .overview-gem-select { padding: 4px; background: #20342a; border-color: #506b56; }
+.planner-app .overview-gem-select:checked { background: #363024; border-color: #af955d; }
+.overview-tree-inspector { background: #19271e; border: 1px solid #425a4a; border-radius: 7px; padding: 9px; }
+
+/* The Overview uses the same slot silhouette and visual hierarchy as the local HTML planner. */
+.overview-equipment { background: #141c1a; }
+.overview-inventory-panel {
+    background: #101615; border: 1px solid #3c4942; border-radius: 8px; padding: 14px;
+}
+.overview-sheet { background: #111917; border-color: #3c4942; }
+.overview-sheet .kicker { color: #c9b890; letter-spacing: 1px; margin-top: 5px; }
+.overview-profile-icon { border: 1px solid #a87d59; border-radius: 50%; min-width: 44px; min-height: 44px; }
+.planner-app .overview-slot {
+    min-width: 0; min-height: 0; padding: 2px 3px 1px; border-radius: 6px;
+    background-image: radial-gradient(ellipse at 50% 77%, #343b30, #1a2420 78%);
+    border: 1px solid #536050; color: #d7d0b5;
+}
+.planner-app .overview-slot.overview-rare { border-color: #9f8c56; background-image: radial-gradient(ellipse at 50% 77%, #403925, #1b231f 78%); }
+.planner-app .overview-slot.overview-unique { border-color: #ac713d; background-image: radial-gradient(ellipse at 50% 77%, #493227, #241e19 78%); }
+.planner-app .overview-slot.overview-magic { border-color: #6b83b9; }
+.planner-app .overview-slot.overview-unrecorded { border-color: #46564d; background: #19221f; color: #a7b3ac; }
+.planner-app .overview-slot:hover { border-color: #e5c789; }
+.planner-app .overview-slot:checked { border-color: #c9dee2; box-shadow: inset 0 0 0 1px #acd5e2; }
+.overview-slot-caption { font-size: 11px; font-weight: bold; }
+.overview-slot-placeholder { opacity: 0.55; }
+.overview-item-detail { padding: 9px; background: #111917; border-radius: 8px; border: 1px solid #3c4942; }
+.planner-app .overview-gear-mode { padding: 4px 9px; border-radius: 6px; background: #1a2220; }
+.planner-app .overview-gear-mode:checked, .planner-app .overview-gear-action { background: #30291e; border-color: #a28656; color: #f0d7a1; }
+.overview-sheet .overview-stat { padding: 4px 5px; }
+.overview-sheet .overview-stat-value { color: inherit; }
+.planner-app .overview-sources > button {
+    background: #14201b; color: #bee6ec; border: 1px solid #50665a; border-radius: 4px;
+    padding: 0 4px; min-height: 19px; min-width: 0; font-size: 10px; font-weight: bold;
+}
+.planner-app .overview-sources arrow { min-width: 0; min-height: 0; -gtk-icon-size: 0; }
+
+.overview-rail-title { color: #a7dbf1; font-family: serif; font-weight: bold; margin: 3px 4px; }
+.overview-rail .overview-anchor label { padding: 1px 2px; }
+.overview-slot .armory-sockets {
+    border-color: #9c79bb; color: #e5cffb; background: #2b2034; border-radius: 999px;
+}

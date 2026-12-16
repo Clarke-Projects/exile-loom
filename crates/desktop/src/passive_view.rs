@@ -1,0 +1,1835 @@
+#[path = "passive_scene_cache.rs"]
+mod passive_scene_cache;
+use passive_scene_cache::{
+    EdgeCache, OverviewCache, Palette, Spatial, SpriteCache, TreeCanvas, frame_texture, world_rect,
+};
+#[cfg(test)]
+#[path = "passive_perf_probe.rs"]
+mod passive_perf_probe;
+use crate::{clean_game_text, content, heading, label, scrolled, vertical};
+use catalog::{Node, Tree};
+use gtk::prelude::*;
+use gtk4 as gtk;
+pub use passive_route::RouteState;
+use passive_route::{MAX_BUDGET, RouteGraph};
+use passives as passive_route;
+use serde_json::Value;
+use std::cell::{Cell, RefCell};
+use std::collections::{BTreeMap, BTreeSet};
+use std::f64::consts::TAU;
+use std::path::Path;
+use std::rc::Rc;
+
+const ART_JSON: &str = include_str!("../../../assets/passive-tree/atlas.json");
+type Pix = gtk::gdk_pixbuf::Pixbuf;
+type Rect = [i32; 4];
+#[derive(Clone, Copy, Debug, Default)]
+struct View {
+    x: f64,
+    y: f64,
+    zoom: f64,
+}
+#[derive(Clone, Copy, Debug)]
+struct Projection {
+    x: f64,
+    y: f64,
+    w: f64,
+    h: f64,
+    z: f64,
+}
+impl Projection {
+    fn new(v: View, w: i32, h: i32, extent: f64) -> Self {
+        Self {
+            x: v.x,
+            y: v.y,
+            w: w as f64,
+            h: h as f64,
+            z: ((w.min(h) as f64) / (2.15 * extent) * v.zoom).max(1e-8),
+        }
+    }
+    fn to_screen(self, x: f64, y: f64) -> (f64, f64) {
+        (
+            (x - self.x) * self.z + self.w / 2.,
+            (y - self.y) * self.z + self.h / 2.,
+        )
+    }
+    fn to_world(self, x: f64, y: f64) -> (f64, f64) {
+        (
+            (x - self.w / 2.) / self.z + self.x,
+            (y - self.h / 2.) / self.z + self.y,
+        )
+    }
+}
+#[derive(Clone, Copy, Eq, PartialEq)]
+enum Filter {
+    Whole,
+    Main,
+    Allocated,
+}
+#[derive(Default)]
+struct Detail {
+    text: String,
+    search: String,
+    icon: [Option<Rect>; 2],
+    frame: [Option<Rect>; 2],
+    mastery: Option<Rect>,
+    portrait: Option<&'static str>,
+    start: bool,
+    special_unlock: bool,
+    generic_attribute: bool,
+}
+struct Art {
+    images: BTreeMap<&'static str, Pix>,
+    index: Value,
+}
+
+thread_local! {
+    static PINNED_ART: Rc<Art> = Rc::new(Art::new());
+}
+fn load_art(bytes: &'static [u8]) -> Option<Pix> {
+    let s = gtk::gio::MemoryInputStream::from_bytes(&gtk::glib::Bytes::from_static(bytes));
+    Pix::from_stream(&s, None::<&gtk::gio::Cancellable>).ok()
+}
+macro_rules! art_bytes {
+    ($f:literal) => {
+        include_bytes!(concat!("../../../assets/passive-tree/", $f, ".webp"))
+    };
+}
+impl Art {
+    fn new() -> Self {
+        let images = [
+            ("active", art_bytes!("skills").as_slice()),
+            ("inactive", art_bytes!("skills-disabled").as_slice()),
+            ("mastery", art_bytes!("mastery-effect-disabled").as_slice()),
+            ("frame", art_bytes!("frame").as_slice()),
+            ("Witch", art_bytes!("witch").as_slice()),
+            ("Witch1", art_bytes!("asc").as_slice()),
+            ("Witch2", art_bytes!("blood").as_slice()),
+            ("Witch3", art_bytes!("lich").as_slice()),
+            ("Witch3b", art_bytes!("abyss").as_slice()),
+        ]
+        .into_iter()
+        .filter_map(|(key, bytes)| Some((key, load_art(bytes)?)))
+        .collect();
+        Self {
+            images,
+            index: serde_json::from_str(ART_JSON).expect("pinned atlas JSON"),
+        }
+    }
+    fn rect(&self, which: &str, key: &str) -> Option<Rect> {
+        let r = self.index[which][key].as_array()?;
+        if r.len() != 4 {
+            return None;
+        }
+        let f = |i: usize| i32::try_from(r[i].as_i64()?).ok();
+        let a = [f(0)?, f(1)?, f(2)?, f(3)?];
+        let p = self.images.get(which)?;
+        (a[0] >= 0
+            && a[1] >= 0
+            && a[2] > 0
+            && a[3] > 0
+            && a[0] + a[2] <= p.width()
+            && a[1] + a[3] <= p.height())
+        .then_some(a)
+    }
+    fn picture(&self, d: &Detail, active: bool) -> Option<gtk::gdk::Texture> {
+        if let Some(key) = d.portrait {
+            return self.images.get(key).map(gtk::gdk::Texture::for_pixbuf);
+        }
+        let (key, r) = if let Some(r) = d.mastery {
+            ("mastery", r)
+        } else {
+            (
+                if active { "active" } else { "inactive" },
+                d.icon[active as usize]?,
+            )
+        };
+        let [x, y, w, h] = r;
+        self.images
+            .get(key)
+            .map(|p| gtk::gdk::Texture::for_pixbuf(&p.new_subpixbuf(x, y, w, h)))
+    }
+    fn paint(&self, c: &gtk::cairo::Context, kind: &str, r: Rect, x: f64, y: f64, sz: f64) -> bool {
+        let Some(p) = self.images.get(kind) else {
+            return false;
+        };
+        let [rx, ry, rw, rh] = r;
+        let _ = c.save();
+        c.translate(x - sz / 2., y - sz / 2.);
+        c.rectangle(0., 0., sz, sz);
+        c.clip();
+        c.scale(sz / rw as f64, sz / rh as f64);
+        c.set_source_pixbuf(&p.new_subpixbuf(rx, ry, rw, rh), 0., 0.);
+        let _ = c.paint();
+        let _ = c.restore();
+        true
+    }
+}
+fn str_val<'a>(v: &'a Value, field: &str) -> &'a str {
+    v[field].as_str().unwrap_or("")
+}
+fn detail(n: &Node, art: &Art, bld_class: &str, raw: &Value) -> Detail {
+    let keys = if n.kind == "keystone" {
+        "keystone"
+    } else if n.kind == "notable" {
+        "notable"
+    } else {
+        "normal"
+    };
+    let start = raw["isAscendancyStart"].as_bool().unwrap_or(false)
+        || raw["classStartIndex"]
+            .as_array()
+            .is_some_and(|x| !x.is_empty());
+    let icon = str_val(raw, "icon");
+    let icon = [("inactive", "Inactive"), ("active", "Active")].map(|(which, suffix)| {
+        art.rect(which, &format!("{keys}{suffix}:{icon}"))
+            .or_else(|| art.rect(which, &format!("normal{suffix}:{icon}")))
+    });
+    let frame = [
+        ("Unallocated", "PSSkillFrame"),
+        ("Allocated", "PSSkillFrameActive"),
+    ]
+    .map(|(suffix, base)| {
+        let k = if raw["isAscendancyStart"].as_bool() == Some(true) {
+            return art.rect("frame", "frame:AscendancyStartNode");
+        } else if n.kind == "socket" {
+            Some("JewelFrame")
+        } else if n.kind == "keystone" {
+            Some("KeystoneFrame")
+        } else if n.ascendancy.is_some() {
+            Some(if n.kind == "notable" {
+                "AscendancyFrameNotable"
+            } else {
+                "AscendancyFrameNormal"
+            })
+        } else if n.kind == "notable" {
+            Some("NotableFrame")
+        } else {
+            None
+        };
+        let key = k
+            .map(|k| format!("{k}{suffix}"))
+            .unwrap_or_else(|| base.into());
+        art.rect("frame", &format!("frame:{key}"))
+    });
+    let portrait = if start {
+        match n.ascendancy.as_deref() {
+            Some("Witch1") => Some("Witch1"),
+            Some("Witch2") => Some("Witch2"),
+            Some("Witch3") => Some("Witch3"),
+            Some("Witch3b") => Some("Witch3b"),
+            None if n.id == "54447" && bld_class == "Witch" => Some("Witch"),
+            _ => None,
+        }
+    } else {
+        None
+    };
+    let text = clean_game_text(
+        &raw["stats"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .collect::<Vec<_>>()
+            .join("\n"),
+    );
+    let search = format!("{} {} {}", n.id, n.name, text).to_lowercase();
+    let mastery = art.rect(
+        "mastery",
+        &format!(
+            "masteryEffectInactive:{}",
+            str_val(raw, "activeEffectImage")
+        ),
+    );
+    Detail {
+        text,
+        search,
+        icon,
+        frame,
+        mastery,
+        portrait,
+        start,
+        special_unlock: raw.get("unlockConstraint").is_some_and(|v| !v.is_null()),
+        generic_attribute: raw["isGenericAttribute"] == true,
+    }
+}
+fn perf_draw<R>(draw: impl FnOnce() -> R) -> R {
+    #[cfg(test)]
+    {
+        passive_perf_probe::timed(draw)
+    }
+    #[cfg(not(test))]
+    {
+        draw()
+    }
+}
+fn scene_cache_frame(
+    w: i32,
+    h: i32,
+    factor: i32,
+) -> Option<(gtk::cairo::ImageSurface, gtk::cairo::Context)> {
+    let surface = gtk::cairo::ImageSurface::create(
+        gtk::cairo::Format::ARgb32,
+        w.checked_mul(factor)?,
+        h.checked_mul(factor)?,
+    )
+    .ok()?;
+    surface.set_device_scale(factor as f64, factor as f64);
+    let ctx = gtk::cairo::Context::new(&surface).ok()?;
+    Some((surface, ctx))
+}
+// The local HTML renderer's radius law (in logical pixels). Keep icon and
+// frame proportions separate from map position and physical display scale.
+fn node_radius(kind: &str, attribute: bool, start: bool, z: f64) -> f64 {
+    let r = if start {
+        9.
+    } else if attribute {
+        3.3
+    } else {
+        match kind {
+            "keystone" => 7.,
+            "notable" => 5.5,
+            "socket" => 6.7,
+            "mastery" => 4.,
+            _ => 3.,
+        }
+    };
+    r * (z / 0.11).sqrt().clamp(0.63, 1.7)
+}
+fn paint_panel(
+    target: &gtk::Snapshot,
+    p: Projection,
+    texture: Option<&gtk::gdk::Texture>,
+    center: [f64; 2],
+    width: f64,
+) {
+    let (x, y) = p.to_screen(center[0], center[1]);
+    let size = p.z * width;
+    if size < 1.
+        || x + size / 2. < 0.
+        || y + size / 2. < 0.
+        || x - size / 2. > p.w
+        || y - size / 2. > p.h
+    {
+        return;
+    }
+    let rect = gtk::graphene::Rect::new(
+        (x - size / 2.) as f32,
+        (y - size / 2.) as f32,
+        size as f32,
+        size as f32,
+    );
+    let clip = gtk::gsk::RoundedRect::from_rect(rect, (size / 2.) as f32);
+    target.push_rounded_clip(&clip);
+    target.append_color(&gtk::gdk::RGBA::new(0.093, 0.133, 0.106, 1.), &rect);
+    if let Some(texture) = texture {
+        target.append_texture(texture, &rect);
+    }
+    target.pop();
+    let line = target.append_cairo(&gtk::graphene::Rect::new(0., 0., p.w as f32, p.h as f32));
+    for (width, offset, color) in [(2.4, 0., (0.58, 0.49, 0.33)), (1., 3., (0.78, 0.69, 0.49))] {
+        line.set_source_rgb(color.0, color.1, color.2);
+        line.set_line_width(width);
+        line.arc(x, y, size / 2. + offset, 0., TAU);
+        let _ = line.stroke();
+    }
+}
+
+fn dot_color(c: &gtk::cairo::Context, category: usize) {
+    let (a, b, d) = [
+        (0.98, 0.76, 0.42),
+        (0.56, 0.78, 0.83),
+        (0.95, 0.74, 0.48),
+        (0.45, 0.59, 0.49),
+    ][category];
+    c.set_source_rgb(a, b, d);
+}
+fn visible(n: &Node, filter: Filter, planned: &BTreeSet<String>) -> bool {
+    match filter {
+        Filter::Whole => true,
+        Filter::Main => n.ascendancy.is_none(),
+        Filter::Allocated => planned.contains(&n.id),
+    }
+}
+fn parse_planned(build: &Value) -> BTreeSet<String> {
+    build["tree"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|n| n.as_str().or_else(|| n["id"].as_str()).map(str::to_owned))
+        .collect()
+}
+fn bounds(data: &Tree, keep: impl Fn(&Node) -> bool) -> Option<(f64, f64, f64, f64)> {
+    let mut it = data.nodes.iter().filter(|n| keep(n));
+    let n = it.next()?;
+    Some(it.fold((n.x, n.y, n.x, n.y), |(a, b, c, d), n| {
+        (a.min(n.x), b.min(n.y), c.max(n.x), d.max(n.y))
+    }))
+}
+fn fit(bounds: (f64, f64, f64, f64), w: i32, h: i32, extent: f64) -> View {
+    let (a, b, c, d) = bounds;
+    let world = (w.min(h) as f64 / (2.15 * extent)).max(1e-8);
+    let z = (w as f64 / (c - a + 900.)).min(h as f64 / (d - b + 900.)) / world;
+    View {
+        x: (a + c) / 2.,
+        y: (b + d) / 2.,
+        zoom: z.clamp(0.35, 16.),
+    }
+}
+fn start_id(class: &str) -> Option<&'static str> {
+    match class {
+        "Witch" | "Sorceress" => Some("54447"),
+        "Marauder" | "Warrior" => Some("47175"),
+        "Ranger" | "Huntress" => Some("50459"),
+        "Duelist" | "Mercenary" => Some("50986"),
+        "Monk" | "Shadow" => Some("44683"),
+        "Templar" | "Druid" => Some("61525"),
+        _ => None,
+    }
+}
+
+fn route_text(state: &RouteState) -> String {
+    match state.budget {
+        Some(b) => format!(
+            "{} / {b} planned points · ordinary passives only",
+            state.allocated.len()
+        ),
+        None => "No point budget set. Choose a budget to allocate ordinary passives.".into(),
+    }
+}
+
+pub struct PassiveEdit {
+    pub state: RouteState,
+    pub save: Rc<dyn Fn(&RouteState) -> Result<(), String>>,
+}
+
+pub fn page(release: &Path, build: &Value) -> gtk::Box {
+    page_editable(release, build, None)
+}
+
+/// Visual projection only: retain pinned IDs and connections, center the
+/// selected ascendancy over the hub like the HTML renderer, and don't draw
+/// competing ascendancy panels over it. The canonical DB stays untouched.
+fn project_layout(data: Tree, active: Option<&str>, centers: &mut BTreeMap<u64, [f64; 2]>) -> Tree {
+    let source_origin = active.and_then(|id| {
+        data.nodes.iter().find_map(|n| {
+            if n.ascendancy.as_deref() != Some(id) {
+                return None;
+            }
+            let v: Value = serde_json::from_str(&n.raw).ok()?;
+            if v["isAscendancyStart"] != true {
+                return None;
+            }
+            centers.get(&v["group"].as_u64()?).copied()
+        })
+    });
+    let mut groups = BTreeSet::new();
+    let mut remap = vec![None; data.nodes.len()];
+    let mut nodes = Vec::new();
+    for (i, mut node) in data.nodes.into_iter().enumerate() {
+        if node.ascendancy.is_some() && node.ascendancy.as_deref() != active {
+            continue;
+        }
+        if node.ascendancy.is_some()
+            && let Some([ox, oy]) = source_origin
+        {
+            node.x -= ox;
+            node.y -= oy;
+            if let Ok(mut raw) = serde_json::from_str::<Value>(&node.raw) {
+                if let Some(id) = raw["group"].as_u64() {
+                    groups.insert(id);
+                }
+                if let Some(rows) = raw["connections"].as_array_mut() {
+                    for row in rows {
+                        if let (Some(x), Some(y)) = (row["orbitX"].as_f64(), row["orbitY"].as_f64())
+                        {
+                            row["orbitX"] = serde_json::json!(x - ox);
+                            row["orbitY"] = serde_json::json!(y - oy);
+                        }
+                    }
+                }
+                node.raw = raw.to_string();
+            }
+        }
+        remap[i] = Some(nodes.len());
+        nodes.push(node);
+    }
+    if let Some([ox, oy]) = source_origin {
+        for id in groups {
+            if let Some(c) = centers.get_mut(&id) {
+                c[0] -= ox;
+                c[1] -= oy;
+            }
+        }
+    }
+    let edges = data
+        .edges
+        .into_iter()
+        .filter_map(|(a, b)| Some((remap[a]?, remap[b]?)))
+        .collect();
+    Tree { nodes, edges }
+}
+pub fn page_editable(release: &Path, build: &Value, edit: Option<PassiveEdit>) -> gtk::Box {
+    page_inner(release, build, edit, false)
+}
+
+pub(super) fn overview_preview(release: &Path, build: &Value) -> gtk::Box {
+    page_inner(release, build, None, true)
+}
+
+fn page_inner(release: &Path, build: &Value, edit: Option<PassiveEdit>, inline: bool) -> gtk::Box {
+    let shell = if inline { vertical(8) } else { content() };
+    if !inline {
+        shell.append(&heading("Passive Tree"));
+    }
+    let Ok(data) = catalog::tree(release) else {
+        shell.append(&label("The verified tree could not be opened."));
+        return shell;
+    };
+    let mut class = str_val(build, "character_class");
+    if class.is_empty() {
+        class = str_val(build, "class");
+    }
+    if class.is_empty() {
+        class = str_val(build, "className");
+    }
+    if class.is_empty() && str_val(build, "id") == "demon-magus" {
+        class = "Witch";
+    }
+    let active_ascendancy = catalog::ascendancy_id(release, class, str_val(build, "ascendancy"))
+        .ok()
+        .flatten();
+    let mut centers = catalog::passive_orbit_centres(release).unwrap_or_default();
+    let data = Rc::new(project_layout(
+        data,
+        active_ascendancy.as_deref(),
+        &mut centers,
+    ));
+    let art = PINNED_ART.with(Clone::clone);
+    let index: Rc<Vec<_>> = Rc::new(
+        data.nodes
+            .iter()
+            .map(|n| {
+                detail(
+                    n,
+                    &art,
+                    class,
+                    &serde_json::from_str(&n.raw).unwrap_or_default(),
+                )
+            })
+            .collect(),
+    );
+    let baseline = parse_planned(build);
+    // Legacy/imported allocations must never silently become native routes.
+    let mut edit_problem = None;
+    let edit = edit.and_then(|e| {
+        if build
+            .get("tree")
+            .is_some_and(|v| !v.is_null() && !v.as_array().is_some_and(Vec::is_empty))
+        {
+            edit_problem = Some("Imported allocations are read-only.");
+            return None;
+        }
+        if catalog::verify(release).is_err() {
+            edit_problem = Some("Tree verification failed; editing is unavailable.");
+            return None;
+        }
+        match RouteGraph::new(&data, class).and_then(|g| g.validate(&e.state).map(|_| g)) {
+            Ok(g) => Some((Rc::new(g), Rc::new(RefCell::new(e.state)), e.save)),
+            Err(err) => {
+                edit_problem = Some(err.note());
+                None
+            }
+        }
+    });
+    let planned = edit
+        .as_ref()
+        .map(|(_, state, _)| state.borrow().allocated.clone())
+        .unwrap_or(baseline);
+    let ids = Rc::new(RefCell::new(planned));
+    let ids_initial = ids.borrow();
+    let known = ids_initial
+        .iter()
+        .filter(|id| data.nodes.iter().any(|n| &n.id == *id))
+        .count();
+    let root_id = edit
+        .as_ref()
+        .map(|(g, _, _)| g.root())
+        .or_else(|| start_id(class));
+    let class_root = root_id.and_then(|id| data.nodes.iter().position(|n| n.id == id));
+    let status = gtk::Label::new(None);
+    status.set_xalign(0.);
+    status.set_wrap(true);
+    let class_note = if !class.is_empty() {
+        format!(" · {class}")
+    } else {
+        String::new()
+    };
+    let name = str_val(build, "name");
+    let count = if build["kind"] == "external-reference" {
+        format!(
+            "{known} exact IDs mapped from published reference · allocation and spend not validated"
+        )
+    } else if known != 0 {
+        format!(
+            "{known} allocated nodes in {}",
+            if name.is_empty() { "this build" } else { name }
+        )
+    } else {
+        "No allocated nodes in this build".into()
+    };
+    status.set_text(&if edit.is_some() {
+        format!("Native route{class_note} · pinned official graph")
+    } else {
+        format!("{count}{class_note} · pinned official graph · read-only")
+    });
+    shell.append(&status);
+    if ids_initial.len() > known {
+        shell.append(&label(&format!(
+            "{} saved nodes do not exist in this graph revision and are not drawn.",
+            ids_initial.len() - known
+        )));
+    }
+
+    drop(ids_initial);
+    if let Some(message) = edit_problem {
+        shell.append(&label(message));
+    }
+
+    let route_message = label("");
+    let spend = gtk::Button::with_label("Allocate passive");
+    spend.set_sensitive(false);
+    let editor_controls = edit.as_ref().map(|(_, state, _)| {
+        let row = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+        let budget = gtk::SpinButton::with_range(0., f64::from(MAX_BUDGET), 1.);
+        budget.set_numeric(true);
+        budget.set_value(f64::from(state.borrow().budget.unwrap_or(0)));
+        budget.set_accessible_role(gtk::AccessibleRole::SpinButton);
+        budget.set_tooltip_text(Some(
+            "Manually set a planning budget. It is not inferred from character progress.",
+        ));
+        let apply = gtk::Button::with_label("Set point budget");
+        let progress = label(&route_text(&state.borrow()));
+        row.append(&label("Planning budget"));
+        row.append(&budget);
+        row.append(&apply);
+        row.append(&progress);
+        shell.append(&row);
+        (budget, apply, progress)
+    });
+    let toolbar = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+    let query = gtk::SearchEntry::builder()
+        .placeholder_text("Find by name, stat or ID")
+        .hexpand(true)
+        .build();
+    let mode = gtk::DropDown::from_strings(&["Whole tree", "Main tree", "Allocated only"]);
+    let reset = gtk::Button::with_label("Fit tree");
+    let fit_plan = gtk::Button::with_label("Fit allocation");
+    let center = gtk::Button::with_label("Class start");
+    fit_plan.set_sensitive(known != 0);
+    center.set_sensitive(class_root.is_some());
+    toolbar.append(&query);
+    toolbar.append(&mode);
+    toolbar.append(&reset);
+    toolbar.append(&fit_plan);
+    toolbar.append(&center);
+    shell.append(&toolbar);
+    let area = TreeCanvas::new();
+    if inline {
+        area.set_size_request(250, 435);
+        area.set_overflow(gtk::Overflow::Hidden);
+    }
+    let mini = gtk::DrawingArea::builder()
+        .content_width(156)
+        .content_height(120)
+        .halign(gtk::Align::End)
+        .valign(gtk::Align::End)
+        .margin_end(12)
+        .margin_bottom(12)
+        .build();
+    mini.set_tooltip_text(Some("Minimap · click to pan"));
+    let overlay = gtk::Overlay::new();
+    overlay.set_child(Some(&area));
+    overlay.add_overlay(&mini);
+    let side = vertical(6);
+    side.set_size_request(205, 0);
+    let portrait = gtk::Picture::new();
+    portrait.set_height_request(63);
+    portrait.set_halign(gtk::Align::Start);
+    portrait.set_visible(false);
+    side.append(&portrait);
+    let title = label("Inspect a passive");
+    title.add_css_class("title-3");
+    side.append(&title);
+    let stats = label(if inline {
+        "Click a node to inspect it. Ctrl + wheel: zoom. Drag: pan."
+    } else {
+        "Click a node or pick a search result. Wheel: zoom. Drag: pan."
+    });
+    stats.set_selectable(true);
+    side.append(&stats);
+    let attrs =
+        gtk::DropDown::from_strings(&["Not recorded", "Strength", "Dexterity", "Intelligence"]);
+    attrs.update_property(&[gtk::accessible::Property::Label(
+        "Attribute choice on selected passive",
+    )]);
+    let attr = gtk::Button::with_label("Save attribute choice");
+    attrs.set_visible(false);
+    attr.set_visible(false);
+    if edit.is_some() {
+        side.append(&spend);
+        side.append(&attrs);
+        side.append(&attr);
+        side.append(&route_message);
+    }
+    let result_status = label("");
+    side.append(&result_status);
+    let results = gtk::ListBox::new();
+    results.add_css_class("boxed-list");
+    let results_scroll = scrolled(&results);
+    if inline {
+        results_scroll.set_min_content_height(120);
+    }
+    side.append(&results_scroll);
+    if inline {
+        side.add_css_class("overview-tree-inspector");
+        shell.append(&crate::overview_layout::Layout::columns(
+            &overlay, &side, 700, 76,
+        ));
+    } else {
+        let split = gtk::Paned::builder()
+            .orientation(gtk::Orientation::Horizontal)
+            .vexpand(true)
+            .wide_handle(true)
+            .position(735)
+            .build();
+        split.set_start_child(Some(&overlay));
+        split.set_end_child(Some(&side));
+        shell.append(&split);
+    }
+    let extent = data
+        .nodes
+        .iter()
+        .map(|n| n.x.abs().max(n.y.abs()))
+        .fold(1., f64::max);
+    let map_bounds =
+        bounds(&data, |n| n.ascendancy.is_none()).unwrap_or((-extent, -extent, extent, extent));
+    let view = Rc::new(Cell::new(View {
+        x: 0.,
+        y: 0.,
+        zoom: 1.,
+    }));
+    let filter = Rc::new(Cell::new(Filter::Whole));
+    let picked = Rc::new(Cell::new(None::<usize>));
+    let drag_moved = Rc::new(Cell::new(false));
+    let spatial = Rc::new(Spatial::with_orbits(&data, &centers));
+    let palette = Rc::new(RefCell::new(Palette::default()));
+    let revision = Rc::new(Cell::new(0_u64));
+    let redraw: Rc<dyn Fn()> = {
+        let (a, m) = (area.downgrade(), mini.downgrade());
+        Rc::new(move || {
+            if let Some(a) = a.upgrade() {
+                a.queue_draw();
+            }
+            if let Some(m) = m.upgrade() {
+                m.queue_draw();
+            }
+        })
+    };
+    {
+        let (data, index, art, ids, view, filter, picked) = (
+            data.clone(),
+            index.clone(),
+            art.clone(),
+            ids.clone(),
+            view.clone(),
+            filter.clone(),
+            picked.clone(),
+        );
+        let (spatial, palette, revision) = (spatial.clone(), palette.clone(), revision.clone());
+        let sprites = RefCell::new(SpriteCache::default());
+        let edges = RefCell::new(EdgeCache::default());
+        let overview = RefCell::new(OverviewCache::default());
+        let all_bounds = bounds(&data, |_| true).unwrap_or(map_bounds);
+        let placement: Value = serde_json::from_str(include_str!(
+            "../../../assets/passive-tree/portrait-placements.json"
+        ))
+        .expect("pinned HTML portrait coordinates");
+        let visible_specialization = active_ascendancy.as_deref();
+        let panels = placement
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|row| {
+                let key = row["id"].as_str()?;
+                if Some(key) != visible_specialization {
+                    return None;
+                }
+                Some((
+                    art.images.get(key).map(gtk::gdk::Texture::for_pixbuf),
+                    [0., 0.],
+                    row["atlasDiameter"].as_f64()?,
+                ))
+            })
+            .collect::<Vec<_>>();
+        let witch_portrait = if build["character_class"] == "Witch" {
+            art.images.get("Witch").map(gtk::gdk::Texture::for_pixbuf)
+        } else {
+            None
+        };
+
+        let initial = Cell::new(true);
+        area.set_draw_func(move |widget, target, w, h| {
+            if w > 0
+                && h > 0
+                && initial.replace(false)
+                && std::env::var_os("PASSIVE_PERF").is_none()
+            {
+                if inline {
+                    let mut b =
+                        bounds(&data, |n| ids.borrow().contains(&n.id)).unwrap_or(map_bounds);
+                    for (_, [x, y], width) in &panels {
+                        let r = width / 2.;
+                        b = (
+                            b.0.min(x - r),
+                            b.1.min(y - r),
+                            b.2.max(x + r),
+                            b.3.max(y + r),
+                        );
+                    }
+                    view.set(fit(b, w, h, extent));
+                } else {
+                    let base = Projection::new(
+                        View {
+                            x: 0.,
+                            y: 0.,
+                            zoom: 1.,
+                        },
+                        w,
+                        h,
+                        extent,
+                    )
+                    .z;
+                    let scale = (f64::from(w) / 5750.)
+                        .min(f64::from(h) / 4250.)
+                        .clamp(0.05, 0.46);
+                    let mut camera = view.get();
+                    if active_ascendancy.is_some() || witch_portrait.is_some() {
+                        camera.x = 0.;
+                        camera.y = 0.;
+                    } else if let Some(i) = class_root {
+                        camera.x = data.nodes[i].x;
+                        camera.y = data.nodes[i].y;
+                    }
+                    camera.zoom = scale / base;
+                    view.set(camera);
+                }
+            }
+            perf_draw(|| {
+                let mut palette = palette.borrow_mut();
+                palette.update(revision.get(), &data, &ids.borrow(), class_root);
+                let mut sprites = sprites.borrow_mut();
+                let current = filter.get();
+                let factor = widget.scale_factor().clamp(1, 4);
+                let p = Projection::new(view.get(), w, h, extent);
+                let viewport = gtk::graphene::Rect::new(0., 0., p.w as f32, p.h as f32);
+                target.append_color(&gtk::gdk::RGBA::new(0.065, 0.10, 0.08, 1.0), &viewport);
+                if current == Filter::Whole {
+                    for (texture, center, width) in &panels {
+                        paint_panel(target, p, texture.as_ref(), *center, *width);
+                    }
+                }
+                let cached_edges = overview.borrow_mut().paint(
+                    target,
+                    p,
+                    factor,
+                    current,
+                    revision.get(),
+                    &data,
+                    &palette,
+                    &spatial,
+                    all_bounds,
+                    &art,
+                    &index,
+                );
+                if cached_edges {
+                    if let (Some(i), Some(art)) = (class_root, witch_portrait.as_ref()) {
+                        let n = &data.nodes[i];
+                        let (x, y) = p.to_screen(n.x, n.y);
+                        let r = node_radius(&n.kind, false, true, p.z);
+                        if x + r >= 0. && y + r >= 0. && x - r <= p.w && y - r <= p.h {
+                            let rect = gtk::graphene::Rect::new(
+                                (x - r) as f32,
+                                (y - r) as f32,
+                                (r * 2.) as f32,
+                                (r * 2.) as f32,
+                            );
+                            target.push_rounded_clip(&gtk::gsk::RoundedRect::from_rect(
+                                rect, r as f32,
+                            ));
+                            target.append_texture(art, &rect);
+                            target.pop();
+                        }
+                    }
+                    if let Some(i) = picked.get()
+                        && palette.visible(i, current)
+                    {
+                        let n = &data.nodes[i];
+                        let (x, y) = p.to_screen(n.x, n.y);
+                        let r =
+                            node_radius(&n.kind, index[i].generic_attribute, index[i].start, p.z);
+                        let glow = target.append_cairo(&viewport);
+                        glow.set_source_rgb(0.71, 0.93, 0.98);
+                        glow.set_line_width(1.5);
+                        glow.arc(x, y, r + 3.0, 0., TAU);
+                        let _ = glow.stroke();
+                    }
+                    return;
+                }
+                // One visible raster per frame. Passing every stroke/sprite
+                // through a GTK Cairo recording makes GSK replay all of them.
+                let Some((frame, canvas)) = scene_cache_frame(w, h, factor) else {
+                    return;
+                };
+                let c = &canvas;
+                let view_nodes = spatial.nodes(world_rect(p, 35.));
+                if !edges.borrow_mut().paint(
+                    target,
+                    p,
+                    factor,
+                    current,
+                    revision.get(),
+                    &data,
+                    &palette,
+                    &spatial,
+                ) {
+                    let view_edges = spatial.edges(world_rect(p, 0.));
+                    for active in [false, true] {
+                        c.set_line_width(if active { 1.8 } else { 0.8 });
+                        if active {
+                            c.set_source_rgb(0.81, 0.62, 0.35);
+                        } else {
+                            c.set_source_rgb(0.26, 0.36, 0.29);
+                        }
+                        let mut paths = 0;
+                        for &edge in &view_edges {
+                            let (a, b) = data.edges[edge];
+                            let (n, m) = (&data.nodes[a], &data.nodes[b]);
+                            if n.kind == "mastery"
+                                || m.kind == "mastery"
+                                || !palette.visible(a, current)
+                                || !palette.visible(b, current)
+                            {
+                                continue;
+                            }
+                            if active != palette.edge_on[edge] {
+                                continue;
+                            }
+                            spatial.path(c, edge, n, m, p.z, |x, y| p.to_screen(x, y));
+                            paths += 1;
+                            if paths % 24 == 0 {
+                                let _ = c.stroke();
+                            }
+                        }
+                        let _ = c.stroke();
+                    }
+                }
+                let mut selected = None;
+                for layer in 0..3 {
+                    for &i in &view_nodes {
+                        let n = &data.nodes[i];
+                        let bits = &index[i];
+                        let mastery = n.kind == "mastery";
+                        let root = Some(i) == class_root || (bits.start && n.ascendancy.is_some());
+                        if if layer == 0 {
+                            !mastery
+                        } else if layer == 1 {
+                            mastery || bits.start
+                        } else {
+                            !root
+                        } {
+                            continue;
+                        }
+                        if !palette.visible(i, current) {
+                            continue;
+                        }
+                        let (x, y) = p.to_screen(n.x, n.y);
+                        if x < -42. || y < -42. || x > p.w + 42. || y > p.h + 42. {
+                            continue;
+                        }
+                        let on = palette.on[i] || Some(i) == class_root;
+                        let r = node_radius(&n.kind, bits.generic_attribute, bits.start, p.z);
+                        if mastery {
+                            if let Some(icon) = bits.mastery {
+                                let _ = sprites.paint_scaled(
+                                    &art,
+                                    c,
+                                    "mastery",
+                                    Some(icon),
+                                    None,
+                                    x,
+                                    y,
+                                    r * 3.1,
+                                    40,
+                                    factor,
+                                );
+                            }
+                        } else if layer == 2 {
+                            if Some(i) == class_root
+                                && let Some(texture) = &witch_portrait
+                            {
+                                // Use the class portrait as a round topmost start plaque.
+                                let rect = gtk::graphene::Rect::new(
+                                    (x - r) as f32,
+                                    (y - r) as f32,
+                                    (2. * r) as f32,
+                                    (2. * r) as f32,
+                                );
+                                target.push_rounded_clip(&gtk::gsk::RoundedRect::from_rect(
+                                    rect, r as f32,
+                                ));
+                                target.append_texture(texture, &rect);
+                                target.pop();
+                            } else {
+                                let _ = sprites.paint_scaled(
+                                    &art,
+                                    c,
+                                    "frame",
+                                    bits.frame[on as usize],
+                                    None,
+                                    x,
+                                    y,
+                                    r * 2.,
+                                    24,
+                                    factor,
+                                );
+                            }
+                            c.arc(x, y, r, 0., TAU);
+                            c.set_source_rgb(0.93, 0.80, 0.53);
+                            c.set_line_width(1.3);
+                            let _ = c.stroke();
+                        } else {
+                            let a = on as usize;
+                            let small =
+                                !matches!(n.kind.as_str(), "keystone" | "notable" | "socket");
+                            let key = if on { "active" } else { "inactive" };
+                            let diameter = r * if small { 1.85 } else { 2.1 };
+                            let base = if small { 13 } else { 20 };
+                            if !sprites.paint_scaled(
+                                &art,
+                                c,
+                                key,
+                                bits.icon[a],
+                                bits.frame[a],
+                                x,
+                                y,
+                                diameter,
+                                base,
+                                factor,
+                            ) {
+                                let color = if on {
+                                    0
+                                } else if n.kind == "socket" {
+                                    1
+                                } else {
+                                    3
+                                };
+                                dot_color(c, color);
+                                c.arc(x, y, r, 0., TAU);
+                                let _ = c.fill();
+                            }
+                            if on {
+                                let radius = r * 1.52 + 0.8;
+                                c.arc(x, y, radius, 0., TAU);
+                                c.set_source_rgba(0.15, 0.095, 0.045, 0.88);
+                                c.set_line_width(2.4);
+                                let _ = c.stroke();
+                                c.arc(x, y, radius, 0., TAU);
+                                c.set_source_rgb(1., 0.82, 0.45);
+                                c.set_line_width(if p.z < 0.046 { 0.95 } else { 1.4 });
+                                let _ = c.stroke();
+                            }
+                        }
+                        if picked.get() == Some(i) {
+                            selected = Some((x, y, r));
+                        }
+                    }
+                }
+                if let Some((x, y, r)) = selected {
+                    c.set_source_rgb(0.71, 0.93, 0.98);
+                    c.set_line_width(1.5);
+                    c.arc(x, y, r + 3.0, 0., TAU);
+                    let _ = c.stroke();
+                }
+                drop(canvas);
+                if let Some(texture) = frame_texture(frame) {
+                    target.append_texture(
+                        &texture,
+                        &gtk::graphene::Rect::new(0., 0., w as f32, h as f32),
+                    );
+                }
+            });
+        });
+    }
+    let mini_projection = move |w: i32, h: i32| {
+        let (a, b, c, d) = map_bounds;
+        Projection {
+            x: (a + c) / 2.,
+            y: (b + d) / 2.,
+            w: w as f64,
+            h: h as f64,
+            z: (w as f64 / (c - a + 750.)).min(h as f64 / (d - b + 750.)),
+        }
+    };
+    {
+        let (data, view, filter, ids, area) = (
+            data.clone(),
+            view.clone(),
+            filter.clone(),
+            ids.clone(),
+            area.downgrade(),
+        );
+        let (revision, palette) = (revision.clone(), palette.clone());
+        let mut backdrop: Option<((i32, i32, i32, Filter, u64), gtk::cairo::ImageSurface)> = None;
+        mini.set_draw_func(move |widget, c, w, h| {
+            perf_draw(|| {
+                let mini = mini_projection(w, h);
+                let factor = widget.scale_factor().clamp(1, 4);
+                let key = (w, h, factor, filter.get(), revision.get());
+                if !backdrop.as_ref().is_some_and(|(k, _)| *k == key)
+                    && let Ok(s) = gtk::cairo::ImageSurface::create(
+                        gtk::cairo::Format::ARgb32,
+                        w * factor,
+                        h * factor,
+                    )
+                {
+                    s.set_device_scale(factor as f64, factor as f64);
+                    if let Ok(canvas) = gtk::cairo::Context::new(&s) {
+                        let mut flags = palette.borrow_mut();
+                        flags.update(revision.get(), &data, &ids.borrow(), class_root);
+                        canvas.set_source_rgba(0.05, 0.09, 0.08, 0.95);
+                        let _ = canvas.paint();
+                        for (i, n) in data.nodes.iter().enumerate() {
+                            if !flags.visible(i, key.3) {
+                                continue;
+                            }
+                            let (x, y) = mini.to_screen(n.x, n.y);
+                            if flags.on[i] {
+                                canvas.set_source_rgb(0.90, 0.69, 0.38);
+                            } else {
+                                canvas.set_source_rgb(0.34, 0.51, 0.40);
+                            }
+                            canvas.rectangle(x, y, 1., 1.);
+                            let _ = canvas.fill();
+                        }
+                        backdrop = Some((key, s));
+                    }
+                }
+                if let Some((_, s)) = &backdrop
+                    && c.set_source_surface(s, 0., 0.).is_ok()
+                {
+                    let _ = c.paint();
+                }
+                if let Some(a) = area.upgrade() {
+                    let p = Projection::new(view.get(), a.width(), a.height(), extent);
+                    let (a, b) = p.to_world(0., 0.);
+                    let (d, e) = p.to_world(p.w, p.h);
+                    let (x, y) = mini.to_screen(a, b);
+                    let (xx, yy) = mini.to_screen(d, e);
+                    c.set_source_rgb(0.70, 0.93, 0.97);
+                    c.set_line_width(1.);
+                    c.rectangle(x, y, xx - x, yy - y);
+                    let _ = c.stroke();
+                }
+                c.set_source_rgb(0.43, 0.49, 0.36);
+                c.rectangle(0.5, 0.5, w as f64 - 1., h as f64 - 1.);
+                let _ = c.stroke();
+            });
+        });
+    }
+    #[cfg(test)]
+    passive_perf_probe::install(&area, view.clone(), redraw.clone());
+    let inspect: Rc<dyn Fn(usize, bool)> = {
+        let (data, index, ids, art, picked, view, filter, mode, redraw) = (
+            data.clone(),
+            index.clone(),
+            ids.clone(),
+            art.clone(),
+            picked.clone(),
+            view.clone(),
+            filter.clone(),
+            mode.downgrade(),
+            redraw.clone(),
+        );
+        let edit = edit
+            .as_ref()
+            .map(|(g, state, _)| (g.clone(), state.clone()));
+        let action = spend.downgrade();
+        let notice = route_message.downgrade();
+        let attr_picker = attrs.downgrade();
+        let attr_apply = attr.downgrade();
+        Rc::new(move |i, focus| {
+            let ids = ids.borrow();
+            let n = &data.nodes[i];
+            let d = &index[i];
+            if !visible(n, filter.get(), &ids)
+                && let Some(m) = mode.upgrade()
+            {
+                m.set_selected(0);
+            }
+            let on = ids.contains(&n.id);
+            picked.set(Some(i));
+            title.set_text(&n.name);
+            let texture = art.picture(d, on);
+            portrait.set_paintable(texture.as_ref());
+            portrait.set_visible(texture.is_some());
+            let mut tags = vec![
+                format!("#{} · {}", n.id, n.kind),
+                if on {
+                    "Allocated in this build".into()
+                } else {
+                    "Not allocated in this build".into()
+                },
+            ];
+            if let Some(asc) = &n.ascendancy {
+                tags.push(format!("Ascendancy ID: {asc}"));
+            }
+            if d.special_unlock {
+                tags.push("Special unlock present in the official export".into());
+            }
+            if !d.text.is_empty() {
+                tags.push(d.text.clone());
+            }
+            stats.set_text(&tags.join("\n"));
+            if let Some(((g, state), b)) = edit.as_ref().zip(action.upgrade()) {
+                if let (Some(p), Some(apply)) = (attr_picker.upgrade(), attr_apply.upgrade()) {
+                    let possible = on && g.attribute_point_value(&n.id).is_some();
+                    p.set_visible(possible);
+                    apply.set_visible(possible);
+                    if possible {
+                        let current = state.borrow().attributes.get(&n.id).copied();
+                        let ix = current
+                            .and_then(|k| passives::Attribute::ALL.iter().position(|a| *a == k))
+                            .map_or(0, |i| i + 1);
+                        p.set_selected(ix as u32);
+                        apply.set_label(&format!(
+                            "Save +{} attribute choice",
+                            g.attribute_point_value(&n.id).unwrap_or_default()
+                        ));
+                    }
+                }
+                let allowed = g.toggle(&state.borrow(), &n.id);
+                b.set_label(if on {
+                    "Refund passive"
+                } else {
+                    "Allocate passive"
+                });
+                b.set_sensitive(allowed.is_ok());
+                if let Some(l) = notice.upgrade() {
+                    l.set_text(allowed.err().map(|e| e.note()).unwrap_or(""));
+                }
+            }
+            if focus {
+                view.set(View {
+                    x: n.x,
+                    y: n.y,
+                    zoom: 8.,
+                });
+            }
+            redraw();
+        })
+    };
+    let drag = gtk::GestureDrag::new();
+    {
+        let (view, area, redraw, moved) = (
+            view.clone(),
+            area.downgrade(),
+            redraw.clone(),
+            drag_moved.clone(),
+        );
+        let before = Rc::new(Cell::new(View::default()));
+        let b = before.clone();
+        let bv = view.clone();
+        let mv = moved.clone();
+        drag.connect_drag_begin(move |_, _, _| {
+            b.set(bv.get());
+            mv.set(false);
+        });
+        drag.connect_drag_update(move |_, dx, dy| {
+            if dx.hypot(dy) <= 3. {
+                return;
+            }
+            let Some(a) = area.upgrade() else {
+                return;
+            };
+            moved.set(true);
+            let p = Projection::new(before.get(), a.width(), a.height(), extent);
+            view.set(View {
+                x: p.x - dx / p.z,
+                y: p.y - dy / p.z,
+                zoom: before.get().zoom,
+            });
+            redraw();
+        });
+    }
+    area.add_controller(drag);
+    let scroll = gtk::EventControllerScroll::new(gtk::EventControllerScrollFlags::VERTICAL);
+    {
+        let (view, area, redraw) = (view.clone(), area.downgrade(), redraw.clone());
+        scroll.connect_scroll(move |e, _, dy| {
+            if inline
+                && !e
+                    .current_event_state()
+                    .contains(gtk::gdk::ModifierType::CONTROL_MASK)
+            {
+                return gtk::glib::Propagation::Proceed;
+            }
+            let Some(a) = area.upgrade() else {
+                return gtk::glib::Propagation::Proceed;
+            };
+            let v = view.get();
+            let anchor = e
+                .current_event()
+                .and_then(|ev| ev.position())
+                .and_then(|(x, y)| {
+                    let root = a.root()?.dynamic_cast::<gtk::Widget>().ok()?;
+                    root.compute_point(&a, &gtk::graphene::Point::new(x as f32, y as f32))
+                        .map(|p| (p.x() as f64, p.y() as f64))
+                })
+                .unwrap_or((a.width() as f64 / 2., a.height() as f64 / 2.));
+            let (x, y) =
+                Projection::new(v, a.width(), a.height(), extent).to_world(anchor.0, anchor.1);
+            let base = Projection::new(
+                View {
+                    x: 0.,
+                    y: 0.,
+                    zoom: 1.,
+                },
+                a.width(),
+                a.height(),
+                extent,
+            )
+            .z;
+            let z = (v.zoom * (-dy * 0.16).exp()).clamp(0.009 / base, 0.83 / base);
+            let ratio = v.zoom / z;
+            view.set(View {
+                x: x - (x - v.x) * ratio,
+                y: y - (y - v.y) * ratio,
+                zoom: z,
+            });
+            redraw();
+            gtk::glib::Propagation::Stop
+        });
+    }
+    area.add_controller(scroll);
+    let click = gtk::GestureClick::new();
+    {
+        let (data, ids, view, filter, area, inspect, moved) = (
+            data.clone(),
+            ids.clone(),
+            view.clone(),
+            filter.clone(),
+            area.downgrade(),
+            inspect.clone(),
+            drag_moved.clone(),
+        );
+        let spatial = spatial.clone();
+        let geometry = index.clone();
+        click.connect_released(move |_, _, x, y| {
+            if moved.replace(false) {
+                return;
+            }
+            let Some(a) = area.upgrade() else {
+                return;
+            };
+            let p = Projection::new(view.get(), a.width(), a.height(), extent);
+            let ids = ids.borrow();
+            let (left, top) = p.to_world(x - 20., y - 20.);
+            let (right, bottom) = p.to_world(x + 20., y + 20.);
+            if let Some((i, _)) = spatial
+                .nodes((left, top, right, bottom))
+                .into_iter()
+                .filter(|i| visible(&data.nodes[*i], filter.get(), &ids))
+                .map(|i| {
+                    let n = &data.nodes[i];
+                    let (nx, ny) = p.to_screen(n.x, n.y);
+                    (i, (nx - x).hypot(ny - y))
+                })
+                .filter(|(i, d)| {
+                    *d < (node_radius(
+                        &data.nodes[*i].kind,
+                        geometry[*i].generic_attribute,
+                        geometry[*i].start,
+                        p.z,
+                    ) + 3.)
+                        .max(7.)
+                })
+                .min_by(|a, b| a.1.total_cmp(&b.1))
+            {
+                inspect(i, false);
+            }
+        });
+    }
+    area.add_controller(click);
+    let mini_click = gtk::GestureClick::new();
+    {
+        let (view, mini, redraw) = (view.clone(), mini.downgrade(), redraw.clone());
+        mini_click.connect_released(move |_, _, x, y| {
+            if let Some(m) = mini.upgrade() {
+                let (x, y) = mini_projection(m.width(), m.height()).to_world(x, y);
+                view.set(View {
+                    x,
+                    y,
+                    zoom: view.get().zoom,
+                });
+                redraw();
+            }
+        });
+    }
+    mini.add_controller(mini_click);
+
+    let result_ids = Rc::new(RefCell::new(Vec::<usize>::new()));
+    {
+        let (data, index, ids, status, results, stored) = (
+            data.clone(),
+            index.clone(),
+            ids.clone(),
+            result_status,
+            results.downgrade(),
+            result_ids.clone(),
+        );
+        query.connect_search_changed(move |q| {
+            let needle = q.text().trim().trim_start_matches('#').to_lowercase();
+            let Some(results) = results.upgrade() else {
+                return;
+            };
+            crate::clear(&results);
+            if needle.is_empty() {
+                stored.borrow_mut().clear();
+                status.set_text("");
+                return;
+            }
+            let tokens: Vec<_> = needle.split_whitespace().collect();
+            let mut found: Vec<_> = index
+                .iter()
+                .enumerate()
+                .filter(|(_, d)| tokens.iter().all(|s| d.search.contains(s)))
+                .map(|(i, _)| i)
+                .collect();
+            let ids = ids.borrow();
+            found.sort_by_key(|i| {
+                let n = &data.nodes[*i];
+                (
+                    !(n.id == needle || n.name.eq_ignore_ascii_case(&needle)),
+                    !ids.contains(&n.id),
+                    n.name.as_str(),
+                    n.id.as_str(),
+                )
+            });
+            status.set_text(&format!(
+                "{} results{}",
+                found.len(),
+                if found.len() > 60 {
+                    " · first 60 shown"
+                } else {
+                    ""
+                }
+            ));
+            found.truncate(60);
+            for &i in &found {
+                let n = &data.nodes[i];
+                results.append(&label(&format!("{} · #{}", n.name, n.id)));
+            }
+            stored.replace(found);
+        });
+    }
+    {
+        let (stored, inspect_row) = (result_ids.clone(), inspect.clone());
+        results.connect_row_activated(move |_, r| {
+            if let Some(&i) = stored.borrow().get(r.index() as usize) {
+                inspect_row(i, true);
+            }
+        });
+        let inspect = inspect.clone();
+        query.connect_activate(move |_| {
+            if let Some(&i) = result_ids.borrow().first() {
+                inspect(i, true);
+            }
+        });
+    }
+    {
+        let (filter, redraw) = (filter.clone(), redraw.clone());
+        mode.connect_selected_notify(move |m| {
+            filter.set(match m.selected() {
+                1 => Filter::Main,
+                2 => Filter::Allocated,
+                _ => Filter::Whole,
+            });
+            redraw();
+        });
+    }
+    {
+        let (v, a, r) = (view.clone(), area.downgrade(), redraw.clone());
+        reset.connect_clicked(move |_| {
+            if let Some(a) = a.upgrade() {
+                v.set(fit(map_bounds, a.width(), a.height(), extent));
+                r();
+            }
+        });
+    }
+    {
+        let (v, a, r) = (view.clone(), area.downgrade(), redraw.clone());
+        let (data, ids) = (data.clone(), ids.clone());
+        fit_plan.connect_clicked(move |_| {
+            let plan = bounds(&data, |n| ids.borrow().contains(&n.id));
+            if let (Some(a), Some(p)) = (a.upgrade(), plan) {
+                v.set(fit(p, a.width(), a.height(), extent));
+                r();
+            }
+        });
+    }
+    if let Some(((g, state, save), (budget, apply, progress))) = edit.zip(editor_controls) {
+        let sync = {
+            let (g, state, saved, ids, picked, progress, redraw, fit_plan, inspect, report) = (
+                g.clone(),
+                state.clone(),
+                save.clone(),
+                ids.clone(),
+                picked.clone(),
+                progress.downgrade(),
+                redraw.clone(),
+                fit_plan.downgrade(),
+                inspect.clone(),
+                route_message.downgrade(),
+            );
+            let revision = revision.clone();
+            Rc::new(move |next: Result<RouteState, passive_route::Error>| {
+                let next = match next {
+                    Ok(next) => next,
+                    Err(e) => {
+                        if let Some(report) = report.upgrade() {
+                            report.set_text(e.note());
+                        }
+                        return;
+                    }
+                };
+                if g.validate(&next).is_err() {
+                    return;
+                }
+                if let Err(e) = saved(&next) {
+                    if let Some(report) = report.upgrade() {
+                        report.set_text(&format!("Not saved: {e}"));
+                    }
+                    return;
+                }
+                ids.replace(next.allocated.clone());
+                revision.set(revision.get().wrapping_add(1));
+                state.replace(next);
+                if let Some(progress) = progress.upgrade() {
+                    progress.set_text(&route_text(&state.borrow()));
+                }
+                if let Some(fit_plan) = fit_plan.upgrade() {
+                    fit_plan.set_sensitive(!state.borrow().allocated.is_empty());
+                }
+                if let Some(i) = picked.get() {
+                    inspect(i, false);
+                } else {
+                    redraw();
+                }
+            })
+        };
+        {
+            let (state, g, sync) = (state.clone(), g.clone(), sync.clone());
+            apply.connect_clicked(move |_| {
+                budget.update();
+                let next = g.set_budget(&state.borrow(), budget.value_as_int() as u16);
+                sync(next);
+            });
+        }
+        {
+            let (g, state, sync, picked, data) = (
+                g.clone(),
+                state.clone(),
+                sync.clone(),
+                picked.clone(),
+                data.clone(),
+            );
+            attr.connect_clicked(move |_| {
+                if let Some(i) = picked.get() {
+                    let choice = attrs
+                        .selected()
+                        .checked_sub(1)
+                        .and_then(|i| passives::Attribute::ALL.get(i as usize).copied());
+                    let next = g.set_attribute(&state.borrow(), &data.nodes[i].id, choice);
+                    sync(next);
+                }
+            });
+        }
+        let picked = picked.clone();
+        let data = data.clone();
+        spend.connect_clicked(move |_| {
+            if let Some(i) = picked.get() {
+                let next = g.toggle(&state.borrow(), &data.nodes[i].id);
+                sync(next);
+            }
+        });
+    }
+    center.connect_clicked(move |_| {
+        if let Some(i) = class_root {
+            inspect(i, true);
+        }
+    });
+    shell
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn projection_and_build_filter() {
+        let p = Projection::new(
+            View {
+                x: 200.,
+                y: -300.,
+                zoom: 3.,
+            },
+            1000,
+            700,
+            11000.,
+        );
+        let (x, y) = p.to_screen(8123., -3259.);
+        let (a, b) = p.to_world(x, y);
+        assert!((a - 8123.).abs() < 1e-9 && (b + 3259.).abs() < 1e-9);
+        let set = parse_planned(&serde_json::json!({"tree":[{"id":"123"},"234",{"id":765}]}));
+        assert_eq!(set, BTreeSet::from(["123".into(), "234".into()]));
+        assert!(parse_planned(&serde_json::json!({"tree":[]})).is_empty());
+        assert_eq!(start_id("Druid"), Some("61525"));
+    }
+}
+
+#[cfg(test)]
+mod gtk_tests {
+    use super::*;
+    fn widgets(w: &gtk::Widget) -> Vec<gtk::Widget> {
+        let mut out = vec![w.clone()];
+        let mut child = w.first_child();
+        while let Some(c) = child {
+            out.extend(widgets(&c));
+            child = c.next_sibling();
+        }
+        out
+    }
+    #[test]
+    #[ignore = "requires a local GTK display"]
+    fn native_passive_widgets() {
+        gtk::init().unwrap();
+        let db = catalog::default_release();
+        passive_scene_cache::assert_sprite_art(&catalog::tree(&db).unwrap());
+        let v = serde_json::json!({"character_class":"Witch","name":"QA","tree":[{"id":"49363"}]});
+        let view = page(&db, &v);
+        let win = gtk::Window::builder()
+            .child(&view)
+            .default_width(1230)
+            .default_height(770)
+            .build();
+        crate::build_view::install_theme(&win);
+        win.present();
+        let all = widgets(view.upcast_ref());
+        let search = all
+            .iter()
+            .find_map(|w| w.clone().downcast::<gtk::SearchEntry>().ok())
+            .unwrap();
+        search.set_text("Skill effect duration");
+        search.emit_by_name::<()>("search-changed", &[]);
+        let list = all
+            .iter()
+            .find_map(|w| w.clone().downcast::<gtk::ListBox>().ok())
+            .unwrap();
+        assert!(list.first_child().is_some());
+        search.set_text("49363");
+        search.emit_by_name::<()>("search-changed", &[]);
+        search.emit_by_name::<()>("activate", &[]);
+        let picture = all
+            .iter()
+            .find_map(|w| w.clone().downcast::<gtk::Picture>().ok())
+            .unwrap();
+        assert!(
+            picture.paintable().is_some(),
+            "verified Wildsurge artwork crop"
+        );
+        assert!(all.iter().any(|w| {
+            w.downcast_ref::<gtk::Label>()
+                .is_some_and(|l| l.text().contains("Allocated in this build"))
+        }));
+        let drop = all
+            .iter()
+            .find_map(|w| w.clone().downcast::<gtk::DropDown>().ok())
+            .unwrap();
+        drop.set_selected(2);
+        let b = all
+            .iter()
+            .find_map(|w| {
+                w.clone()
+                    .downcast::<gtk::Button>()
+                    .ok()
+                    .filter(|b| b.label().as_deref() == Some("Fit allocation"))
+            })
+            .unwrap();
+        b.emit_clicked();
+        for _ in 0..15 {
+            gtk::glib::MainContext::default().iteration(false);
+        }
+        assert_eq!(all.iter().filter(|w| w.is::<gtk::DrawingArea>()).count(), 1);
+        assert!(all.iter().any(|w| w.is::<TreeCanvas>()));
+        assert!(drop.selected() == 2);
+        let blank = page(
+            &db,
+            &serde_json::json!({"character_class":"Warrior","name":"Blank","tree":[]}),
+        );
+        let empty = widgets(blank.upcast_ref());
+        assert!(
+            empty
+                .iter()
+                .any(|w| w.downcast_ref::<gtk::Label>().is_some_and(|l| l
+                    .text()
+                    .contains("No allocated nodes in this build · Warrior")))
+        );
+        assert!(
+            empty
+                .iter()
+                .find_map(|w| w
+                    .clone()
+                    .downcast::<gtk::Button>()
+                    .ok()
+                    .filter(|b| b.label().as_deref() == Some("Class start")))
+                .unwrap()
+                .is_sensitive()
+        );
+        let saved = Rc::new(RefCell::new(Vec::<RouteState>::new()));
+        let deny = Rc::new(Cell::new(false));
+        let capture = saved.clone();
+        let failures = deny.clone();
+        let editable = page_editable(
+            &db,
+            &serde_json::json!({"character_class":"Witch","name":"Native QA","tree":[]}),
+            Some(PassiveEdit {
+                state: RouteState::default(),
+                save: Rc::new(move |state| {
+                    if failures.get() {
+                        return Err("QA storage failure".into());
+                    }
+                    capture.borrow_mut().push(state.clone());
+                    Ok(())
+                }),
+            }),
+        );
+        let view_widgets = widgets(editable.upcast_ref());
+        let search = view_widgets
+            .iter()
+            .find_map(|w| w.clone().downcast::<gtk::SearchEntry>().ok())
+            .unwrap();
+        let spin = view_widgets
+            .iter()
+            .find_map(|w| w.clone().downcast::<gtk::SpinButton>().ok())
+            .unwrap();
+        let button = |text| {
+            view_widgets
+                .iter()
+                .find_map(|w| {
+                    w.clone()
+                        .downcast::<gtk::Button>()
+                        .ok()
+                        .filter(|b| b.label().as_deref() == Some(text))
+                })
+                .unwrap()
+        };
+        let pick = |id| {
+            search.set_text(id);
+            search.emit_by_name::<()>("search-changed", &[]);
+            search.emit_by_name::<()>("activate", &[]);
+        };
+        pick("44871");
+        let commit = button("Allocate passive");
+        assert!(!commit.is_sensitive());
+        spin.set_value(2.);
+        button("Set point budget").emit_clicked();
+        assert_eq!(saved.borrow().len(), 1);
+        assert!(commit.is_sensitive());
+        deny.set(true);
+        commit.emit_clicked();
+        assert_eq!(saved.borrow().len(), 1);
+        assert_eq!(commit.label().as_deref(), Some("Allocate passive"));
+        assert!(view_widgets.iter().any(|w| {
+            w.downcast_ref::<gtk::Label>()
+                .is_some_and(|l| l.text().contains("Not saved: QA storage failure"))
+        }));
+        deny.set(false);
+        commit.emit_clicked();
+        assert!(saved.borrow().last().unwrap().allocated.contains("44871"));
+        assert_eq!(commit.label().as_deref(), Some("Refund passive"));
+        pick("56216");
+        assert!(commit.is_sensitive());
+        commit.emit_clicked();
+        pick("44871");
+        assert_eq!(commit.label().as_deref(), Some("Refund passive"));
+        assert!(!commit.is_sensitive());
+        let imported = page_editable(
+            &db,
+            &v,
+            Some(PassiveEdit {
+                state: RouteState::default(),
+                save: Rc::new(|_| panic!("read-only")),
+            }),
+        );
+        assert!(
+            !widgets(imported.upcast_ref())
+                .iter()
+                .any(|w| w.is::<gtk::SpinButton>())
+        );
+        win.close();
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn native_ascendancy_hub_layout_matches_the_html_anchor() {
+    let source = catalog::default_release();
+    let mut groups = catalog::passive_orbit_centres(&source).unwrap();
+    let original = catalog::tree(&source).unwrap();
+    let asc = catalog::ascendancy_id(&source, "Witch", "Infernalist").unwrap();
+    let expected_edges = original
+        .edges
+        .iter()
+        .filter(|&&(a, b)| {
+            [a, b].into_iter().all(|i| {
+                original.nodes[i]
+                    .ascendancy
+                    .as_deref()
+                    .is_none_or(|id| id == "Witch1")
+            })
+        })
+        .count();
+    let visual = project_layout(original, asc.as_deref(), &mut groups);
+    let anchor = visual.nodes.iter().find(|n| n.id == "32699").unwrap();
+    assert!(anchor.x.abs() < 0.1);
+    assert!((anchor.y + 1320.).abs() < 0.1);
+    assert_eq!(visual.edges.len(), expected_edges);
+    assert!(
+        visual
+            .nodes
+            .iter()
+            .all(|n| n.ascendancy.as_deref().is_none_or(|id| id == "Witch1"))
+    );
+}
+
+#[cfg(test)]
+#[test]
+fn native_node_radii_follow_the_web_reference_law() {
+    assert!((node_radius("other", false, false, 0.02) - 1.89).abs() < 1e-8);
+    assert!((node_radius("other", true, false, 0.02) - 2.079).abs() < 1e-8);
+    assert!((node_radius("notable", false, false, 0.11) - 5.5).abs() < 1e-8);
+    assert!((node_radius("keystone", false, false, 0.44) - 11.9).abs() < 1e-8);
+    assert!(
+        node_radius("notable", false, false, 0.068) < node_radius("notable", false, false, 0.070)
+    );
+}

@@ -1,0 +1,756 @@
+use crate::{content, heading, label, scrolled, vertical};
+use builds::{Build, CLASSES_BY_NAME, Store};
+use gtk::prelude::*;
+use gtk4 as gtk;
+use std::cell::RefCell;
+use std::path::Path;
+use std::rc::Rc;
+
+type Change = Rc<dyn Fn(Build, bool)>;
+type Refresh = Rc<dyn Fn()>;
+fn styled(text: &str, class: &str) -> gtk::Label {
+    let l = label(text);
+    l.add_css_class(class);
+    l
+}
+fn button(text: &str, callback: impl Fn() + 'static) -> gtk::Button {
+    let b = gtk::Button::with_label(text);
+    b.connect_clicked(move |_| callback());
+    b
+}
+fn action(status: &gtk::Label, f: impl FnOnce() -> Result<(), Box<dyn std::error::Error>>) {
+    if let Err(e) = f() {
+        status.set_text(&e.to_string());
+    }
+}
+fn choose_file(title: &str, suffix: &str) -> gtk::FileDialog {
+    let filter = gtk::FileFilter::new();
+    filter.set_name(Some(title));
+    filter.add_suffix(suffix);
+    let list = gtk::gio::ListStore::new::<gtk::FileFilter>();
+    list.append(&filter);
+    let dialog = gtk::FileDialog::builder()
+        .filters(&list)
+        .modal(true)
+        .build();
+    dialog.set_default_filter(Some(&filter));
+    dialog
+}
+fn backup_import(
+    win: &gtk::ApplicationWindow,
+    release: &Path,
+    s: Rc<Store>,
+    status: gtk::Label,
+    refresh: Refresh,
+) {
+    let d = choose_file("Native build backup (*.json)", "json");
+    d.set_title("Import a native build backup");
+    let release = release.to_owned();
+    d.open(
+        Some(win),
+        None::<&gtk::gio::Cancellable>,
+        move |result| match result {
+            Ok(f) => action(&status, || {
+                let p = f
+                    .path()
+                    .ok_or("Select a local file; remote URI backups aren't opened.")?;
+                let b = s.import_backup_at(&builds::read_backup_file(&p)?, &release)?;
+                refresh();
+                status.set_text(&format!("Imported {} as a separate build.", b.name));
+                Ok(())
+            }),
+            Err(e) if e.matches(gtk::DialogError::Dismissed) => {}
+            Err(e) => status.set_text(&format!("Could not open backup picker: {e}")),
+        },
+    );
+}
+fn reference_import(
+    win: &gtk::ApplicationWindow,
+    release: &Path,
+    s: Rc<Store>,
+    status: gtk::Label,
+    refresh: Refresh,
+) {
+    let d = choose_file("Published guide (*.build)", "build");
+    d.set_title("Import a local GGG guide export");
+    let release = release.to_owned();
+    d.open(
+        Some(win),
+        None::<&gtk::gio::Cancellable>,
+        move |result| match result {
+            Ok(f) => action(&status, || {
+                let path = f.path().ok_or("Select a local .build file.")?;
+                let b = crate::import_reference::import(&release, &path, &s)?;
+                refresh();
+                status.set_text(&format!(
+                    "Imported {} as a read-only reference. Your active build is unchanged.",
+                    b.name
+                ));
+                Ok(())
+            }),
+            Err(e) if e.matches(gtk::DialogError::Dismissed) => {}
+            Err(e) => status.set_text(&format!("Could not open guide picker: {e}")),
+        },
+    );
+}
+fn pob_import(
+    win: &gtk::ApplicationWindow,
+    release: &Path,
+    store: Rc<Store>,
+    status: gtk::Label,
+    refresh: Refresh,
+) {
+    let window = gtk::Window::builder()
+        .title("Import a PoB 2 reference")
+        .transient_for(win)
+        .modal(true)
+        .default_width(630)
+        .default_height(420)
+        .build();
+    window.add_css_class("planner-app");
+    let body = content();
+    body.append(&heading("Import from Path of Building 2"));
+    body.append(&label("Paste the exported build code or open a local XML or code file. This creates a read-only reference, not a calculator profile. Web links are not fetched."));
+    let editor = gtk::TextView::builder()
+        .monospace(true)
+        .wrap_mode(gtk::WrapMode::Char)
+        .accepts_tab(false)
+        .build();
+    editor.update_property(&[gtk::accessible::Property::Label("PoB 2 export code")]);
+    let input = scrolled(&editor);
+    input.set_min_content_height(120);
+    body.append(&input);
+    let note = styled("", "build-error");
+    body.append(&note);
+    let actions = gtk::Box::new(gtk::Orientation::Horizontal, 7);
+    let file = gtk::Button::with_label("Open XML / code file");
+    let paste = gtk::Button::with_label("Import pasted code");
+    paste.add_css_class("suggested-action");
+    let cancel = gtk::Button::with_label("Cancel");
+    for w in [&file, &paste, &cancel] {
+        actions.append(w);
+    }
+    body.append(&actions);
+    window.set_child(Some(&body));
+    let accept: Rc<dyn Fn(Vec<u8>, String)> = {
+        let w = window.downgrade();
+        let release = release.to_owned();
+        let note = note.clone();
+        Rc::new(move |bytes, name| {
+            match crate::import_reference::import_pob(&release, &bytes, &name, &store) {
+                Ok(build) => {
+                    refresh();
+                    status.set_text(&format!(
+                        "Imported {} as a read-only reference. Your active build is unchanged.",
+                        build.name
+                    ));
+                    if let Some(w) = w.upgrade() {
+                        w.close();
+                    }
+                }
+                Err(e) => note.set_text(&e.to_string()),
+            }
+        })
+    };
+    {
+        let w = window.downgrade();
+        cancel.connect_clicked(move |_| {
+            if let Some(w) = w.upgrade() {
+                w.close();
+            }
+        });
+    }
+    {
+        let w = window.downgrade();
+        let c = gtk::EventControllerKey::new();
+        c.connect_key_pressed(move |_, key, _, _| {
+            if key == gtk::gdk::Key::Escape {
+                if let Some(w) = w.upgrade() {
+                    w.close();
+                }
+                return gtk::glib::Propagation::Stop;
+            }
+            gtk::glib::Propagation::Proceed
+        });
+        window.add_controller(c);
+    }
+    {
+        let accept = accept.clone();
+        paste.connect_clicked(move |_| {
+            let b = editor.buffer();
+            let text = b.text(&b.start_iter(), &b.end_iter(), true);
+            accept(text.as_bytes().to_vec(), "PoB 2 reference".into());
+        });
+    }
+    {
+        let w = window.downgrade();
+        file.connect_clicked(move |_| {
+            let Some(w) = w.upgrade() else { return };
+            let filter = gtk::FileFilter::new();
+            filter.set_name(Some("PoB 2 XML or text export (*.xml, *.txt)"));
+            filter.add_suffix("xml");
+            filter.add_suffix("txt");
+            let list = gtk::gio::ListStore::new::<gtk::FileFilter>();
+            list.append(&filter);
+            let d = gtk::FileDialog::builder()
+                .title("Open a local PoB 2 export")
+                .modal(true)
+                .filters(&list)
+                .build();
+            d.set_default_filter(Some(&filter));
+            let (note, accept) = (note.clone(), accept.clone());
+            d.open(
+                Some(&w),
+                None::<&gtk::gio::Cancellable>,
+                move |result| match result {
+                    Ok(f) => match f
+                        .path()
+                        .ok_or_else(|| "Select a local file.".into())
+                        .and_then(|p| crate::import_reference::read_pob_file(&p).map(|v| (p, v)))
+                    {
+                        Ok((p, data)) => accept(
+                            data,
+                            p.file_stem()
+                                .and_then(|e| e.to_str())
+                                .unwrap_or("PoB 2 reference")
+                                .into(),
+                        ),
+                        Err(e) => note.set_text(&e.to_string()),
+                    },
+                    Err(e) if e.matches(gtk::DialogError::Dismissed) => {}
+                    Err(e) => note.set_text(&e.to_string()),
+                },
+            );
+        });
+    }
+    window.present();
+}
+fn backup_export(win: &gtk::ApplicationWindow, s: Rc<Store>, build: &Build, status: gtk::Label) {
+    let id = build.id;
+    let d = choose_file("Native build backup (*.json)", "json");
+    d.set_title("Export native build backup");
+    let title = build
+        .name
+        .chars()
+        .map(|c| if c.is_alphanumeric() { c } else { '-' })
+        .collect::<String>();
+    d.set_initial_name(Some(&format!("{title}.demon-build.json")));
+    d.save(
+        Some(win),
+        None::<&gtk::gio::Cancellable>,
+        move |result| match result {
+            Ok(f) => action(&status, || {
+                let p = f
+                    .path()
+                    .ok_or("Select a local file; remote URI backups aren't written.")?;
+                builds::write_backup_file(&p, &s.export_backup(id)?)?;
+                status.set_text("Build backup saved. Includes any route draft and registered socket worksheet.");
+                Ok(())
+            }),
+            Err(e) if e.matches(gtk::DialogError::Dismissed) => {}
+            Err(e) => status.set_text(&format!("Could not open backup picker: {e}")),
+        },
+    );
+}
+
+fn sync_asc(drop: &gtk::DropDown, class: &str, selected: &str) {
+    let labels = ["No ascendancy selected"]
+        .into_iter()
+        .chain(
+            CLASSES_BY_NAME
+                .get(class)
+                .into_iter()
+                .flatten()
+                .map(String::as_str),
+        )
+        .collect::<Vec<_>>();
+    let model = gtk::StringList::new(&labels);
+    drop.set_model(Some(&model));
+    drop.set_selected(labels.iter().position(|x| *x == selected).unwrap_or(0) as u32);
+}
+fn selected(d: &gtk::DropDown) -> String {
+    d.selected_item()
+        .and_downcast::<gtk::StringObject>()
+        .map(|o| o.string().to_string())
+        .unwrap_or_default()
+}
+#[derive(Clone, Copy)]
+enum Edit {
+    New,
+    Copy,
+    Rename,
+}
+fn dialog(
+    win: &gtk::ApplicationWindow,
+    release: &Path,
+    s: Rc<Store>,
+    old: Build,
+    mode: Edit,
+    on: Change,
+    refresh: Refresh,
+) {
+    let title = match mode {
+        Edit::New => "New build",
+        Edit::Copy => "Duplicate build",
+        Edit::Rename => "Rename build",
+    };
+    let d = gtk::Window::builder()
+        .title(title)
+        .transient_for(win)
+        .modal(true)
+        .default_width(430)
+        .build();
+    d.add_css_class("planner-app");
+    let form = content();
+    let name = gtk::Entry::builder()
+        .placeholder_text("Build name")
+        .max_length(60)
+        .activates_default(true)
+        .build();
+    match mode {
+        Edit::New => {}
+        Edit::Copy => name.set_text(&format!(
+            "{} copy",
+            old.name.chars().take(55).collect::<String>()
+        )),
+        Edit::Rename => name.set_text(&old.name),
+    }
+    let names = CLASSES_BY_NAME
+        .keys()
+        .map(String::as_str)
+        .collect::<Vec<_>>();
+    let cls = gtk::DropDown::from_strings(&names);
+    cls.set_selected(
+        names
+            .iter()
+            .position(|n| *n == old.class.as_str())
+            .unwrap_or(0) as u32,
+    );
+    let asc = gtk::DropDown::from_strings(&[]);
+    sync_asc(
+        &asc,
+        &selected(&cls),
+        if matches!(mode, Edit::New) {
+            ""
+        } else {
+            &old.ascendancy
+        },
+    );
+    {
+        let asc = asc.clone();
+        cls.connect_selected_notify(move |c| sync_asc(&asc, &selected(c), ""));
+    }
+    form.append(&label("Name"));
+    form.append(&name);
+    form.append(&label("Class"));
+    form.append(&cls);
+    form.append(&label("Ascendancy"));
+    form.append(&asc);
+    if !matches!(mode, Edit::New) {
+        cls.set_sensitive(false);
+        asc.set_sensitive(false);
+    }
+    let err = styled("", "build-error");
+    form.append(&err);
+    let actions = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+    let cancel = gtk::Button::with_label("Cancel");
+    let save = gtk::Button::with_label("Save");
+    save.add_css_class("suggested-action");
+    actions.append(&cancel);
+    actions.append(&save);
+    form.append(&actions);
+    d.set_child(Some(&form));
+    d.set_default_widget(Some(&save));
+    {
+        let w = d.downgrade();
+        cancel.connect_clicked(move |_| {
+            if let Some(d) = w.upgrade() {
+                d.close();
+            }
+        });
+    }
+    {
+        let w = d.downgrade();
+        let keys = gtk::EventControllerKey::new();
+        keys.connect_key_pressed(move |_, key, _, _| {
+            if key == gtk::gdk::Key::Escape {
+                if let Some(d) = w.upgrade() {
+                    d.close();
+                }
+                return gtk::glib::Propagation::Stop;
+            }
+            gtk::glib::Propagation::Proceed
+        });
+        d.add_controller(keys);
+    }
+    let n = name.clone();
+    let w = d.downgrade();
+    let release = release.to_owned();
+    save.connect_clicked(move |_| {
+        let result = (|| -> Result<(), Box<dyn std::error::Error>> {
+            if matches!(mode, Edit::Rename) {
+                s.rename(old.id, &n.text())?;
+                if s.active()? == old.id
+                    && let Some(b) = s.list()?.into_iter().find(|f| f.id == old.id)
+                {
+                    on(b, false);
+                }
+            } else {
+                let ascendancy = if asc.selected() == 0 {
+                    String::new()
+                } else {
+                    selected(&asc)
+                };
+                let b = if matches!(mode, Edit::Copy) {
+                    s.duplicate_at(&old, &n.text(), &release)?
+                } else {
+                    s.create(&n.text(), &selected(&cls), &ascendancy, false)?
+                };
+                s.select(b.id)?;
+                on(b, true);
+            }
+            Ok(())
+        })();
+        if let Err(e) = result {
+            err.set_text(&e.to_string());
+            return;
+        }
+        refresh();
+        if let Some(d) = w.upgrade() {
+            d.close();
+        }
+    });
+    d.present();
+    name.grab_focus();
+    name.select_region(0, -1);
+}
+pub fn page(
+    win: &gtk::ApplicationWindow,
+    release: &Path,
+    store: Rc<Store>,
+    persistent: bool,
+    warning: &str,
+    on: Change,
+) -> gtk::ScrolledWindow {
+    let b = content();
+    let hero = vertical(7);
+    hero.add_css_class("plan-hero");
+    hero.append(&styled("LOCAL BUILD LIBRARY", "kicker"));
+    hero.append(&heading("Builds"));
+    hero.append(&styled(
+        "Open the bundled Demon Magus plan, keep a separate copy, or start a new character.",
+        "planner-note",
+    ));
+    b.append(&hero);
+    let toolbar = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+    let search = gtk::SearchEntry::builder()
+        .hexpand(true)
+        .placeholder_text("Search build, class or ascendancy")
+        .build();
+    let classes = ["All classes"]
+        .into_iter()
+        .chain(CLASSES_BY_NAME.keys().map(String::as_str))
+        .collect::<Vec<_>>();
+    let filter = gtk::DropDown::from_strings(&classes);
+    let show_archived = gtk::CheckButton::with_label("Show archived");
+    toolbar.append(&search);
+    toolbar.append(&filter);
+    toolbar.append(&show_archived);
+    b.append(&toolbar);
+    let actions = gtk::Box::new(gtk::Orientation::Horizontal, 7);
+    let new = gtk::Button::with_label("New build");
+    new.add_css_class("suggested-action");
+    let copy = gtk::Button::with_label("Copy Demon Magus");
+    actions.append(&new);
+    actions.append(&copy);
+    let import = gtk::Button::with_label("Import backup");
+    import.set_sensitive(persistent);
+    actions.append(&import);
+    let reference = gtk::Button::with_label("Import .build reference");
+    reference.set_sensitive(persistent);
+    actions.append(&reference);
+    let pob = gtk::Button::with_label("Import PoB 2");
+    pob.set_sensitive(persistent);
+    actions.append(&pob);
+
+    b.append(&actions);
+    new.set_sensitive(persistent);
+    copy.set_sensitive(persistent);
+    let status = styled(
+        warning,
+        if persistent {
+            "planner-note"
+        } else {
+            "build-error"
+        },
+    );
+    b.append(&status);
+    let rows = vertical(8);
+    b.append(&rows);
+    let hook = Rc::new(RefCell::new(None::<std::rc::Weak<dyn Fn()>>));
+    let refresh: Refresh = {
+        let rows = rows.downgrade();
+        let search = search.downgrade();
+        let filter = filter.downgrade();
+        let show_archived = show_archived.downgrade();
+        let status = status.downgrade();
+        let win = win.downgrade();
+        let store = store.clone();
+        let on = on.clone();
+        let hook = hook.clone();
+        let release = release.to_owned();
+        Rc::new(move || {
+            let (
+                Some(rows),
+                Some(search),
+                Some(filter),
+                Some(show_archived),
+                Some(status),
+                Some(win),
+            ) = (
+                rows.upgrade(),
+                search.upgrade(),
+                filter.upgrade(),
+                show_archived.upgrade(),
+                status.upgrade(),
+                win.upgrade(),
+            )
+            else {
+                return;
+            };
+            while let Some(c) = rows.first_child() {
+                rows.remove(&c);
+            }
+            let needle = search.text().to_lowercase();
+            let class = selected(&filter);
+            let active = store.active().unwrap_or(0);
+            let f = match store.list() {
+                Ok(v) => v,
+                Err(e) => {
+                    status.set_text(&e.to_string());
+                    return;
+                }
+            };
+            let mut last = String::new();
+            let mut shown = 0;
+            for x in f {
+                if (!show_archived.is_active() && x.archived)
+                    || (filter.selected() != 0 && class != x.class)
+                    || !format!("{} {} {}", x.name, x.class, x.ascendancy)
+                        .to_lowercase()
+                        .contains(&needle)
+                {
+                    continue;
+                }
+                if last != x.class {
+                    rows.append(&styled(&x.class, "title-2"));
+                    last = x.class.clone();
+                }
+                shown += 1;
+                let card = vertical(6);
+                card.set_widget_name(&format!("build-record-{}", x.id));
+                card.add_css_class("plan-card");
+                if x.id == active {
+                    card.add_css_class("active-build");
+                }
+                card.append(&styled(&x.name, "title-2"));
+                let kind = if x.id == 0 {
+                    "Bundled plan · read-only"
+                } else if x.is_reference() {
+                    "Imported guide · read-only"
+                } else if x.snapshot {
+                    "Pinned Demon Magus copy"
+                } else {
+                    "Empty build"
+                };
+                let mut tags = vec![kind];
+                if !x.ascendancy.is_empty() {
+                    tags.insert(0, &x.ascendancy);
+                }
+                if x.id == active {
+                    tags.push("Active");
+                }
+                if x.archived {
+                    tags.push("Archived");
+                }
+                card.append(&styled(&tags.join(" · "), "planner-note"));
+                let line = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+                let rise = hook.borrow().as_ref().and_then(|w| w.upgrade());
+                if !x.archived {
+                    let (s, on, status, br, rise) = (
+                        store.clone(),
+                        on.clone(),
+                        status.clone(),
+                        x.clone(),
+                        rise.clone(),
+                    );
+                    let open = button(
+                        if x.id == active {
+                            "Open active build"
+                        } else {
+                            "Open build"
+                        },
+                        move || {
+                            action(&status, || {
+                                s.select(br.id)?;
+                                on(br.clone(), true);
+                                if let Some(r) = &rise {
+                                    r();
+                                }
+                                Ok(())
+                            })
+                        },
+                    );
+                    line.append(&open);
+                }
+                if persistent && let Some(rise) = rise {
+                    if !x.archived {
+                        let (s, on, rise, br, w) = (
+                            store.clone(),
+                            on.clone(),
+                            rise.clone(),
+                            x.clone(),
+                            win.downgrade(),
+                        );
+                        let release = release.clone();
+                        line.append(&button("Duplicate", move || {
+                            if let Some(w) = w.upgrade() {
+                                dialog(
+                                    &w,
+                                    &release,
+                                    s.clone(),
+                                    br.clone(),
+                                    Edit::Copy,
+                                    on.clone(),
+                                    rise.clone(),
+                                );
+                            }
+                        }));
+                    }
+                    {
+                        let (s, br, w, status) =
+                            (store.clone(), x.clone(), win.downgrade(), status.clone());
+                        line.append(&button("Export backup", move || {
+                            if let Some(w) = w.upgrade() {
+                                backup_export(&w, s.clone(), &br, status.clone());
+                            }
+                        }));
+                    }
+                    if x.id != 0 {
+                        let (s, rename_on, rename_refresh, br, w) = (
+                            store.clone(),
+                            on.clone(),
+                            rise.clone(),
+                            x.clone(),
+                            win.downgrade(),
+                        );
+                        let release = release.clone();
+                        line.append(&button("Rename", move || {
+                            if let Some(w) = w.upgrade() {
+                                dialog(
+                                    &w,
+                                    &release,
+                                    s.clone(),
+                                    br.clone(),
+                                    Edit::Rename,
+                                    rename_on.clone(),
+                                    rename_refresh.clone(),
+                                );
+                            }
+                        }));
+                        let (s, on, status, br) =
+                            (store.clone(), on.clone(), status.clone(), x.clone());
+                        line.append(&button(
+                            if x.archived { "Restore" } else { "Archive" },
+                            move || {
+                                action(&status, || {
+                                    s.archive(br.id, !br.archived)?;
+                                    if !br.archived && br.id == active {
+                                        on(Build::original(), false);
+                                    }
+                                    rise();
+                                    Ok(())
+                                })
+                            },
+                        ));
+                    }
+                }
+                card.append(&line);
+                rows.append(&card);
+            }
+            if shown == 0 {
+                rows.append(&styled("No builds match your filters.", "planner-note"));
+            }
+        })
+    };
+    *hook.borrow_mut() = Some(Rc::downgrade(&refresh));
+    {
+        let w = win.downgrade();
+        let s = store.clone();
+        let r = refresh.clone();
+        let status = status.clone();
+        let release = release.to_owned();
+        import.connect_clicked(move |_| {
+            if let Some(w) = w.upgrade() {
+                backup_import(&w, &release, s.clone(), status.clone(), r.clone());
+            }
+        });
+    }
+    {
+        let w = win.downgrade();
+        let s = store.clone();
+        let r = refresh.clone();
+        let status = status.clone();
+        let release = release.to_owned();
+        reference.connect_clicked(move |_| {
+            if let Some(w) = w.upgrade() {
+                reference_import(&w, &release, s.clone(), status.clone(), r.clone());
+            }
+        });
+    }
+    {
+        let (w, s, r, n, p) = (
+            win.downgrade(),
+            store.clone(),
+            refresh.clone(),
+            status.clone(),
+            release.to_owned(),
+        );
+        pob.connect_clicked(move |_| {
+            if let Some(w) = w.upgrade() {
+                pob_import(&w, &p, s.clone(), n.clone(), r.clone());
+            }
+        });
+    }
+    for (widget, mode) in [(new, Edit::New), (copy, Edit::Copy)] {
+        let (win, s, r, o) = (win.downgrade(), store.clone(), refresh.clone(), on.clone());
+        let release = release.to_owned();
+        widget.connect_clicked(move |_| {
+            if let Some(w) = win.upgrade() {
+                dialog(
+                    &w,
+                    &release,
+                    s.clone(),
+                    Build::original(),
+                    mode,
+                    o.clone(),
+                    r.clone(),
+                );
+            }
+        });
+    }
+    {
+        let r = refresh.clone();
+        search.connect_search_changed(move |_| r());
+    }
+    {
+        let r = refresh.clone();
+        filter.connect_selected_notify(move |_| r());
+    }
+    {
+        let r = refresh.clone();
+        show_archived.connect_toggled(move |_| r());
+    }
+    refresh();
+    scrolled(&b)
+}

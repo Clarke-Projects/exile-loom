@@ -1,0 +1,10 @@
+[package]
+name = "patches"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+sha2 = "0.10"
+rusqlite.workspace = true
+html5ever = "=0.40.1"

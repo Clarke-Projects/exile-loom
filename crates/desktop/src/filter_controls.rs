@@ -1,0 +1,339 @@
+use crate::{content, heading, label, scrolled, vertical};
+use filters::{Action, Decision, Document, controls::*};
+use gtk::prelude::*;
+use gtk4 as gtk;
+use std::{cell::RefCell, collections::BTreeSet, rc::Rc};
+
+type Source = Rc<dyn Fn() -> String>;
+type Change = Rc<dyn Fn(String)>;
+fn note(s: &str) -> gtk::Label {
+    let l = label(s);
+    l.add_css_class("planner-note");
+    l
+}
+fn choices(values: &[&str], name: &str) -> gtk::DropDown {
+    let w = gtk::DropDown::from_strings(values);
+    w.update_property(&[gtk::accessible::Property::Label(name)]);
+    w
+}
+fn action_title(a: Action) -> &'static str {
+    if a == Action::Show { "Show" } else { "Hide" }
+}
+fn color(v: &gtk::DropDown) -> Color {
+    Color::ALL
+        .get(v.selected() as usize)
+        .copied()
+        .unwrap_or(Color::Cyan)
+}
+fn swatch(name: &str) -> (gtk::Box, gtk::CheckButton, gtk::ColorDialogButton) {
+    let box_ = gtk::Box::new(gtk::Orientation::Horizontal, 5);
+    let enabled = gtk::CheckButton::with_label(name);
+    let chooser = gtk::ColorDialogButton::new(Some(gtk::ColorDialog::new()));
+    chooser.set_rgba(&gtk::gdk::RGBA::new(0.52, 0.87, 0.97, 1.));
+    chooser.update_property(&[gtk::accessible::Property::Label(name)]);
+    box_.append(&enabled);
+    box_.append(&chooser);
+    (box_, enabled, chooser)
+}
+fn rgba(active: &gtk::CheckButton, select: &gtk::ColorDialogButton) -> Edit<[u8; 4]> {
+    if !active.is_active() {
+        return Edit::Keep;
+    }
+    let v = select.rgba();
+    Edit::Apply(
+        [v.red(), v.green(), v.blue(), v.alpha()].map(|f| (f.clamp(0., 1.) * 255.).round() as u8),
+    )
+}
+fn explicit<T>(m: &gtk::DropDown, t: T) -> Edit<T> {
+    match m.selected() {
+        1 => Edit::Apply(t),
+        2 => Edit::Remove,
+        _ => Edit::Keep,
+    }
+}
+fn spin(l: f64, h: f64, value: f64) -> gtk::SpinButton {
+    let x = gtk::SpinButton::with_range(l, h, 1.);
+    x.set_value(value);
+    x.set_numeric(true);
+    x
+}
+pub fn open(
+    win: &gtk::ApplicationWindow,
+    names: Rc<BTreeSet<String>>,
+    source: Source,
+    change: Change,
+) {
+    let d = gtk::Window::builder()
+        .transient_for(win)
+        .title("Loot filter rule tools")
+        .modal(true)
+        .default_width(730)
+        .default_height(610)
+        .build();
+    d.add_css_class("planner-app");
+    let tabs = gtk::Notebook::new();
+    let status = note("");
+    let shell = vertical(6);
+    shell.append(&tabs);
+    tabs.set_vexpand(true);
+    shell.append(&status);
+    status.set_margin_start(10);
+    status.set_margin_end(10);
+    status.set_margin_bottom(8);
+
+    // Per-rule visual effects.
+    let visual = content();
+    visual.append(&heading("Rule appearance"));
+    visual.append(&note("Select an existing rule. Change only the selected properties; all other source lines stay as they were."));
+    let picker = choices(&[], "Rule to edit");
+    picker.set_hexpand(true);
+    visual.append(&picker);
+    let rules = Rc::new(RefCell::new(Vec::<usize>::new()));
+    let refresh: Rc<dyn Fn()> = {
+        let (r, p, s) = (rules.clone(), picker.downgrade(), source.clone());
+        Rc::new(move || {
+            let Some(p) = p.upgrade() else { return };
+            let current = p.selected();
+            let raw = s();
+            if raw.len() > 2_000_000 {
+                r.borrow_mut().clear();
+                p.set_model(Some(&gtk::StringList::new(&[])));
+                return;
+            }
+            let doc = Document::parse(&raw);
+            let titles = doc
+                .blocks()
+                .iter()
+                .map(|b| {
+                    let cond = b
+                        .directives
+                        .iter()
+                        .find(|f| matches!(f.name.as_str(), "BaseType" | "Class"))
+                        .map(|r| {
+                            r.args
+                                .iter()
+                                .map(|q| q.text.as_str())
+                                .take(5)
+                                .collect::<Vec<_>>()
+                                .join(" ")
+                        })
+                        .unwrap_or_default();
+                    let end = if b.continues { " · continue" } else { "" };
+                    format!("Line {} · {} · {cond}{end}", b.line, action_title(b.action))
+                })
+                .collect::<Vec<_>>();
+            r.replace(doc.blocks().iter().map(|b| b.line).collect());
+            p.set_model(Some(&gtk::StringList::new(
+                &titles.iter().map(String::as_str).collect::<Vec<_>>(),
+            )));
+            p.set_selected(if titles.is_empty() {
+                gtk::INVALID_LIST_POSITION
+            } else if current as usize >= titles.len() {
+                0
+            } else {
+                current
+            });
+        })
+    };
+    let modes = ["Keep existing", "Replace", "Remove from rule"];
+    let beam = choices(&modes, "Beam edit action");
+    let beam_color = choices(&Color::ALL.map(Color::name), "Beam colour");
+    beam_color.set_selected(6);
+    let temporary = gtk::CheckButton::with_label("Temporary");
+    let icon = choices(&modes, "Minimap edit action");
+    let icon_size = choices(&["Large", "Medium", "Small"], "Minimap icon size");
+    icon_size.set_selected(1);
+    let icon_color = choices(&Color::ALL.map(Color::name), "Minimap icon colour");
+    icon_color.set_selected(6);
+    let shape = choices(&Shape::ALL.map(Shape::name), "Minimap icon shape");
+    shape.set_selected(5);
+    let font = choices(&modes, "Font edit action");
+    let size = spin(18., 45., 42.);
+    size.update_property(&[gtk::accessible::Property::Label("Label font size")]);
+    let grid = gtk::Grid::builder()
+        .column_spacing(7)
+        .row_spacing(8)
+        .build();
+    for (r, title, widgets) in [
+        (
+            0,
+            "Light beam",
+            vec![
+                beam.upcast_ref::<gtk::Widget>(),
+                beam_color.upcast_ref(),
+                temporary.upcast_ref(),
+            ],
+        ),
+        (
+            1,
+            "Minimap",
+            vec![
+                icon.upcast_ref(),
+                icon_size.upcast_ref(),
+                icon_color.upcast_ref(),
+                shape.upcast_ref(),
+            ],
+        ),
+        (2, "Font size", vec![font.upcast_ref(), size.upcast_ref()]),
+    ] {
+        grid.attach(&label(title), 0, r, 1, 1);
+        for (i, w) in widgets.into_iter().enumerate() {
+            grid.attach(w, i as i32 + 1, r, 1, 1);
+        }
+    }
+    visual.append(&grid);
+    let (a, t, tx) = swatch("Change text colour");
+    visual.append(&a);
+    let (a, b, bg) = swatch("Change background colour");
+    visual.append(&a);
+    let (a, o, br) = swatch("Change border colour");
+    visual.append(&a);
+    let apply = gtk::Button::with_label("Apply rule appearance");
+    apply.add_css_class("suggested-action");
+    visual.append(&apply);
+    let status_rule = status.clone();
+    {
+        let (source, change, refresh) = (source.clone(), change.clone(), refresh.clone());
+        apply.connect_clicked(move |_| {
+            let Some(line) = rules.borrow().get(picker.selected() as usize).copied() else {
+                status_rule.set_text("Open a filter containing a rule first.");
+                return;
+            };
+            let doc = Document::parse(&source());
+            let styles = Style {
+                beam: explicit(&beam, (color(&beam_color), temporary.is_active())),
+                icon: explicit(
+                    &icon,
+                    (
+                        [IconSize::Large, IconSize::Medium, IconSize::Small]
+                            .get(icon_size.selected() as usize)
+                            .copied()
+                            .unwrap_or(IconSize::Medium),
+                        color(&icon_color),
+                        Shape::ALL
+                            .get(shape.selected() as usize)
+                            .copied()
+                            .unwrap_or(Shape::Triangle),
+                    ),
+                ),
+                font: explicit(&font, size.value_as_int() as u8),
+                border: rgba(&o, &br),
+                text: rgba(&t, &tx),
+                background: rgba(&b, &bg),
+            };
+            match edit_style(&doc, line, styles) {
+                Ok(result) if result != doc.as_text() => {
+                    change(result);
+                    refresh();
+                    status_rule.set_text("Appearance updated in this draft; nothing installed.");
+                }
+                Ok(_) => status_rule.set_text("No appearance changes to apply."),
+                Err(e) => status_rule.set_text(&e.to_string()),
+            }
+        });
+    }
+    tabs.append_page(
+        &scrolled(&visual),
+        Some(&gtk::Label::new(Some("Appearance"))),
+    );
+
+    // Add a new exact-base rule or preview the current rules for an item.
+    let checks = content();
+    checks.append(&heading("Exact base and rule preview"));
+    checks.append(&note("The local preview resolves a small set of conditions and rule order only. Inspect unresolved rules or reload the exported filter in game to verify final visibility and effects."));
+    let base = gtk::Entry::builder()
+        .placeholder_text("Base name, e.g. Clasped Sceptre")
+        .max_length(160)
+        .build();
+    base.update_property(&[gtk::accessible::Property::Label("Exact item base name")]);
+    checks.append(&base);
+    let group = gtk::Box::new(gtk::Orientation::Horizontal, 7);
+    let min = gtk::CheckButton::with_label("Set minimum item level on new rule");
+    let ilvl = spin(1., 100., 1.);
+    ilvl.update_property(&[gtk::accessible::Property::Label(
+        "New rule minimum item level",
+    )]);
+    group.append(&min);
+    group.append(&ilvl);
+    checks.append(&group);
+    let add = gtk::Button::with_label("Add cyan priority rule at top");
+    checks.append(&add);
+    let row = gtk::Box::new(gtk::Orientation::Horizontal, 7);
+    let rarity = choices(&["Normal", "Magic", "Rare", "Unique"], "Preview rarity");
+    rarity.set_selected(1);
+    let lv = spin(1., 100., 60.);
+    lv.update_property(&[gtk::accessible::Property::Label("Preview item level")]);
+    let corrupt = gtk::CheckButton::with_label("Corrupted");
+    let mirror = gtk::CheckButton::with_label("Mirrored");
+    let identify = gtk::CheckButton::with_label("Identified");
+    for w in [
+        rarity.upcast_ref::<gtk::Widget>(),
+        lv.upcast_ref(),
+        corrupt.upcast_ref(),
+        mirror.upcast_ref(),
+        identify.upcast_ref(),
+    ] {
+        row.append(w);
+    }
+    checks.append(&row);
+    let preview_button = gtk::Button::with_label("Preview this item");
+    checks.append(&preview_button);
+    {
+        let (base, names, status, source, change, refresh) = (
+            base.clone(),
+            names.clone(),
+            status.clone(),
+            source.clone(),
+            change.clone(),
+            refresh.clone(),
+        );
+        add.connect_clicked(move |_|{
+            if min.is_active(){ilvl.update();}
+            let level=min.is_active().then(||ilvl.value_as_int() as u16);
+            let style=Style{beam:Edit::Apply((Color::Cyan,false)),
+              icon:Edit::Apply((IconSize::Medium,Color::Cyan,Shape::Triangle)),font:Edit::Apply(45),
+              border:Edit::Apply([89,221,247,255]),text:Edit::Apply([175,244,255,255]),background:Edit::Apply([9,37,53,239])};
+            match insert_base_rule(&source(),base.text().trim(),|n|names.contains(n),level,Action::Show,style){
+                Ok(t)=>{change(t);refresh();status.set_text("Added at top for normal, magic and rare items that are not corrupted or mirrored.");},
+                Err(e)=>status.set_text(&e.to_string()),
+            }
+        });
+    }
+    {
+        let status = status.clone();
+        preview_button.connect_clicked(move |_|{
+            let name=base.text();
+            if !names.contains(name.trim()){status.set_text("Enter a verified exact base name first.");return;}
+            lv.update();
+            let rarity=[Rarity::Normal,Rarity::Magic,Rarity::Rare,Rarity::Unique].get(rarity.selected() as usize).copied();
+            let d=Document::parse(&source());
+            let item=Item{name:name.trim(),rarity,item_level:Some(lv.value_as_int() as u16),
+                corrupted:Some(corrupt.is_active()),mirrored:Some(mirror.is_active()),identified:Some(identify.is_active()),..Default::default()};
+            match preview(&d,&item){
+                Decision::Matched{line,action}=>status.set_text(&format!("{} from rule at line {line}. Effective styles still need in-game verification.",action_title(action))),
+                Decision::NoMatch=>status.set_text("No modeled rule matched. Game default visibility is not inferred."),
+                Decision::Indeterminate=>status.set_text("Undetermined: a potentially matching rule has predicates or syntax this preview does not model."),
+            }
+        });
+    }
+    tabs.append_page(
+        &scrolled(&checks),
+        Some(&gtk::Label::new(Some("Base and preview"))),
+    );
+    d.set_child(Some(&shell));
+    refresh();
+    let keys = gtk::EventControllerKey::new();
+    let window = d.downgrade();
+    keys.connect_key_pressed(move |_, key, _, _| {
+        if key == gtk::gdk::Key::Escape {
+            if let Some(w) = window.upgrade() {
+                w.close();
+            }
+            gtk::glib::Propagation::Stop
+        } else {
+            gtk::glib::Propagation::Proceed
+        }
+    });
+    d.add_controller(keys);
+    d.present();
+}

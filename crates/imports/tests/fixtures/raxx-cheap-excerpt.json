@@ -1,0 +1,82 @@
+{
+  "name": "Cheap - Raxx's 1.0 Plant Oracle Druid En",
+  "author": "Raxxanterax",
+  "link": "https://mobalytics.gg/poe-2/builds/plant-druid-oracle-endgame-guide",
+  "ascendancy": "Druid1",
+  "inventory_slots": [
+    {
+      "additional_text": "Druidic Staff\n1. 43% increased Cast Speed\n2. Gain 55% of Damage as Extra Lightning Damage\n3. 90% increased Critical Hit Chance for Spells\n4. 88% more Spell Damage\n5. +5 to Level of all Physical Spell Skills\n6. 53% increased Critical Spell Damage Bonus",
+      "inventory_id": "Weapon1",
+      "level_interval": [
+        11,
+        100
+      ],
+      "slot_x": 0,
+      "slot_y": 0
+    },
+    {
+      "additional_text": "Chiming Staff\n1. 43% increased Cast Speed\n2. +5 to Level of all Spell Skills",
+      "inventory_id": "Weapon2",
+      "level_interval": [
+        25,
+        100
+      ],
+      "slot_x": 0,
+      "slot_y": 0
+    }
+  ],
+  "skills": [
+    {
+      "id": "Metadata/Items/Gem/SkillGemEntangle",
+      "support_skills": [
+        {
+          "id": "Metadata/Items/Gem/SupportGemZenithTwo"
+        },
+        {
+          "id": "Metadata/Items/Gems/SupportGemExplosiveGrowth"
+        },
+        {
+          "id": "Metadata/Items/Gem/SupportGemHeft"
+        },
+        {
+          "id": "Metadata/Items/Gems/SupportGemPhysicalMastery"
+        },
+        {
+          "id": "Metadata/Items/Gems/SupportGemArcaneTempoTwo"
+        }
+      ]
+    },
+    {
+      "id": "Metadata/Items/Gem/SkillGemThrashingVines",
+      "level_interval": [
+        31,
+        100
+      ],
+      "support_skills": [
+        {
+          "id": "Metadata/Items/Gems/SupportGemArcaneTempoTwo"
+        },
+        {
+          "id": "Metadata/Items/Gems/SupportGemPhysicalMastery"
+        },
+        {
+          "id": "Metadata/Items/Gem/SupportGemConsideredCasting"
+        },
+        {
+          "id": "Metadata/Items/Gems/SupportGemConcentratedEffect"
+        },
+        {
+          "id": "Metadata/Items/Gem/SupportGemHeft"
+        }
+      ]
+    }
+  ],
+  "passives": [
+    {
+      "id": "placeholder2"
+    },
+    {
+      "id": "area_attacks5_"
+    }
+  ]
+}

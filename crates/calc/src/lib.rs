@@ -1,0 +1,307 @@
+//! Native evaluator for the documented planned Entangle fixture. No imported damage totals.
+use serde_json::Value;
+pub mod campaign;
+pub mod defences;
+pub mod minions;
+pub mod recovery;
+pub mod requirements;
+pub mod socket_effects;
+pub mod spell_parts;
+
+pub fn planned() -> Value {
+    serde_json::from_str(include_str!("../../../assets/preview/planned-input.json"))
+        .expect("bundled input fixture")
+}
+
+#[derive(Debug)]
+pub struct Report {
+    pub effective: u64,
+    pub dps: f64,
+    pub mana_per_cast: f64,
+    pub mana_per_second: f64,
+    pub spirit: f64,
+    pub low: f64,
+    pub high: f64,
+    pub crit: f64,
+    pub cast_rate: f64,
+    pub sources: Vec<String>,
+}
+
+fn increase(line: &str, suffix: &str) -> Option<f64> {
+    let v = line.strip_suffix(suffix)?;
+    if let Some(pct) = v.strip_suffix("% increased ") {
+        pct.parse::<f64>().ok()
+    } else if let Some(pct) = v.strip_suffix("% reduced ") {
+        pct.parse::<f64>().ok().map(|x| -x)
+    } else {
+        None
+    }
+}
+
+pub fn evaluate(b: &Value) -> Result<Report, &'static str> {
+    if b["schema"] != 1
+        || b["catalog"] != "1.0.0.4"
+        || b["character_class"] != "Witch"
+        || b["ascendancy"] != "Infernalist"
+    {
+        return Err("Calculator only accepts the reviewed Witch/Infernalist fixture");
+    }
+    let items = b["items"].as_array().ok_or("Missing equipment")?;
+    let tree = b["tree"].as_array().ok_or("Missing passive tree")?;
+    let g = b["gems"]
+        .as_array()
+        .ok_or("Missing skills")?
+        .iter()
+        .find(|g| g["name"] == "Entangle")
+        .ok_or("Missing Entangle")?;
+    let mut inc = 0.;
+    let mut phys = 0.;
+    let mut cold = 0.;
+    let mut cold_inc = 0.;
+    let mut phys_gain = 0.;
+    let mut cast = 0.;
+    let mut crit = 0.;
+    let mut crit_bonus = 100.;
+    let mut more = 1.;
+    let mut cast_more = 1.;
+    let mut levels = 0.;
+    let mut sources = Vec::new();
+    let mut spirit = 0.;
+    let mut mana_eff = 0.;
+    let mut mana_less = 1.;
+    for item in items {
+        let name = item["name"].as_str().ok_or("Missing item name")?;
+        let mut local = 0.;
+        let base = item["properties"]["spirit"].as_f64().unwrap_or(0.);
+        for s in item["stats"].as_array().ok_or("Missing item stats")? {
+            let code = s[0].as_str().ok_or("No stat ID")?;
+            let n = s[1].as_f64().ok_or("No stat roll")?;
+            let applied = match code {
+                "spell_damage_+%" | "damage_+%" => {
+                    inc += n;
+                    true
+                }
+                "spell_physical_damage_+%" | "physical_damage_+%" => {
+                    phys += n;
+                    true
+                }
+                "cold_damage_+%" => {
+                    cold_inc += n;
+                    true
+                }
+                "base_cast_speed_+%" | "attack_and_cast_speed_+%" => {
+                    cast += n;
+                    true
+                }
+                "spell_critical_strike_chance_+%" | "critical_strike_chance_+%" => {
+                    crit += n;
+                    true
+                }
+                "base_spell_critical_strike_multiplier_+" | "base_critical_strike_multiplier_+" => {
+                    crit_bonus += n;
+                    true
+                }
+                "wand_mod_all_spell_damage_+%_final" => {
+                    more *= 1. + n / 100.;
+                    true
+                }
+                "non_skill_base_all_damage_%_to_gain_as_cold" => {
+                    cold += n;
+                    true
+                }
+                "non_skill_base_all_damage_%_to_gain_as_physical" => {
+                    phys_gain += n;
+                    true
+                }
+                "spell_skill_gem_level_+" | "physical_spell_skill_gem_level_+" => {
+                    levels += n;
+                    true
+                }
+                "base_spirit_from_equipment" => {
+                    spirit += n;
+                    true
+                }
+                "local_spirit_+%" => {
+                    local += n;
+                    true
+                }
+                _ => false,
+            };
+            if applied {
+                sources.push(format!("{name}: {}", s[2].as_str().unwrap_or(code)));
+            }
+        }
+        spirit += (base * (1. + local / 100.) + 1e-8).floor();
+    }
+    for node in tree {
+        for stat in node["stats"].as_array().ok_or("Missing node stats")? {
+            let l = stat.as_str().ok_or("Invalid node stat")?;
+            let mut used = false;
+            if let Some(n) = [
+                "Spell Damage",
+                "Damage",
+                "Damage with Plant Skills",
+                "Area Damage",
+            ]
+            .iter()
+            .find_map(|s| increase(l, s))
+            {
+                inc += n;
+                used = true;
+            }
+            for (suffix, bucket) in [
+                ("Physical Damage", &mut phys),
+                ("Cold Damage", &mut cold_inc),
+                ("Cast Speed", &mut cast),
+                ("Mana Cost Efficiency", &mut mana_eff),
+            ] {
+                if let Some(n) = increase(l, suffix) {
+                    *bucket += n;
+                    used = true;
+                    break;
+                }
+            }
+            if let Some(n) = l
+                .strip_prefix("Gain ")
+                .and_then(|s| s.strip_suffix("% of Damage as Extra Physical Damage"))
+                .and_then(|s| s.parse::<f64>().ok())
+            {
+                phys_gain += n;
+                used = true;
+            }
+            if node["id"] == "49363"
+                && l.contains("deal 50% more damage")
+                && l.contains("cost 50% less")
+            {
+                more *= 1.5;
+                mana_less *= 0.5;
+                used = true;
+            }
+            if used {
+                sources.push(format!(
+                    "{}: {}",
+                    node["name"].as_str().unwrap_or("Passive"),
+                    l.replace('\n', " ")
+                ));
+            }
+        }
+    }
+    let mut support_cost = 1.;
+    for support in g["links"].as_array().ok_or("Missing support links")? {
+        let n = support["name"].as_str().ok_or("Unnamed support")?;
+        let effects = support["stat"].as_array().ok_or("Missing support text")?;
+        let exact = |s: &str| effects.iter().any(|v| v == s);
+        match n {
+            "Cold Attunement"
+                if exact("Supported Skills Gain 25% of Damage as Extra Cold Damage") =>
+            {
+                cold += 25.
+            }
+            "Physical Mastery" if exact("+1 to Level of Supported Physical Skills") => levels += 1.,
+            "Considered Casting"
+                if exact("Supported Spell Skills have 15% less Cast Speed")
+                    && exact("Supported Spells deal 35% more Damage") =>
+            {
+                more *= 1.35;
+                cast_more *= 0.85;
+            }
+            "Efficiency II" if exact("Supported Skills have 40% less Cost") => {
+                mana_less *= 0.6;
+            }
+            "Freeze" | "Accelerated Growth" => {}
+            _ => return Err("Support differs from the verified native Entangle model"),
+        }
+        support_cost *= support["mult"]
+            .as_f64()
+            .ok_or("Missing support cost multiplier")?
+            / 100.;
+        sources.extend(
+            effects
+                .iter()
+                .filter_map(Value::as_str)
+                .map(|fx| format!("{n}: {fx}")),
+        );
+    }
+    let effective = g["lv"].as_u64().ok_or("Missing skill level")? + levels as u64;
+    let key = effective.to_string();
+    let part = &b["entangle"];
+    let range = &part["levels"][&key];
+    let endpoint = |i| {
+        let n = range[i].as_f64().ok_or("Missing skill damage level")?;
+        let round = |x: f64| (x + 8. * f64::EPSILON * x.abs().max(1.)).round();
+        let physical = round(n * (1. + phys_gain / 100.) * (1. + (inc + phys) / 100.) * more);
+        let cold = round(n * (cold / 100.) * (1. + (inc + cold_inc) / 100.) * more);
+        Ok::<_, &str>(physical + cold)
+    };
+    let low = endpoint(0_usize)?;
+    let high = endpoint(1_usize)?;
+    let rate = (1000.
+        / part["tooltip"]["castMs"]
+            .as_f64()
+            .ok_or("Missing cast time")?)
+        * (1. + cast / 100.)
+        * cast_more;
+    let crit = (part["tooltip"]["critChance"]
+        .as_f64()
+        .ok_or("Missing crit chance")?
+        * (1. + crit / 100.))
+        .clamp(0., 100.);
+    let average = (low + high) * 0.5 * (1. + crit * crit_bonus / 10000.);
+    let dps = average * (rate * 100.).round() / 100.;
+    let base_cost = b["entangle_mana"][&key]
+        .as_f64()
+        .ok_or("Missing mana by level")?;
+    let paid = (base_cost * ((support_cost * 10000. + 1e-8).floor() / 10000.) + 1e-10).floor();
+    let mana_per_cast = ((paid * mana_less - 1e-10).ceil() / (1. + mana_eff / 100.)).round();
+    Ok(Report {
+        effective,
+        dps,
+        mana_per_cast,
+        mana_per_second: mana_per_cast * rate,
+        spirit,
+        low,
+        high,
+        crit,
+        cast_rate: rate,
+        sources,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn planned_entangle_and_resources_match() {
+        let r = evaluate(&planned()).unwrap();
+        assert_eq!(r.effective, 28);
+        assert_eq!(format!("{:.2}", r.dps), "25195.15");
+        assert_eq!(r.mana_per_cast, 77.);
+        assert_eq!(format!("{:.2}", r.mana_per_second), "149.08");
+        assert_eq!(r.spirit, 249.);
+    }
+    #[test]
+    fn effect_depends_on_actual_inputs() {
+        let mut b = planned();
+        let a = evaluate(&b).unwrap();
+        let wand = b["items"]
+            .as_array_mut()
+            .unwrap()
+            .iter_mut()
+            .find(|i| i["slot"] == "main")
+            .unwrap();
+        let roll = wand["stats"]
+            .as_array_mut()
+            .unwrap()
+            .iter_mut()
+            .find(|x| x[0] == "wand_mod_all_spell_damage_+%_final")
+            .unwrap();
+        roll[1] = Value::from(52);
+        let other = evaluate(&b).unwrap();
+        assert!(other.dps < a.dps);
+        assert_eq!(other.spirit, a.spirit);
+    }
+}
+
+pub mod ailments;
+
+pub mod draft_sheet;

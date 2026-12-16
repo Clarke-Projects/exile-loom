@@ -1,0 +1,11 @@
+[package]
+name = "demon-planner-mcp"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+calc = { path = "../calc" }
+catalog = { path = "../catalog" }
+serde_json.workspace = true
+rusqlite.workspace = true

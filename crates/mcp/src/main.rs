@@ -1,0 +1,374 @@
+mod reports;
+
+use catalog::Module;
+use rusqlite::{Connection, OpenFlags, params};
+use serde_json::{Map, Value, json};
+use std::collections::BTreeMap;
+use std::io::{self, BufRead, Write};
+use std::path::{Path, PathBuf};
+
+const FRAME: usize = 16 * 1024;
+const REPLY: usize = 128 * 1024;
+const CURRENT: &str = "2025-11-25";
+const OLDER: &str = "2025-06-18";
+const MODULES: [(&str, Module); 9] = [
+    ("bases", Module::Bases),
+    ("uniques", Module::Uniques),
+    ("prefixes", Module::Prefixes),
+    ("suffixes", Module::Suffixes),
+    ("specials", Module::Specials),
+    ("skills", Module::Skills),
+    ("supports", Module::Supports),
+    ("augments", Module::Augments),
+    ("reference", Module::Other),
+];
+
+struct Catalog(BTreeMap<&'static str, Connection>);
+impl Catalog {
+    fn open(path: &Path) -> catalog::Result<Self> {
+        catalog::verify(path)?;
+        let mut out = BTreeMap::new();
+        for (name, module) in MODULES {
+            let db = Connection::open_with_flags(
+                path.join(module.file()),
+                OpenFlags::SQLITE_OPEN_READ_ONLY,
+            )?;
+            db.execute_batch(
+                "PRAGMA query_only=ON; PRAGMA trusted_schema=OFF; PRAGMA temp_store=MEMORY;",
+            )?;
+            out.insert(name, db);
+        }
+        Ok(Self(out))
+    }
+    fn lookup(&self, module: &str, mode: &str, value: &str, limit: i64) -> Result<Value, ()> {
+        let c = self.0.get(module).ok_or(())?;
+        let sql = match mode {
+            "id" => "SELECT id,name,category,detail_json FROM entries WHERE id=?1 LIMIT ?2",
+            "name" => {
+                "SELECT id,name,category,detail_json FROM entries WHERE name=?1 COLLATE NOCASE ORDER BY id LIMIT ?2"
+            }
+            "namePrefix" => {
+                "SELECT id,name,category,NULL FROM entries WHERE name LIKE ?1 ESCAPE '!' ORDER BY name COLLATE NOCASE,id LIMIT ?2"
+            }
+            _ => return Err(()),
+        };
+        let term = if mode == "namePrefix" {
+            value
+                .replace('!', "!!")
+                .replace('%', "!%")
+                .replace('_', "!_")
+                + "%"
+        } else {
+            value.to_owned()
+        };
+        let mut stmt = c.prepare(sql).map_err(|_| ())?;
+        let mut rows = stmt.query(params![term, limit + 1]).map_err(|_| ())?;
+        let mut entries = Vec::new();
+        let mut truncated = false;
+        while let Some(row) = rows.next().map_err(|_| ())? {
+            if entries.len() as i64 == limit {
+                truncated = true;
+                break;
+            }
+            let mut item = json!({"id":row.get::<_,String>(0).map_err(|_|())?,
+                "name":row.get::<_,String>(1).map_err(|_|())?,"category":row.get::<_,String>(2).map_err(|_|())?});
+            if let Some(raw) = row.get::<_, Option<String>>(3).map_err(|_| ())? {
+                // A long record can still be found by ID without returning unbounded data.
+                if raw.len() <= 4096 {
+                    item["detail"] = serde_json::from_str(&raw).map_err(|_| ())?;
+                } else {
+                    item["detailOmitted"] = "Record exceeds 4 KiB detail limit.".into();
+                }
+            }
+            entries.push(item);
+        }
+        Ok(
+            json!({"module":module,"mode":mode,"dataset":catalog::DATASET,"entries":entries,"truncated":truncated}),
+        )
+    }
+}
+
+#[derive(Default, PartialEq, Eq)]
+enum Phase {
+    #[default]
+    Fresh,
+    AwaitReady,
+    Ready,
+}
+#[derive(Default)]
+struct Server {
+    phase: Phase,
+    catalog: Option<Catalog>,
+}
+fn err(id: Value, code: i64, message: &str) -> Value {
+    json!({"jsonrpc":"2.0","id":id,"error":{"code":code,"message":message}})
+}
+fn ok(id: Value, result: Value) -> Value {
+    json!({"jsonrpc":"2.0","id":id,"result":result})
+}
+fn tool_result(v: Value) -> Value {
+    json!({"content":[{"type":"text","text":v.to_string()}],"structuredContent":v})
+}
+fn tool_error(msg: &str) -> Value {
+    json!({"isError":true,"content":[{"type":"text","text":msg}]})
+}
+fn obj(v: Option<&Value>) -> Option<Map<String, Value>> {
+    match v {
+        None => Some(Map::new()),
+        Some(Value::Object(m)) => Some(m.clone()),
+        _ => None,
+    }
+}
+fn only(m: &Map<String, Value>, keys: &[&str]) -> bool {
+    m.keys().all(|k| keys.contains(&k.as_str()))
+}
+fn valid_id(x: &Value) -> bool {
+    x.as_i64().is_some()
+        || x.as_u64().is_some()
+        || x.as_str()
+            .is_some_and(|s| !s.is_empty() && s.len() <= 128 && !s.chars().any(char::is_control))
+}
+fn bounded(x: &Value, max: usize) -> Option<&str> {
+    x.as_str()
+        .filter(|s| !s.trim().is_empty() && s.len() <= max && !s.chars().any(char::is_control))
+}
+fn tools(lookup: bool) -> Value {
+    fn tool(n: &str, d: &str, p: Value, r: Value) -> Value {
+        json!({"name":n,"description":d,"inputSchema":{"type":"object","properties":p,
+            "required":r,"additionalProperties":false},
+            "annotations":{"readOnlyHint":true,"destructiveHint":false,"idempotentHint":true,"openWorldHint":false}})
+    }
+    let mut list = vec![
+        tool(
+            "planned_profile",
+            "Read the bundled planned profile, not personal build slots or a live game.",
+            json!({}),
+            json!([]),
+        ),
+        tool(
+            "planned_calculations",
+            "Read a native calculation section for the bundled planned profile.",
+            json!({"section":{"type":"string","enum":reports::SECTIONS}}),
+            json!(["section"]),
+        ),
+    ];
+    if lookup {
+        list.push(tool("catalog_lookup","Look up literal IDs, exact names or narrow name prefixes in one pinned local catalog module.",
+        json!({"module":{"type":"string","enum":MODULES.map(|(n,_)|n)},
+                "mode":{"type":"string","enum":["id","name","namePrefix"]},
+                "value":{"type":"string","minLength":1,"maxLength":160},
+                "limit":{"type":"integer","minimum":1,"maximum":10,"default":5}}),json!(["module","mode","value"])));
+    }
+    json!({"tools":list})
+}
+impl Server {
+    fn receive(&mut self, req: Value) -> Option<Value> {
+        let Some(m) = req.as_object() else {
+            return Some(err(Value::Null, -32600, "Invalid request."));
+        };
+        let id = m.get("id").cloned().unwrap_or(Value::Null);
+        let method = m.get("method").and_then(Value::as_str);
+        if m.get("jsonrpc").and_then(Value::as_str) != Some("2.0")
+            || method.is_none()
+            || !only(m, &["jsonrpc", "id", "method", "params"])
+            || (m.contains_key("id") && !valid_id(&id))
+        {
+            return Some(err(Value::Null, -32600, "Invalid request."));
+        }
+        let method = method.unwrap_or_default();
+        let args = obj(m.get("params"));
+        if !m.contains_key("id") {
+            if method == "notifications/initialized"
+                && args.as_ref().is_some_and(|a| only(a, &["_meta"]))
+                && self.phase == Phase::AwaitReady
+            {
+                self.phase = Phase::Ready;
+            }
+            return None;
+        }
+        let Some(p) = args else {
+            return Some(err(id, -32602, "Invalid params."));
+        };
+        if p.get("_meta").is_some_and(|x| !x.is_object()) {
+            return Some(err(id, -32602, "Invalid params."));
+        }
+        let result = match method {
+            "initialize" => {
+                let info = p.get("clientInfo");
+                if !only(
+                    &p,
+                    &["protocolVersion", "capabilities", "clientInfo", "_meta"],
+                ) || !p.get("capabilities").is_some_and(Value::is_object)
+                    || !info.is_some_and(|v| {
+                        bounded(&v["name"], 128).is_some() && bounded(&v["version"], 128).is_some()
+                    })
+                    || p.get("protocolVersion")
+                        .and_then(|v| bounded(v, 32))
+                        .is_none()
+                {
+                    return Some(err(id, -32602, "Invalid initialize params."));
+                }
+                if self.phase != Phase::Fresh {
+                    return Some(err(id, -32600, "Session already initialized."));
+                }
+                self.phase = Phase::AwaitReady;
+                let version = if p["protocolVersion"] == OLDER {
+                    OLDER
+                } else {
+                    CURRENT
+                };
+                json!({"protocolVersion":version,"capabilities":{"tools":{}},"serverInfo":{
+                    "name":"demon-planner-mcp","version":env!("CARGO_PKG_VERSION")}})
+            }
+            "ping" if only(&p, &["_meta"]) => json!({}),
+            "ping" => return Some(err(id, -32602, "Invalid params.")),
+            "tools/list" | "tools/call" if self.phase != Phase::Ready => {
+                return Some(err(id, -32002, "Session not initialized."));
+            }
+            "tools/list" => {
+                if !only(&p, &["_meta", "cursor"]) || p.contains_key("cursor") {
+                    return Some(err(id, -32602, "No pagination cursor is supported."));
+                }
+                tools(self.catalog.is_some())
+            }
+            "tools/call" => {
+                if !only(&p, &["_meta", "name", "arguments"]) {
+                    return Some(err(id, -32602, "Invalid tool params."));
+                }
+                let name = p.get("name").and_then(|v| bounded(v, 64));
+                let Some(a) = obj(p.get("arguments")) else {
+                    return Some(err(id, -32602, "Invalid tool arguments."));
+                };
+                match name {
+                    Some("planned_profile") if a.is_empty() => tool_result(reports::profile()),
+                    Some("planned_calculations") if only(&a, &["section"]) => {
+                        match a
+                            .get("section")
+                            .and_then(|s| bounded(s, 32))
+                            .filter(|n| reports::SECTIONS.contains(n))
+                        {
+                            Some(n) => match reports::calculations(n) {
+                                Ok(v) => tool_result(v),
+                                Err(e) => tool_error(e),
+                            },
+                            None => return Some(err(id, -32602, "Unknown calculation section.")),
+                        }
+                    }
+                    Some("catalog_lookup")
+                        if self.catalog.is_some()
+                            && only(&a, &["module", "mode", "value", "limit"]) =>
+                    {
+                        let module = a.get("module").and_then(|v| bounded(v, 32));
+                        let mode = a.get("mode").and_then(|v| bounded(v, 16));
+                        let value = a.get("value").and_then(|v| bounded(v, 160));
+                        let limit = a.get("limit").map_or(Some(5), Value::as_i64);
+                        let (Some(module), Some(mode), Some(value), Some(limit)) =
+                            (module, mode, value, limit)
+                        else {
+                            return Some(err(id, -32602, "Invalid catalog lookup arguments."));
+                        };
+                        if !MODULES.iter().any(|(n, _)| *n == module)
+                            || !["id", "name", "namePrefix"].contains(&mode)
+                            || !(1..=10).contains(&limit)
+                            || (mode == "namePrefix" && value.trim().chars().count() < 3)
+                        {
+                            return Some(err(id, -32602, "Invalid catalog lookup arguments."));
+                        }
+                        match self
+                            .catalog
+                            .as_ref()
+                            .unwrap()
+                            .lookup(module, mode, value, limit)
+                        {
+                            Ok(v) => tool_result(v),
+                            Err(()) => tool_error("Local catalog lookup failed."),
+                        }
+                    }
+                    _ => return Some(err(id, -32602, "Unknown tool or invalid tool arguments.")),
+                }
+            }
+            _ => return Some(err(id, -32601, "Method not found.")),
+        };
+        Some(ok(id, result))
+    }
+}
+fn run(mut input: impl BufRead, mut output: impl Write, mut server: Server) -> io::Result<()> {
+    let mut frame = Vec::with_capacity(FRAME);
+    loop {
+        let bytes = input.fill_buf()?;
+        if bytes.is_empty() {
+            return Ok(());
+        }
+        let end = bytes.iter().position(|b| *b == b'\n');
+        let chunk = end.unwrap_or(bytes.len());
+        if frame.len() + chunk > FRAME {
+            // Close rather than wait for an arbitrary oversized stream to end.
+            writeln!(
+                output,
+                "{}",
+                err(Value::Null, -32600, "Input frame exceeds 16 KiB.")
+            )?;
+            output.flush()?;
+            return Ok(());
+        }
+        frame.extend_from_slice(&bytes[..chunk]);
+        input.consume(chunk + usize::from(end.is_some()));
+        if end.is_none() {
+            continue;
+        }
+        let reply = match serde_json::from_slice::<Value>(&frame) {
+            Ok(m) => server.receive(m),
+            Err(_) => Some(err(Value::Null, -32700, "Parse error.")),
+        };
+        frame.clear();
+        if let Some(mut reply) = reply {
+            let mut bytes = reply.to_string();
+            if bytes.len() > REPLY {
+                let id = reply["id"].take();
+                bytes = err(id, -32000, "Response exceeds 128 KiB.").to_string();
+            }
+            output.write_all(bytes.as_bytes())?;
+            output.write_all(b"\n")?;
+            output.flush()?;
+        }
+    }
+}
+fn cli() -> Result<Option<PathBuf>, ()> {
+    let a: Vec<_> = std::env::args_os().skip(1).take(3).collect();
+    match a.as_slice() {
+        [] => Ok(None),
+        [flag, path] if flag == "--release" && !path.is_empty() => Ok(Some(path.into())),
+        _ => Err(()),
+    }
+}
+fn main() -> std::process::ExitCode {
+    let Ok(path) = cli() else {
+        eprintln!("Usage: demon-planner-mcp [--release CATALOG_DIR]");
+        return std::process::ExitCode::FAILURE;
+    };
+    let catalog = match path {
+        None => None,
+        Some(p) => match Catalog::open(&p) {
+            Ok(c) => Some(c),
+            Err(_) => {
+                eprintln!("Catalog release verification failed.");
+                return std::process::ExitCode::FAILURE;
+            }
+        },
+    };
+    if run(
+        io::stdin().lock(),
+        io::stdout().lock(),
+        Server {
+            catalog,
+            ..Default::default()
+        },
+    )
+    .is_err()
+    {
+        eprintln!("MCP stdio transport closed with an I/O error.");
+        std::process::ExitCode::FAILURE
+    } else {
+        std::process::ExitCode::SUCCESS
+    }
+}

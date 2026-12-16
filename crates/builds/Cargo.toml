@@ -1,0 +1,15 @@
+[package]
+name = "builds"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish = false
+[dependencies]
+rusqlite.workspace = true
+serde_json.workspace = true
+passives = { path = "../passives" }
+catalog = { path = "../catalog" }
+sockets = { path = "../sockets" }
+loadout = { path = "../loadout" }
+calc = { path = "../calc" }
+crafting = { path = "../crafting" }

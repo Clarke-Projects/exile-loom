@@ -1,0 +1,21 @@
+[package]
+name = "desktop"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish = false
+
+[dependencies]
+gtk4.workspace = true
+catalog = { path = "../catalog" }
+serde_json.workspace = true
+calc = { path = "../calc" }
+builds = { path = "../builds" }
+imports = { path = "../imports" }
+filters = { path = "../filters" }
+crafting = { path = "../crafting" }
+passives = { path = "../passives" }
+sockets = { path = "../sockets" }
+patches = { path = "../patches" }
+loadout = { path = "../loadout" }
+gamepad = { path = "../gamepad" }

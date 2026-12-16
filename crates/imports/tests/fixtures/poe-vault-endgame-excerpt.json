@@ -1,0 +1,43 @@
+{
+  "name": "Infernalist - Endgame",
+  "ascendancy": "Witch1",
+  "inventory_slots": [
+    {
+      "inventory_id": "Helm1",
+      "additional_text": "<m>{<b>{Dire Crown, Twilight Tiara}\n+20 to Intelligence\n+78 to maximum Life\n25% increased Energy Shield\n+18 to maximum Mana\n72% increased Energy Shield\n+2 to Level of all Minion Skills\n+22% to Fire Resistance}"
+    },
+    {
+      "inventory_id": "Amulet1",
+      "additional_text": "<m>{<b>{Pandemonium Beads, Stellar Amulet}\n+5 to all Attributes\n+70 to maximum Mana\n+40 to Spirit\n+103 to maximum Life\n+2 to Level of all Minion Skills\n+12% to Lightning Resistance\n+27 to Strength}"
+    }
+  ],
+  "skills": [
+    {
+      "id": "Metadata/Items/Gem/SkillGemUnearth",
+      "support_skills": [
+        "Metadata/Items/Gems/SupportGemBrutalityTwo",
+        "Metadata/Items/Gems/SupportGemFeedingFrenzyTwo",
+        "Metadata/Items/Gems/SupportGemRageThree",
+        "Metadata/Items/Gems/SupportGemMartialTempoTwo"
+      ]
+    },
+    {
+      "id": "Metadata/Items/Gem/SkillGemLivingBombPlayer",
+      "support_skills": [
+        "Metadata/Items/Gems/SupportGemMobility",
+        "Metadata/Items/Gems/SupportGemMagnifiedEffectTwo",
+        "Metadata/Items/Gems/SupportGemArcaneTempoTwo"
+      ]
+    }
+  ],
+  "passives": [
+    {
+      "id": "AscendancyWitch1Small4",
+      "additional_text": "<m>{<b>{Step #1}\n<r>{---}\n<i>{Next node: <b>{Altered Flesh}}}"
+    },
+    {
+      "id": "AscendancyWitch1Notable4",
+      "additional_text": "<m>{<b>{Step #2}\n<r>{---}\n<i>{Next node: <b>{Life}}}"
+    }
+  ]
+}

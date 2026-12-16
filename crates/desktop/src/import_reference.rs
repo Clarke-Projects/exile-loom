@@ -1,0 +1,498 @@
+//! Map only stable exact IDs from the pinned local catalog. Imported text is
+//! displayed as notes; no external links are opened or converted into stats.
+use crate::{content, heading, label, scrolled, vertical};
+use gtk::prelude::*;
+use gtk4 as gtk;
+use imports::{Gem, LevelInterval, Resolution, Resolver};
+use serde_json::{Value, json};
+use std::cell::RefCell;
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::Path;
+
+struct Lookup<'a> {
+    path: &'a Path,
+    nodes: BTreeMap<String, Vec<u32>>,
+    gems: RefCell<BTreeMap<String, String>>,
+}
+impl<'a> Lookup<'a> {
+    fn new(path: &'a Path) -> catalog::Result<Self> {
+        let mut nodes = BTreeMap::<String, Vec<u32>>::new();
+        for n in catalog::tree(path)?.nodes {
+            let Ok(i) = n.id.parse::<u32>() else {
+                continue;
+            };
+            nodes.entry(n.id.clone()).or_default().push(i);
+            let d: Value = serde_json::from_str(&n.raw)?;
+            if let Some(slug) = d["id"].as_str().filter(|s| !s.is_empty()) {
+                nodes.entry(slug.to_owned()).or_default().push(i);
+            }
+        }
+        Ok(Self {
+            path,
+            nodes,
+            gems: RefCell::new(BTreeMap::new()),
+        })
+    }
+}
+impl Resolver for Lookup<'_> {
+    fn passive_ids(&self, id: &str) -> Vec<u32> {
+        self.nodes.get(id).cloned().unwrap_or_default()
+    }
+    fn gem_ids(&self, id: &str, support: bool) -> Vec<String> {
+        const PREFIX: &str = "Metadata/Items/";
+        let short = id.rsplit('/').next().unwrap_or(id);
+        if !short.starts_with("SkillGem") && !short.starts_with("SupportGem") {
+            return Vec::new();
+        }
+        let module = if support {
+            catalog::Module::Supports
+        } else {
+            catalog::Module::Skills
+        };
+        let Ok(found) = catalog::search(self.path, module, short) else {
+            return Vec::new();
+        };
+        let mut names = self.gems.borrow_mut();
+        found
+            .into_iter()
+            .filter(|e| {
+                if id.starts_with(PREFIX) {
+                    e.id == id
+                } else {
+                    e.id.rsplit('/').next() == Some(id)
+                }
+            })
+            .map(|e| {
+                names.insert(e.id.clone(), e.name);
+                e.id
+            })
+            .collect()
+    }
+}
+fn range(v: Option<LevelInterval>) -> Value {
+    v.map(|LevelInterval(a, b)| json!([a, b]))
+        .unwrap_or(Value::Null)
+}
+fn gem(g: &Gem, names: &BTreeMap<String, String>) -> Value {
+    let (id, quality) = match &g.catalog_id {
+        Resolution::Exact(id) => (Some(id), "exact"),
+        Resolution::Missing => (None, "unresolved"),
+        Resolution::Ambiguous(_) => (None, "ambiguous"),
+    };
+    json!({"source_id":g.source_id,"name":id.and_then(|id|names.get(id)),"id":id,"resolution":quality,
+        "character_level_range":range(g.level_interval),"note":g.additional_text,
+        "candidate_ids":match &g.catalog_id { Resolution::Ambiguous(ids)=>ids.clone(), _=>vec![] }})
+}
+pub fn import(
+    path: &Path,
+    file: &Path,
+    store: &builds::Store,
+) -> Result<builds::Build, Box<dyn std::error::Error>> {
+    let bytes = builds::read_backup_file(file)?;
+    let lookup = Lookup::new(path)?;
+    let data = imports::parse_ggg(&bytes, &lookup)?;
+    let class = data
+        .class
+        .ok_or("This file did not identify a supported player class.")?;
+    let asc = data.ascendancy.unwrap_or("");
+    let notes=data.equipment.as_ref().map(|list|list.iter().map(|x|
+        json!({"slot":x.inventory_id,"name":x.unique_name,"note":x.additional_text,"character_level_range":range(x.level_interval)})).collect::<Vec<_>>());
+    let names = lookup.gems.borrow();
+    let skills=data.skills.as_ref().map(|list|list.iter().map(|x|
+        json!({"gem":gem(&x.gem,&names),"links":x.supports.as_ref().map(|v|v.iter().map(|l|gem(l,&names)).collect::<Vec<_>>())})).collect::<Vec<_>>());
+    let mut ids = BTreeSet::new();
+    let passives=data.passives.as_ref().map(|list|list.iter().map(|x| {
+       let (id,resolution)=match x.node_id{
+          Resolution::Exact(id)=>{ids.insert(id);(Some(id),"exact")},
+          Resolution::Missing=>(None,"unresolved"),
+          Resolution::Ambiguous(_)=>(None,"ambiguous"),
+       };
+       json!({"source_id":x.source_id,"id":id,"resolution":resolution,"note":x.additional_text,"character_level_range":range(x.level_interval)})
+    }).collect::<Vec<_>>());
+    let name = data.name.chars().take(60).collect::<String>();
+    let model = json!({"schema":1,"kind":"external-reference","source_format":"ggg-json","catalog":"1.0.0.4",
+      "tree_revision":"73854d1d3484e99dac5a4f82f3b6e0ab9ee45c18","level":null,"items":[],"gems":[],
+      "tree":ids.into_iter().map(|id|json!({"id":id.to_string()})).collect::<Vec<_>>(),
+      "import_record":data.to_json(),
+      "reference":{"title":data.name,"source":"Imported GGG .build file","author":data.author,"description":data.description,
+      "equipment":notes,"skills":skills,"passives":passives}});
+    store.create_reference(&name, class, asc, model)
+}
+pub fn import_pob(
+    release: &Path,
+    bytes: &[u8],
+    fallback_name: &str,
+    store: &builds::Store,
+) -> Result<builds::Build, Box<dyn std::error::Error>> {
+    let lookup = Lookup::new(release)?;
+    let data = imports::parse_pob(bytes, &lookup)?;
+    let class = data
+        .class
+        .as_deref()
+        .ok_or("PoB reference has no supported character class.")?;
+    let asc = data
+        .ascendancy
+        .as_deref()
+        .filter(|n| !matches!(*n, "None" | "No Ascendancy"))
+        .unwrap_or("");
+    let mut raw = data.to_json();
+    let name = raw["title"]
+        .as_str()
+        .filter(|n| !n.trim().is_empty())
+        .or_else(|| (!fallback_name.trim().is_empty()).then_some(fallback_name))
+        .unwrap_or("PoB 2 reference")
+        .chars()
+        .take(60)
+        .collect::<String>();
+    let specs = raw["passives"]["specs"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default();
+    let chosen = raw["passives"]["active_spec"]
+        .as_u64()
+        .and_then(|n| n.checked_sub(1))
+        .and_then(|n| usize::try_from(n).ok())
+        .and_then(|n| specs.get(n))
+        .or_else(|| (specs.len() == 1).then(|| &specs[0]));
+    let passives = chosen
+        .and_then(|n| n["nodes"].as_array())
+        .map(|nodes| {
+            nodes.iter().map(|n|json!({
+        "source_id":n["source_id"].to_string(),"id":n["node_id"],"resolution":n["resolution"]
+    })).collect::<Vec<_>>()
+        })
+        .unwrap_or_default();
+    let ids = passives
+        .iter()
+        .filter_map(|n| n["id"].as_u64())
+        .collect::<BTreeSet<_>>();
+    let names = lookup.gems.borrow();
+    for set in ["skill_sets", "legacy_skill_groups"] {
+        if let Some(rows) = raw["skills"][set].as_array_mut() {
+            for row in rows {
+                fn attach(group: &mut Value, names: &BTreeMap<String, String>) {
+                    if let Some(gems) = group["gems"].as_array_mut() {
+                        for g in gems {
+                            if let Some(name) =
+                                g["catalog_id"].as_str().and_then(|id| names.get(id))
+                            {
+                                g["verified_name"] = json!(name);
+                            }
+                        }
+                    }
+                }
+                if set == "legacy_skill_groups" {
+                    attach(row, &names);
+                } else if let Some(groups) = row["skill_groups"].as_array_mut() {
+                    for group in groups {
+                        attach(group, &names);
+                    }
+                }
+            }
+        }
+    }
+    let model = json!({"schema":1,"kind":"external-reference","source_format":"pob2","catalog":"1.0.0.4",
+      "tree_revision":"73854d1d3484e99dac5a4f82f3b6e0ab9ee45c18","level":null,"items":[],"gems":[],
+      "tree":ids.into_iter().map(|id|json!({"id":id.to_string()})).collect::<Vec<_>>(),
+      "reference":{"title":name,"source":"Imported Path of Building 2 reference","description":raw["notes"],
+        "planning_level":data.level,"passives":passives},
+      "import_record":raw});
+    store.create_reference(&name, class, asc, model)
+}
+pub fn read_pob_file(p: &Path) -> Result<Vec<u8>, Box<dyn std::error::Error>> {
+    use std::io::Read;
+    if !std::fs::metadata(p)?.is_file() {
+        return Err("Select a regular local XML or code file.".into());
+    }
+    let mut data = Vec::new();
+    std::fs::File::open(p)?
+        .take((imports::MAX_POB_XML_BYTES + 1) as u64)
+        .read_to_end(&mut data)?;
+    if data.len() > imports::MAX_POB_XML_BYTES {
+        return Err("PoB file exceeds 4 MiB.".into());
+    }
+    Ok(data)
+}
+fn poh_equipment(b: &gtk::Box, raw: &Value) {
+    b.append(&tag("Original PoB item text and item-set membership. Numerical ranges are not turned into native mod rolls."));
+    for set in raw["item_sets"].as_array().into_iter().flatten() {
+        let card = note_box(set["title"].as_str().unwrap_or("PoB item set"));
+        if set["id"] == raw["active_item_set"] && !set["id"].is_null() {
+            card.append(&tag("Active in the export"));
+        }
+        for row in set["slots"].as_array().into_iter().flatten() {
+            if let Some(id) = row["item_id"].as_u64().filter(|n| *n != 0) {
+                card.append(&label(&format!(
+                    "{} · item #{}",
+                    label_val(row, "name"),
+                    id
+                )));
+            }
+        }
+        for r in set["rune_slots"].as_array().into_iter().flatten() {
+            card.append(&label(&format!(
+                "{} · {}",
+                label_val(r, "slot_name"),
+                label_val(r, "rune_name")
+            )));
+        }
+        b.append(&card);
+    }
+    for item in raw["items"].as_array().into_iter().flatten() {
+        let number = item["item_id"].as_u64().unwrap_or_default();
+        let card = note_box(&format!("Item #{number}"));
+        let lines = label(label_val(item, "note"));
+        lines.set_selectable(true);
+        lines.add_css_class("monospace");
+        card.append(&lines);
+        b.append(&card);
+    }
+    if raw["items"].as_array().is_none_or(Vec::is_empty) {
+        b.append(&label("No item text was recorded."));
+    }
+}
+fn pob_skills(b: &gtk::Box, raw: &Value) {
+    b.append(&tag("PoB socket groups preserve order, explicit base levels and quality. Effective levels and calculator outputs are not inferred."));
+    let add = |part: &gtk::Box, groups: &Value| {
+        for g in groups.as_array().into_iter().flatten() {
+            let c = note_box(
+                g["label"]
+                    .as_str()
+                    .or_else(|| g["slot"].as_str())
+                    .unwrap_or("PoB socket group"),
+            );
+            for entry in g["gems"].as_array().into_iter().flatten() {
+                let name = ["verified_name", "name", "gem_id", "skill_id"]
+                    .into_iter()
+                    .find_map(|k| entry[k].as_str())
+                    .unwrap_or("Unidentified gem");
+                let lv = entry["level"]
+                    .as_u64()
+                    .map(|n| format!(" · base level {n}"))
+                    .unwrap_or_default();
+                let q = entry["quality"]
+                    .as_str()
+                    .filter(|s| !s.is_empty())
+                    .map(|n| format!(" · quality {n}%"))
+                    .unwrap_or_default();
+                let resolution = if entry["resolution"] == "exact" {
+                    ""
+                } else {
+                    " · unresolved catalog ID"
+                };
+                c.append(&label(&format!("{name}{lv}{q}{resolution}")));
+                if let Some(n) = entry["note"].as_str() {
+                    c.append(&tag(n));
+                }
+            }
+            part.append(&c);
+        }
+    };
+    for s in raw["skill_sets"].as_array().into_iter().flatten() {
+        let part = vertical(7);
+        let title = s["title"].as_str().unwrap_or("PoB skill set");
+        let text = if s["id"] == raw["active_skill_set"] && !s["id"].is_null() {
+            format!("{title} · active in export")
+        } else {
+            title.to_owned()
+        };
+        part.append(&section(&text));
+        add(&part, &s["skill_groups"]);
+        b.append(&part);
+    }
+    add(b, &raw["legacy_skill_groups"]);
+    if raw["skill_sets"].as_array().is_none_or(Vec::is_empty)
+        && raw["legacy_skill_groups"]
+            .as_array()
+            .is_none_or(Vec::is_empty)
+    {
+        b.append(&label("No gem groups were recorded."));
+    }
+}
+fn label_val<'a>(v: &'a Value, k: &str) -> &'a str {
+    v[k].as_str().unwrap_or("")
+}
+fn tag(s: &str) -> gtk::Label {
+    let l = label(s);
+    l.add_css_class("planner-note");
+    l
+}
+fn section(s: &str) -> gtk::Label {
+    let l = label(s);
+    l.add_css_class("title-2");
+    l
+}
+fn note_box(s: &str) -> gtk::Box {
+    let b = vertical(6);
+    b.add_css_class("plan-card");
+    b.append(&section(s));
+    b
+}
+fn add_note(b: &gtk::Box, v: &Value) {
+    if let Some(n) = v["note"].as_str() {
+        b.append(&label(n));
+    }
+    if let Some(l) = v["character_level_range"].as_array() {
+        b.append(&tag(&format!(
+            "Author progression range: {}–{}",
+            l[0], l[1]
+        )));
+    }
+}
+pub fn overview(data: &Value) -> gtk::Box {
+    let b = content();
+    let r = &data["reference"];
+    b.append(&heading(label_val(data, "name")));
+    b.append(&tag(&format!(
+        "{} · {} · imported read-only reference",
+        label_val(data, "character_class"),
+        label_val(data, "ascendancy")
+    )));
+    if let Some(source) = r["source"].as_str() {
+        b.append(&tag(source));
+    }
+    if let Some(level) = r["planning_level"].as_u64() {
+        b.append(&tag(&format!(
+            "Level {level} in the PoB plan · not an in-game observation"
+        )));
+    }
+    if let Some(a) = r["author"].as_str() {
+        b.append(&label(&format!("Author: {a}")));
+    }
+    let aa = data["tree"].as_array().map_or(0, Vec::len);
+    let unresolved = r["passives"]
+        .as_array()
+        .map_or(0, |p| p.iter().filter(|x| x["id"].is_null()).count());
+    let info = note_box("Evidence in this import");
+    info.append(&label(&format!(
+        "{aa} exact mapped passive IDs · {unresolved} unresolved passive entries."
+    )));
+    let body = if data["source_format"] == "pob2" {
+        "Showing the PoB active tree (or sole tree when no active one was specified). Raw item text, different sets and base gem levels are preserved. Native rolls and calculations are not inferred."
+    } else {
+        "Mapped nodes come from the published progression. They are not a validated point spend. Gear notes and links do not establish exact item rolls or effective gem levels."
+    };
+    info.append(&tag(body));
+    b.append(&info);
+    if let Some(desc) = r["description"].as_str().filter(|s| !s.trim().is_empty()) {
+        b.append(&label(desc));
+    }
+    let passives = gtk::Expander::new(Some("Unresolved passives"));
+    let rows = vertical(3);
+    for p in r["passives"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|p| p["id"].is_null())
+    {
+        rows.append(&label(&format!(
+            "{} · {}",
+            label_val(p, "source_id"),
+            label_val(p, "resolution")
+        )));
+    }
+    passives.set_child(Some(&rows));
+    b.append(&passives);
+    b
+}
+pub fn equipment(data: &Value) -> gtk::ScrolledWindow {
+    let b = content();
+    b.append(&heading("Equipment reference"));
+    if data["source_format"] == "pob2" {
+        poh_equipment(&b, &data["import_record"]["equipment"]);
+        return scrolled(&b);
+    }
+    b.append(&tag("Author’s gear notes only. Slots, actual equipped rolls and character stats are not inferred."));
+    let r = &data["reference"]["equipment"];
+    if let Some(items) = r.as_array() {
+        if items.is_empty() {
+            b.append(&label("The export contains no gear notes."));
+        }
+        for e in items {
+            let c = note_box(e["name"].as_str().unwrap_or_else(|| label_val(e, "slot")));
+            add_note(&c, e);
+            b.append(&c);
+        }
+    } else {
+        b.append(&label("Equipment was not recorded in this file."));
+    }
+    scrolled(&b)
+}
+fn gem_name(v: &Value) -> String {
+    v["name"].as_str().map(str::to_owned).unwrap_or_else(|| {
+        format!(
+            "{} · {}",
+            label_val(v, "source_id"),
+            label_val(v, "resolution")
+        )
+    })
+}
+pub fn skills(data: &Value) -> gtk::ScrolledWindow {
+    let b = content();
+    b.append(&heading("Skill reference"));
+    if data["source_format"] == "pob2" {
+        pob_skills(&b, &data["import_record"]["skills"]);
+        return scrolled(&b);
+    }
+    b.append(&tag(
+        "Skill IDs and support links only. The file does not establish effective gem levels.",
+    ));
+    let r = &data["reference"]["skills"];
+    if let Some(items) = r.as_array() {
+        if items.is_empty() {
+            b.append(&label("No skills listed in this export."));
+        }
+        for g in items {
+            let base = &g["gem"];
+            let c = note_box(&gem_name(base));
+            add_note(&c, base);
+            if let Some(links) = g["links"].as_array() {
+                for l in links {
+                    c.append(&label(&format!("Support · {}", gem_name(l))));
+                    add_note(&c, l);
+                }
+            } else {
+                c.append(&tag("Support links were not recorded."));
+            }
+            b.append(&c);
+        }
+    } else {
+        b.append(&label("Skills were not recorded in this file."));
+    }
+    scrolled(&b)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn exact_pob_ui_model_is_reference_only_and_round_trips() {
+        let release = catalog::default_release();
+        let store = builds::Store::memory().unwrap();
+        let xml=br#"<PathOfBuilding2><Build className="Witch" ascendClassName="Infernalist" level="90"/>
+        <Items activeItemSet="1"><Item id="4">Rarity: RARE
+        Evidence Wand
+        Bone Wand</Item><ItemSet id="1"><Slot name="Weapon 1" itemId="4"/></ItemSet></Items>
+        <Skills activeSkillSet="1"><SkillSet id="1"><Skill label="Plants"><Gem gemId="Metadata/Items/Gem/SkillGemEntangle" level="20"/></Skill></SkillSet></Skills>
+        <Tree activeSpec="2"><Spec nodes=""/><Spec nodes="49363,90001"/></Tree>
+        </PathOfBuilding2>"#;
+        let b = import_pob(&release, xml, "Reference", &store).unwrap();
+        let m = b.model(calc::planned());
+        assert_eq!(m["tree"][0]["id"], "49363");
+        assert_eq!(m["reference"]["planning_level"], 90);
+        assert!(m["level"].is_null() && m["items"].as_array().unwrap().is_empty());
+        assert_eq!(
+            m["import_record"]["skills"]["skill_sets"][0]["skill_groups"][0]["gems"][0]["verified_name"],
+            "Entangle"
+        );
+        assert!(calc::evaluate(&m).is_err());
+        let next = store
+            .import_backup(&store.export_backup(b.id).unwrap())
+            .unwrap();
+        assert_eq!(
+            next.model(calc::planned())["import_record"],
+            m["import_record"]
+        );
+        assert_eq!(store.active().unwrap(), 0);
+    }
+}

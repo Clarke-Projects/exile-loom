@@ -1,0 +1,742 @@
+//! Immutable native draft; no inferred requirements, affixes or combat output.
+use serde_json::{Value, json};
+use std::collections::{BTreeMap, BTreeSet};
+use std::{fmt, str::FromStr};
+
+pub const MAX_SKILL_GROUPS: usize = 16;
+pub const MAX_LINKS_PER_GROUP: usize = 5;
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd)]
+pub enum Slot {
+    MainHand,
+    OffHand,
+    Helmet,
+    Body,
+    Gloves,
+    Boots,
+    Belt,
+    Amulet,
+    RingLeft,
+    RingRight,
+    LifeFlask,
+    ManaFlask,
+}
+impl Slot {
+    pub const ALL: [Self; 12] = [
+        Self::MainHand,
+        Self::OffHand,
+        Self::Helmet,
+        Self::Body,
+        Self::Gloves,
+        Self::Boots,
+        Self::Belt,
+        Self::Amulet,
+        Self::RingLeft,
+        Self::RingRight,
+        Self::LifeFlask,
+        Self::ManaFlask,
+    ];
+    pub fn key(self) -> &'static str {
+        match self {
+            Self::MainHand => "mainHand",
+            Self::OffHand => "offHand",
+            Self::Helmet => "helmet",
+            Self::Body => "body",
+            Self::Gloves => "gloves",
+            Self::Boots => "boots",
+            Self::Belt => "belt",
+            Self::Amulet => "amulet",
+            Self::RingLeft => "ringLeft",
+            Self::RingRight => "ringRight",
+            Self::LifeFlask => "lifeFlask",
+            Self::ManaFlask => "manaFlask",
+        }
+    }
+}
+impl FromStr for Slot {
+    type Err = Error;
+    fn from_str(s: &str) -> Result<Self, Error> {
+        Self::ALL
+            .into_iter()
+            .find(|k| k.key() == s)
+            .ok_or_else(|| Error::BadSlot(s.into()))
+    }
+}
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum GearClass {
+    OneHandWeapon,
+    TwoHandWeapon,
+    Bow,
+    Sceptre,
+    Shield,
+    Focus,
+    Quiver,
+    Helmet,
+    Body,
+    Gloves,
+    Boots,
+    Belt,
+    Amulet,
+    Ring,
+    LifeFlask,
+    ManaFlask,
+}
+impl GearClass {
+    /// Categories are the exact labels in the pinned base-items catalog. No
+    /// inference from display substring, localized label or unique category.
+    pub fn from_base_category(s: &str) -> Option<Self> {
+        Some(match s {
+            "One Hand Axes" | "One Hand Maces" | "One Hand Swords" | "Claws" | "Daggers"
+            | "Flails" | "Spears" | "Wands" => Self::OneHandWeapon,
+            "Bows" => Self::Bow,
+            "Crossbows" | "Quarterstaves" | "Staves" | "Two Hand Axes" | "Two Hand Maces"
+            | "Two Hand Swords" | "Talismans" => Self::TwoHandWeapon,
+            "Sceptres" => Self::Sceptre,
+            "Bucklers" | "Crest Shields" | "Targes" | "Tower Shields" => Self::Shield,
+            "Foci" => Self::Focus,
+            "Quivers" => Self::Quiver,
+            "Helmets" => Self::Helmet,
+            "Body Armours" => Self::Body,
+            "Gloves" => Self::Gloves,
+            "Boots" => Self::Boots,
+            "Belts" => Self::Belt,
+            "Amulets" => Self::Amulet,
+            "Rings" => Self::Ring,
+            "Life Flasks" => Self::LifeFlask,
+            "Mana Flasks" => Self::ManaFlask,
+            _ => return None,
+        })
+    }
+    pub fn fits(self, s: Slot) -> bool {
+        match s {
+            Slot::MainHand => matches!(
+                self,
+                Self::OneHandWeapon | Self::TwoHandWeapon | Self::Bow | Self::Sceptre
+            ),
+            Slot::OffHand => matches!(
+                self,
+                Self::Shield | Self::Focus | Self::Sceptre | Self::Quiver
+            ),
+            Slot::Helmet => self == Self::Helmet,
+            Slot::Body => self == Self::Body,
+            Slot::Gloves => self == Self::Gloves,
+            Slot::Boots => self == Self::Boots,
+            Slot::Belt => self == Self::Belt,
+            Slot::Amulet => self == Self::Amulet,
+            Slot::RingLeft | Slot::RingRight => self == Self::Ring,
+            Slot::LifeFlask => self == Self::LifeFlask,
+            Slot::ManaFlask => self == Self::ManaFlask,
+        }
+    }
+}
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ItemKind {
+    Base,
+    Unique,
+}
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct GearSpec {
+    pub id: String,
+    pub class: GearClass,
+    pub kind: ItemKind,
+}
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum GemKind {
+    Skill,
+    Support,
+}
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct GemSpec {
+    pub id: String,
+    pub kind: GemKind,
+}
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Compatibility {
+    Verified,
+    Incompatible,
+    Unverified,
+}
+
+/// Adapters must return an exact pinned record and classify unique items by
+/// their confirmed underlying base (never a generic "Mace"/"Shield" display
+/// category). An unsupported or ambiguous item returns None.
+pub trait Resolver {
+    fn gear(&self, id: &str) -> Option<GearSpec>;
+    fn gem(&self, id: &str) -> Option<GemSpec>;
+    fn support_categories(&self, _id: &str) -> Vec<String> {
+        Vec::new()
+    }
+    fn compatibility(&self, _skill: &GemSpec, _support: &GemSpec) -> Compatibility {
+        Compatibility::Unverified
+    }
+}
+
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct Draft {
+    gear: BTreeMap<Slot, String>,
+    skills: Vec<SkillGroup>,
+}
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct SkillGroup {
+    gem: String,
+    level: Option<u8>,
+    supports: Vec<String>,
+}
+impl SkillGroup {
+    pub fn gem(&self) -> &str {
+        &self.gem
+    }
+    pub fn level(&self) -> Option<u8> {
+        self.level
+    }
+    pub fn supports(&self) -> &[String] {
+        &self.supports
+    }
+}
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct LinkDiagnostic {
+    pub group: usize,
+    pub skill: String,
+    pub support: String,
+    pub compatibility: Compatibility,
+}
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum Error {
+    InvalidDocument,
+    InvalidId,
+    BadSlot(String),
+    GearUnknown(String),
+    GemUnknown(String),
+    WrongGearSlot { slot: Slot, id: String },
+    UnsupportedOffhand(String),
+    TwoHandOffhand,
+    QuiverNeedsBow,
+    DoubleSceptre,
+    WrongGemKind(String),
+    BadGroup,
+    TooManyGroups,
+    TooManySupports,
+    InvalidGemLevel,
+    DuplicateSupport(String),
+    DuplicateCategory(String),
+    IncompatibleSupport { skill: String, support: String },
+}
+impl fmt::Display for Error {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        use Error::*;
+        match self {
+            InvalidDocument => write!(f, "Invalid or unsupported loadout draft schema."),
+            InvalidId => write!(f, "Expected an exact nonempty catalog ID."),
+            BadSlot(s) => write!(f, "Unknown equipment slot: {s}."),
+            GearUnknown(id) => write!(f, "Unresolved or unsupported gear catalog entry: {id}."),
+            GemUnknown(id) => write!(f, "Unresolved or unsupported gem catalog entry: {id}."),
+            WrongGearSlot { slot, id } => write!(f, "{id} does not fit {}.", slot.key()),
+            UnsupportedOffhand(id) => write!(
+                f,
+                "Offhand combination for {id} is not validated in this editor."
+            ),
+            TwoHandOffhand => write!(
+                f,
+                "Remove the offhand before equipping a two-handed weapon."
+            ),
+            QuiverNeedsBow => write!(f, "Equip a bow in this weapon set before using a quiver."),
+            DoubleSceptre => write!(
+                f,
+                "Two-sceptre combinations are not supported in this editor."
+            ),
+            WrongGemKind(id) => write!(f, "{id} is not the expected skill/support catalog kind."),
+            BadGroup => write!(f, "No such skill group."),
+            TooManyGroups => write!(f, "The draft has too many skill groups."),
+            TooManySupports => write!(f, "The draft group has too many support links."),
+            InvalidGemLevel => write!(
+                f,
+                "Use an unmodified base gem level from 1 to 20, or leave it unrecorded."
+            ),
+            DuplicateSupport(id) => write!(f, "The same support {id} is already in this group."),
+            DuplicateCategory(id) => write!(
+                f,
+                "Only one support from category {id} can occupy a skill group."
+            ),
+            IncompatibleSupport { skill, support } => {
+                write!(f, "{support} is marked incompatible with {skill}.")
+            }
+        }
+    }
+}
+impl std::error::Error for Error {}
+fn id_ok(id: &str) -> bool {
+    !id.is_empty() && id.len() <= 512 && !id.chars().any(|c| c.is_control() || c.is_whitespace())
+}
+fn gear(id: &str, r: &impl Resolver) -> Result<GearSpec, Error> {
+    if !id_ok(id) {
+        return Err(Error::InvalidId);
+    }
+    r.gear(id)
+        .filter(|v| v.id == id)
+        .ok_or_else(|| Error::GearUnknown(id.into()))
+}
+fn gem(id: &str, kind: GemKind, r: &impl Resolver) -> Result<GemSpec, Error> {
+    if !id_ok(id) {
+        return Err(Error::InvalidId);
+    }
+    let g = r
+        .gem(id)
+        .filter(|v| v.id == id)
+        .ok_or_else(|| Error::GemUnknown(id.into()))?;
+    if g.kind != kind {
+        return Err(Error::WrongGemKind(id.into()));
+    }
+    Ok(g)
+}
+impl Draft {
+    pub fn equipped(&self, slot: Slot) -> Option<&str> {
+        self.gear.get(&slot).map(String::as_str)
+    }
+    pub fn groups(&self) -> &[SkillGroup] {
+        &self.skills
+    }
+    pub fn equip(&self, slot: Slot, id: Option<&str>, r: &impl Resolver) -> Result<Self, Error> {
+        let mut next = self.clone();
+        if let Some(id) = id {
+            next.gear.insert(slot, id.into());
+        } else {
+            next.gear.remove(&slot);
+        }
+        next.validate(r)?;
+        Ok(next)
+    }
+    /// Index equal to len appends. Replacing a different active gem clears
+    /// its old links; no support is silently carried to a different skill.
+    pub fn set_skill_group(
+        &self,
+        index: usize,
+        id: &str,
+        r: &impl Resolver,
+    ) -> Result<Self, Error> {
+        let mut next = self.clone();
+        if index > next.skills.len() {
+            return Err(Error::BadGroup);
+        }
+        if index == next.skills.len() {
+            if index >= MAX_SKILL_GROUPS {
+                return Err(Error::TooManyGroups);
+            }
+            next.skills.push(SkillGroup {
+                gem: id.into(),
+                level: None,
+                supports: vec![],
+            });
+        } else if next.skills[index].gem != id {
+            next.skills[index] = SkillGroup {
+                gem: id.into(),
+                level: None,
+                supports: vec![],
+            };
+        }
+        next.validate(r)?;
+        Ok(next)
+    }
+    pub fn set_gem_level(
+        &self,
+        index: usize,
+        level: Option<u8>,
+        r: &impl Resolver,
+    ) -> Result<Self, Error> {
+        if level.is_some_and(|n| !(1..=20).contains(&n)) {
+            return Err(Error::InvalidGemLevel);
+        }
+        let mut next = self.clone();
+        let g = next.skills.get_mut(index).ok_or(Error::BadGroup)?;
+        g.level = level;
+        next.validate(r)?;
+        Ok(next)
+    }
+    pub fn remove_skill_group(&self, index: usize, r: &impl Resolver) -> Result<Self, Error> {
+        let mut next = self.clone();
+        if index >= next.skills.len() {
+            return Err(Error::BadGroup);
+        }
+        next.skills.remove(index);
+        next.validate(r)?;
+        Ok(next)
+    }
+    pub fn add_support(&self, index: usize, id: &str, r: &impl Resolver) -> Result<Self, Error> {
+        let mut next = self.clone();
+        next.skills
+            .get_mut(index)
+            .ok_or(Error::BadGroup)?
+            .supports
+            .push(id.into());
+        next.validate(r)?;
+        Ok(next)
+    }
+    pub fn remove_support(&self, index: usize, id: &str, r: &impl Resolver) -> Result<Self, Error> {
+        let mut next = self.clone();
+        let g = next.skills.get_mut(index).ok_or(Error::BadGroup)?;
+        g.supports.retain(|v| v != id);
+        next.validate(r)?;
+        Ok(next)
+    }
+    /// Revalidate exact references, structural rules and each known link. An
+    /// unresolved semantic link can be retained as a plan, but is diagnostic
+    /// and shall not be passed to any verified calculator.
+    pub fn validate(&self, r: &impl Resolver) -> Result<Vec<LinkDiagnostic>, Error> {
+        let mut hands = BTreeMap::new();
+        for (&slot, id) in &self.gear {
+            let spec = gear(id, r)?;
+            if !spec.class.fits(slot) {
+                if slot == Slot::OffHand
+                    && matches!(spec.class, GearClass::Quiver | GearClass::OneHandWeapon)
+                {
+                    return Err(Error::UnsupportedOffhand(id.into()));
+                }
+                return Err(Error::WrongGearSlot {
+                    slot,
+                    id: id.into(),
+                });
+            }
+            if matches!(slot, Slot::MainHand | Slot::OffHand) {
+                hands.insert(slot, spec.class);
+            }
+        }
+        if let Some(off) = hands.get(&Slot::OffHand).copied() {
+            let main = hands.get(&Slot::MainHand).copied();
+            match (main, off) {
+                (Some(GearClass::Bow), GearClass::Quiver) => {}
+                (_, GearClass::Quiver) => return Err(Error::QuiverNeedsBow),
+                (Some(GearClass::Bow | GearClass::TwoHandWeapon), _) => {
+                    return Err(Error::TwoHandOffhand);
+                }
+                _ => {}
+            }
+        }
+        if hands.get(&Slot::OffHand) == Some(&GearClass::Sceptre)
+            && hands.get(&Slot::MainHand) == Some(&GearClass::Sceptre)
+        {
+            return Err(Error::DoubleSceptre);
+        }
+        if self.skills.len() > MAX_SKILL_GROUPS {
+            return Err(Error::TooManyGroups);
+        }
+        let mut diagnostics = Vec::new();
+        for (i, g) in self.skills.iter().enumerate() {
+            let s = gem(&g.gem, GemKind::Skill, r)?;
+            if g.supports.len() > MAX_LINKS_PER_GROUP {
+                return Err(Error::TooManySupports);
+            }
+            let mut ids = BTreeSet::new();
+            let mut families = BTreeSet::new();
+            for id in &g.supports {
+                if !ids.insert(id) {
+                    return Err(Error::DuplicateSupport(id.into()));
+                }
+                let u = gem(id, GemKind::Support, r)?;
+                let unique = r
+                    .support_categories(id)
+                    .into_iter()
+                    .collect::<BTreeSet<_>>();
+                for family in unique {
+                    if !families.insert(family.clone()) {
+                        return Err(Error::DuplicateCategory(family));
+                    }
+                }
+                let status = r.compatibility(&s, &u);
+                match status {
+                    Compatibility::Verified => {}
+                    Compatibility::Unverified => diagnostics.push(LinkDiagnostic {
+                        group: i,
+                        skill: s.id.clone(),
+                        support: u.id,
+                        compatibility: status,
+                    }),
+                    Compatibility::Incompatible => {
+                        return Err(Error::IncompatibleSupport {
+                            skill: s.id,
+                            support: u.id,
+                        });
+                    }
+                }
+            }
+        }
+        Ok(diagnostics)
+    }
+    pub fn to_json(&self) -> Value {
+        let gear = self
+            .gear
+            .iter()
+            .map(|(s, id)| (s.key(), id.clone()))
+            .collect::<BTreeMap<_, _>>();
+        let skills = self
+            .skills
+            .iter()
+            .map(|g| json!({"gem":g.gem,"level":g.level,"supports":g.supports}))
+            .collect::<Vec<_>>();
+        json!({"schema":1,"gear":gear,"skills":skills})
+    }
+    pub fn from_json(v: &Value, r: &impl Resolver) -> Result<Self, Error> {
+        if !v.as_object().is_some_and(|o| o.len() == 3) || v["schema"].as_u64() != Some(1) {
+            return Err(Error::InvalidDocument);
+        }
+        let mut gear = BTreeMap::new();
+        let object = v["gear"].as_object().ok_or(Error::InvalidDocument)?;
+        if object.len() > Slot::ALL.len() {
+            return Err(Error::InvalidDocument);
+        }
+        for (k, v) in object {
+            let id = v.as_str().ok_or(Error::InvalidDocument)?;
+            if !id_ok(id) {
+                return Err(Error::InvalidId);
+            }
+            gear.insert(k.parse()?, id.into());
+        }
+        let groups = v["skills"].as_array().ok_or(Error::InvalidDocument)?;
+        if groups.len() > MAX_SKILL_GROUPS {
+            return Err(Error::TooManyGroups);
+        }
+        let mut skills = Vec::new();
+        for g in groups {
+            if !g.as_object().is_some_and(|o| {
+                matches!(o.len(), 2 | 3)
+                    && o.keys()
+                        .all(|k| matches!(k.as_str(), "gem" | "level" | "supports"))
+            }) {
+                return Err(Error::InvalidDocument);
+            }
+            let id = g["gem"].as_str().ok_or(Error::InvalidDocument)?;
+            if !id_ok(id) {
+                return Err(Error::InvalidId);
+            }
+            let raw = g["supports"].as_array().ok_or(Error::InvalidDocument)?;
+            if raw.len() > MAX_LINKS_PER_GROUP {
+                return Err(Error::TooManySupports);
+            }
+            let mut supports = Vec::new();
+            for v in raw {
+                let s = v.as_str().ok_or(Error::InvalidDocument)?;
+                if !id_ok(s) {
+                    return Err(Error::InvalidId);
+                }
+                supports.push(s.into());
+            }
+            let level = if g["level"].is_null() {
+                None
+            } else {
+                Some(
+                    g["level"]
+                        .as_u64()
+                        .and_then(|n| u8::try_from(n).ok())
+                        .filter(|n| (1..=20).contains(n))
+                        .ok_or(Error::InvalidGemLevel)?,
+                )
+            };
+            skills.push(SkillGroup {
+                gem: id.into(),
+                level,
+                supports,
+            });
+        }
+        let draft = Self { gear, skills };
+        draft.validate(r)?;
+        Ok(draft)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    const WAND: &str = "Metadata/Items/Weapons/OneHandWeapons/Wands/FourWand1";
+    const BOW: &str = "Metadata/Items/Weapons/TwoHandWeapons/Bows/FourBow1";
+    const QUIVER: &str = "Metadata/Items/Quivers/FourQuiver1";
+    const TALISMAN: &str = "Metadata/Items/Weapons/TwoHandWeapons/Talismans/Talisman1";
+    const LIFE: &str = "Metadata/Items/Flasks/FourFlaskLife1";
+    const FOCUS: &str = "Metadata/Items/Armours/Focii/FourFocus1";
+    const SCEPTRE: &str = "Metadata/Items/Weapons/OneHandWeapons/Sceptres/FourSceptre8";
+    const BRAMBLE: &str = "unique:0";
+    const ULLR: &str = "unique:110";
+    const UNEARTH: &str = "Metadata/Items/Gem/SkillGemUnearth";
+    const SPIRITS: &str = "Metadata/Items/Gem/SkillGemRagingSpirits";
+    const MASTERY: &str = "Metadata/Items/Gems/SupportGemMinionMastery";
+    const HEX: &str = "Metadata/Items/Gem/SupportGemAbidingHex";
+    struct PinnedFixture;
+    impl Resolver for PinnedFixture {
+        fn gear(&self, id: &str) -> Option<GearSpec> {
+            let category = match id {
+                WAND => "Wands",
+                BOW => "Bows",
+                QUIVER => "Quivers",
+                TALISMAN => "Talismans",
+                LIFE => "Life Flasks",
+                FOCUS => "Foci",
+                SCEPTRE => "Sceptres",
+                BRAMBLE => "Body Armours",
+                ULLR => "Boots",
+                "broken-alias" => return self.gear(WAND),
+                _ => return None,
+            };
+            Some(GearSpec {
+                id: id.into(),
+                class: GearClass::from_base_category(category)?,
+                kind: if id.starts_with("unique:") {
+                    ItemKind::Unique
+                } else {
+                    ItemKind::Base
+                },
+            })
+        }
+        fn gem(&self, id: &str) -> Option<GemSpec> {
+            Some(GemSpec {
+                id: id.into(),
+                kind: match id {
+                    UNEARTH | SPIRITS => GemKind::Skill,
+                    MASTERY | HEX => GemKind::Support,
+                    _ => return None,
+                },
+            })
+        }
+        // Synthetic compatibility fixture only: not evidence for actual game mechanics.
+        fn compatibility(&self, _s: &GemSpec, u: &GemSpec) -> Compatibility {
+            if u.id == HEX {
+                Compatibility::Incompatible
+            } else {
+                Compatibility::Unverified
+            }
+        }
+    }
+    #[test]
+    fn exact_slot_matching_and_handedness_without_mutation() {
+        let r = PinnedFixture;
+        let empty = Draft::default();
+        assert!(matches!(
+            empty.equip(Slot::Body, Some(WAND), &r),
+            Err(Error::WrongGearSlot { .. })
+        ));
+        assert!(matches!(
+            empty.equip(Slot::Helmet, Some(BRAMBLE), &r),
+            Err(Error::WrongGearSlot { .. })
+        ));
+        assert!(matches!(
+            empty.equip(Slot::MainHand, Some("Clasped Sceptre"), &r),
+            Err(Error::InvalidId)
+        ));
+        assert!(matches!(
+            empty.equip(Slot::MainHand, Some("broken-alias"), &r),
+            Err(Error::GearUnknown(_))
+        ));
+        let with_focus = empty.equip(Slot::OffHand, Some(FOCUS), &r).unwrap();
+        assert!(empty.equipped(Slot::OffHand).is_none());
+        assert_eq!(
+            with_focus.equip(Slot::MainHand, Some(BOW), &r),
+            Err(Error::TwoHandOffhand)
+        );
+        let with_bow = empty.equip(Slot::MainHand, Some(BOW), &r).unwrap();
+        assert_eq!(
+            with_bow.equip(Slot::OffHand, Some(FOCUS), &r),
+            Err(Error::TwoHandOffhand)
+        );
+        let ranged = with_bow.equip(Slot::OffHand, Some(QUIVER), &r).unwrap();
+        assert_eq!(ranged.equipped(Slot::OffHand), Some(QUIVER));
+        assert_eq!(Draft::from_json(&ranged.to_json(), &r).unwrap(), ranged);
+        assert_eq!(
+            ranged.equip(Slot::MainHand, Some(TALISMAN), &r),
+            Err(Error::QuiverNeedsBow)
+        );
+        assert_eq!(
+            empty.equip(Slot::OffHand, Some(QUIVER), &r),
+            Err(Error::QuiverNeedsBow)
+        );
+        assert!(empty.equip(Slot::LifeFlask, Some(LIFE), &r).is_ok());
+        assert!(empty.equip(Slot::ManaFlask, Some(LIFE), &r).is_err());
+        let selected = with_focus
+            .equip(Slot::MainHand, Some(WAND), &r)
+            .unwrap()
+            .equip(Slot::Body, Some(BRAMBLE), &r)
+            .unwrap()
+            .equip(Slot::Boots, Some(ULLR), &r)
+            .unwrap();
+        assert_eq!(selected.equipped(Slot::Boots), Some(ULLR));
+        assert_eq!(Draft::from_json(&selected.to_json(), &r).unwrap(), selected);
+    }
+    #[test]
+    fn safe_gem_links_use_exact_ids_and_unknown_is_reported() {
+        let r = PinnedFixture;
+        let d = Draft::default().set_skill_group(0, UNEARTH, &r).unwrap();
+        assert_eq!(
+            d.add_support(0, UNEARTH, &r),
+            Err(Error::WrongGemKind(UNEARTH.into()))
+        );
+        assert_eq!(
+            d.set_skill_group(0, MASTERY, &r),
+            Err(Error::WrongGemKind(MASTERY.into()))
+        );
+        assert_eq!(
+            d.add_support(0, HEX, &r),
+            Err(Error::IncompatibleSupport {
+                skill: UNEARTH.into(),
+                support: HEX.into()
+            })
+        );
+        let d = d.add_support(0, MASTERY, &r).unwrap();
+        assert_eq!(
+            d.validate(&r).unwrap(),
+            [LinkDiagnostic {
+                group: 0,
+                skill: UNEARTH.into(),
+                support: MASTERY.into(),
+                compatibility: Compatibility::Unverified
+            }]
+        );
+        assert_eq!(
+            d.add_support(0, MASTERY, &r),
+            Err(Error::DuplicateSupport(MASTERY.into()))
+        );
+        let both = d
+            .set_skill_group(1, SPIRITS, &r)
+            .unwrap()
+            .add_support(1, MASTERY, &r)
+            .unwrap();
+        assert_eq!(both.validate(&r).unwrap().len(), 2);
+        assert!(
+            both.set_skill_group(0, SPIRITS, &r).unwrap().groups()[0]
+                .supports()
+                .is_empty()
+        );
+        assert!(
+            both.remove_support(1, MASTERY, &r).unwrap().groups()[1]
+                .supports()
+                .is_empty()
+        );
+        assert_eq!(Draft::from_json(&both.to_json(), &r).unwrap(), both);
+    }
+    #[test]
+    fn imported_draft_is_revalidated_and_unsupported_categories_fail_closed() {
+        let r = PinnedFixture;
+        assert_eq!(GearClass::from_base_category("Mace"), None);
+        assert_eq!(GearClass::from_base_category("Wand"), None);
+        assert_eq!(
+            GearClass::from_base_category("Wands"),
+            Some(GearClass::OneHandWeapon)
+        );
+        assert!(matches!(
+            Draft::from_json(&json!({"schema":1,"gear":{"body":WAND},"skills":[]}), &r),
+            Err(Error::WrongGearSlot { .. })
+        ));
+        assert_eq!(
+            Draft::from_json(
+                &json!({"schema":1,"gear":{"mainHand":BOW,"offHand":FOCUS},"skills":[]}),
+                &r
+            ),
+            Err(Error::TwoHandOffhand)
+        );
+        assert_eq!(
+            Draft::from_json(&json!({"schema":2,"gear":{},"skills":[]}), &r),
+            Err(Error::InvalidDocument)
+        );
+        assert_eq!(
+            Draft::from_json(
+                &json!({"schema":1,"gear":{},"skills":[{"gem":UNEARTH,"supports":(vec![MASTERY;6])}]}),
+                &r
+            ),
+            Err(Error::TooManySupports)
+        );
+    }
+}

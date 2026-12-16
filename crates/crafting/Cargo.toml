@@ -1,0 +1,11 @@
+[package]
+name = "crafting"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish = false
+
+[dependencies]
+catalog = { path = "../catalog" }
+rusqlite.workspace = true
+serde_json.workspace = true

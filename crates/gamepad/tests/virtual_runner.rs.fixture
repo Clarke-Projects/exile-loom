@@ -1,0 +1,65 @@
+use gamepad::{Action, DeviceStatus, Error, Gamepad};
+use std::time::Duration;
+unsafe extern "C" {
+    fn fixture_existing_gamepads() -> i32;
+    fn fixture_attach() -> bool;
+    fn fixture_set(button: i32, down: bool) -> bool;
+    fn fixture_detach() -> bool;
+    fn fixture_abi_version() -> i32;
+    fn fixture_any_gamepad_subsystem() -> u32;
+}
+fn ms(n: u64) -> Duration {
+    Duration::from_millis(n)
+}
+fn state(p: &mut Gamepad, t: u64) -> DeviceStatus {
+    p.poll(true, ms(t)).unwrap()
+}
+fn main() {
+    let off_thread = std::thread::spawn(|| matches!(Gamepad::open(), Err(Error::WrongThread)))
+        .join()
+        .unwrap();
+    assert!(off_thread);
+    let mut pad = Gamepad::open().unwrap();
+    assert!(matches!(Gamepad::open(), Err(Error::AlreadyInUse)));
+    let count = unsafe { fixture_existing_gamepads() };
+    if count > 0 {
+        eprintln!("SKIPPED: physical/other gamepads present; this fixture will not sample them");
+        std::process::exit(77);
+    }
+    assert_eq!(count, 0);
+    assert_eq!(state(&mut pad, 0), DeviceStatus::NoController);
+    assert!(unsafe { fixture_attach() });
+    assert_eq!(state(&mut pad, 501), DeviceStatus::Connected);
+    assert_eq!(pad.pop_action(), None);
+    assert!(unsafe { fixture_set(0, true) });
+    assert!(unsafe { fixture_set(10, true) });
+    state(&mut pad, 520);
+    assert_eq!(pad.pop_action(), Some(Action::Activate));
+    assert_eq!(pad.pop_action(), Some(Action::NextTab));
+    assert_eq!(pad.pop_action(), None);
+    assert_eq!(pad.poll(false, ms(530)).unwrap(), DeviceStatus::Inactive);
+    // Holding A through reactivation must not trigger.
+    assert_eq!(state(&mut pad, 540), DeviceStatus::Connected);
+    assert_eq!(pad.pop_action(), None);
+    assert!(unsafe { fixture_set(0, false) });
+    assert!(unsafe { fixture_set(10, false) });
+    state(&mut pad, 560);
+    assert!(unsafe { fixture_set(11, true) });
+    state(&mut pad, 570);
+    assert_eq!(pad.pop_action(), Some(Action::Up));
+    state(&mut pad, 920);
+    assert_eq!(pad.pop_action(), Some(Action::Up));
+    assert!(unsafe { fixture_set(1, true) });
+    state(&mut pad, 940);
+    assert!(unsafe { fixture_detach() });
+    assert_eq!(state(&mut pad, 950), DeviceStatus::NoController);
+    assert_eq!(pad.pop_action(), None); // discard pending Back on disconnect
+    drop(pad);
+    assert_eq!(unsafe { fixture_any_gamepad_subsystem() }, 0);
+    drop(Gamepad::open().unwrap());
+    assert_eq!(unsafe { fixture_any_gamepad_subsystem() }, 0);
+    println!(
+        "SDL {} in-process fixture: hotplug, A/shoulder, D-pad repeat, rearm, queue clearing and subsystem teardown passed",
+        unsafe { fixture_abi_version() }
+    );
+}

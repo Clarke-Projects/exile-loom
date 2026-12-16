@@ -1,0 +1,12 @@
+[package]
+name = "gamepad"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[features]
+default = ["sdl3"]
+sdl3 = ["dep:libloading"]
+
+[dependencies]
+libloading = { version = "=0.8.9", optional = true }

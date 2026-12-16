@@ -1,0 +1,746 @@
+//! Checked minion basic-action model and Magus per-hit/per-cast model.
+//! No AI behavior, enemy mitigation, secondary multi-hit rate, or Magus cadence.
+use serde_json::Value;
+use std::collections::{BTreeMap, BTreeSet};
+
+#[derive(Clone, Copy, Debug, Default)]
+pub struct MinionOptions {
+    pub recent_player_hit: bool,
+    pub minions_in_presence: bool,
+}
+#[derive(Debug)]
+pub struct Hit {
+    pub minimum: f64,
+    pub maximum: f64,
+    pub average: Option<f64>,
+    pub crit_chance: Option<f64>,
+    pub crit_bonus: Option<f64>,
+    pub damage_types: BTreeMap<String, [f64; 2]>,
+}
+#[derive(Debug)]
+pub struct BasicAction {
+    pub name: String,
+    pub action: String,
+    pub effective_level: u64,
+    pub attack: bool,
+    pub hit: Hit,
+    pub action_rate: f64,
+    pub dps_per_minion: f64,
+    pub count: u64,
+    pub sources: Vec<String>,
+}
+#[derive(Debug)]
+pub struct MagusPart {
+    pub name: String,
+    pub hit: Hit,
+}
+#[derive(Debug)]
+pub struct MagusSpell {
+    pub name: String,
+    pub effective_level: u64,
+    pub parts: Vec<MagusPart>,
+    pub mana_per_cast: Option<f64>,
+    pub sources: Vec<String>,
+}
+#[derive(Debug)]
+pub struct MagusReport {
+    pub effective_level: u64,
+    pub distinct_spells: usize,
+    pub more_per_roster_percent: f64,
+    pub spells: Vec<MagusSpell>,
+    pub sources: Vec<String>,
+}
+#[derive(Debug)]
+pub struct MinionReport {
+    pub basic_actions: Vec<BasicAction>,
+    pub magus: Option<MagusReport>,
+}
+const TYPES: [&str; 5] = ["physical", "cold", "fire", "lightning", "chaos"];
+#[derive(Clone, Debug)]
+struct Mods {
+    minion_levels: f64,
+    inc: f64,
+    if_hit: f64,
+    attack: f64,
+    cast: f64,
+    crit: f64,
+    bonus: f64,
+    more: f64,
+    typed_inc: [f64; 5],
+    type_more: [f64; 5],
+    gain: [f64; 5],
+    physical_gain: [f64; 5],
+    added_any: [[f64; 2]; 5],
+    added_attack: [[f64; 2]; 5],
+    no_crit: bool,
+    sources: Vec<String>,
+}
+impl Default for Mods {
+    fn default() -> Self {
+        Self {
+            minion_levels: 0.,
+            inc: 0.,
+            if_hit: 0.,
+            attack: 0.,
+            cast: 0.,
+            crit: 0.,
+            bonus: 0.,
+            more: 1.,
+            typed_inc: [0.; 5],
+            type_more: [1.; 5],
+            gain: [0.; 5],
+            physical_gain: [0.; 5],
+            added_any: [[0.; 2]; 5],
+            added_attack: [[0.; 2]; 5],
+            no_crit: false,
+            sources: Vec::new(),
+        }
+    }
+}
+fn text<'a>(v: &'a Value, k: &str) -> &'a str {
+    v[k].as_str().unwrap_or("")
+}
+fn tag(v: &Value, t: &str) -> bool {
+    v["tags"]
+        .as_array()
+        .is_some_and(|x| x.iter().any(|a| a == t))
+}
+fn list<'a>(v: &'a Value, k: &str) -> impl Iterator<Item = &'a Value> {
+    v[k].as_array().into_iter().flatten()
+}
+fn pct(line: &str, suffix: &str) -> Option<(f64, bool)> {
+    let l = line.strip_suffix(suffix)?;
+    for (tail, sign, more) in [
+        ("% increased ", 1., false),
+        ("% reduced ", -1., false),
+        ("% more ", 1., true),
+        ("% less ", -1., true),
+    ] {
+        if let Some(v) = l.strip_suffix(tail) {
+            return Some((v.parse::<f64>().ok()? * sign, more));
+        }
+    }
+    None
+}
+fn add(m: &mut Mods, code: &str, v: f64, label: &str, src: &str, o: MinionOptions) {
+    let target = match code {
+        "minion_damage_+%" => &mut m.inc,
+        "minion_damage_+%_if_enemy_hit_recently" => &mut m.if_hit,
+        "minion_attack_speed_+%" => &mut m.attack,
+        "minion_cast_speed_+%" => &mut m.cast,
+        "minion_attack_and_cast_speed_+%" => {
+            m.attack += v;
+            &mut m.cast
+        }
+        "minion_skill_gem_level_+" => &mut m.minion_levels,
+        "minion_physical_damage_%_to_gain_as_cold" => &mut m.physical_gain[1],
+        "minion_critical_strike_chance_+%" => &mut m.crit,
+        "minion_critical_strike_multiplier_+" => &mut m.bonus,
+        "allies_in_presence_damage_+%" | "you_and_allies_in_presence_damage_+%"
+            if o.minions_in_presence =>
+        {
+            &mut m.inc
+        }
+        "allies_in_presence_attack_speed_+%" | "you_and_allies_in_presence_attack_speed_+%"
+            if o.minions_in_presence =>
+        {
+            &mut m.attack
+        }
+        "allies_in_presence_cast_speed_+%" | "you_and_allies_in_presence_cast_speed_+%"
+            if o.minions_in_presence =>
+        {
+            &mut m.cast
+        }
+        "allies_in_presence_critical_strike_chance_+%"
+        | "you_and_allies_in_presence_critical_strike_chance_+%"
+            if o.minions_in_presence =>
+        {
+            &mut m.crit
+        }
+        "allies_in_presence_critical_strike_multiplier_+"
+        | "you_and_allies_in_presence_critical_strike_multiplier_+"
+            if o.minions_in_presence =>
+        {
+            &mut m.bonus
+        }
+        _ => {
+            if let Some(code) = code.strip_prefix("player_and_minion_global_").or_else(|| {
+                o.minions_in_presence
+                    .then(|| code.strip_prefix("allies_in_presence_"))
+                    .flatten()
+            }) {
+                let is_attack = code.starts_with("attack_");
+                let rest = code.strip_prefix("attack_").unwrap_or(code);
+                if let Some((end, t)) = rest.split_once("_added_")
+                    && let Some(i) = t
+                        .strip_suffix("_damage")
+                        .and_then(|t| TYPES.iter().position(|x| *x == t))
+                    && matches!(end, "minimum" | "maximum")
+                {
+                    let group = if is_attack {
+                        &mut m.added_attack
+                    } else {
+                        &mut m.added_any
+                    };
+                    group[i][usize::from(end == "maximum")] += v;
+                    m.sources.push(format!("{src}: {label}"));
+                }
+            }
+            return;
+        }
+    };
+    *target += v;
+    let condition = if code == "minion_damage_+%_if_enemy_hit_recently" && !o.recent_player_hit {
+        " (conditional, not active)"
+    } else {
+        ""
+    };
+    m.sources.push(format!("{src}: {label}{condition}"));
+}
+fn passive(m: &mut Mods, raw: &str, src: &str, o: MinionOptions) {
+    let line = raw.replace('’', "'");
+    if let Some(v) = line
+        .strip_suffix(" to Level of all Minion Skills")
+        .and_then(|s| s.parse::<f64>().ok())
+    {
+        add(m, "minion_skill_gem_level_+", v, &line, src, o);
+        return;
+    }
+    let Some(s) = line
+        .strip_prefix("Minions deal ")
+        .or_else(|| line.strip_prefix("Minions have "))
+    else {
+        return;
+    };
+    for (suffix, code) in [
+        ("Damage", "minion_damage_+%"),
+        (
+            "Damage if you've Hit Recently",
+            "minion_damage_+%_if_enemy_hit_recently",
+        ),
+        ("Attack Speed", "minion_attack_speed_+%"),
+        ("Cast Speed", "minion_cast_speed_+%"),
+        ("Attack and Cast Speed", "minion_attack_and_cast_speed_+%"),
+        ("Critical Hit Chance", "minion_critical_strike_chance_+%"),
+        (
+            "Critical Damage Bonus",
+            "minion_critical_strike_multiplier_+",
+        ),
+    ] {
+        if let Some((v, is_more)) = pct(s, suffix) {
+            if code == "minion_damage_+%" && is_more {
+                m.more *= 1. + v / 100.;
+                m.sources.push(format!("{src}: {line}"));
+            } else if !is_more {
+                add(m, code, v, &line, src, o);
+            }
+            return;
+        }
+    }
+    for (i, t) in TYPES.iter().enumerate() {
+        if let Some((v, false)) = pct(s, &format!("{}{} Damage", t[..1].to_uppercase(), &t[1..])) {
+            m.typed_inc[i] += v;
+            m.sources.push(format!("{src}: {line}"));
+            return;
+        }
+    }
+}
+fn modifiers(b: &Value, o: MinionOptions) -> Result<Mods, &'static str> {
+    let mut m = Mods::default();
+    let mut slots = BTreeSet::new();
+    for item in b["items"].as_array().ok_or("Missing minion equipment")? {
+        let slot = text(item, "slot");
+        if slot.is_empty() || !slots.insert(slot) {
+            return Err("Missing or repeated equipment slot in minion input");
+        }
+        for s in item["stats"].as_array().ok_or("Missing item rolls")? {
+            let code = s[0].as_str().ok_or("Invalid item roll ID")?;
+            let n = s[1].as_f64().ok_or("Invalid item roll value")?;
+            add(
+                &mut m,
+                code,
+                n,
+                s[2].as_str().unwrap_or(code),
+                &format!("{} · {slot}", text(item, "name")),
+                o,
+            );
+        }
+    }
+    let mut seen = BTreeSet::new();
+    for n in b["tree"]
+        .as_array()
+        .ok_or("Missing minion passive allocations")?
+    {
+        if !seen.insert(text(n, "id")) {
+            return Err("Duplicate passive in minion input");
+        }
+        for stat in n["stats"]
+            .as_array()
+            .ok_or("Missing passive stats")?
+            .iter()
+            .filter_map(Value::as_str)
+            .flat_map(str::lines)
+        {
+            passive(&mut m, stat, text(n, "name"), o);
+        }
+    }
+    Ok(m)
+}
+fn gem_name(g: &Value) -> &str {
+    text(g, "name")
+}
+fn apply_support(
+    m: &mut Mods,
+    g: &Value,
+    is_attack: bool,
+    area: bool,
+    child: bool,
+) -> Result<(), &'static str> {
+    let n = gem_name(g);
+    if !text(g, "id").contains("/SupportGem") {
+        return Ok(());
+    }
+    let effect = match n {
+        "Minion Mastery" if !child => {
+            m.minion_levels += 1.;
+            "+1 minion skill level"
+        }
+        "Minion Mastery" => return Ok(()), // Parent level already counted, not a child-spell support.
+        "Feeding Frenzy I" => {
+            m.more *= 1.3;
+            "30% more minion damage"
+        }
+        "Feeding Frenzy II" => {
+            m.more *= 1.35;
+            "35% more minion damage"
+        }
+        "Meat Shield I" => {
+            m.more *= 0.65;
+            "35% less minion damage"
+        }
+        "Meat Shield II" => {
+            m.more *= 0.60;
+            "40% less minion damage"
+        }
+        "Rapid Attacks I" if is_attack => {
+            m.attack += 15.;
+            "+15% attack speed"
+        }
+        "Rapid Attacks II" if is_attack => {
+            m.attack += 20.;
+            "+20% attack speed"
+        }
+        "Rapid Casting I" if !is_attack && !child => {
+            m.cast += 15.;
+            "+15% cast speed"
+        }
+        "Rapid Casting II" if !is_attack && !child => {
+            m.cast += 20.;
+            "+20% cast speed"
+        }
+        "Rapid Attacks I" | "Rapid Attacks II" | "Rapid Casting I" | "Rapid Casting II" => {
+            return Ok(());
+        }
+        "Cold Attunement" => {
+            m.gain[1] += 25.;
+            m.type_more[2] *= 0.5;
+            m.type_more[3] *= 0.5;
+            "25% gained as cold; half fire/lightning damage"
+        }
+        "Brutality I" | "Brutality II" => {
+            m.gain[0] += if n == "Brutality I" { 25. } else { 30. };
+            for i in 1..=3 {
+                m.type_more[i] *= 0.5;
+            }
+            "extra physical; half elemental damage"
+        }
+        "Pure Brutality" => {
+            m.type_more[0] *= 1.30;
+            for i in 1..=4 {
+                m.type_more[i] = 0.;
+            }
+            "30% more physical; no elemental/chaos damage"
+        }
+        "Concentrated Area" if child && area => {
+            m.more *= 1.30;
+            "30% more area damage"
+        }
+        "Controlled Destruction" if child && !is_attack => {
+            m.more *= 1.30;
+            m.no_crit = true;
+            "30% more spell damage; cannot crit"
+        }
+        "Freeze" | "Elemental Army" | "Efficiency I" | "Efficiency II" | "Zenith II"
+        | "Concentrated Area" => return Ok(()),
+        _ => return Err("Unmodeled minion support; no complete minion result inferred"),
+    };
+    m.sources.push(format!("{n}: {effect}"));
+    Ok(())
+}
+fn decimal(v: f64, places: i32) -> f64 {
+    let f = 10_f64.powi(places);
+    (v * f + 1e-8).round() / f
+}
+fn hit(
+    base: &Value,
+    m: &Mods,
+    o: MinionOptions,
+    main: &str,
+    crit: Option<f64>,
+    attack: bool,
+) -> Result<Hit, &'static str> {
+    let lo = base[0].as_f64().ok_or("Missing pinned base hit range")?;
+    let hi = base[1].as_f64().ok_or("Missing pinned base hit range")?;
+    let more = m.more * base[2].as_f64().unwrap_or(1.);
+    let mut damage_types = BTreeMap::new();
+    for (i, t) in TYPES.iter().enumerate() {
+        let own = if main == *t { 1. } else { 0. };
+        let gained = (m.gain[i]
+            + if main == "physical" {
+                m.physical_gain[i]
+            } else {
+                0.
+            })
+            / 100.;
+        let f = (1.
+            + (m.inc + if o.recent_player_hit { m.if_hit } else { 0. } + m.typed_inc[i]) / 100.)
+            .max(0.)
+            * more
+            * m.type_more[i];
+        let flat =
+            |end: usize| m.added_any[i][end] + if attack { m.added_attack[i][end] } else { 0. };
+        let ends = [
+            decimal(((own + gained) * lo + flat(0)) * f, 0),
+            decimal(((own + gained) * hi + flat(1)) * f, 0),
+        ];
+        if ends[1] > 0. {
+            damage_types.insert(t.to_string(), ends);
+        }
+    }
+    let minimum = damage_types.values().map(|b| b[0]).sum::<f64>();
+    let maximum = damage_types.values().map(|b| b[1]).sum::<f64>();
+    let crit_chance = crit.map(|p| {
+        if m.no_crit {
+            0.
+        } else {
+            (p * (1. + m.crit / 100.)).clamp(0., 100.)
+        }
+    });
+    let bonus = crit.map(|_| (100. + m.bonus).max(0.));
+    let average = crit_chance
+        .zip(bonus)
+        .map(|(p, b)| (minimum + maximum) / 2. * (1. + p * b / 10000.));
+    Ok(Hit {
+        minimum,
+        maximum,
+        average,
+        crit_chance,
+        crit_bonus: bonus,
+        damage_types,
+    })
+}
+fn level(lv: u64, delta: f64) -> Result<u64, &'static str> {
+    let v = lv as f64 + delta;
+    if !(1. ..=100.).contains(&v) || v.fract() != 0. {
+        return Err("Invalid effective minion level");
+    }
+    Ok(v as u64)
+}
+fn native_lookup<'a>(root: &'a Value, id: &str) -> &'a Value {
+    root.get(id)
+        .or_else(|| root.get(id.replace("/Items/Gems/", "/Items/Gem/")))
+        .or_else(|| root.get(id.replace("/Items/Gem/", "/Items/Gems/")))
+        .unwrap_or(&Value::Null)
+}
+fn basic(
+    row: &Value,
+    g: &Value,
+    base: &Mods,
+    o: MinionOptions,
+) -> Result<BasicAction, &'static str> {
+    let r = &row["row"];
+    let attack = r["attack"]
+        .as_bool()
+        .ok_or("Missing pinned basic-action type")?;
+    let mut m = base.clone();
+    for l in list(g, "links") {
+        apply_support(&mut m, l, attack, false, false)?;
+    }
+    let lv = level(
+        g["lv"].as_u64().ok_or("Missing minion base level")?,
+        m.minion_levels,
+    )?;
+    let computed = hit(
+        &r["levels"][&lv.to_string()],
+        &m,
+        o,
+        if attack { "physical" } else { "cold" },
+        r["crit"].as_f64(),
+        attack,
+    )?;
+    let act_time = r["seconds"]
+        .as_f64()
+        .filter(|v| *v > 0.)
+        .ok_or("Missing pinned basic action time")?;
+    let action_rate = decimal(
+        (1. + if attack { m.attack } else { m.cast } / 100.).max(0.) / act_time,
+        2,
+    );
+    let dps_per_minion = computed
+        .average
+        .ok_or("Missing pinned basic-action critical chance")?
+        * action_rate;
+    Ok(BasicAction {
+        name: text(row, "name").into(),
+        action: text(r, "name").into(),
+        effective_level: lv,
+        attack,
+        hit: computed,
+        action_rate,
+        dps_per_minion,
+        count: g["count"].as_u64().unwrap_or(1),
+        sources: m.sources,
+    })
+}
+fn mana_in_one_cast(curve: &Value, lv: u64, supports: &[&Value], less: f64) -> Option<f64> {
+    let base = curve[&lv.to_string()].as_f64()?;
+    let mult = supports
+        .iter()
+        .map(|s| s["mult"].as_f64().unwrap_or(100.) / 100.)
+        .product::<f64>();
+    let named = |name| supports.iter().any(|s| gem_name(s) == name);
+    let eff = if named("Zenith II") { 1.25 } else { 1. };
+    let cost = if named("Efficiency II") {
+        0.60
+    } else if named("Efficiency I") {
+        0.70
+    } else {
+        1.
+    };
+    Some(
+        ((((base * mult + 1e-10).floor() * (1. - less / 100.) * cost) - 1e-10).ceil() / eff)
+            .round(),
+    )
+}
+fn magus(t: &Value, g: &Value, base: &Mods, o: MinionOptions) -> Result<MagusReport, &'static str> {
+    let root = &t["magus"];
+    let mut m = base.clone();
+    let mut seen = BTreeSet::new();
+    let mut skills = Vec::new();
+    let mut supports = Vec::new();
+    for l in list(g, "links") {
+        let id = text(l, "id");
+        if id.contains("/SupportGem") {
+            if gem_name(l) == "Minion Mastery" {
+                apply_support(&mut m, l, false, false, false)?;
+            } else {
+                supports.push(l);
+            }
+        } else if seen.insert(id.replace("/Items/Gem/", "/Items/Gems/")) {
+            let data = native_lookup(&t["spells"], id);
+            if data.is_null() {
+                return Err("No pinned model for a socketed Magus spell");
+            }
+            skills.push((l, data));
+        }
+    }
+    let parent = g["lv"].as_u64().ok_or("Missing Magus base level")?;
+    let effective_level = level(parent, m.minion_levels)?;
+    let distinct_spells = skills.len();
+    let per = root["more_per_spell"]
+        .as_f64()
+        .ok_or("Missing Magus roster multiplier")?;
+    let parent_more = per * distinct_spells as f64;
+    let less = root["less_mana"]
+        .as_f64()
+        .ok_or("Missing Magus cost modifier")?;
+    let mut spells = Vec::new();
+    for (link, data) in skills {
+        let source_level = link["lv"]
+            .as_u64()
+            .ok_or("Missing base level of socketed spell")?;
+        let lv = level(parent.min(source_level), m.minion_levels)?;
+        let mut parts = Vec::new();
+        let mut sources = BTreeSet::new();
+        for part in list(data, "parts") {
+            let area = part["area"].as_bool().unwrap_or(false);
+            let mut child = m.clone();
+            for s in &supports {
+                apply_support(&mut child, s, false, area, true)?;
+            }
+            child.more *= 1. + parent_more / 100.;
+            for s in child.sources.iter().skip(m.sources.len()).cloned() {
+                sources.insert(s);
+            }
+            sources.insert(format!("Demon Magus: {parent_more}% more damage from {distinct_spells} different socketed spells"));
+            // Deliberately do not use the player's cast rate or the Magus summoning animation.
+            let computed = hit(
+                &part["levels"][&lv.to_string()],
+                &child,
+                o,
+                text(part, "type"),
+                part["crit"].as_f64(),
+                false,
+            )?;
+            parts.push(MagusPart {
+                name: text(part, "label").into(),
+                hit: computed,
+            });
+        }
+        let mana_per_cast = mana_in_one_cast(&data["mana"], lv, &supports, less);
+        if mana_per_cast.is_some() {
+            sources.insert(format!(
+                "Demon Magus: {less}% less Mana cost; the player pays per cast"
+            ));
+            for s in &supports {
+                if matches!(gem_name(s), "Efficiency I" | "Efficiency II" | "Zenith II") {
+                    sources.insert(format!("{}: supported cost modifier", gem_name(s)));
+                }
+            }
+        }
+        spells.push(MagusSpell {
+            name: text(data, "name").into(),
+            effective_level: lv,
+            parts,
+            mana_per_cast,
+            sources: sources.into_iter().collect(),
+        });
+    }
+    Ok(MagusReport {
+        effective_level,
+        distinct_spells,
+        more_per_roster_percent: parent_more,
+        spells,
+        sources: m.sources,
+    })
+}
+pub fn evaluate(b: &Value, o: MinionOptions) -> Result<MinionReport, &'static str> {
+    if b["schema"] != 1
+        || b["catalog"] != "1.0.0.4"
+        || b["character_class"] != "Witch"
+        || b["ascendancy"] != "Infernalist"
+    {
+        return Err("Minions require the checked Witch/Infernalist input schema");
+    }
+    let t: Value = serde_json::from_str(include_str!("../../../assets/preview/minion-inputs.json"))
+        .expect("bundled minion inputs");
+    if b["tree_revision"] != t["tree_revision"] {
+        return Err("Minion table tree revision mismatch");
+    }
+    let base = modifiers(b, o)?;
+    let mut out = MinionReport {
+        basic_actions: Vec::new(),
+        magus: None,
+    };
+    for g in b["gems"]
+        .as_array()
+        .ok_or("Missing minion roster")?
+        .iter()
+        .filter(|g| tag(g, "Minion"))
+    {
+        let id = text(g, "id");
+        let row = native_lookup(&t["basic"], id);
+        if id == text(&t["magus"], "id") {
+            if out.magus.is_some() {
+                return Err("Duplicate Demon Magus group");
+            }
+            out.magus = Some(magus(&t, g, &base, o)?);
+        } else if !row.is_null() {
+            out.basic_actions.push(basic(row, g, &base, o)?);
+        } else {
+            return Err("No pinned basic-action model for an active minion");
+        }
+    }
+    Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn assert_hit(h: &Hit, lo: f64, hi: f64, average: Option<f64>) {
+        assert_eq!([h.minimum, h.maximum], [lo, hi]);
+        assert_eq!(h.average.map(|x| decimal(x, 2)), average);
+    }
+    #[test]
+    fn exact_canonical_browser_basic_and_magus() {
+        let r = evaluate(&crate::planned(), MinionOptions::default()).unwrap();
+        let f = &r.basic_actions[0];
+        let b = &r.basic_actions[1];
+        assert_eq!((f.effective_level, b.effective_level), (27, 27));
+        assert_hit(&f.hit, 843., 1263., Some(1168.83));
+        assert_hit(&b.hit, 3007., 5585., Some(4510.8));
+        assert_eq!((f.action_rate, b.action_rate), (0.90, 0.64));
+        assert_eq!(
+            (decimal(f.dps_per_minion, 2), decimal(b.dps_per_minion, 2)),
+            (1051.95, 2886.91)
+        );
+        let m = r.magus.unwrap();
+        assert_eq!(
+            (
+                m.effective_level,
+                m.distinct_spells,
+                m.more_per_roster_percent
+            ),
+            (27, 3, 45.)
+        );
+        assert_eq!(
+            m.spells.iter().map(|s| s.mana_per_cast).collect::<Vec<_>>(),
+            vec![Some(56.), Some(89.), Some(75.)]
+        );
+        assert_hit(&m.spells[0].parts[0].hit, 1183., 1775., Some(1626.90));
+        assert_hit(&m.spells[0].parts[1].hit, 331., 496., None);
+        assert_hit(&m.spells[1].parts[0].hit, 1531., 2292., Some(2102.65));
+        assert_hit(&m.spells[2].parts[0].hit, 52., 2053., None);
+    }
+    #[test]
+    fn conditional_changes_and_player_scope() {
+        let mut b = crate::planned();
+        let o = MinionOptions {
+            recent_player_hit: true,
+            minions_in_presence: true,
+        };
+        let r = evaluate(&b, o).unwrap();
+        assert_eq!(
+            r.basic_actions
+                .iter()
+                .map(|a| decimal(a.dps_per_minion, 2))
+                .collect::<Vec<_>>(),
+            vec![1936.68, 4513.15]
+        );
+        let m = r.magus.unwrap();
+        assert_hit(&m.spells[0].parts[0].hit, 1850., 2775., Some(2543.75));
+        assert_hit(&m.spells[2].parts[0].hit, 82., 3210., None);
+        let wand = b["items"]
+            .as_array_mut()
+            .unwrap()
+            .iter_mut()
+            .find(|i| i["slot"] == "main")
+            .unwrap();
+        wand["stats"].as_array_mut().unwrap().extend([
+            serde_json::json!(["spell_damage_+%", 900, "player only"]),
+            serde_json::json!(["base_cast_speed_+%", 900, "player only"]),
+        ]);
+        let changed = evaluate(&b, o).unwrap();
+        assert_eq!(
+            r.basic_actions[0].dps_per_minion,
+            changed.basic_actions[0].dps_per_minion
+        );
+        assert_eq!(
+            m.spells[0].parts[0].hit.minimum,
+            changed.magus.unwrap().spells[0].parts[0].hit.minimum
+        );
+        let mag = b["gems"]
+            .as_array_mut()
+            .unwrap()
+            .iter_mut()
+            .find(|g| g["name"] == "Demon Magus")
+            .unwrap();
+        mag["links"]
+            .as_array_mut()
+            .unwrap()
+            .retain(|l| l["name"] != "Thunderstorm");
+        let mag = evaluate(&b, o).unwrap().magus.unwrap();
+        assert_eq!((mag.distinct_spells, mag.more_per_roster_percent), (2, 30.));
+        assert!(mag.spells[0].parts[0].hit.minimum < m.spells[0].parts[0].hit.minimum);
+    }
+}

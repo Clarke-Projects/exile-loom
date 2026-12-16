@@ -1,0 +1,718 @@
+//! Exact pinned catalog adapter for new native loadout drafts.
+use catalog::{Entry, Module};
+use loadout::{Compatibility, Draft, GearClass, GearSpec, GemKind, GemSpec, ItemKind, Resolver};
+use serde_json::{Value, json};
+use std::{cell::RefCell, collections::BTreeMap, path::Path};
+
+pub mod rules;
+
+const BASE_EXTENSIONS: &str = include_str!("../../../assets/preview/draft-base-extensions.json");
+fn verified_base_properties(base: &Entry, details: &Value) -> Value {
+    static EXTENSIONS: std::sync::LazyLock<Value> = std::sync::LazyLock::new(|| {
+        serde_json::from_str(BASE_EXTENSIONS).expect("pinned item bases")
+    });
+    let mut properties = details["properties"]
+        .as_object()
+        .cloned()
+        .unwrap_or_default();
+    if let Some(ext) = EXTENSIONS["items"][&base.id].as_object() {
+        for (key, value) in ext {
+            // The snapshot only fills missing fields, never overrides a
+            // property in the verified catalog.
+            properties.entry(key).or_insert_with(|| value.clone());
+        }
+    }
+    Value::Object(properties)
+}
+
+pub struct Catalog<'a> {
+    root: &'a Path,
+    by_id: RefCell<BTreeMap<(u8, String), Option<Entry>>>,
+}
+impl<'a> Catalog<'a> {
+    pub fn new(root: &'a Path) -> Self {
+        Self {
+            root,
+            by_id: RefCell::new(BTreeMap::new()),
+        }
+    }
+    pub fn entry(&self, m: Module, id: &str) -> Option<Entry> {
+        let key = (m as u8, id.to_owned());
+        if let Some(value) = self.by_id.borrow().get(&key) {
+            return value.clone();
+        }
+        let value = catalog::exact(self.root, m, id).ok().flatten();
+        self.by_id.borrow_mut().insert(key, value.clone());
+        value
+    }
+    fn single_unique_template(details: &Value) -> Option<&Value> {
+        let [template] = details["templates"].as_array()?.as_slice() else {
+            return None;
+        };
+        let lines = template["lines"].as_array()?;
+        if lines.is_empty()
+            || lines.iter().any(|s| {
+                s.as_str()
+                    .is_none_or(|s| s.starts_with("Variant:") || s.contains("{variant:"))
+            })
+        {
+            return None;
+        }
+        Some(template)
+    }
+    fn gear_info(&self, id: &str) -> Option<(Entry, Entry, ItemKind)> {
+        if id.starts_with("unique:") {
+            let item = self.entry(Module::Uniques, id)?;
+            let d: Value = serde_json::from_str(&item.detail).ok()?;
+            let base = d["currentTemplate"]["base"]
+                .as_str()
+                .or_else(|| Self::single_unique_template(&d).and_then(|t| t["base"].as_str()))?;
+            let base = catalog::named(self.root, Module::Bases, base).ok()?;
+            let [base] = base.as_slice() else { return None };
+            return Some((item, base.clone(), ItemKind::Unique));
+        }
+        let item = self.entry(Module::Bases, id)?;
+        let d: Value = serde_json::from_str(&item.detail).ok()?;
+        (d["state"] == "released").then(|| (item.clone(), item, ItemKind::Base))
+    }
+    pub fn gear_record(&self, slot: loadout::Slot, id: &str) -> Option<Value> {
+        let (item, base, kind) = self.gear_info(id)?;
+        let base_d: Value = serde_json::from_str(&base.detail).ok()?;
+        let item_d: Value = serde_json::from_str(&item.detail).ok()?;
+        let slot = match slot {
+            loadout::Slot::MainHand => "main",
+            loadout::Slot::OffHand => "off",
+            loadout::Slot::Helmet => "head",
+            loadout::Slot::Body => "body",
+            loadout::Slot::Gloves => "gloves",
+            loadout::Slot::Boots => "boots",
+            loadout::Slot::Belt => "belt",
+            loadout::Slot::Amulet => "amulet",
+            loadout::Slot::RingLeft => "ring1",
+            loadout::Slot::RingRight => "ring2",
+            loadout::Slot::LifeFlask => "life",
+            loadout::Slot::ManaFlask => "mana",
+        };
+        let (lines, rarity, evidence) = match kind {
+            ItemKind::Unique => (
+                item_d["currentTemplate"]["explicit"]
+                    .as_array()
+                    .map(|_| &item_d["currentTemplate"]["explicit"])
+                    .or_else(|| Self::single_unique_template(&item_d).map(|t| &t["lines"]))
+                    .unwrap_or(&Value::Null),
+                "Unique",
+                "Published unique template. Ranges, variants and socket contents are not selected.",
+            ),
+            ItemKind::Base => (
+                &Value::Null,
+                "Base target",
+                "Exact item base. No rarity rolls, crafted affixes, quality or sockets were chosen.",
+            ),
+        };
+        let properties = verified_base_properties(&base, &base_d);
+        let innate = if kind == ItemKind::Unique {
+            &item_d["currentTemplate"]["implicit"]
+        } else {
+            &base_d["implicits"]
+        };
+        let grants = base_d["grants"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .filter_map(|id| self.gem_label(id, false))
+            .collect::<Vec<_>>();
+        let mut outcome = json!({
+            "slot":slot,"id":item.id,"name":item.name,"baseName":base.name,
+            "rarity":rarity,"category":base.category,"evidence":evidence,
+            "properties":properties,"catalog_base_units":true,"requirements":base_d["requirements"],"catalog_art":item_d["art"],
+            "innate":innate,"lines":lines
+        });
+        if !grants.is_empty() {
+            outcome["granted"] = json!(format!("Base grants: {}", grants.join(", ")));
+        }
+        Some(outcome)
+    }
+    pub fn gem_label(&self, id: &str, support: bool) -> Option<String> {
+        self.entry(
+            if support {
+                Module::Supports
+            } else {
+                Module::Skills
+            },
+            id,
+        )
+        .map(|e| e.name)
+    }
+}
+impl Resolver for Catalog<'_> {
+    fn gear(&self, id: &str) -> Option<GearSpec> {
+        let (x, b, kind) = self.gear_info(id)?;
+        Some(GearSpec {
+            id: x.id,
+            class: GearClass::from_base_category(&b.category)?,
+            kind,
+        })
+    }
+    fn gem(&self, id: &str) -> Option<GemSpec> {
+        for (m, kind) in [
+            (Module::Skills, GemKind::Skill),
+            (Module::Supports, GemKind::Support),
+        ] {
+            if let Some(e) = self.entry(m, id) {
+                let details: Value = serde_json::from_str(&e.detail).ok()?;
+                if !matches!(details["state"].as_str(), Some("released"))
+                    || rules::row(id).is_some_and(|r| r["refOnly"] == true || r["role"] == "item")
+                {
+                    return None;
+                }
+                return Some(GemSpec { id: e.id, kind });
+            }
+        }
+        None
+    }
+    fn support_categories(&self, id: &str) -> Vec<String> {
+        rules::families(id)
+    }
+    fn compatibility(&self, skill: &GemSpec, support: &GemSpec) -> Compatibility {
+        // A small number of documented exceptions (e.g. observed Freeze links)
+        // require trusting the reviewed actual native fixture first.
+        static SEED: std::sync::LazyLock<Value> =
+            std::sync::LazyLock::new(|| serde_json::from_str(super::BUNDLED).expect("native seed"));
+        if SEED["gems"].as_array().into_iter().flatten().any(|g| {
+            g["id"].as_str() == Some(skill.id.as_str())
+                && g["links"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .any(|l| l["id"].as_str() == Some(support.id.as_str()))
+        }) {
+            return Compatibility::Verified;
+        }
+        let (Some(a), Some(b)) = (rules::row(&skill.id), rules::row(&support.id)) else {
+            return Compatibility::Unverified;
+        };
+        match rules::type_compatibility(a, b) {
+            Some(false) => Compatibility::Incompatible,
+            Some(true) => Compatibility::Verified,
+            None => Compatibility::Unverified,
+        }
+    }
+}
+pub(crate) fn checked(value: &Value, root: &Path) -> super::Result<Draft> {
+    if value.to_string().len() > 65_536 {
+        return Err("Native loadout exceeds 64 KiB.".into());
+    }
+    Ok(Draft::from_json(value, &Catalog::new(root))?)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn exact_support_category_exclusion_and_socket_type() {
+        let root = catalog::default_release();
+        let data = Catalog::new(&root);
+        let id = "Metadata/Items/Gem/SkillGemEntangle";
+        let a = "Metadata/Items/Gems/SupportGemArcaneTempo";
+        let b = "Metadata/Items/Gems/SupportGemArcaneTempoTwo";
+        let c = "Metadata/Items/Gems/SupportGemElementalArmy";
+        let g = Draft::default().set_skill_group(0, id, &data).unwrap();
+        assert!(matches!(
+            g.add_support(0, c, &data),
+            Err(loadout::Error::IncompatibleSupport { .. })
+        ));
+        let allowed = g.add_support(0, a, &data).unwrap();
+        assert!(matches!(
+            allowed.add_support(0, b, &data),
+            Err(loadout::Error::DuplicateCategory(_))
+        ));
+        assert!(data.gem("Metadata/Items/Gem/SkillGemHeartOfIce").is_none());
+    }
+    #[test]
+    fn exact_bow_quiver_talisman_and_unique_flask() {
+        let root = catalog::default_release();
+        let data = Catalog::new(&root);
+        let mut w = Workspace::default();
+        w.equip_base(
+            loadout::Slot::MainHand,
+            Some("Metadata/Items/Weapons/TwoHandWeapons/Bows/FourBow1"),
+            &data,
+        )
+        .unwrap();
+        w.equip_base(
+            loadout::Slot::OffHand,
+            Some("Metadata/Items/Quivers/FourQuiver1"),
+            &data,
+        )
+        .unwrap();
+        w.equip_base(loadout::Slot::ManaFlask, Some("unique:392"), &data)
+            .unwrap();
+        let gear = w.items(&root);
+        assert!(
+            gear.iter()
+                .any(|item| item["name"] == "Broadhead Quiver" && item["slot"] == "off")
+        );
+        let flask = gear.iter().find(|item| item["slot"] == "mana").unwrap();
+        assert_eq!(flask["name"], "Lavianga's Spirits");
+        assert!(
+            flask["lines"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|l| l == "This Flask cannot be Used but applies its Effect constantly")
+        );
+        let talisman = "Metadata/Items/Weapons/TwoHandWeapons/Talismans/Talisman1";
+        assert!(
+            w.equip_base(loadout::Slot::MainHand, Some(talisman), &data)
+                .is_err()
+        );
+        w.equip_base(loadout::Slot::OffHand, None, &data).unwrap();
+        w.equip_base(loadout::Slot::MainHand, Some(talisman), &data)
+            .unwrap();
+        assert!(
+            w.items(&root)
+                .iter()
+                .any(|item| item["name"] == "Changeling Talisman")
+        );
+    }
+
+    #[test]
+    fn exact_unique_and_active_record() {
+        let p = catalog::default_release();
+        let data = Catalog::new(&p);
+        assert!(
+            data.gear("unique:110")
+                .is_some_and(|g| g.class == GearClass::Boots)
+        );
+        assert!(data.gear("Bones of Ullr").is_none());
+        let w = "Metadata/Items/Weapons/OneHandWeapons/Wands/FourWand2";
+        assert!(
+            data.gear(w)
+                .is_some_and(|g| g.class == GearClass::OneHandWeapon)
+        );
+        let g = "Metadata/Items/Gem/SkillGemEntangle";
+        assert!(data.gem(g).is_some_and(|g| g.kind == GemKind::Skill));
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct EquippedOrdinary {
+    slot: loadout::Slot,
+    /// 0 is shared non-weapon equipment; 1 and 2 are separate weapon pairs.
+    set: u8,
+    document: Value,
+    rolls: Vec<crafting::workbench::portable::VerifiedRoll>,
+}
+fn equip_scope(slot: loadout::Slot, active: u8) -> u8 {
+    if matches!(slot, loadout::Slot::MainHand | loadout::Slot::OffHand) {
+        active.clamp(1, 2)
+    } else {
+        0
+    }
+}
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Workspace {
+    pub level: Option<u8>,
+    pub loadout: Draft,
+    pub weapon_scope: Option<Value>,
+    pub weapon_view: u8,
+    pub swap_gear: Option<Draft>,
+    pub jewels: Option<Value>,
+    /// Explicit inherited/new attribute choices for a scoped route. None
+    /// preserves the older ordinary draft choices on pre-migration workspaces.
+    pub scope_attributes: Option<BTreeMap<String, passives::Attribute>>,
+    pub(crate) ordinary_items: Vec<EquippedOrdinary>,
+}
+impl Default for Workspace {
+    fn default() -> Self {
+        Self {
+            level: None,
+            loadout: Draft::default(),
+            weapon_scope: None,
+            weapon_view: 1,
+            swap_gear: None,
+            jewels: None,
+            scope_attributes: None,
+            ordinary_items: Vec::new(),
+        }
+    }
+}
+impl Workspace {
+    pub fn to_json(&self) -> Value {
+        if !self.ordinary_items.is_empty() || self.scope_attributes.is_some() {
+            return json!({"schema":4,"level":self.level,"loadout":self.loadout.to_json(),
+            "scope_attributes":self.scope_attributes.as_ref().map(|attrs|attrs.iter().map(|(id,a)|(id,a.name())).collect::<BTreeMap<_,_>>()),
+            "weapon_scope":self.weapon_scope,"weapon_view":self.weapon_view.max(1),
+            "swap_gear":self.swap_gear.as_ref().map(Draft::to_json),"jewels":self.jewels,
+            "ordinary_items":self.ordinary_items.iter().map(|r|json!({"slot":r.slot.key(),"set":r.set,"item":r.document})).collect::<Vec<_>>()});
+        }
+        if self.swap_gear.is_some() || self.jewels.is_some() || self.weapon_view == 2 {
+            return json!({"schema":3,"level":self.level,"loadout":self.loadout.to_json(),
+            "weapon_scope":self.weapon_scope,"weapon_view":self.weapon_view.max(1),
+            "swap_gear":self.swap_gear.as_ref().map(Draft::to_json),"jewels":self.jewels});
+        }
+        if let Some(scope) = self.weapon_scope.as_ref() {
+            json!({"schema":2,"level":self.level,"loadout":self.loadout.to_json(),"weapon_scope":scope,"weapon_view":self.weapon_view.max(1)})
+        } else {
+            json!({"schema":1,"level":self.level,"loadout":self.loadout.to_json()})
+        }
+    }
+    pub fn from_json(v: &Value, p: &Path) -> super::Result<Self> {
+        let schema = v["schema"].as_i64().unwrap_or_default();
+        let fields = match schema {
+            1 => 3,
+            2 => 5,
+            3 => 7,
+            4 => 9,
+            _ => return Err("Invalid loadout schema.".into()),
+        };
+        let keys = [
+            "schema",
+            "level",
+            "loadout",
+            "weapon_scope",
+            "weapon_view",
+            "swap_gear",
+            "jewels",
+            "ordinary_items",
+            "scope_attributes",
+        ];
+        if v.as_object()
+            .is_none_or(|o| o.len() != fields || keys[..fields].iter().any(|k| !o.contains_key(*k)))
+        {
+            return Err("Invalid native workspace data.".into());
+        }
+        let level = if v["level"].is_null() {
+            None
+        } else {
+            Some(
+                v["level"]
+                    .as_u64()
+                    .and_then(|n| u8::try_from(n).ok())
+                    .filter(|n| (1..=100).contains(n))
+                    .ok_or("Character level must be between 1 and 100.")?,
+            )
+        };
+        let weapon_scope = if schema >= 2 && !v["weapon_scope"].is_null() {
+            let scope = &v["weapon_scope"];
+            let class = scope["class"]
+                .as_str()
+                .ok_or("Scoped draft is missing its player class.")?;
+            let data = catalog::tree(p)?;
+            let graph = passives::weapon_sets::WeaponGraph::new(&data, class)?;
+            Some(passives::weapon_sets::WeaponRoutes::from_json(scope, &graph)?.to_json())
+        } else {
+            None
+        };
+        let weapon_view = if schema >= 2 {
+            v["weapon_view"]
+                .as_u64()
+                .filter(|n| matches!(n, 1 | 2))
+                .ok_or("Invalid route weapon view.")? as u8
+        } else {
+            1
+        };
+        let swap_gear = if schema >= 3 && !v["swap_gear"].is_null() {
+            let draft = checked(&v["swap_gear"], p)?;
+            if !draft.groups().is_empty()
+                || loadout::Slot::ALL.into_iter().any(|s| {
+                    !matches!(s, loadout::Slot::MainHand | loadout::Slot::OffHand)
+                        && draft.equipped(s).is_some()
+                })
+            {
+                return Err(
+                    "The alternate weapon set may contain only a main hand and off hand.".into(),
+                );
+            }
+            Some(draft)
+        } else {
+            None
+        };
+        let jewels = if schema >= 3 && !v["jewels"].is_null() {
+            let scope = weapon_scope
+                .as_ref()
+                .ok_or("Allocate a common socket before saving a jewel.")?;
+            let class = scope["class"]
+                .as_str()
+                .ok_or("Scoped route has no class.")?;
+            let ctx = passives::jewels::JewelContext::open(p, class)?;
+            let routes = passives::weapon_sets::WeaponRoutes::from_json(scope, ctx.graph())?;
+            Some(passives::jewels::Jewels::from_json(&v["jewels"], &ctx, &routes)?.to_json())
+        } else {
+            None
+        };
+        let scope_attributes = if schema == 4 && !v["scope_attributes"].is_null() {
+            let input = v["scope_attributes"]
+                .as_object()
+                .filter(|o| o.len() <= 256)
+                .ok_or("Malformed scoped attribute choices.")?;
+            let scope = weapon_scope
+                .as_ref()
+                .ok_or("A scoped layout is required for weapon-route attributes.")?;
+            let class = scope["class"]
+                .as_str()
+                .ok_or("A scoped layout requires its class.")?;
+            let data = catalog::tree(p)?;
+            let g = passives::weapon_sets::WeaponGraph::new(&data, class)?;
+            let routes = passives::weapon_sets::WeaponRoutes::from_json(scope, &g)?;
+            let ordinary = passives::RouteGraph::new(&data, class).map_err(|e| e.note())?;
+            let both = [
+                passives::weapon_sets::Set::I,
+                passives::weapon_sets::Set::II,
+            ]
+            .map(|set| routes.active(set));
+            let out = input
+                .iter()
+                .map(|(key, value)| {
+                    if ordinary.attribute_point_value(key).is_none()
+                        || !both.iter().any(|ids| ids.contains(key.as_str()))
+                    {
+                        return Err(
+                            "Only an allocated generic attribute passive can have a scoped choice."
+                                .into(),
+                        );
+                    }
+                    let attr = passives::Attribute::ALL
+                        .into_iter()
+                        .find(|a| Some(a.name()) == value.as_str())
+                        .ok_or("Invalid scoped attribute choice.")?;
+                    Ok((key.to_owned(), attr))
+                })
+                .collect::<super::Result<BTreeMap<_, _>>>()?;
+            Some(out)
+        } else {
+            None
+        };
+        let loadout = checked(&v["loadout"], p)?;
+        let mut ordinary_items = Vec::new();
+        if schema == 4 {
+            let entries = v["ordinary_items"]
+                .as_array()
+                .filter(|a| a.len() <= 12)
+                .ok_or("Malformed recording of crafted items.")?;
+            let sources = (!entries.is_empty())
+                .then(|| crafting::workbench::VerifiedSources::open(p))
+                .transpose()
+                .map_err(|e| e.to_string())?;
+            for row in entries {
+                use loadout::Slot;
+                if row.as_object().is_none_or(|o| o.len() != 3) {
+                    return Err("Invalid equipment slot recording.".into());
+                }
+                let slot: Slot = row["slot"]
+                    .as_str()
+                    .ok_or("Missing equipment slot.")?
+                    .parse()?;
+                let set = row["set"]
+                    .as_u64()
+                    .and_then(|n| u8::try_from(n).ok())
+                    .filter(|&n| n == equip_scope(slot, n))
+                    .ok_or("Invalid equipment weapon scope.")?;
+                if ordinary_items
+                    .iter()
+                    .any(|r: &EquippedOrdinary| r.slot == slot && r.set == set)
+                {
+                    return Err("Duplicate exact item in one equipment slot.".into());
+                }
+                let Some(draft) = (if set == 2 {
+                    swap_gear.as_ref()
+                } else {
+                    Some(&loadout)
+                }) else {
+                    return Err("No active weapon draft for the recorded item.".into());
+                };
+                let record = verified_ordinary(
+                    slot,
+                    set,
+                    &row["item"],
+                    sources
+                        .as_ref()
+                        .ok_or("Verified crafting data unavailable.")?,
+                )?;
+                if draft.equipped(slot)
+                    != Some(
+                        record.document["item"]["base"]
+                            .as_str()
+                            .ok_or("Missing item identity")?,
+                    )
+                {
+                    return Err("Saved exact item does not match the equipped base.".into());
+                }
+                ordinary_items.push(record);
+            }
+        }
+        Ok(Self {
+            level,
+            loadout,
+            weapon_scope,
+            weapon_view,
+            swap_gear,
+            jewels,
+            scope_attributes,
+            ordinary_items,
+        })
+    }
+    pub fn equip_base(
+        &mut self,
+        slot: loadout::Slot,
+        id: Option<&str>,
+        r: &Catalog<'_>,
+    ) -> super::Result<()> {
+        let set = equip_scope(slot, self.weapon_view);
+        if set == 2 {
+            let alt = self.swap_gear.clone().unwrap_or_default();
+            self.swap_gear = Some(alt.equip(slot, id, r)?);
+        } else {
+            self.loadout = self.loadout.equip(slot, id, r)?;
+        }
+        self.ordinary_items
+            .retain(|record| record.slot != slot || record.set != set);
+        Ok(())
+    }
+    pub fn equip_craft(
+        &mut self,
+        slot: loadout::Slot,
+        document: &Value,
+        r: &Catalog<'_>,
+    ) -> super::Result<()> {
+        let set = equip_scope(slot, self.weapon_view);
+        let sources =
+            crafting::workbench::VerifiedSources::open(r.root).map_err(|e| e.to_string())?;
+        let rec = verified_ordinary(slot, set, document, &sources)?;
+        self.equip_base(slot, rec.document["item"]["base"].as_str(), r)?;
+        self.ordinary_items.push(rec);
+        self.ordinary_items.sort_by_key(|r| (r.set, r.slot));
+        Ok(())
+    }
+    pub fn items(&self, p: &Path) -> Vec<Value> {
+        self.items_for_set(p, self.weapon_view)
+    }
+    pub fn items_for_set(&self, p: &Path, set: u8) -> Vec<Value> {
+        let r = Catalog::new(p);
+        loadout::Slot::ALL
+            .into_iter()
+            .filter_map(|s| {
+                let d = if set == 2 && matches!(s, loadout::Slot::MainHand | loadout::Slot::OffHand)
+                {
+                    self.swap_gear.as_ref()?
+                } else {
+                    &self.loadout
+                };
+                let mut view=r.gear_record(s, d.equipped(s)?)?;
+                let k=equip_scope(s,set);
+                if let Some(record)=self.ordinary_items.iter().find(|r|r.set==k&&r.slot==s) {
+                    let source=&record.document["item"];
+                    if source["base"].as_str()==d.equipped(s) {
+                        view["craft_exact"]=json!(true);
+                        view["ilvl"]=source["itemLevel"].clone();
+                        view["rarity"]=json!(match source["rarity"].as_str() {
+                            Some("magic")=>"Magic",Some("rare")=>"Rare",_=>"Normal"
+                        });
+                        view["evidence"]=json!("Validated ordinary workbench result for this build. Quality, sockets and unrecorded conditions are not assumed.");
+                        view["lines"]=json!(record.rolls.iter().map(|r| {
+                            let values=r.stats.iter().map(|(_,n)|n.to_string()).collect::<Vec<_>>().join(", ");
+                            format!("{} · exact roll {values}",r.text)
+                        }).collect::<Vec<_>>());
+                        view["craft_stats"]=json!(record.rolls.iter().flat_map(|r|r.stats.iter().map(move |(k,v)|json!([k,v,r.modifier]))).collect::<Vec<_>>());
+                    }
+                }
+                Some(view)
+            })
+            .collect()
+    }
+}
+#[cfg(test)]
+mod crafted_tests {
+    use super::*;
+    use crafting::workbench::{self as bench, Item, Pool, Rarity, RecordedAffix};
+    use loadout::Slot;
+    #[test]
+    fn exact_craft_is_scoped_restored_and_rechecked_in_backup() {
+        let path = catalog::default_release();
+        let db = super::super::Store::memory().unwrap();
+        let b = db
+            .create("Craft QA", "Witch", "Infernalist", false)
+            .unwrap();
+        let base = "Metadata/Items/Weapons/OneHandWeapons/Sceptres/FourSceptre8";
+        let pool = Pool::load(&path, base).unwrap();
+        let item = Item::ordinary(
+            base,
+            84,
+            Rarity::Rare,
+            vec![RecordedAffix {
+                id: "mod:LocalIncreasedSpiritAndMana7".into(),
+                rolls: vec![38, 45],
+            }],
+        );
+        let doc = bench::portable::encode(&item, &pool).unwrap();
+        let repo = Catalog::new(&path);
+        let mut w = Workspace::default();
+        w.equip_craft(Slot::OffHand, &doc, &repo).unwrap();
+        w.level = Some(60);
+        let active = w.items(&path);
+        let spirit = |gear: &[Value]| {
+            calc::draft_sheet::evaluate(calc::draft_sheet::Input {
+                class: [7, 7, 15],
+                level: Some(60),
+                chosen: [0; 3],
+                unassigned: 0,
+                ordinary: &[],
+                campaign: Default::default(),
+                gear,
+            })
+            .unwrap()
+        };
+        assert_eq!(spirit(&active).known_spirit, 138);
+        assert_eq!(spirit(&active).known_mana, Some(345));
+        assert_eq!(spirit(&w.items_for_set(&path, 2)).known_spirit, 0);
+        let mut banned = doc.clone();
+        banned["item"]["explicits"][0]["rolls"][0] = 67.into();
+        let before = w.clone();
+        assert!(w.equip_craft(Slot::OffHand, &banned, &repo).is_err());
+        assert_eq!(w, before);
+        assert!(w.equip_craft(Slot::Helmet, &doc, &repo).is_err());
+        assert_eq!(w, before);
+        let rev = db.save_workspace(b.id, 0, &w, &path).unwrap();
+        let bytes = db.export_backup(b.id).unwrap();
+        let copy = db.import_backup_at(&bytes, &path).unwrap();
+        assert!(copy.id != b.id);
+        assert_eq!(db.load_workspace(copy.id, &path).unwrap().unwrap().1, w);
+        w.equip_base(Slot::OffHand, Some(base), &repo).unwrap();
+        assert_eq!(spirit(&w.items(&path)).known_spirit, 100);
+        assert!(w.ordinary_items.is_empty());
+        db.save_workspace(b.id, rev, &w, &path).unwrap();
+        assert_eq!(
+            spirit(
+                &db.load_workspace(copy.id, &path)
+                    .unwrap()
+                    .unwrap()
+                    .1
+                    .items(&path)
+            )
+            .known_spirit,
+            138
+        );
+        let mut forged = before.to_json();
+        forged["ordinary_items"][0]["set"] = 2.into();
+        assert!(Workspace::from_json(&forged, &path).is_err());
+    }
+}
+
+fn verified_ordinary(
+    slot: loadout::Slot,
+    set: u8,
+    doc: &Value,
+    sources: &crafting::workbench::VerifiedSources<'_>,
+) -> super::Result<EquippedOrdinary> {
+    use crafting::workbench::portable;
+    let (item, pool) = portable::validate_from(doc, sources).map_err(|e| e.to_string())?;
+    let rolls = portable::rows(&item, &pool).map_err(|e| e.to_string())?;
+    let document = portable::encode(&item, &pool).map_err(|e| e.to_string())?;
+    Ok(EquippedOrdinary {
+        slot,
+        set,
+        document,
+        rolls,
+    })
+}

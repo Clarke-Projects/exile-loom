@@ -1,0 +1,129 @@
+use serde_json::{Value, json};
+type R = Result<Value, &'static str>;
+pub const SECTIONS: &[&str] = &[
+    "entangle",
+    "recovery",
+    "minions",
+    "requirements",
+    "defences",
+    "freeze",
+    "thrashing_vines",
+    "thunderstorm",
+];
+
+pub fn profile() -> Value {
+    let v = calc::planned();
+    json!({
+        "scope":"Bundled planned build, not a live game or personal save.",
+        "name":v["name"],"class":v["character_class"],"ascendancy":v["ascendancy"],
+        "level":v["level"],"ruleset":v["catalog"],"treeRevision":v["tree_revision"],
+        "equipment":v["items"],"skills":v["gems"],"tree":v["tree"],"instill":v["instill"]
+    })
+}
+fn hit(h: &calc::minions::Hit) -> Value {
+    json!({"minimum":h.minimum,"maximum":h.maximum,"average":h.average,
+        "critChance":h.crit_chance,"criticalDamageBonus":h.crit_bonus,
+        "damageTypes":h.damage_types})
+}
+pub fn calculations(section: &str) -> R {
+    let v = calc::planned();
+    let result = match section {
+        "entangle" => {
+            let r = calc::evaluate(&v)?;
+            json!({"effectiveLevel":r.effective,"fissureTooltipDps":r.dps,
+                "manaPerCast":r.mana_per_cast,"manaPerSecond":r.mana_per_second,
+                "hitMinimum":r.low,"hitMaximum":r.high,"critChance":r.crit,
+                "castsPerSecond":r.cast_rate,"sources":r.sources,
+                "scope":"Modeled self-cast tooltip, not sustained boss DPS."})
+        }
+        "recovery" => {
+            let r = calc::recovery::evaluate(&v, Default::default())?;
+            let reservations:Vec<_>=r.reservations.iter().map(|x|json!({
+                "name":x.name,"level":x.level,"count":x.count,"baseEach":x.base_each,"reservedEach":x.reserved_each
+            })).collect();
+            json!({"maximumLife":r.maximum_life,"intelligence":r.intelligence,"maximumMana":r.maximum_mana,
+                "maximumEnergyShield":r.maximum_es,"manaRegenerationPerSecond":r.mana_regen,
+                "flaskManaPerSecond":r.mana_flask,"esRechargePerSecond":r.es_recharge,
+                "esRechargeDelaySeconds":r.es_recharge_delay,"esRegenerationPerSecond":r.es_regen,
+                "spiritTotal":r.spirit_total,"spiritReserved":r.spirit_reserved,"spiritUnreserved":r.spirit_unreserved,
+                "baseSpiritReservation":r.known_base_reservation,"reservationBreakdown":reservations,"sources":r.sources})
+        }
+        "minions" => {
+            let r = calc::minions::evaluate(&v, Default::default())?;
+            let basic:Vec<_>=r.basic_actions.iter().map(|a|json!({
+                "name":a.name,"action":a.action,"effectiveLevel":a.effective_level,
+                "attack":a.attack,"hit":hit(&a.hit),"actionsPerSecond":a.action_rate,"dpsPerMinion":a.dps_per_minion,
+                "count":a.count,"sources":a.sources})).collect();
+            let magus=r.magus.as_ref().map(|m|{
+                let spells:Vec<_>=m.spells.iter().map(|s|{
+                    let parts:Vec<_>=s.parts.iter().map(|p|json!({"name":p.name,"hit":hit(&p.hit)})).collect();
+                    json!({"name":s.name,"effectiveLevel":s.effective_level,"manaPerCast":s.mana_per_cast,
+                        "parts":parts,"sources":s.sources})
+                }).collect();
+                json!({"effectiveLevel":m.effective_level,"distinctSpells":m.distinct_spells,
+                    "morePerRosterPercent":m.more_per_roster_percent,"spells":spells,"sources":m.sources})
+            });
+            json!({"basicActions":basic,"magus":magus,
+                "scope":"Magus per-hit/per-cast only. No inferred AI cadence or sustained DPS."})
+        }
+        "thrashing_vines" | "thunderstorm" => {
+            use calc::spell_parts::{self, PlayerSpell};
+            let which = if section == "thrashing_vines" {
+                PlayerSpell::ThrashingVines
+            } else {
+                PlayerSpell::Thunderstorm
+            };
+            let r = spell_parts::evaluate(&v, which)?;
+            let two = |range: spell_parts::Range| json!([range.low, range.high]);
+            let summary = |h: &spell_parts::Hit| {
+                json!({
+                    "hitRange":two(h.total),"physical":two(h.physical),"cold":two(h.cold),"lightning":two(h.lightning),
+                    "averageHitWithCriticals":h.expected_average,"averageHitWithoutCriticals":h.crit_free_average
+                })
+            };
+            json!({"part":r.part,"effectiveLevel":r.effective_level,"normal":summary(&r.normal),
+                "overgrown":r.overgrown.as_ref().map(summary),"baseHit":two(r.base),"manaPerUse":r.mana_per_use,"baseManaPerUse":r.base_mana_per_use,
+                "critChance":r.crit_chance,"criticalDamageBonus":r.crit_damage_bonus,"sources":r.sources,
+                "scope":"Player primary hit before enemy mitigation. No overlaps, repeat cadence or sustained DPS inferred."})
+        }
+        "freeze" => {
+            let r = calc::ailments::entangle(&v)?;
+            json!({"skill":"Entangle","freezeMultiplier":r.freeze_multiplier, "freezeIncreased":r.freeze_increased,
+                "freezeMore":r.freeze_more,"chillMagnitudeIncreased":r.chill_magnitude_increased,"chillDurationIncreased":r.chill_duration_increased,
+                "sources":r.sources,"scope":"Eligible hits only. No freeze success, uptime or damage is assumed."})
+        }
+        "defences" => {
+            let r = calc::defences::evaluate(&v, Default::default())?;
+            let sources=r.sources.iter().map(|x|json!({"source":x.source,"modifier":x.modifier,"armour":x.armour,"evasion":x.evasion})).collect::<Vec<_>>();
+            json!({"armourRating":r.armour,"evasionRating":r.evasion,"notes":r.notes,"sources":sources,
+                "scope":"Native rating intervals. Not a mitigation or enemy hit chance prediction."})
+        }
+        "requirements" => {
+            let r = calc::requirements::evaluate(&v, Default::default())?;
+            let resistances:Vec<_>=["fire","cold","lightning","chaos"].into_iter().zip(&r.resistances).map(|(name,x)|
+                json!({"name":name,"uncapped":x.uncapped,"cap":x.cap,"effective":x.effective})).collect();
+            let gems:Vec<_>=r.gems.iter().map(|g|json!({
+                "name":g.name,"parent":g.parent,"baseLevel":g.base_level,"characterLevelRequired":g.character_level_required,
+                "attributeRequirements":g.attribute_requirements,"state":state(g.state),"reason":g.reason
+            })).collect();
+            json!({"characterLevel":r.character_level,"attributeOrder":["strength","dexterity","intelligence"],
+                "attributes":r.attributes,"resistances":resistances,"gems":gems,
+                "supportCapacity":{"used":r.support_capacity.used,"available":r.support_capacity.available,
+                    "state":state(r.support_capacity.state)},
+                "sources":r.sources,"notes":r.notes})
+        }
+        _ => return Err("Unknown calculation section."),
+    };
+    Ok(
+        json!({"section":section,"profile":"bundled-planned","ruleset":v["catalog"],"values":result}),
+    )
+}
+fn state(s: calc::requirements::State) -> &'static str {
+    match s {
+        calc::requirements::State::Met => "met",
+        calc::requirements::State::Unmet => "unmet",
+        calc::requirements::State::Uncertain => "uncertain",
+        calc::requirements::State::Unknown => "unknown",
+        calc::requirements::State::ItemGranted => "itemGranted",
+    }
+}

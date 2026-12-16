@@ -1,0 +1,354 @@
+//! Per-character campaign ledger: claims apply only from explicit saved choices.
+use serde_json::{Value, json};
+use std::collections::BTreeMap;
+use std::sync::OnceLock;
+
+pub const RULESET: &str = "1.0.0.4";
+pub const MAX_DOCUMENT: usize = 16 * 1024;
+type R<T> = Result<T, &'static str>;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum State<'a> {
+    Unknown,
+    Unclaimed,
+    Claimed(&'a str),
+}
+#[derive(Clone, Copy, Default, Debug, PartialEq, Eq)]
+pub struct Totals {
+    pub spirit: i64,
+    /// Strength / Dexterity / Intelligence.
+    pub attributes: [i64; 3],
+    /// Fire / Cold / Lightning / Chaos, before caps and any user-entered penalty.
+    pub resistances: [i64; 4],
+    pub campaign_weapon_set_points: u16,
+    pub expedition_weapon_set_points: u16,
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Budget {
+    pub level_points: u16,
+    pub shared_tree_points: u16,
+    pub per_weapon_set_limit: u16,
+    /// Additional possible weapon-set points across the *catalogued* unknown rows, not a game cap.
+    pub unknown_weapon_set_points: u16,
+}
+#[derive(Debug)]
+pub struct Row {
+    pub id: &'static str,
+    pub name: &'static str,
+    pub chapter: u8,
+    pub location: &'static str,
+    pub state: State<'static>,
+    pub label: Option<&'static str>,
+    pub evidence_url: Option<&'static str>,
+    pub totals: Totals,
+    pub unmodeled: bool,
+}
+#[derive(Debug)]
+pub struct Report {
+    pub character_id: String,
+    pub totals: Totals,
+    pub rows: Vec<Row>,
+    pub unknown_weapon_set_points: u16,
+}
+impl Report {
+    /// Level contributes ordinary points only. It never asserts that any campaign reward was claimed.
+    /// Weapon allocation spends the shared budget; the per-set limit is not a second pool of points.
+    pub fn budget(&self, level: u16) -> R<Budget> {
+        if !(1..=100).contains(&level) {
+            return Err("Character level must be between 1 and 100.");
+        }
+        let set = self.totals.campaign_weapon_set_points + self.totals.expedition_weapon_set_points;
+        Ok(Budget {
+            level_points: level - 1,
+            shared_tree_points: level - 1 + set,
+            per_weapon_set_limit: set,
+            unknown_weapon_set_points: self.unknown_weapon_set_points,
+        })
+    }
+}
+pub fn catalog() -> &'static Value {
+    static DATA: OnceLock<Value> = OnceLock::new();
+    DATA.get_or_init(|| {
+        serde_json::from_str(include_str!("../../../assets/preview/campaign-inputs.json"))
+            .expect("pinned campaign source")
+    })
+}
+fn defs() -> impl Iterator<Item = &'static Value> {
+    catalog()["rows"].as_array().expect("pinned rows").iter()
+}
+fn txt<'a>(x: &'a Value, k: &str) -> &'a str {
+    x[k].as_str().expect("pinned campaign field")
+}
+fn total(opt: &Value) -> Totals {
+    let n = |s: &str| opt[s].as_i64().expect("pinned bonus");
+    let a = |s: &str, i| opt[s][i].as_i64().expect("pinned bonus array");
+    Totals {
+        spirit: n("spirit"),
+        attributes: std::array::from_fn(|i| a("attributes", i)),
+        resistances: std::array::from_fn(|i| a("resistances", i)),
+        campaign_weapon_set_points: n("campaign_weapon_set_points")
+            .try_into()
+            .expect("weapon-set points"),
+        expedition_weapon_set_points: n("expedition_weapon_set_points")
+            .try_into()
+            .expect("expedition weapon-set points"),
+    }
+}
+fn add(t: &mut Totals, r: Totals) {
+    t.spirit += r.spirit;
+    for i in 0..3 {
+        t.attributes[i] += r.attributes[i];
+    }
+    for i in 0..4 {
+        t.resistances[i] += r.resistances[i];
+    }
+    t.campaign_weapon_set_points += r.campaign_weapon_set_points;
+    t.expedition_weapon_set_points += r.expedition_weapon_set_points;
+}
+fn id_ok(s: &str) -> bool {
+    !s.is_empty()
+        && s.len() <= 96
+        && s.bytes()
+            .all(|c| c.is_ascii_alphanumeric() || b"_.-".contains(&c))
+        && s != "."
+        && s != ".."
+}
+pub fn empty(character_id: &str) -> R<Value> {
+    if !id_ok(character_id) {
+        return Err("Expected a stable, opaque character identifier.");
+    }
+    Ok(json!({"schema":1,"ruleset":RULESET,"character_id":character_id,"claims":[]}))
+}
+/// Parse a bounded on-disk exchange document. The caller owns persistence and identity binding.
+pub fn parse(input: &[u8], expected_character: &str) -> R<Value> {
+    if input.len() > MAX_DOCUMENT {
+        return Err("Campaign document exceeds 16 KiB.");
+    }
+    let v: Value = serde_json::from_slice(input).map_err(|_| "Invalid campaign JSON.")?;
+    if evaluate(&v)?.character_id != expected_character {
+        return Err("Campaign claims belong to a different character.");
+    }
+    Ok(v)
+}
+pub fn evaluate(v: &Value) -> R<Report> {
+    let map = v
+        .as_object()
+        .ok_or("Campaign ledger must be a JSON object.")?;
+    if map.len() != 4 || v["schema"] != 1 || v["ruleset"] != RULESET {
+        return Err("Unknown campaign ledger schema or ruleset.");
+    }
+    let id = v["character_id"]
+        .as_str()
+        .filter(|s| id_ok(s))
+        .ok_or("Invalid campaign character identifier.")?;
+    let list = v["claims"]
+        .as_array()
+        .ok_or("Campaign claims must be an array.")?;
+    if list.len() > defs().count() {
+        return Err("Too many campaign claim records.");
+    }
+    let mut claims: BTreeMap<&str, State<'_>> = BTreeMap::new();
+    for row in list {
+        let map = row.as_object().ok_or("Invalid campaign claim record.")?;
+        let key = row["reward_id"].as_str().ok_or("Reward ID is missing.")?;
+        if defs().all(|d| txt(d, "id") != key) {
+            return Err("Unknown campaign reward.");
+        }
+        let state = match row["state"].as_str() {
+            Some("unknown") if map.len() == 2 => State::Unknown,
+            Some("unclaimed") if map.len() == 2 => State::Unclaimed,
+            Some("claimed") if map.len() == 3 => State::Claimed(
+                row["choice_id"]
+                    .as_str()
+                    .ok_or("A claim needs a known explicit choice.")?,
+            ),
+            _ => return Err("Invalid campaign claim state or fields."),
+        };
+        if claims.insert(key, state).is_some() {
+            return Err("A reward can have at most one claim or choice.");
+        }
+    }
+
+    let mut totals = Totals::default();
+    let mut unknown_weapon_set_points = 0;
+    let mut rows = Vec::new();
+    for row in defs() {
+        let id = txt(row, "id");
+        let choices = row["options"].as_array().expect("pinned options");
+        let mut r = Row {
+            id,
+            name: txt(row, "name"),
+            chapter: row["chapter"].as_u64().unwrap() as u8,
+            location: txt(row, "location"),
+            state: State::Unknown,
+            label: None,
+            evidence_url: None,
+            totals: Totals::default(),
+            unmodeled: false,
+        };
+        match claims.get(id).copied().unwrap_or(State::Unknown) {
+            State::Unknown => {
+                unknown_weapon_set_points += choices
+                    .iter()
+                    .map(|opt| {
+                        let x = total(opt);
+                        x.campaign_weapon_set_points + x.expedition_weapon_set_points
+                    })
+                    .max()
+                    .unwrap_or(0);
+            }
+            State::Unclaimed => r.state = State::Unclaimed,
+            State::Claimed(c) => {
+                let opt = choices
+                    .iter()
+                    .find(|x| txt(x, "id") == c)
+                    .ok_or("Choice does not belong to this reward.")?;
+                r.state = State::Claimed(txt(opt, "id"));
+                r.label = Some(txt(opt, "label"));
+                r.evidence_url = Some(txt(opt, "source"));
+                r.totals = total(opt);
+                r.unmodeled = opt["unmodeled"].as_bool().expect("pinned scope");
+                add(&mut totals, r.totals);
+            }
+        }
+        rows.push(r);
+    }
+    Ok(Report {
+        character_id: id.into(),
+        totals,
+        rows,
+        unknown_weapon_set_points,
+    })
+}
+/// Return a new validated ledger; existing state remains intact if the edit fails.
+pub fn set(v: &Value, reward: &str, state: State<'_>) -> R<Value> {
+    evaluate(v)?;
+    if defs().all(|d| txt(d, "id") != reward) {
+        return Err("Unknown campaign reward.");
+    }
+    let mut out = v.clone();
+    let claims = out["claims"].as_array_mut().expect("validated claim array");
+    claims.retain(|row| row["reward_id"] != reward);
+    match state {
+        State::Unknown => {}
+        State::Unclaimed => claims.push(json!({"reward_id":reward,"state":"unclaimed"})),
+        State::Claimed(c) => {
+            claims.push(json!({"reward_id":reward,"state":"claimed","choice_id":c}))
+        }
+    }
+    claims.sort_by(|a, b| a["reward_id"].as_str().cmp(&b["reward_id"].as_str()));
+    evaluate(&out)?;
+    Ok(out)
+}
+/// Read the previous offline planner's explicitly saved choices. Marker links are not claims.
+/// No character level, screenshot markers or reconstructed Spirit can assert a claim here.
+pub fn import_web_v1(character_id: &str, legacy: &Value) -> R<Value> {
+    if legacy["schema"] != 1 {
+        return Err("Unknown offline campaign ledger schema.");
+    }
+    let choices = legacy["choices"]
+        .as_object()
+        .ok_or("No explicit offline campaign choices.")?;
+    if choices.len() > defs().count() {
+        return Err("Too many offline campaign claims.");
+    }
+    let mut out = empty(character_id)?;
+    for (id, c) in choices {
+        let c = c.as_str().ok_or("Invalid offline campaign choice.")?;
+        out = set(
+            &out,
+            id,
+            match c {
+                "none" => State::Unclaimed,
+                "" => State::Unknown,
+                _ => State::Claimed(c),
+            },
+        )?;
+    }
+    Ok(out)
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn unknown_never_inferred_and_scope_roundtrips() {
+        let a = empty("aldur").unwrap();
+        let r = evaluate(&a).unwrap();
+        assert_eq!(r.rows.len(), 33);
+        assert!(r.rows.iter().all(|r| r.state == State::Unknown));
+        assert_eq!(r.totals, Totals::default());
+        let cap = r.budget(90).unwrap();
+        assert_eq!(
+            (
+                cap.shared_tree_points,
+                cap.per_weapon_set_limit,
+                cap.unknown_weapon_set_points
+            ),
+            (89, 0, 25)
+        );
+        assert!(r.budget(101).is_err());
+        assert_eq!(parse(a.to_string().as_bytes(), "aldur").unwrap(), a);
+        assert!(parse(a.to_string().as_bytes(), "alt").is_err());
+        assert!(parse(&[b' '; MAX_DOCUMENT + 1], "aldur").is_err());
+    }
+    #[test]
+    fn choices_replace_instead_of_stacking_and_scope_traces_stay_separate() {
+        let a = empty("aldur").unwrap();
+        let a = set(&a, "tawhoa", State::Claimed("dex")).unwrap();
+        assert_eq!(evaluate(&a).unwrap().totals.attributes, [0, 5, 0]);
+        let a = set(&a, "tawhoa", State::Claimed("res")).unwrap();
+        let a = set(&a, "ngamahu", State::Claimed("str")).unwrap();
+        let a = set(&a, "gembloom", State::Claimed("claim")).unwrap();
+        let a = set(&a, "lesson", State::Claimed("rakiata")).unwrap();
+        assert!(set(&a, "tasalio", State::Claimed("str")).is_err());
+        let r = evaluate(&a).unwrap();
+        assert_eq!(r.totals.attributes, [5, 0, 0]);
+        assert_eq!(r.totals.resistances, [0, 0, 5, 0]);
+        assert_eq!(r.totals.spirit, 30);
+        assert!(
+            r.rows
+                .iter()
+                .any(|r| r.id == "lesson" && r.unmodeled && r.evidence_url.is_some())
+        );
+        let mut duplicate = a.clone();
+        let entry = a["claims"][0].clone();
+        duplicate["claims"].as_array_mut().unwrap().push(entry);
+        assert!(evaluate(&duplicate).is_err());
+    }
+    #[test]
+    fn highlighted_old_marker_is_not_a_claim_and_points_share_a_budget() {
+        let a=import_web_v1("aldur",&json!({"schema":1,"choices":{
+            "beira":"none","gembloom":"claim","gemrot":"claim","gemcrust":"claim","uhtred":"claim","vorana":"claim","olroth":"claim"
+        },"markers":{"1":"crowbell","2":"beira"},"inferredSpiritRewardIds":["gembloom","gemrot"]})).unwrap();
+        let r = evaluate(&a).unwrap();
+        assert_eq!(r.totals.spirit, 110);
+        assert_eq!(r.totals.resistances, [5, 5, 5, 0]);
+        assert_eq!(
+            r.rows.iter().find(|r| r.id == "beira").unwrap().state,
+            State::Unclaimed
+        );
+        assert_eq!(
+            r.rows.iter().find(|r| r.id == "crowbell").unwrap().state,
+            State::Unknown
+        );
+        let mut full = a;
+        for row in defs() {
+            if row["options"][0]["campaign_weapon_set_points"] == 2 {
+                full = set(&full, txt(row, "id"), State::Claimed("claim")).unwrap();
+            }
+        }
+        let r = evaluate(&full).unwrap();
+        assert_eq!(r.totals.campaign_weapon_set_points, 24);
+        assert_eq!(r.totals.expedition_weapon_set_points, 1);
+        let b = r.budget(100).unwrap();
+        assert_eq!(
+            (
+                b.level_points,
+                b.shared_tree_points,
+                b.per_weapon_set_limit,
+                b.unknown_weapon_set_points
+            ),
+            (99, 124, 25, 0)
+        );
+    }
+}
