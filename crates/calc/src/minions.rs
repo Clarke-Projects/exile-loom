@@ -6,6 +6,10 @@ use std::{
     sync::LazyLock,
 };
 
+#[path = "minion_defence.rs"]
+mod defence;
+pub use defence::{Defences, RESISTANCES};
+
 static TABLES: LazyLock<Value> = LazyLock::new(|| {
     serde_json::from_str(include_str!("../../../assets/preview/minion-inputs.json"))
         .expect("bundled minion inputs")
@@ -89,9 +93,30 @@ pub struct Hit {
     pub damage_types: BTreeMap<String, [f64; 2]>,
 }
 #[derive(Debug)]
+pub struct DamageModifiers {
+    pub increased: f64,
+    pub more_multiplier: f64,
+    pub increased_attack_speed: f64,
+    pub increased_cast_speed: f64,
+}
+impl DamageModifiers {
+    fn from_mods(m: &Mods, o: MinionOptions, native_scaling: f64) -> Self {
+        Self {
+            increased: m.inc + if o.recent_player_hit { m.if_hit } else { 0. },
+            more_multiplier: m.more * native_scaling,
+            increased_attack_speed: m.attack,
+            increased_cast_speed: m.cast,
+        }
+    }
+}
+#[derive(Debug)]
 pub struct BasicAction {
     pub name: String,
     pub action: String,
+    pub base_level: u64,
+    pub defence: Defences,
+    pub modifiers: DamageModifiers,
+    pub base_action_seconds: f64,
     pub effective_level: u64,
     pub attack: bool,
     pub hit: Hit,
@@ -103,6 +128,7 @@ pub struct BasicAction {
 #[derive(Debug)]
 pub struct MagusPart {
     pub name: String,
+    pub modifiers: DamageModifiers,
     pub hit: Hit,
 }
 #[derive(Debug)]
@@ -115,6 +141,8 @@ pub struct MagusSpell {
 }
 #[derive(Debug)]
 pub struct MagusReport {
+    pub base_level: u64,
+    pub defence: Defences,
     pub effective_level: u64,
     pub distinct_spells: usize,
     pub more_per_roster_percent: f64,
@@ -126,10 +154,12 @@ pub struct MinionReport {
     pub basic_actions: Vec<BasicAction>,
     pub magus: Option<MagusReport>,
     pub magus_unavailable: Option<&'static str>,
+    pub unmodeled_minions: Vec<(String, Option<u64>, Option<u64>, &'static str)>,
 }
 const TYPES: [&str; 5] = ["physical", "cold", "fire", "lightning", "chaos"];
 #[derive(Clone, Debug)]
 struct Mods {
+    defence: defence::Modifiers,
     minion_levels: f64,
     inc: f64,
     if_hit: f64,
@@ -150,6 +180,7 @@ struct Mods {
 impl Default for Mods {
     fn default() -> Self {
         Self {
+            defence: defence::Modifiers::default(),
             minion_levels: 0.,
             inc: 0.,
             if_hit: 0.,
@@ -195,6 +226,7 @@ fn pct(line: &str, suffix: &str) -> Option<(f64, bool)> {
     None
 }
 fn add(m: &mut Mods, code: &str, v: f64, label: &str, src: &str, o: MinionOptions) {
+    m.defence.item(code, v, label, src, o.minions_in_presence);
     let target = match code {
         "minion_damage_+%" => &mut m.inc,
         "minion_damage_+%_if_enemy_hit_recently" => &mut m.if_hit,
@@ -271,6 +303,7 @@ fn add(m: &mut Mods, code: &str, v: f64, label: &str, src: &str, o: MinionOption
 }
 fn passive(m: &mut Mods, raw: &str, src: &str, o: MinionOptions) {
     let line = raw.replace('’', "'");
+    m.defence.passive(&line, src);
     if let Some(v) = line
         .strip_suffix(" to Level of all Minion Skills")
         .and_then(|s| s.parse::<f64>().ok())
@@ -372,6 +405,7 @@ fn apply_support(
     if !text(g, "id").contains("/SupportGem") {
         return Ok(());
     }
+    m.defence.support(n);
     let effect = match n {
         "Minion Mastery" if !child => {
             m.minion_levels += 1.;
@@ -541,12 +575,11 @@ fn basic(
     for l in list(g, "links") {
         apply_support(&mut m, l, attack, false, false)?;
     }
-    let lv = level(
-        g["lv"].as_u64().ok_or("Missing minion base level")?,
-        m.minion_levels,
-    )?;
+    let base_level = g["lv"].as_u64().ok_or("Missing minion base level")?;
+    let lv = level(base_level, m.minion_levels)?;
+    let hit_base = &r["levels"][&lv.to_string()];
     let computed = hit(
-        &r["levels"][&lv.to_string()],
+        hit_base,
         &m,
         o,
         if attack { "physical" } else { "cold" },
@@ -568,6 +601,10 @@ fn basic(
     Ok(BasicAction {
         name: text(row, "name").into(),
         action: text(r, "name").into(),
+        base_level,
+        defence: m.defence.evaluate(text(g, "id"), lv),
+        modifiers: DamageModifiers::from_mods(&m, o, hit_base[2].as_f64().unwrap_or(1.)),
+        base_action_seconds: act_time,
         effective_level: lv,
         attack,
         hit: computed,
@@ -659,6 +696,7 @@ fn magus(t: &Value, g: &Value, base: &Mods, o: MinionOptions) -> Result<MagusRep
             )?;
             parts.push(MagusPart {
                 name: text(part, "label").into(),
+                modifiers: DamageModifiers::from_mods(&child, o, 1.),
                 hit: computed,
             });
         }
@@ -681,7 +719,14 @@ fn magus(t: &Value, g: &Value, base: &Mods, o: MinionOptions) -> Result<MagusRep
             sources: sources.into_iter().collect(),
         });
     }
+    let mut defences = m.defence.clone();
+    for support in &supports {
+        // Only defensive effects shared by the minion, not repeated for each spell.
+        defences.support(gem_name(support));
+    }
     Ok(MagusReport {
+        base_level: parent,
+        defence: defences.evaluate(text(g, "id"), effective_level),
         effective_level,
         distinct_spells,
         more_per_roster_percent: parent_more,
@@ -690,6 +735,20 @@ fn magus(t: &Value, g: &Value, base: &Mods, o: MinionOptions) -> Result<MagusRep
     })
 }
 pub fn evaluate(b: &Value, o: MinionOptions) -> Result<MinionReport, &'static str> {
+    evaluate_scoped(b, o, false)
+}
+
+/// Roster inspection keeps independently verified actors visible when another
+/// selected minion has no pinned action model. Aggregate callers stay strict.
+pub fn inspect(b: &Value, o: MinionOptions) -> Result<MinionReport, &'static str> {
+    evaluate_scoped(b, o, true)
+}
+
+fn evaluate_scoped(
+    b: &Value,
+    o: MinionOptions,
+    partial: bool,
+) -> Result<MinionReport, &'static str> {
     if b["schema"] != 1
         || b["catalog"] != "1.0.0.4"
         || b["character_class"] != "Witch"
@@ -706,6 +765,7 @@ pub fn evaluate(b: &Value, o: MinionOptions) -> Result<MinionReport, &'static st
         basic_actions: Vec::new(),
         magus: None,
         magus_unavailable: None,
+        unmodeled_minions: Vec::new(),
     };
     for (index, g) in b["gems"]
         .as_array()
@@ -715,7 +775,13 @@ pub fn evaluate(b: &Value, o: MinionOptions) -> Result<MinionReport, &'static st
         .filter(|(_, g)| tag(g, "Minion"))
     {
         if crate::new_gem_without_roster_count(b, index, g) {
-            return Err("The new minion gem has no selected roster count.");
+            let reason = "The new minion gem has no selected roster count.";
+            if partial {
+                out.unmodeled_minions
+                    .push((gem_name(g).into(), g["lv"].as_u64(), None, reason));
+                continue;
+            }
+            return Err(reason);
         }
         let id = text(g, "id");
         let row = native_lookup(&t["basic"], id);
@@ -743,24 +809,37 @@ pub fn evaluate(b: &Value, o: MinionOptions) -> Result<MinionReport, &'static st
             };
             match result {
                 Ok(report) => out.magus = Some(report),
-                Err(message) if b["gem_editor_base"].is_array() => {
+                Err(message) if partial || b["gem_editor_base"].is_array() => {
                     out.magus_unavailable = Some(message)
                 }
                 Err(message) => return Err(message),
             }
-        } else if is_infernal_hound(g) {
-            let (lv, _) = infernal_hound_base(b, g)?;
-            let mut effective_group = g.clone();
-            effective_group["lv"] = Value::from(lv);
-            let mut report = basic(row, &effective_group, &base, o)?;
-            report.sources.insert(0, format!(
-                "Loyal Hellhound: base level {lv} from character level; basic attack only, excluding innate Ignite, command explosion and uptime"
-            ));
-            out.basic_actions.push(report);
-        } else if !row.is_null() {
-            out.basic_actions.push(basic(row, g, &base, o)?);
         } else {
-            return Err("No pinned basic-action model for an active minion");
+            let result = if is_infernal_hound(g) {
+                infernal_hound_base(b, g).and_then(|(lv, _)| {
+                    let mut group = g.clone();
+                    group["lv"] = Value::from(lv);
+                    let mut report = basic(row, &group, &base, o)?;
+                    report.sources.insert(0, format!(
+                        "Loyal Hellhound: base level {lv} from character level; basic attack only, excluding innate Ignite, command explosion and uptime"
+                    ));
+                    Ok(report)
+                })
+            } else if !row.is_null() {
+                basic(row, g, &base, o)
+            } else {
+                Err("No pinned basic-action model for an active minion")
+            };
+            match result {
+                Ok(report) => out.basic_actions.push(report),
+                Err(message) if partial => out.unmodeled_minions.push((
+                    gem_name(g).into(),
+                    g["lv"].as_u64(),
+                    g["count"].as_u64(),
+                    message,
+                )),
+                Err(message) => return Err(message),
+            }
         }
     }
     Ok(out)
@@ -920,5 +999,67 @@ mod tests {
             .unwrap()
             .retain(|n| n["id"] != "17754");
         assert!(evaluate(&b, MinionOptions::default()).is_err());
+    }
+    #[test]
+    fn defence_keeps_intrinsic_and_conditional_values_separate() {
+        let mut b = crate::planned();
+        let stats = b["items"]
+            .as_array_mut()
+            .unwrap()
+            .iter_mut()
+            .find(|i| i["slot"] == "main")
+            .unwrap()["stats"]
+            .as_array_mut()
+            .unwrap();
+        stats.push(serde_json::json!([
+            "allies_in_presence_life_regeneration_rate_per_minute",
+            204,
+            "Allies in your Presence Regenerate 3.4 Life per second"
+        ]));
+        let base = inspect(&b, MinionOptions::default()).unwrap();
+        let presence = inspect(
+            &b,
+            MinionOptions {
+                minions_in_presence: true,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let locate = |r: &MinionReport| -> usize {
+            r.basic_actions
+                .iter()
+                .position(|a| a.name == "Skeletal Frost Mage")
+                .unwrap()
+        };
+        let a = &base.basic_actions[locate(&base)];
+        let active = &presence.basic_actions[locate(&presence)];
+        assert_eq!(a.defence.monster_level, Some(54));
+        assert_eq!(a.defence.life_regen_per_second, Some(0.));
+        assert_eq!(active.defence.life_regen_per_second, Some(3.4));
+        assert_eq!(a.defence.max_life, active.defence.max_life);
+        let cold = &a.defence.resistances.as_ref().unwrap()[1];
+        let presence_cold = &active.defence.resistances.as_ref().unwrap()[1];
+        assert_eq!((cold.base, cold.cap, cold.effective), (50., 80., 80.));
+        assert_eq!(presence_cold.uncapped - cold.uncapped, 18.);
+        assert_eq!(base.magus.unwrap().defence.max_life, None);
+    }
+
+    #[test]
+    fn an_unmodeled_spectre_does_not_hide_other_minions() {
+        let mut b = crate::planned();
+        b["gems"].as_array_mut().unwrap().push(serde_json::json!({
+            "id": "Metadata/Items/Gem/SkillGemBindSpectre",
+            "name": "Bind Spectre", "tags": ["Minion"], "lv": 20, "count": 1
+        }));
+        assert!(evaluate(&b, MinionOptions::default()).is_err());
+        let result = inspect(&b, MinionOptions::default()).unwrap();
+        assert_eq!(result.unmodeled_minions.len(), 1);
+        assert!(
+            result
+                .basic_actions
+                .iter()
+                .any(|a| a.name == "Skeletal Frost Mage")
+        );
+        assert!(result.magus.is_some());
     }
 }

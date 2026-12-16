@@ -20,4 +20,13 @@ Owner feedback recorded 2026-12-16. These are **open tasks**, not fixes or confi
 - [PoE2 Spectre Wiki](https://poe2spectrewiki.com/): community cross-check for names, variants, locations, roles and behaviour, with patch-specific indexes. Verify claimed numbers against the target patch.
 - [Supplied PoE2DB Spectre link](https://poe2db.tw/us/Spectre%3A_%7B0%7D): the URL ends in a literal placeholder and did not resolve during this check. Use concrete references such as [Bind Spectre](https://poe2db.tw/us/Bind_Spectre) and [Plague Harvester](https://poe2db.tw/us/Plague_Harvester) to inspect gem data and monster-versus-Spectre records. A monster card is not automatically a bound minion stat sheet.
 
+## Combined implementation checkpoint
+
+- **EL-01:** exact hover/keyboard inspector evidence shipped in c2539f7. Missing capture rolls remain unknown.
+- **EL-02:** shared headless, read-only one-slot Gear Diff now reports uncapped, effective and maximum resistances separately. A verified ordinary Sacramental Robe can apply two checked runes; Greater Desert Rune tests cover 0/+18/+36 uncapped Fire, removal, persistence and slot isolation. Other reviewed items retain their documented limits. An unknown capture or unsupported source does not become an inferred stat.
+- **EL-03/04:** native Codex can filter exact base/unique item types and order before limiting results. Original art is not enlarged beyond source pixel resolution. Missing bindings remain an explicit gap.
+- **EL-05:** exact seed coverage and audit tooling distinguishes missing records from missing field-level evidence, art, or live-patch coverage. A verified seed does not prove complete game coverage.
+- **EL-06:** new read-only Tree Diff compares saved same-class routes on the pinned tree, with explicit scoped weapon-set inputs. It does not write or act as an HTML-style visual overlay. Toolbar work is Hermes’s independent lane; ascendancy views and verified campaign-marker links are separate acceptance checks.
+- **EL-07/08:** Minions shows sourced combat and defence rows and links to the searchable pinned Spectre catalog. Pinned template stats are not automatically attached to a captured or imported display name; matching a bound variant requires its native ID. Unrecorded values stay unknown, and raw action timing is never treated as AI cadence.
+
 **Suggested order:** diagnose EL-01 and EL-02 first. Fix the two Codex defects with shared catalog IDs and asset bindings, then use the coverage matrix to scope EL-05. Track Passive Tree parity separately with Hermes so fixes don’t overwrite existing tree work. Keep Gear Diff and stats changes aligned with the shared application-layer work identified in the architecture audit.

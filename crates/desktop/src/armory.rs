@@ -220,6 +220,13 @@ enum DetailTone {
     Heading,
 }
 
+fn applied_socket_ids(i: &Value) -> Option<Vec<Option<&str>>> {
+    if let Some(rows) = i["applied_sockets"].as_array() {
+        Some(rows.iter().map(Value::as_str).collect())
+    } else {
+        i["applied_socket"].as_str().map(|id| vec![Some(id)])
+    }
+}
 fn item_rows(i: &Value) -> Vec<(DetailTone, String)> {
     if i.is_null() {
         return vec![(DetailTone::Note, UNRECORDED_ITEM.into())];
@@ -286,14 +293,25 @@ fn item_rows(i: &Value) -> Vec<(DetailTone, String)> {
             rows.push((DetailTone::Note, format!("Socket {}: {status}", ix + 1)));
         }
     }
-    if let Some(id) = i["applied_socket"].as_str() {
+    for (ix, id) in applied_socket_ids(i).into_iter().flatten().enumerate() {
+        let Some(id) = id else { continue };
+        if id == "unknown" {
+            rows.push((
+                DetailTone::Note,
+                format!("Socket {}: contents unknown", ix + 1),
+            ));
+            continue;
+        }
         let rune = calc::socket_effects::catalog()["runes"]
             .get(format!("Metadata/Items/SoulCores/{id}"))
             .and_then(|r| r["name"].as_str());
         rows.push((
             DetailTone::Note,
             match rune {
-                Some(name) => format!("{name} · ordinary rune applied to the planned calculation"),
+                Some(name) => format!(
+                    "Socket {}: {name} · ordinary rune applied to the planned calculation",
+                    ix + 1
+                ),
                 None => "Ordinary rune applied to the planned calculation".into(),
             },
         ));
@@ -348,19 +366,24 @@ fn fill(p: &gtk::Box, slot: &Slot, i: &Value, sockets: Option<&SocketPanel>) {
         };
         p.append(&row);
     }
-    if let Some(icon) = i["applied_socket"]
-        .as_str()
-        .and_then(|id| crate::equipment::socket_icon(id, 30))
-    {
-        p.append(&icon);
+    for id in applied_socket_ids(i).into_iter().flatten().flatten() {
+        if let Some(icon) = crate::equipment::socket_icon(id, 30) {
+            p.append(&icon);
+        }
     }
     if let Some(contents) = sockets.and_then(|get| get(slot.id)) {
         p.append(&contents);
     }
 }
 pub(super) fn socket_marks(item: &Value) -> Option<gtk::Box> {
-    let sockets = if let Some(id) = item["applied_socket"].as_str() {
-        vec![sockets::Socket::Filled(id.into())]
+    let sockets = if let Some(ids) = applied_socket_ids(item) {
+        ids.into_iter()
+            .map(|id| match id {
+                Some("unknown") => sockets::Socket::Unknown,
+                Some(id) => sockets::Socket::Filled(id.into()),
+                None => sockets::Socket::Empty,
+            })
+            .collect()
     } else {
         item["sockets"]
             .as_array()?
@@ -730,11 +753,19 @@ pub fn planned(model: &Value) -> Value {
             let mut item = i.clone();
             if let Some(record) = builds::socket_projection::slot_record(model, s)
                 && record["item"] == i["id"]
-                && let Some(id) = record["augment"]
-                    .as_str()
-                    .and_then(|a| a.strip_prefix("Metadata/Items/SoulCores/"))
             {
-                item["applied_socket"] = json!(id);
+                let ids = builds::socket_projection::socket_states(&record)
+                    .into_iter()
+                    .map(|s| match s {
+                        sockets::Socket::Unknown => Some("unknown".to_owned()),
+                        sockets::Socket::Empty => None,
+                        sockets::Socket::Filled(id) => Some(id),
+                    })
+                    .collect::<Vec<_>>();
+                item["applied_sockets"] = json!(ids);
+                if let [Some(id)] = ids.as_slice() {
+                    item["applied_socket"] = json!(id);
+                }
             }
             slots.insert(s.to_owned(), item);
         }

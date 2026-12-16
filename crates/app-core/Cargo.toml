@@ -1,0 +1,11 @@
+[package]
+name = "app-core"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish = false
+
+[dependencies]
+builds = { path = "../builds" }
+calc = { path = "../calc" }
+serde_json.workspace = true

@@ -1,5 +1,6 @@
 //! Topology only, deliberately independent of GTK, build storage and calculations.
 pub mod jewels;
+pub mod tree_diff;
 pub mod weapon_sets;
 use catalog::Tree;
 use serde_json::Value;

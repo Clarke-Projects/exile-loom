@@ -1,3 +1,4 @@
+pub mod coverage;
 use flate2::read::GzDecoder;
 use rusqlite::{Connection, OpenFlags, params};
 use serde_json::{Value, json};
@@ -8,6 +9,8 @@ use std::{
     io::{Read, Write},
     path::{Path, PathBuf},
 };
+
+pub mod spectres;
 
 pub type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 pub const DATASET: &str = "poe2-1.0.0.4-native-seed-v1";
@@ -364,6 +367,187 @@ pub fn search(release: &Path, module: Module, query: &str) -> Result<Vec<Entry>>
         })?
         .collect::<rusqlite::Result<_>>()?)
 }
+/// Codex-only browsing scope. Other catalog consumers retain their existing queries.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum ItemScope {
+    All,
+    Bases,
+    Uniques,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum ItemOrder {
+    Name,
+    Type,
+}
+
+pub const CODEX_ITEM_LIMIT: usize = 180;
+
+// Prefer native exact base classes for uniques; surface genuinely unresolved
+// cross-class categories rather than guessing from the unique display name.
+const CODEX_ITEMS: &str = "
+    WITH base_classes AS (
+        SELECT name, min(category) AS category
+        FROM main.entries GROUP BY name HAVING count(DISTINCT category) = 1
+    ), native_classes AS (
+        SELECT DISTINCT category FROM main.entries WHERE category <> ''
+    ), items AS (
+        SELECT id, name, category, detail_json
+        FROM main.entries WHERE ?1 IN (0,1)
+        UNION ALL
+        SELECT u.id, u.name,
+            coalesce(b.category, c.category,
+                CASE u.category WHEN 'Charm' THEN 'Charms' WHEN 'Focii' THEN 'Foci' END,
+                'Unclassified (' || nullif(u.category, '') || ')', 'Unclassified'),
+            u.detail_json
+        FROM codex_uniques.entries AS u
+        LEFT JOIN base_classes AS b ON b.name = json_extract(u.detail_json, '$.currentTemplate.base')
+        LEFT JOIN native_classes AS c ON c.category = u.category
+        WHERE ?1 IN (0,2)
+    )";
+
+fn codex_item_connection(release: &Path) -> Result<Connection> {
+    let c = read_only(&release.join(Module::Bases.file()))?;
+    // The pinned, already-verified database is opened read-only even when attached.
+    let uri = ro_uri(&release.join(Module::Uniques.file()))?;
+    c.execute("ATTACH DATABASE ?1 AS codex_uniques", [uri])?;
+    Ok(c)
+}
+
+impl ItemScope {
+    fn value(self) -> i32 {
+        match self {
+            Self::All => 0,
+            Self::Bases => 1,
+            Self::Uniques => 2,
+        }
+    }
+}
+
+/// Return exact item-class keys from the pinned catalog. Never derive them from
+/// rarity, arbitrary tag ordering or partial name matches.
+pub fn codex_item_types(release: &Path, scope: ItemScope) -> Result<Vec<String>> {
+    let c = codex_item_connection(release)?;
+    let mut q = c.prepare(&format!(
+        "{CODEX_ITEMS} SELECT DISTINCT category FROM items ORDER BY category COLLATE NOCASE, category"
+    ))?;
+    Ok(q.query_map([scope.value()], |r| r.get(0))?
+        .collect::<rusqlite::Result<_>>()?)
+}
+
+pub fn codex_search_items(
+    release: &Path,
+    scope: ItemScope,
+    query: &str,
+    item_type: Option<&str>,
+    order: ItemOrder,
+) -> Result<Vec<Entry>> {
+    let c = codex_item_connection(release)?;
+    let order = match order {
+        ItemOrder::Name => "name COLLATE NOCASE, category COLLATE NOCASE, id",
+        ItemOrder::Type => "category COLLATE NOCASE, category, name COLLATE NOCASE, id",
+    };
+    let mut q = c.prepare(&format!(
+        "{CODEX_ITEMS} SELECT id,name,category,detail_json FROM items
+        WHERE (?3 IS NULL OR category = ?3 COLLATE BINARY)
+          AND (instr(lower(name),lower(?2))>0 OR instr(lower(id),lower(?2))>0)
+        ORDER BY {order} LIMIT ?4"
+    ))?;
+    Ok(q.query_map(
+        rusqlite::params![
+            scope.value(),
+            query.trim(),
+            item_type,
+            CODEX_ITEM_LIMIT as i64
+        ],
+        |r| {
+            Ok(Entry {
+                id: r.get(0)?,
+                name: r.get(1)?,
+                category: r.get(2)?,
+                detail: r.get(3)?,
+            })
+        },
+    )?
+    .collect::<rusqlite::Result<_>>()?)
+}
+
+#[cfg(test)]
+mod codex_tests {
+    use super::*;
+
+    #[test]
+    fn codex_browse_uses_exact_item_types_before_the_display_limit() {
+        let p = default_release();
+        for class in [
+            "Wands",
+            "Body Armours",
+            "Boots",
+            "Rings",
+            "One Hand Maces",
+            "Foci",
+        ] {
+            let rows =
+                codex_search_items(&p, ItemScope::All, "", Some(class), ItemOrder::Type).unwrap();
+            assert!(!rows.is_empty(), "{class}");
+            assert!(rows.iter().all(|x| x.category == class), "{class}");
+            assert!(
+                rows.windows(2)
+                    .all(|x| x[0].name.to_ascii_lowercase() <= x[1].name.to_ascii_lowercase())
+            );
+        }
+        let boots = codex_search_items(
+            &p,
+            ItemScope::All,
+            "Bones of Ullr",
+            Some("Boots"),
+            ItemOrder::Name,
+        )
+        .unwrap();
+        assert_eq!(boots.len(), 1);
+        assert!(boots[0].id.starts_with("unique:"));
+        assert!(
+            codex_search_items(
+                &p,
+                ItemScope::Bases,
+                "Bones of Ullr",
+                Some("Boots"),
+                ItemOrder::Name
+            )
+            .unwrap()
+            .is_empty()
+        );
+        // Type options and item results are keys from the same pin.
+        let unique_types = codex_item_types(&p, ItemScope::Uniques).unwrap();
+        assert!(unique_types.iter().any(|key| key == "Foci"));
+        let one_hand = codex_search_items(
+            &p,
+            ItemScope::Uniques,
+            "Brynhand's Mark",
+            Some("One Hand Maces"),
+            ItemOrder::Type,
+        )
+        .unwrap();
+        assert_eq!(one_hand.len(), 1, "unique follows exact native base class");
+        let body = codex_search_items(
+            &p,
+            ItemScope::All,
+            "",
+            Some("Body Armours"),
+            ItemOrder::Type,
+        )
+        .unwrap();
+        assert_eq!(body.len(), CODEX_ITEM_LIMIT);
+        let all_sorted = codex_search_items(&p, ItemScope::All, "", None, ItemOrder::Type).unwrap();
+        assert_eq!(all_sorted.len(), CODEX_ITEM_LIMIT);
+        assert!(
+            all_sorted
+                .windows(2)
+                .all(|x| x[0].category.to_ascii_lowercase() <= x[1].category.to_ascii_lowercase())
+        );
+    }
+}
+
 pub fn exact(release: &Path, module: Module, id: &str) -> Result<Option<Entry>> {
     use rusqlite::OptionalExtension;
     let c = read_only(&release.join(module.file()))?;

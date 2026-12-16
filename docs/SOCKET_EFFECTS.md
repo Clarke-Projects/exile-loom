@@ -9,9 +9,7 @@ worksheet, item save, gear tab state, or live game.
 
 A caller must have explicit evidence of the item ID, its ordinary known actual
 socket count and the socket state. Unrecorded and empty are distinct, and
-neither produces bonuses. Exactly one available ordinary socket per reviewed
-base is supported here; this is a conservative **checked scope**, not the
-game's general maximum. PoB's larger `socketLimit` includes special sockets
+neither produces bonuses. Supports two explicitly confirmed ordinary positions on the reviewed Sacramental Robe body armour and one per other reviewed base. This is a conservative **checked scope**, not the game's general maximum. Body armour’s ordinary two-socket allowance is cross-checked against the [augment socket reference](https://www.poe2wiki.net/wiki/Item_socket). PoB's larger `socketLimit` includes special sockets
 and is not treated as actual capacity. Captured equipped items and final
 defence headers, including the owned twice-corrupted Bones of Ullr,
 are not projected on. A filled base fixture or unknown source contents on a
@@ -44,3 +42,5 @@ Run:
 python tools/export_socket_effect_inputs.py --check
 cargo test --offline -p calc --lib socket_effects
 ```
+
+The saved build regression verifies 0/+18/+36 uncapped Fire Resistance for zero, one and two Greater Desert Runes on the reviewed robe, single-slot projection, SQLite reopen, and clear. The worksheet can still distinguish unknown and empty entries; neither adds a stat.

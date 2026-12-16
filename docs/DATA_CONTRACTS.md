@@ -52,3 +52,25 @@ every node body against the canonical graph; changing the manifest digest
 alone does not pass. Codex Class layouts shows the same metadata without
 requiring the derived databases. It does not substitute other class portraits
 for missing runtime assets or imply that a placeholder is playable.
+
+## Native parity coverage check (EL-05)
+
+Run `python3 tools/catalog_coverage.py` from the native project. It checks the source
+and module hashes, compares full rows for the nine projected content domains,
+compares pool multiplicities, and checks tree IDs against the pinned source.
+Use `--seed` and `--art` to audit a packaged bundle rather than the checkout.
+It emits JSON for the release evidence and exits nonzero on projection drift.
+The Rust catalog/layout gates additionally check graph records, topology and
+layout semantics; ID equality alone does not replace those checks.
+
+The 1.0.0.4 native seed copies 24,714 content rows, 2,114 base-to-pool links and
+102,627 pool-mod rows with no missing/extra records. All 5,593 tree nodes, 2,046
+groups and 12 class identities match the pin. This is projection coverage, not
+evidence that the seed includes every mechanic or latest patch. Before filling
+a gap, check whether the missing information is in the source, excluded from
+the projection, or unsupported by the application.
+
+Three unique records have no bound native art in this snapshot: Zalatl’s Ire,
+Gatecrasher and Silver Wolves Heirloom. Keep them explicitly unillustrated
+until an exact asset is verified. Complete patch-aware lifecycle, mechanics
+coverage and field-level provenance remain separate from seed equality.

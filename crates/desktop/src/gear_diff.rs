@@ -47,6 +47,7 @@ pub fn captured_slots<'a>(c: &'a Value, active: &str) -> BTreeMap<&'a str, &'a V
     selected
 }
 
+#[cfg(test)]
 fn slots(model: &Value) -> BTreeMap<&str, &Value> {
     let mut out = BTreeMap::new();
     if let Some(items) = model["items"].as_array() {
@@ -165,46 +166,10 @@ fn item_spirit(v: &Value) -> Option<(u64, &'static str)> {
     let value = (base * (1. + local / 100.) + 1e-8).floor();
     (value.is_finite() && value >= 0.).then_some((value as u64, "base plus local roll"))
 }
-struct Impact {
-    player: [calc::Report; 2],
-    resources: [calc::recovery::ResourceReport; 2],
-}
+use app_core::gear_diff::{Impact, Slot, compare_slot};
+
 fn impact(before: &Value, after: &Value, slot: &str) -> Result<Option<Impact>, String> {
-    builds::rolls::verify_model(before).map_err(|e| e.to_string())?;
-    builds::rolls::verify_model(after).map_err(|e| e.to_string())?;
-    let target = slots(after)
-        .get(slot)
-        .ok_or("No target item in this slot.")?
-        .to_owned();
-    let mut candidate = before.clone();
-    let src = candidate["items"]
-        .as_array_mut()
-        .and_then(|items| items.iter_mut().find(|i| i["slot"] == slot))
-        .ok_or("No source item in this slot.")?;
-    if src == target
-        && builds::socket_projection::slot_record(before, slot)
-            == builds::socket_projection::slot_record(after, slot)
-    {
-        return Ok(None);
-    }
-    *src = target.clone();
-    let old_rune = builds::socket_projection::slot_record(before, slot);
-    let new_rune = builds::socket_projection::slot_record(after, slot);
-    builds::socket_projection::swap_slot_overlay(&mut candidate, after, slot);
-    builds::rolls::verify_model(&candidate).map_err(|e| e.to_string())?;
-    let o = calc::recovery::RecoveryOptions::default();
-    let a = builds::socket_projection::evaluate(before).map_err(|e| e.to_string())?;
-    let b = builds::socket_projection::evaluate(&candidate).map_err(|e| e.to_string())?;
-    if old_rune == new_rune && a.fixture == b.fixture {
-        return Ok(None);
-    }
-    Ok(Some(Impact {
-        player: [calc::evaluate(&a.fixture)?, calc::evaluate(&b.fixture)?],
-        resources: [
-            calc::recovery::evaluate(&a.fixture, o)?,
-            calc::recovery::evaluate(&b.fixture, o)?,
-        ],
-    }))
+    compare_slot(before, after, Slot::try_from(slot)?)
 }
 fn append_impact(box_: &gtk::Box, v: &Impact) {
     let [a, b] = &v.player;
@@ -287,7 +252,41 @@ fn append_impact(box_: &gtk::Box, v: &Impact) {
         grid.insert(&c, -1);
     }
     box_.append(&grid);
-    box_.append(&styled_diff("Only the selected slot changed; all other source gear, skills and passives stayed fixed. These metrics do not cover every affix, including resistance, Presence, minion-only and low-life effects.","diff-muted"));
+    match &v.resistances {
+        Ok([before, after]) => {
+            box_.append(&styled_diff(
+                "Resistances · before campaign adjustments",
+                "diff-item-name",
+            ));
+            let fmt = |v: [i64; 2]| {
+                if v[0] == v[1] {
+                    format!("{}%", v[0])
+                } else {
+                    format!("{}–{}%", v[0], v[1])
+                }
+            };
+            for ((name, a), b) in ["Fire", "Cold", "Lightning", "Chaos"]
+                .into_iter()
+                .zip(before)
+                .zip(after)
+            {
+                box_.append(&text(&format!(
+                    "{name}: {} → {} uncapped · {} → {} effective (cap {} → {})",
+                    fmt(a.uncapped),
+                    fmt(b.uncapped),
+                    fmt(a.effective),
+                    fmt(b.effective),
+                    fmt(a.cap),
+                    fmt(b.cap),
+                )));
+            }
+        }
+        Err(e) => box_.append(&styled_diff(
+            &format!("Resistances not calculated: {e}"),
+            "diff-notice",
+        )),
+    }
+    box_.append(&styled_diff("Only the selected slot changed; all other source gear, skills and passives stayed fixed. Presence, minion-only and low-life effects are not covered here.","diff-muted"));
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -521,8 +520,28 @@ fn headers(item: &Value) -> Vec<(String, Field)> {
             out.push((format!("Item socket {}", i + 1), f));
         }
     }
-    if let Some(id) = item["applied_socket"].as_str() {
-        out.push(("Applied rune".into(), field(crate::friendly(id))));
+    let rune_field = |id: &str| {
+        if id == "unknown" {
+            return Field::Unknown;
+        }
+        let key = format!("Metadata/Items/SoulCores/{id}");
+        calc::socket_effects::catalog()["runes"][key]["name"]
+            .as_str()
+            .map(|name| field(name.to_owned()))
+            .unwrap_or(Field::Unknown)
+    };
+    if let Some(applied) = item["applied_sockets"].as_array() {
+        for (i, state) in applied.iter().enumerate() {
+            out.push((
+                format!("Applied socket {}", i + 1),
+                state
+                    .as_str()
+                    .map(rune_field)
+                    .unwrap_or_else(|| field("Empty".into())),
+            ));
+        }
+    } else if let Some(id) = item["applied_socket"].as_str() {
+        out.push(("Applied socket 1".into(), rune_field(id)));
     }
     out
 }
@@ -577,8 +596,11 @@ fn rows_for(a: &Value, b: &Value, left_unknown: bool, right_unknown: bool) -> Ve
         }
         let old = al.iter().find(|(k, _)| k == name).map(|p| &p.1);
         let new = bl.iter().find(|(k, _)| k == name).map(|p| &p.1);
-        let missing_socket =
-            name.contains("socket") && (a["sockets"].is_null() || b["sockets"].is_null());
+        // Recorded capture sockets and explicitly applied planned sockets
+        // are independent evidence. Missing capture evidence never erases a
+        // verified planned socket row.
+        let missing_socket = (name.starts_with("Item socket") || name == "Recorded item sockets")
+            && (a["sockets"].is_null() || b["sockets"].is_null());
         let (change, tone) = if left_unknown
             || right_unknown
             || missing_socket
@@ -1385,6 +1407,20 @@ mod tests {
                 .iter()
                 .all(|r| r.to == "Unknown" && r.change == "Unknown")
         );
+    }
+
+    #[test]
+    fn applied_socket_rows_keep_duplicate_runes_in_separate_positions() {
+        let old = json!({"applied_sockets":["RuneFireGreater",null]});
+        let new = json!({"applied_sockets":["RuneFireGreater","RuneFireGreater"]});
+        let rows = rows_for(&old, &new, false, false);
+        assert!(
+            rows.iter()
+                .any(|r| r.modifier == "Applied socket 1" && r.change == "Unchanged")
+        );
+        assert!(rows.iter().any(|r| r.modifier == "Applied socket 2"
+            && r.from == "Empty"
+            && r.to == "Greater Desert Rune"));
     }
 
     #[test]

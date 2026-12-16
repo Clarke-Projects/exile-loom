@@ -35,38 +35,138 @@ fn hit_text(h: &calc::minions::Hit) -> String {
     if let Some(crit) = h.crit_chance {
         line += &format!(" · {:.1}% crit chance", crit);
     }
+    if let Some(bonus) = h.crit_bonus {
+        line += &format!(" · +{:.1}% crit damage bonus", bonus);
+    }
     line
 }
-pub fn page(model: &Value) -> gtk::ScrolledWindow {
-    let b = content();
-    b.append(&heading("Minions"));
-    let Ok(result) = calc::minions::evaluate(model, calc::minions::MinionOptions::default()) else {
+fn value(v: Option<f64>, decimals: usize) -> String {
+    v.map(|v| format!("{v:.decimals$}"))
+        .unwrap_or_else(|| "Not verified".into())
+}
+
+fn defences(d: &calc::minions::Defences) -> gtk::Box {
+    let b = vertical(4);
+    b.append(&section("Defences"));
+    if let Some(level) = d.monster_level {
+        b.append(&note(&format!("Minion actor level {level}")));
+    }
+    b.append(&label(&format!(
+        "Maximum Life: {} (base {}; {:+.1}% increased) · Life regeneration: {}",
+        value(d.max_life, 0),
+        value(d.base_max_life, 0),
+        d.inc_max_life,
+        d.life_regen_per_second
+            .map(|v| format!("{v:.1}/s"))
+            .unwrap_or_else(|| "Not verified".into()),
+    )));
+    b.append(&label(&format!(
+        "Armour: {} · Evasion: {} · Energy Shield: {}",
+        value(d.armour, 0),
+        value(d.evasion, 0),
+        value(d.energy_shield, 0),
+    )));
+    if let Some(rows) = &d.resistances {
+        b.append(&note("Resistance: effective / cap (uncapped; base)"));
+        for (name, r) in calc::minions::RESISTANCES.into_iter().zip(rows) {
+            b.append(&label(&format!(
+                "{name}: {:.0}% / {:.0}% ({:.0}%; base {:.0}%)",
+                r.effective, r.cap, r.uncapped, r.base,
+            )));
+        }
+    } else {
         b.append(&note(
-            "This workspace does not have a supported minion setup yet.",
+            "Fire, Cold, Lightning and Chaos resistances: Not verified",
         ));
-        return scrolled(&b);
+    }
+    if d.damage_taken_multiplier != 1. {
+        b.append(&label(&format!(
+            "Damage taken multiplier: ×{:.2}",
+            d.damage_taken_multiplier
+        )));
+    }
+    b.append(&source_list(&d.sources));
+    b
+}
+
+fn modifier_text(m: &calc::minions::DamageModifiers) -> String {
+    format!(
+        "General damage: {:+.1}% increased · ×{:.3} more/less multiplier\nAttack speed: {:+.1}% · Cast speed: {:+.1}% (modeled increases)",
+        m.increased, m.more_multiplier, m.increased_attack_speed, m.increased_cast_speed,
+    )
+}
+
+fn reservation(report: Option<&calc::recovery::ResourceReport>, name: &str) -> String {
+    let info = report.and_then(|r| {
+        let mut matches = r.reservations.iter().filter(|g| g.name == name);
+        let one = matches.next()?;
+        matches.next().is_none().then_some(one)
+    });
+    match info {
+        Some(r) => format!(
+            "Spirit per minion: {:.0} modeled ({:.0} before reservation efficiency)",
+            r.reserved_each, r.base_each
+        ),
+        None => "Spirit per minion: Not verified".into(),
+    }
+}
+
+fn render(
+    b: &gtk::Box,
+    model: &Value,
+    reserves: Option<&calc::recovery::ResourceReport>,
+    options: calc::minions::MinionOptions,
+) {
+    while let Some(w) = b.first_child() {
+        b.remove(&w);
+    }
+    let result = match calc::minions::inspect(model, options) {
+        Ok(v) => v,
+        Err(reason) => {
+            b.append(&note(&format!("Minion report not available: {reason}.")));
+            return;
+        }
     };
-    b.append(&note("Baseline: no recent player hit or assumed Presence bonus. These are modeled actions, not whole-roster or boss DPS."));
-    if !result.basic_actions.is_empty() {
-        b.append(&section("Basic actions"));
+    if result.basic_actions.is_empty()
+        && result.magus.is_none()
+        && result.magus_unavailable.is_none()
+        && result.unmodeled_minions.is_empty()
+    {
+        b.append(&note("This build has no selected minions."));
     }
     for a in &result.basic_actions {
         let c = card();
         c.append(&section(&a.name));
         c.append(&label(&format!(
-            "{} · Level {} · {} selected",
-            a.action, a.effective_level, a.count
+            "{} · Base skill level {} → effective {} · {} selected",
+            a.action, a.base_level, a.effective_level, a.count
         )));
+        c.append(&note(&reservation(reserves, &a.name)));
         let headline = section(&format!("{:.2} modeled DPS / minion", a.dps_per_minion));
         headline.add_css_class("plan-ice");
         c.append(&headline);
         c.append(&label(&format!(
-            "{} · {:.2} {}/s",
+            "{} · {:.2} {}/s · base action time {:.3} s",
             hit_text(&a.hit),
             a.action_rate,
-            if a.attack { "attacks" } else { "casts" }
+            if a.attack { "attacks" } else { "casts" },
+            a.base_action_seconds
         )));
+        c.append(&note(&modifier_text(&a.modifiers)));
         c.append(&source_list(&a.sources));
+        c.append(&defences(&a.defence));
+        b.append(&c);
+    }
+    for (name, base, count, reason) in &result.unmodeled_minions {
+        let c = card();
+        c.append(&section(name));
+        c.append(&note(&format!(
+            "Base skill level {} · {} selected",
+            base.map_or_else(|| "Not recorded".into(), |v| v.to_string()),
+            count.map_or_else(|| "unknown count".into(), |v| v.to_string()),
+        )));
+        c.append(&note(&reservation(reserves, name)));
+        c.append(&note(reason));
         b.append(&c);
     }
     if let Some(reason) = result.magus_unavailable {
@@ -74,14 +174,22 @@ pub fn page(model: &Value) -> gtk::ScrolledWindow {
         b.append(&note(reason));
     }
     if let Some(m) = &result.magus {
-        b.append(&section("Demon Magus"));
-        b.append(&note(&format!("Level {} · {} distinct spells · {:.0}% more damage from socketed spell types. No repeat cadence or sustained DPS is inferred.",m.effective_level,m.distinct_spells,m.more_per_roster_percent)));
-        b.append(&source_list(&m.sources));
+        let c = card();
+        c.append(&section("Demon Magus"));
+        c.append(&label(&format!(
+            "Base skill level {} → effective {} · {} distinct spells · {:.0}% more damage from socketed spell types",
+            m.base_level, m.effective_level, m.distinct_spells, m.more_per_roster_percent,
+        )));
+        c.append(&note(&reservation(reserves, "Demon Magus")));
+        c.append(&note("No repeat cadence or sustained DPS is inferred."));
+        c.append(&source_list(&m.sources));
+        c.append(&defences(&m.defence));
+        b.append(&c);
         for spell in &m.spells {
             let c = card();
             c.append(&section(&spell.name));
             c.append(&label(&format!(
-                "Level {}{}",
+                "Effective skill level {}{}",
                 spell.effective_level,
                 spell
                     .mana_per_cast
@@ -90,10 +198,132 @@ pub fn page(model: &Value) -> gtk::ScrolledWindow {
             )));
             for part in &spell.parts {
                 c.append(&label(&format!("{}: {}", part.name, hit_text(&part.hit))));
+                c.append(&note(&modifier_text(&part.modifiers)));
             }
             c.append(&source_list(&spell.sources));
             b.append(&c);
         }
     }
-    scrolled(&b)
+}
+
+pub fn page(model: &Value) -> gtk::Notebook {
+    use std::rc::Rc;
+    let b = content();
+    b.append(&heading("Minions"));
+    b.append(&note("Only verified effects contribute. These are modeled actions, not whole-roster or boss DPS. Temporary effects are off unless explicitly enabled below."));
+    let choices = vertical(3);
+    let recent = gtk::CheckButton::with_label("Player has hit recently");
+    let presence = gtk::CheckButton::with_label("Minions are in your Presence");
+    choices.append(&recent);
+    choices.append(&presence);
+    b.append(&choices);
+    let report = vertical(8);
+    b.append(&report);
+    let model = Rc::new(model.clone());
+    let reserves = calc::recovery::evaluate(&model, Default::default()).ok();
+    render(&report, &model, reserves.as_ref(), Default::default());
+    let update = {
+        let (report, recent, presence) =
+            (report.downgrade(), recent.downgrade(), presence.downgrade());
+        Rc::new(move || {
+            if let (Some(report), Some(recent), Some(presence)) =
+                (report.upgrade(), recent.upgrade(), presence.upgrade())
+            {
+                render(
+                    &report,
+                    &model,
+                    reserves.as_ref(),
+                    calc::minions::MinionOptions {
+                        recent_player_hit: recent.is_active(),
+                        minions_in_presence: presence.is_active(),
+                    },
+                );
+            }
+        })
+    };
+    recent.connect_toggled({
+        let update = update.clone();
+        move |_| update()
+    });
+    presence.connect_toggled(move |_| update());
+    let notebook = gtk::Notebook::new();
+    notebook.append_page(&scrolled(&b), Some(&gtk::Label::new(Some("Roster"))));
+    const SPECTRE_TAB: u32 = 1;
+    let spectres = vertical(0);
+    notebook.append_page(&spectres, Some(&gtk::Label::new(Some("Spectre catalog"))));
+    notebook.connect_switch_page(move |_, _, index| {
+        if index == SPECTRE_TAB && spectres.first_child().is_none() {
+            spectres.append(&crate::spectre_view::page());
+        }
+    });
+    notebook
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn widgets<W: IsA<gtk::Widget>>(root: &W) -> Vec<gtk::Widget> {
+        fn walk(w: &gtk::Widget, result: &mut Vec<gtk::Widget>) {
+            result.push(w.clone());
+            let mut child = w.first_child();
+            while let Some(c) = child {
+                child = c.next_sibling();
+                walk(&c, result);
+            }
+        }
+        let mut result = Vec::new();
+        walk(root.upcast_ref(), &mut result);
+        result
+    }
+
+    #[test]
+    #[ignore = "requires a local GTK display"]
+    fn native_minions_defence_conditions_and_spectre_tab() {
+        gtk::init().unwrap();
+        let notebook = page(&calc::planned());
+        let window = gtk::Window::builder()
+            .default_width(1100)
+            .default_height(820)
+            .child(&notebook)
+            .build();
+        crate::build_view::install_theme(&window);
+        window.present();
+        let settle = || {
+            while gtk::glib::MainContext::default().pending() {
+                gtk::glib::MainContext::default().iteration(false);
+            }
+        };
+        let has = |needle: &str| {
+            widgets(&notebook)
+                .into_iter()
+                .filter_map(|w| w.downcast::<gtk::Label>().ok())
+                .any(|l| l.text().contains(needle))
+        };
+        settle();
+        assert!(has("Maximum Life"));
+        assert!(has("Life regeneration"));
+        assert!(has("No repeat cadence or sustained DPS is inferred."));
+        let presence = widgets(&notebook)
+            .into_iter()
+            .filter_map(|w| w.downcast::<gtk::CheckButton>().ok())
+            .find(|c| c.label().as_deref() == Some("Minions are in your Presence"))
+            .unwrap();
+        assert!(!presence.is_active());
+        assert!(has("Cold: 80% / 80% (100%; base 50%)"));
+        presence.set_active(true);
+        assert!(has("Cold: 80% / 80% (118%; base 50%)"));
+        notebook.set_current_page(Some(1));
+        settle();
+        assert!(has("Spectre catalog"));
+        assert!(
+            widgets(&notebook)
+                .into_iter()
+                .any(|w| w.is::<gtk::SearchEntry>())
+        );
+        notebook.set_current_page(Some(0));
+        assert!(presence.is_active());
+        window.close();
+        settle();
+    }
 }

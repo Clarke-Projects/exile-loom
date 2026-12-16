@@ -66,6 +66,33 @@ fn report(input: CandidateReport) -> String {
     }
     out.join("\n")
 }
+fn baseline_report(release: &Path) -> Result<String, String> {
+    let rows = catalog::coverage::baseline(release).map_err(|e| e.to_string())?;
+    let mut lines = vec![
+        format!("Verified active catalog: {}", catalog::DATASET),
+        "Counts are for this pinned data, not for the current live game.".to_owned(),
+        String::new(),
+    ];
+    lines.extend(rows.iter().map(|r| match r.art_bindings {
+        Some(art) => format!("{}: {} records · {} art bindings", r.domain, r.records, art),
+        None => format!("{}: {} records", r.domain, r.records),
+    }));
+    match catalog::spectres::load() {
+        Ok(c) => lines.push(format!(
+            "Spectres: {} pinned IDs · {} distinct actions · {} IDs without joined skill details",
+            c.coverage.unique_native_ids,
+            c.coverage.distinct_action_ids,
+            c.coverage.unresolved_action_ids,
+        )),
+        Err(e) => lines.push(e.to_owned()),
+    }
+    lines.push(
+        "\nArt bindings are references; their source resolution and assets are checked separately."
+            .into(),
+    );
+    Ok(lines.join("\n"))
+}
+
 pub fn page(win: &gtk::ApplicationWindow, release: &Path) -> gtk::Box {
     let b = content();
     b.append(&heading("Catalog candidate audit"));
@@ -76,8 +103,10 @@ pub fn page(win: &gtk::ApplicationWindow, release: &Path) -> gtk::Box {
     b.append(&label("Compare the known modular SQLite files in a candidate folder. This checks file checksums and row/schema changes; it does not trust or activate a new release. Patch review and numerical fixture tests are separate gates."));
     let r = gtk::Box::new(gtk::Orientation::Horizontal, 7);
     let select = gtk::Button::with_label("Choose a candidate folder");
+    let baseline = gtk::Button::with_label("Verify active catalog coverage");
     let copy = gtk::Button::with_label("Copy review report");
     copy.set_sensitive(false);
+    r.append(&baseline);
     r.append(&select);
     r.append(&copy);
     b.append(&r);
@@ -102,14 +131,16 @@ pub fn page(win: &gtk::ApplicationWindow, release: &Path) -> gtk::Box {
         let report = log.clone();
         let copied = copy.clone();
         let hint = msg.clone();
+        let coverage = baseline.downgrade();
         select.connect_clicked(move |button| {
             let Some(w) = w.upgrade() else { return };
-            let (button, base, report, copied, hint) = (
+            let (button, base, report, copied, hint, coverage) = (
                 button.downgrade(),
                 base.clone(),
                 report.downgrade(),
                 copied.downgrade(),
                 hint.downgrade(),
+                coverage.clone(),
             );
             gtk::FileDialog::builder()
                 .title("Select a staged native catalog directory")
@@ -138,6 +169,9 @@ pub fn page(win: &gtk::ApplicationWindow, release: &Path) -> gtk::Box {
                     let archive = path.file_name().unwrap_or_default().to_string_lossy();
                     h.set_text(&format!("Checking {archive} against the pinned baseline…"));
                     b.set_sensitive(false);
+                    if let Some(coverage) = coverage.upgrade() {
+                        coverage.set_sensitive(false);
+                    }
                     c.set_sensitive(false);
                     if let Some(log) = report.upgrade() {
                         log.buffer().set_text("");
@@ -177,9 +211,71 @@ pub fn page(win: &gtk::ApplicationWindow, release: &Path) -> gtk::Box {
                                 return gtk::glib::ControlFlow::Continue;
                             }
                         }
+                        if let Some(coverage) = coverage.upgrade() {
+                            coverage.set_sensitive(true);
+                        }
                         gtk::glib::ControlFlow::Break
                     });
                 });
+        });
+    }
+    {
+        let btn = select.downgrade();
+        let view = log.downgrade();
+        let status = msg.downgrade();
+        let copy = copy.downgrade();
+        let release = release.to_owned();
+        baseline.connect_clicked(move |b| {
+            let (Some(select), Some(status), Some(copy)) =
+                (btn.upgrade(), status.upgrade(), copy.upgrade())
+            else {
+                return;
+            };
+            b.set_sensitive(false);
+            select.set_sensitive(false);
+            copy.set_sensitive(false);
+            status.set_text("Verifying the pinned catalog...");
+            let (send, recv) = mpsc::sync_channel(1);
+            let dir = release.clone();
+            std::thread::spawn(move || {
+                let _ = send.send(baseline_report(&dir));
+            });
+            let route = (
+                b.downgrade(),
+                btn.clone(),
+                view.clone(),
+                status.downgrade(),
+                copy.downgrade(),
+            );
+            gtk::glib::timeout_add_local(Duration::from_millis(100), move || {
+                let (Some(b), Some(select), Some(view), Some(status), Some(copy)) = (
+                    route.0.upgrade(),
+                    route.1.upgrade(),
+                    route.2.upgrade(),
+                    route.3.upgrade(),
+                    route.4.upgrade(),
+                ) else {
+                    return gtk::glib::ControlFlow::Break;
+                };
+                match recv.try_recv() {
+                    Ok(Ok(out)) => {
+                        view.buffer().set_text(&out);
+                        status.set_text("Active catalog verified. No data changed.");
+                        copy.set_sensitive(true);
+                    }
+                    Ok(Err(e)) => {
+                        view.buffer().set_text("");
+                        status.set_text(&e);
+                    }
+                    Err(mpsc::TryRecvError::Disconnected) => {
+                        status.set_text("Verification stopped before completion.")
+                    }
+                    Err(mpsc::TryRecvError::Empty) => return gtk::glib::ControlFlow::Continue,
+                }
+                b.set_sensitive(true);
+                select.set_sensitive(true);
+                gtk::glib::ControlFlow::Break
+            });
         });
     }
     copy.connect_clicked(move |w| {
@@ -189,4 +285,17 @@ pub fn page(win: &gtk::ApplicationWindow, release: &Path) -> gtk::Box {
         msg.set_text("Catalog audit copied.");
     });
     b
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn active_catalog_report_has_measured_coverage() {
+        let report = baseline_report(&catalog::default_release()).unwrap();
+        assert!(report.contains("Uniques: 517 records · 514 art bindings"));
+        assert!(report.contains("Passive tree nodes: 5593 records"));
+        assert!(report.contains("Spectres: 609 pinned IDs"));
+        assert!(report.contains("not for the current live game"));
+    }
 }

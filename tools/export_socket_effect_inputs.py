@@ -44,7 +44,7 @@ for slot, (id, native_category, target) in pinned_bases.items():
     assert ceil in (3, 4)
     base_rows[slot] = dict(id=id, native_category=native_category, target=target,
                           native_ceiling_including_special=ceil,
-                          checked_ordinary_scope=1)
+                          checked_ordinary_scope=2 if slot == "body" else 1)
 ordinary = {
     "RuneEnhance": {
         "Wand or Staff": ("spell_damage_+%", False, 40),

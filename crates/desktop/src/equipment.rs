@@ -267,16 +267,12 @@ pub(super) fn roadmap_sockets(model: &Value, catalog: &Catalog) -> gtk::Box {
         title.add_css_class("title-3");
         info.append(&title);
         let applied = builds::socket_projection::slot_record(model, item.slot)
-            .filter(|r| r["item"].as_str().is_some() && r["item"] == source["id"])
-            .and_then(|r| {
-                r["augment"]
-                    .as_str()
-                    .and_then(|id| id.strip_prefix("Metadata/Items/SoulCores/"))
-                    .map(str::to_owned)
-            });
-        if let Some(augment) = applied {
-            info.append(&label("Confirmed ordinary socket · applied to this build"));
-            info.append(&row(item, &Socket::Filled(augment), catalog));
+            .filter(|r| r["item"].as_str().is_some() && r["item"] == source["id"]);
+        if let Some(record) = applied {
+            info.append(&label("Confirmed ordinary sockets · applied to this build"));
+            for socket in builds::socket_projection::socket_states(&record) {
+                info.append(&row(item, &socket, catalog));
+            }
         } else if let Some(source) = source["sockets"].as_array() {
             if source.is_empty() {
                 info.append(&label("Source records no sockets."));
@@ -360,12 +356,9 @@ pub fn page(
         }
         let current = active.borrow();
         if let Some(record) = builds::socket_projection::slot_record(&current, slot) {
-            let found = record["augment"]
-                .as_str()
-                .and_then(|id| id.strip_prefix("Metadata/Items/SoulCores/"));
-            let matches = contents.len() == 1 && contents[0].id() == found;
-            pane.append(&label(if matches{"This exact rune is applied to the planned calculations."}
-                else{"The saved applied rune differs from the worksheet. Apply the updated worksheet or clear its saved effects."}));
+            let matches = contents == builds::socket_projection::socket_states(&record).as_slice();
+            pane.append(&label(if matches{"These recorded rune effects are applied to the planned calculations."}
+                else{"The saved applied runes differ from the worksheet. Apply the updated worksheet or clear its saved effects."}));
         } else {
             pane.append(&label(
                 "Worksheet effect shown for reference. It is not applied.",
@@ -473,7 +466,7 @@ pub fn page(
             outer(chosen);
         });
         let flags = gtk::CheckButton::with_label(
-            "I confirm the filled entries are one ordinary socket per planned item",
+            "I confirm these are ordinary socket positions on the planned items",
         );
         work.append(&flags);
         let row = gtk::Box::new(gtk::Orientation::Horizontal, 7);

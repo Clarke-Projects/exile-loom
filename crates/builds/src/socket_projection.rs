@@ -1,6 +1,6 @@
 //! Native saved plan socket projection; item/roll edits retain independent inputs.
 use super::{Build, Result, Store, rolls};
-use calc::socket_effects::{self, ConfirmedSockets, Report, SocketState};
+use calc::socket_effects::{self, Report};
 use rusqlite::params;
 use serde_json::{Value, json};
 use std::path::Path;
@@ -13,48 +13,8 @@ fn plain(v: &Value) -> Value {
     }
     raw
 }
-fn decode(v: &Value) -> Result<Vec<ConfirmedSockets>> {
-    if v.is_null() {
-        return Ok(vec![]);
-    }
-    if v.as_object().is_none_or(|o| o.len() != 2) || v["schema"] != 1 {
-        return Err("Malformed planned socket projection.".into());
-    }
-    let rows = v["placements"]
-        .as_array()
-        .filter(|a| (1..=6).contains(&a.len()))
-        .ok_or("Malformed socket placement list.")?;
-    let out = rows
-        .iter()
-        .map(|r| {
-            let object = r.as_object().ok_or("Malformed planned socket placement.")?;
-            if object.len() != 3 {
-                return Err("Unexpected socket placement field.".into());
-            }
-            let slot = r["slot"]
-                .as_str()
-                .filter(|s| matches!(*s, "main" | "off" | "head" | "body" | "gloves" | "boots"))
-                .ok_or("Unknown planned socket slot.")?;
-            let item_id = r["item"]
-                .as_str()
-                .filter(|s| s.len() <= 250)
-                .ok_or("Missing planned item ID.")?;
-            let id = r["augment"]
-                .as_str()
-                .filter(|s| s.len() <= 250)
-                .ok_or("Missing augment ID.")?;
-            Ok(ConfirmedSockets {
-                slot: slot.to_owned(),
-                item_id: item_id.to_owned(),
-                capacity: 1,
-                sockets: vec![SocketState::Filled(id.to_owned())],
-            })
-        })
-        .collect::<Result<Vec<_>>>()?;
-    Ok(out)
-}
 pub fn evaluate(base: &Value) -> Result<Report> {
-    let placements = decode(&base[KEY])?;
+    let placements = socket_effects::decode_projection(&base[KEY])?;
     if placements.is_empty() {
         return Ok(Report {
             fixture: base.clone(),
@@ -80,6 +40,32 @@ pub fn slot_record(v: &Value, slot: &str) -> Option<Value> {
         .iter()
         .find(|r| r["slot"] == slot)
         .cloned()
+}
+/// Stable augment IDs only. Use socket_states when presence matters.
+pub fn slot_augments(record: &Value) -> Vec<Option<&str>> {
+    if let Some(rows) = record["sockets"].as_array() {
+        rows.iter()
+            .map(|v| v.as_str().filter(|s| *s != "unknown"))
+            .collect()
+    } else {
+        vec![record["augment"].as_str()]
+    }
+}
+pub fn socket_states(record: &Value) -> Vec<sockets::Socket> {
+    let parse = |v: &Value| match v.as_str() {
+        Some("unknown") => sockets::Socket::Unknown,
+        Some(id) => sockets::Socket::Filled(
+            id.strip_prefix("Metadata/Items/SoulCores/")
+                .unwrap_or(id)
+                .to_owned(),
+        ),
+        None => sockets::Socket::Empty,
+    };
+    if let Some(rows) = record["sockets"].as_array() {
+        rows.iter().map(parse).collect()
+    } else {
+        vec![parse(&record["augment"])]
+    }
 }
 pub fn swap_slot_overlay(v: &mut Value, target: &Value, slot: &str) {
     let mut placements = v[KEY]["placements"].as_array().cloned().unwrap_or_default();
@@ -115,16 +101,15 @@ impl Store {
             let plan = sockets::decode(&raw, &catalog)?;
             let mut rows = Vec::new();
             for (slot, list) in plan {
-                let stored = list
-                    .iter()
-                    .filter_map(sockets::Socket::id)
-                    .collect::<Vec<_>>();
-                if stored.is_empty() {
+                if list.iter().all(|socket| socket.id().is_none()) {
                     continue;
                 }
-                let ([id], 1) = (stored.as_slice(), list.len()) else {
-                    return Err(format!("{slot}: supported scope is one explicitly confirmed ordinary socket per item.").into());
-                };
+                if list.len() > if slot == "body" { 2 } else { 1 } {
+                    return Err(format!(
+                        "{slot}: socket count exceeds the checked ordinary limit."
+                    )
+                    .into());
+                }
                 let item = next["items"]
                     .as_array()
                     .into_iter()
@@ -132,7 +117,21 @@ impl Store {
                     .find(|e| e["slot"] == slot)
                     .and_then(|e| e["id"].as_str())
                     .ok_or("Worksheet equipment slot is no longer present.")?;
-                rows.push(json!({"slot":slot,"item":item,"augment":format!("Metadata/Items/SoulCores/{id}")}));
+                let ids = list
+                    .iter()
+                    .map(|s| match s {
+                        sockets::Socket::Unknown => Some("unknown".to_owned()),
+                        sockets::Socket::Empty => None,
+                        sockets::Socket::Filled(id) => {
+                            Some(format!("Metadata/Items/SoulCores/{id}"))
+                        }
+                    })
+                    .collect::<Vec<_>>();
+                rows.push(if ids.len() == 1 {
+                    json!({"slot":slot,"item":item,"augment":ids[0]})
+                } else {
+                    json!({"slot":slot,"item":item,"sockets":ids})
+                });
             }
             if rows.is_empty() {
                 return Err("No recorded filled sockets to apply.".into());
@@ -166,6 +165,55 @@ impl Store {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn body_fire_runes_stack_and_roundtrip_without_changing_the_other_slots() {
+        let dir = std::env::temp_dir().join(format!("loom-body-runes-{}", std::process::id()));
+        std::fs::create_dir(&dir).unwrap();
+        let db_path = dir.join("builds.sqlite");
+        let db = Store::open(&db_path).unwrap();
+        let data = catalog::default_release();
+        let b = db
+            .create("Two ordinary robe sockets", "Witch", "Infernalist", true)
+            .unwrap();
+        let fire = |b: &Build| {
+            let model = b.model(calc::planned());
+            let checked = evaluate(&model).unwrap();
+            assert!(
+                calc::evaluate(&checked.fixture).is_ok(),
+                "shared evaluator must accept independently verified stacked runes"
+            );
+            calc::requirements::evaluate(&checked.fixture, Default::default())
+                .unwrap()
+                .resistances[0]
+                .uncapped[0]
+        };
+        let start = fire(&b);
+        let rune = json!({"state":"filled","id":"Metadata/Items/SoulCores/RuneFireGreater"});
+        let one = json!({"schema":1,"slots":{"body":[{"state":"empty"},rune.clone()]}});
+        let rev = db.save_worksheet(b.id, 0, &one, &data).unwrap();
+        let one = db.set_socket_projection(&b, &data, true).unwrap();
+        assert_eq!(fire(&one), start + 18);
+        let two = json!({"schema":1,"slots":{"body":[rune.clone(),rune]}});
+        db.save_worksheet(b.id, rev, &two, &data).unwrap();
+        let two = db.set_socket_projection(&one, &data, true).unwrap();
+        assert_eq!(fire(&two), start + 36);
+        let mut candidate = b.model(calc::planned());
+        swap_slot_overlay(&mut candidate, &two.model(calc::planned()), "body");
+        assert_eq!(evaluate(&candidate).unwrap().effects.len(), 2);
+        drop(db);
+        let db = Store::open(&db_path).unwrap();
+        let reopened = db
+            .list()
+            .unwrap()
+            .into_iter()
+            .find(|it| it.id == b.id)
+            .unwrap();
+        assert_eq!(fire(&reopened), start + 36);
+        let cleared = db.set_socket_projection(&reopened, &data, false).unwrap();
+        assert_eq!(fire(&cleared), start);
+        drop(db);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
     #[test]
     fn exact_saved_rune_changes_only_the_copy_and_roundtrips() {
         let db = Store::memory().unwrap();

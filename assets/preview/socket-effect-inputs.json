@@ -1,7 +1,7 @@
 {
   "bases": {
     "body": {
-      "checked_ordinary_scope": 1,
+      "checked_ordinary_scope": 2,
       "id": "Metadata/Items/Armours/BodyArmours/FourBodyInt8Endgame",
       "native_category": "Body Armours",
       "native_ceiling_including_special": 4,

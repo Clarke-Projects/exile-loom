@@ -5,6 +5,7 @@ mod campaign_view;
 mod catalog_art;
 mod chrome;
 mod class_layout_view;
+mod codex_view;
 mod crafting_view;
 mod data_audit_view;
 mod equipment;
@@ -21,6 +22,7 @@ mod minions_view;
 mod navigation;
 mod options_view;
 mod overview_layout;
+mod passive_diff_view;
 mod passive_view;
 mod patch_discovery_view;
 mod patch_view;
@@ -28,6 +30,7 @@ mod planned_skill_editor;
 mod reading_view;
 mod skill_browser;
 mod skill_layout;
+mod spectre_view;
 mod weapon_view;
 mod workspace_view;
 use catalog::{Entry, Module};
@@ -71,47 +74,6 @@ fn clear(list: &gtk::ListBox) {
         list.remove(&child);
     }
 }
-fn populate(
-    list: &gtk::ListBox,
-    status: &gtk::Label,
-    rows: &Rc<RefCell<Vec<Entry>>>,
-    release: &Path,
-    module: Module,
-    q: &str,
-) {
-    clear(list);
-    rows.borrow_mut().clear();
-    match catalog::search(release, module, q) {
-        Ok(found) => {
-            for e in &found {
-                let b = vertical(3);
-                b.set_margin_top(6);
-                b.set_margin_bottom(6);
-                b.set_margin_start(8);
-                b.set_margin_end(8);
-                b.append(&label(&e.name));
-                let c = label(&e.category);
-                c.add_css_class("dim-label");
-                b.append(&c);
-                list.append(&b);
-            }
-            status.set_text(&format!(
-                "{} shown{}",
-                found.len(),
-                if found.len() == 180 {
-                    " · refine search for more"
-                } else {
-                    ""
-                }
-            ));
-            *rows.borrow_mut() = found;
-            if let Some(first) = list.row_at_index(0) {
-                list.select_row(Some(&first));
-            }
-        }
-        Err(e) => status.set_text(&format!("Could not read the catalog: {e}")),
-    }
-}
 // Keep player-facing details readable. The raw record remains available on request.
 fn clean_game_text(s: &str) -> String {
     let mut out = String::new();
@@ -137,204 +99,6 @@ fn friendly(key: &str) -> String {
         .next()
         .map(|c| c.to_uppercase().collect::<String>() + chars.as_str())
         .unwrap_or_default()
-}
-fn codex_detail(e: &Entry, release: &Path) -> String {
-    let mut out = format!("{}\n{}\n\n", e.name, e.category);
-    let Ok(v) = serde_json::from_str::<serde_json::Value>(&e.detail) else {
-        return out + "No readable catalog detail.";
-    };
-    for key in ["requirements", "properties"] {
-        if let Some(fields) = v[key].as_object() {
-            let lines = fields
-                .iter()
-                .filter(|(k, x)| x.as_i64() != Some(0) && !k.starts_with("stack_size"))
-                .filter_map(|(k, x)| crate::armory::item_property(k, x, key == "properties"))
-                .map(|(k, x)| format!("{k}: {x}"))
-                .collect::<Vec<_>>();
-            if !lines.is_empty() {
-                out += &format!("{}\n{}\n\n", friendly(key), lines.join("\n"));
-            }
-        }
-    }
-    for key in ["implicits", "grants"] {
-        if let Some(list) = v[key].as_array() {
-            let lines = list
-                .iter()
-                .filter_map(|v| v.as_str())
-                .map(|line| {
-                    if key == "grants" {
-                        if let Ok(Some(record)) = catalog::exact(release, Module::Skills, line) {
-                            return record.name;
-                        }
-                    }
-                    clean_game_text(line)
-                })
-                .collect::<Vec<_>>();
-            if !lines.is_empty() {
-                out += &format!("{}\n{}\n\n", friendly(key), lines.join("\n"));
-            }
-        }
-    }
-    if let Some(stats) = v["stats"].as_array() {
-        let lines = stats
-            .iter()
-            .filter_map(|s| {
-                let (id, lo, hi) = (s["id"].as_str()?, s["min"].as_i64()?, s["max"].as_i64()?);
-                Some(if lo == hi {
-                    format!("{id}: {lo}")
-                } else {
-                    format!("{id}: {lo}–{hi}")
-                })
-            })
-            .collect::<Vec<_>>();
-        if !lines.is_empty() {
-            out += &format!("Native stat ranges\n{}\n\n", lines.join("\n"));
-        }
-    }
-    for key in ["text", "description", "flavour_text", "flavor_text"] {
-        if let Some(x) = v[key].as_str().filter(|x| !x.is_empty()) {
-            out += &format!("{x}\n\n");
-        }
-    }
-    if let Some(cats) = v["augment"]["categories"].as_object() {
-        for (k, a) in cats {
-            let lines = a["stat_text"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .filter_map(|x| x.as_str())
-                .collect::<Vec<_>>();
-            out += &format!("{k}\n{}\n\n", lines.join("\n"));
-        }
-    }
-    if let Some(tags) = v["tags"].as_array() {
-        let tags = tags
-            .iter()
-            .filter_map(|x| x.as_str())
-            .map(friendly)
-            .collect::<Vec<_>>();
-        if !tags.is_empty() {
-            out += &format!("Tags\n{}\n\n", tags.join(" · "));
-        }
-    }
-    out += &format!("Game ID: {}", e.id);
-    clean_game_text(&out)
-}
-fn codex(release: &Path) -> gtk::Box {
-    let release = release.to_owned();
-    let b = content();
-    b.append(&heading("Codex"));
-    let modes = Module::ALL.map(Module::label);
-    let picker = gtk::DropDown::from_strings(&modes);
-    let entry = gtk::SearchEntry::builder()
-        .placeholder_text("Search name or game ID")
-        .hexpand(true)
-        .build();
-    let controls = gtk::Box::new(gtk::Orientation::Horizontal, 8);
-    controls.append(&picker);
-    controls.append(&entry);
-    b.append(&controls);
-    let status = label("");
-    status.add_css_class("dim-label");
-    b.append(&status);
-    let list = gtk::ListBox::new();
-    list.add_css_class("boxed-list");
-    let info = gtk::TextView::builder()
-        .editable(false)
-        .wrap_mode(gtk::WrapMode::WordChar)
-        .top_margin(12)
-        .bottom_margin(10)
-        .left_margin(12)
-        .right_margin(12)
-        .build();
-    info.set_widget_name("codex-readable-record");
-    let raw_info = gtk::TextView::builder()
-        .editable(false)
-        .monospace(true)
-        .wrap_mode(gtk::WrapMode::WordChar)
-        .build();
-    let raw = gtk::Expander::new(Some("Raw catalog record"));
-    let raw_scroll = scrolled(&raw_info);
-    raw_scroll.set_min_content_height(120);
-    raw.set_child(Some(&raw_scroll));
-    let detail = vertical(6);
-    let presentation = gtk::Box::new(gtk::Orientation::Horizontal, 10);
-    presentation.set_vexpand(true);
-    let art = vertical(2);
-    art.set_valign(gtk::Align::Start);
-    let metadata = scrolled(&info);
-    metadata.set_hexpand(true);
-    metadata.set_vexpand(true);
-    presentation.append(&art);
-    presentation.append(&metadata);
-    detail.append(&presentation);
-    detail.append(&raw);
-    let split = gtk::Paned::builder()
-        .orientation(gtk::Orientation::Horizontal)
-        .wide_handle(true)
-        .vexpand(true)
-        .build();
-    split.set_start_child(Some(&scrolled(&list)));
-    split.set_end_child(Some(&detail));
-    split.set_position(390);
-    b.append(&split);
-    let rows = Rc::new(RefCell::new(Vec::<Entry>::new()));
-    {
-        let rows = rows.clone();
-        let reply_release = release.clone();
-        list.connect_row_selected(move |_, row| {
-            let r = rows.borrow();
-            let selected = row.and_then(|selected| r.get(selected.index() as usize));
-            while let Some(w) = art.first_child() {
-                art.remove(&w);
-            }
-            if let Some(e) = selected
-                && let Ok(v) = serde_json::from_str::<serde_json::Value>(&e.detail)
-                && let Some(path) = v["art"].as_str()
-                && let Some(p) = catalog_art::picture_scaled(path, &e.name, 86, 206)
-            {
-                p.set_halign(gtk::Align::Start);
-                art.append(&p);
-            }
-            info.buffer().set_text(
-                &selected
-                    .map(|e| codex_detail(e, &reply_release))
-                    .unwrap_or_else(|| "Select a record to see details.".into()),
-            );
-            raw.set_expanded(false);
-            raw_info.buffer().set_text(
-                &selected
-                    .and_then(|e| serde_json::from_str::<serde_json::Value>(&e.detail).ok())
-                    .and_then(|v| serde_json::to_string_pretty(&v).ok())
-                    .unwrap_or_default(),
-            );
-        });
-    }
-    let refresh = Rc::new(move |which: u32, query: &str| {
-        populate(
-            &list,
-            &status,
-            &rows,
-            &release,
-            Module::ALL
-                .get(which as usize)
-                .copied()
-                .unwrap_or(Module::Bases),
-            query,
-        )
-    });
-    entry.set_text("Bone Wand");
-    refresh(0, "Bone Wand");
-    {
-        let refresh = refresh.clone();
-        let picker = picker.clone();
-        entry.connect_search_changed(move |q| refresh(picker.selected(), &q.text()));
-    }
-    {
-        let refresh = refresh.clone();
-        picker.connect_selected_notify(move |p| refresh(p.selected(), &entry.text()));
-    }
-    b
 }
 fn passive(
     release: &Path,
@@ -470,6 +234,10 @@ fn tree_and_campaign(
         })
     };
     tabs.append_page(
+        &passive_diff_view::page(p, store.clone(), chosen.id),
+        Some(&gtk::Label::new(Some("Tree Diff"))),
+    );
+    tabs.append_page(
         &campaign_view::page(store, chosen, persistent, level, on),
         Some(&gtk::Label::new(Some("Campaign rewards"))),
     );
@@ -566,6 +334,17 @@ fn craft_page(release: &Path) -> gtk::Box {
 }
 fn smoke(p: &Path) -> catalog::Result<()> {
     catalog::verify(p)?;
+    let spectres = catalog::spectres::load()?;
+    if spectres
+        .lookup("Metadata/Monsters/PlagueBringer/PlagueBringer")
+        .is_none_or(|r| r.name != "Plague Harvester" || r.spirit != 84)
+    {
+        return Err("Missing pinned Plague Harvester Spectre record".into());
+    }
+    println!(
+        "Verified {} pinned Spectre IDs",
+        spectres.coverage.unique_native_ids
+    );
     let sceptre = catalog::search(p, Module::Bases, "Clasped Sceptre")?
         .into_iter()
         .find(|x| x.name == "Clasped Sceptre")
@@ -1139,7 +918,10 @@ fn window_session(
             stack.add_titled(&minion_slot, Some("minions"), "Minions");
             let codex_tabs = gtk::Notebook::new();
             codex_tabs.set_vexpand(true);
-            codex_tabs.append_page(&codex(p), Some(&gtk::Label::new(Some("Game data"))));
+            codex_tabs.append_page(
+                &codex_view::page(p),
+                Some(&gtk::Label::new(Some("Game data"))),
+            );
             codex_tabs.append_page(
                 &scrolled(&patch_view::page(&win)),
                 Some(&gtk::Label::new(Some("Patch archive"))),
@@ -1151,6 +933,10 @@ fn window_session(
             codex_tabs.append_page(
                 &class_layout_view::page(p),
                 Some(&gtk::Label::new(Some("Class layouts"))),
+            );
+            codex_tabs.append_page(
+                &spectre_view::page(),
+                Some(&gtk::Label::new(Some("Spectres"))),
             );
             stack.add_titled(&codex_tabs, Some("codex"), "Codex");
             stack.add_titled(&tree_slot, Some("tree"), "Passive Tree");
@@ -1314,7 +1100,7 @@ mod session_tests {
     #[ignore = "requires a local GTK display"]
     fn native_codex_keeps_readable_stats_visible_with_item_art() {
         gtk::init().unwrap();
-        let pane = codex(&catalog::default_release());
+        let pane = codex_view::page(&catalog::default_release());
         let win = gtk::Window::builder()
             .child(&pane)
             .default_width(1030)
@@ -1346,6 +1132,85 @@ mod session_tests {
             "art displaced the readable item statistics (allocated {}x{})",
             info.width(),
             info.height()
+        );
+        win.close();
+    }
+
+    #[test]
+    #[ignore = "requires a local GTK display"]
+    fn native_codex_filters_and_orders_exact_item_types() {
+        gtk::init().unwrap();
+        let pane = codex_view::page(&catalog::default_release());
+        let win = gtk::Window::builder()
+            .child(&pane)
+            .default_width(1030)
+            .default_height(720)
+            .build();
+        build_view::install_theme(&win);
+        win.present();
+        settle();
+        let named = |name| find(pane.upcast_ref(), |w| w.widget_name() == name).unwrap();
+        let search = named("codex-query").downcast::<gtk::SearchEntry>().unwrap();
+        let item_type = named("codex-item-type")
+            .downcast::<gtk::DropDown>()
+            .unwrap();
+        let scope = named("codex-scope").downcast::<gtk::DropDown>().unwrap();
+        let sort = named("codex-sort").downcast::<gtk::DropDown>().unwrap();
+        let list = named("codex-results").downcast::<gtk::ListBox>().unwrap();
+        let detail = named("codex-detail-art");
+        assert!(
+            detail.first_child().is_some(),
+            "exact Bone Wand art is packaged"
+        );
+        let select_type = |name: &str| {
+            let m = item_type
+                .model()
+                .unwrap()
+                .downcast::<gtk::StringList>()
+                .unwrap();
+            let index = (0..m.n_items())
+                .find(|&i| m.string(i).as_deref() == Some(name))
+                .unwrap();
+            item_type.set_selected(index);
+        };
+        search.set_text("");
+        sort.set_selected(1);
+        select_type("Wands");
+        // Apply the active search plus type synchronously when switching scopes.
+        scope.set_selected(1);
+        settle();
+        let mut i = 0;
+        while let Some(row) = list.row_at_index(i) {
+            assert!(
+                find(row.upcast_ref(), |w| w
+                    .downcast_ref::<gtk::Label>()
+                    .is_some_and(|l| l.text() == "Wands"))
+                .is_some()
+            );
+            i += 1;
+        }
+        assert!(i > 0);
+        scope.set_selected(2);
+        select_type("Boots");
+        search.set_text("Bones of Ullr");
+        search.emit_by_name::<()>("search-changed", &[]);
+        settle();
+        assert!(list.row_at_index(0).is_some());
+        assert!(list.row_at_index(1).is_none());
+        let info = named("codex-readable-record")
+            .downcast::<gtk::TextView>()
+            .unwrap();
+        assert!(
+            info.buffer()
+                .text(&info.buffer().start_iter(), &info.buffer().end_iter(), true)
+                .contains("Bones of Ullr")
+        );
+        let row = list.row_at_index(0).unwrap();
+        assert!(find(row.upcast_ref(), |w| w.is::<catalog_art::ContainedArt>()).is_some());
+        assert!(
+            detail
+                .first_child()
+                .is_some_and(|w| w.is::<catalog_art::ContainedArt>())
         );
         win.close();
     }

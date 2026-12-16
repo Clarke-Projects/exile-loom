@@ -1,0 +1,29 @@
+# Pinned Spectre catalog
+
+Exile Loom's **Codex → Spectres** tab is a read-only offline view of the project's pinned Spectre source. Search by visible name, exact native ID, tags or recorded capture location; filter by family; sort by name or Spirit; select an individual variant to inspect it. Identical display names are not shared identities. The active build and save data are not altered.
+
+## Version, exact joins, and coverage
+
+- The monster list is [PoB2 v0.26.0 Data/Spectres.lua](https://github.com/PathOfBuildingCommunity/PathOfBuilding-PoE2/blob/v0.26.0/src/Data/Spectres.lua), SHA-256 `60dbf6517f8845868090d148e38ea3f858c8a1e368a7230c6cae4cb6b906c89d`. This exactly matches the pin in the existing planner's minion-data manifest. It is not a newer live wiki dataset.
+- **609 unique native Spectre IDs / 611 source definitions.** Diretusk Boar's repeated ID is byte-identical. Filthy First-born's repeated ID differs only in source recommendation metadata, not in any published stat/location/action field. The exporter requires duplicate projections to agree and retains one variant per native ID. Same-name records with different IDs remain separate (for example 11 Chaos Zealots).
+- **1,565 distinct action IDs / 1,565 exact joins** to active skills in the project's RePoE PoE2 1.0.0.4 archived `rep-skills.min.json`, SHA-256 `39ca1cded54ea2d097faceb079451169d8ddfdbcd13c4f19d9a7c81806ad267b`. This records 519 action IDs with static cooldown fields and 391 with nonempty labels from one of the pinned inputs. Some timing fields are zero or animation-driven, and some labels or types are absent.
+- [PoB2 Spectre skill names](https://github.com/PathOfBuildingCommunity/PathOfBuilding-PoE2/blob/v0.26.0/src/Data/Skills/spectre.lua) are taken from the project's matching skill-source archive, SHA-256 `1fe29d11a5339c4a1ee13289794fe04fcf0ac078697efd7672b356f48498dbb3`; overlapping source timing and Attack/Spell classification are checked against RePoE. A differently named native game label is shown separately. No action gets joined by display name.
+- PoB2 Spectre body fields supply the template, including distinct bound Spectre resistances and Spirit reservation before build modifiers. Examples: Plague Harvester has 84 Spirit, life multiplier ×2, fire resistance −30% and a 1.755 s template attack-time field; its exact dash skill has a declared 12,000 ms cooldown and animation-based timing. These are source attributes, not measured behaviour or an effective build result.
+- Armour/evasion use the template multipliers directly, consistent with the [pinned calculator](https://github.com/PathOfBuildingCommunity/PathOfBuilding-PoE2/blob/v0.26.0/src/Modules/CalcPerform.lua); missing is not zero. Energy shield fraction refers to the source's base life. Movement is shown as a raw source value. Exact base life at a configured level, life regeneration, final modifiers, AI rotation, in-game bindability, encounter location verification and observed DPS are not inferred. No wider game-completeness claim beyond the pinned source.
+- The [Spectre community wiki](https://poe2spectrewiki.com/), [historical Compendium](https://docs.google.com/spreadsheets/d/1oadXSCHczpyCgRxzTk3nRBeeOLlefZAzKM3ijwmWevY/edit?gid=0), and [PoE2DB](https://poe2db.tw/us/Bind_Spectre) remain supplemental research references. None is used to silently fill missing values in the pinned build or bundled wholesale.
+
+## Reproduce
+
+Obtain the exact upstream `Spectres.lua` from the linked PoB2 tag. No internet access is needed once the three sources are local. From the Linux app directory:
+
+```sh
+python3 tools/export_spectres.py --verify /path/to/Spectres.lua \
+  '../My build/skill-editor/pob-skill-sources.tar.gz' \
+  '../My build/poe2-data/source_snapshot.tar.gz'
+cargo test --locked --offline -p catalog spectres
+cargo test --locked --offline -p desktop spectre_details
+```
+
+The Python extractor reads and hashes data without executing Lua. `--verify` compares deterministic normalized contents with `sources/spectres-v0.26.0.json.gz`; omitting it regenerates that projection. The catalog crate embeds the compressed data and verifies its normalized SHA before typed deserialization. The code is shared by Codex and Minions; no sidecar or data-path fallback is needed. This is a new domain projection, separate from the seed SQLite manifest. Release GTK QA uses `native_codex_spectres_search_filter_and_select`.
+
+Only the small factual projection is included in this private bundle; raw third-party archives, descriptive community text and wiki images are not shipped. The original source includes Grinding Gear Games attribution and sits within the project's broader distribution/licensing review.

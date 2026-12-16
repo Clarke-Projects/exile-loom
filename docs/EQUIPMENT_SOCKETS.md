@@ -34,6 +34,5 @@ the active planned sockets, separate from archived stages. An occupied marker
 with unrecorded contents stays distinct from a recorded empty socket and from
 no evidence at all; the owned corrupted Bones of Ullr retains its recorded
 unknown contents. An un-applied worksheet isn't shown as a socketed result.
-Approved ordinary runes can be explicitly applied to a copied plan with one
-confirmed ordinary socket per reviewed item; no special or unverified effects
+Approved ordinary runes can be explicitly applied to a copied plan with two explicitly confirmed ordinary sockets on the reviewed Sacramental Robe and one on other reviewed items; no special or unverified effects
 are added. Exported build backups retain the validated worksheet and placements.

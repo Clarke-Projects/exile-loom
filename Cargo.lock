@@ -9,6 +9,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "320119579fcad9c21884f5c4861d16174d0e06250625266f50fe6898340abefa"
 
 [[package]]
+name = "app-core"
+version = "0.1.0"
+dependencies = [
+ "builds",
+ "calc",
+ "serde_json",
+]
+
+[[package]]
 name = "autocfg"
 version = "1.5.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -92,6 +101,7 @@ version = "0.1.0"
 dependencies = [
  "flate2",
  "rusqlite",
+ "serde",
  "serde_json",
  "sha2",
 ]
@@ -175,6 +185,7 @@ dependencies = [
 name = "desktop"
 version = "0.1.0"
 dependencies = [
+ "app-core",
  "builds",
  "calc",
  "catalog",
@@ -993,6 +1004,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "9a8e94ea7f378bd32cbbd37198a4a91436180c5bb472411e48b5ec2e2124ae9e"
 dependencies = [
  "serde_core",
+ "serde_derive",
 ]
 
 [[package]]

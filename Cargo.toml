@@ -1,5 +1,5 @@
 [workspace]
-members = ["crates/desktop", "crates/catalog", "crates/calc", "crates/builds", "crates/crafting", "crates/imports", "crates/filters", "crates/passives", "crates/sockets", "crates/patches", "crates/mcp", "crates/loadout", "crates/gamepad", "crates/xtask"]
+members = ["crates/app-core", "crates/desktop", "crates/catalog", "crates/calc", "crates/builds", "crates/crafting", "crates/imports", "crates/filters", "crates/passives", "crates/sockets", "crates/patches", "crates/mcp", "crates/loadout", "crates/gamepad", "crates/xtask"]
 resolver = "3"
 
 [workspace.package]

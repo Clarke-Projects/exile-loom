@@ -82,38 +82,17 @@ fn write(item: &mut Value, rule: &Value, values: &[i64]) -> R<()> {
     }
     Ok(())
 }
-fn socket(slot: &str, id: &str, rune: &str) -> ConfirmedSockets {
+#[cfg(test)]
+fn socket(slot: &str, item: &str, rune: &str) -> ConfirmedSockets {
     ConfirmedSockets {
         slot: slot.into(),
-        item_id: id.into(),
+        item_id: item.into(),
         capacity: 1,
         sockets: vec![SocketState::Filled(rune.into())],
     }
 }
-fn saved(v: &Value) -> R<Vec<ConfirmedSockets>> {
-    if v.as_object().is_none_or(|o| o.len() != 2) || v["schema"] != 1 {
-        return Err("Malformed saved ordinary socket projection");
-    }
-    let rows = v["placements"]
-        .as_array()
-        .filter(|a| (1..=6).contains(&a.len()))
-        .ok_or("Malformed saved ordinary socket placements")?;
-    rows.iter()
-        .map(|r| {
-            if r.as_object().is_none_or(|m| m.len() != 3) {
-                return Err("Malformed saved ordinary socket placement");
-            }
-            let get = |k: &str| {
-                r[k].as_str()
-                    .filter(|s| !s.is_empty() && s.len() <= 250)
-                    .ok_or("Missing stable saved socket ID")
-            };
-            Ok(socket(get("slot")?, get("item")?, get("augment")?))
-        })
-        .collect()
-}
 fn infer_applied(v: &Value, raw: &Value) -> R<Vec<ConfirmedSockets>> {
-    // A caller's marker is not authority. Match the single appended typed row against an
+    // A caller's marker is not authority. Match each appended typed row against an
     // exact eligible native rune in the pinned catalog. Rebuild and compare the entire item
     // independently below so complete text, stat order/length, and metadata must agree.
     let pin = socket_effects::catalog();
@@ -132,7 +111,7 @@ fn infer_applied(v: &Value, raw: &Value) -> R<Vec<ConfirmedSockets>> {
         if stats.len() == raw_len {
             continue;
         }
-        if stats.len() != raw_len + 1 {
+        if stats.len() <= raw_len || stats.len() > raw_len + 2 {
             return Err("Projected item has unverified additional gear stats");
         }
         let slot = base["slot"]
@@ -142,23 +121,31 @@ fn infer_applied(v: &Value, raw: &Value) -> R<Vec<ConfirmedSockets>> {
             .as_str()
             .ok_or("Projected slot is outside ordinary rune scope")?;
         let base_id = base["id"].as_str().ok_or("Missing projected item ID")?;
-        let mut choices = pin["runes"]
-            .as_object()
-            .ok_or("Missing verified rune catalog")?
-            .iter()
-            .filter(|(_, r)| {
-                let effect = &r["targets"][target];
-                effect.is_object()
-                    && stats[raw_len]
-                        == json!([effect["stat_id"], effect["amount"], effect["label"]])
-            });
-        let (rune, _) = choices
-            .next()
-            .ok_or("Projected stat is not a checked normal rune effect")?;
-        if choices.next().is_some() {
-            return Err("Projected rune effect cannot be uniquely verified");
+        let mut sockets = Vec::new();
+        for stat in &stats[raw_len..] {
+            let mut choices = pin["runes"]
+                .as_object()
+                .ok_or("Missing verified rune catalog")?
+                .iter()
+                .filter(|(_, r)| {
+                    let effect = &r["targets"][target];
+                    effect.is_object()
+                        && *stat == json!([effect["stat_id"], effect["amount"], effect["label"]])
+                });
+            let (rune, _) = choices
+                .next()
+                .ok_or("Projected stat is not a checked normal rune effect")?;
+            if choices.next().is_some() {
+                return Err("Projected rune effect cannot be uniquely verified");
+            }
+            sockets.push(SocketState::Filled(rune.clone()));
         }
-        rows.push(socket(slot, base_id, rune));
+        rows.push(ConfirmedSockets {
+            slot: slot.into(),
+            item_id: base_id.into(),
+            capacity: sockets.len() as u8,
+            sockets,
+        });
     }
     if rows.is_empty() {
         return Err("Projection marker without a checked rune effect");
@@ -221,7 +208,7 @@ pub(super) fn verify(v: &Value, seed: &Value) -> R<VerifiedGear> {
     let placements = if applied {
         infer_applied(v, &expected)?
     } else if let Some(raw) = raw {
-        saved(raw)?
+        socket_effects::decode_projection(raw)?
     } else {
         Vec::new()
     };

@@ -26,6 +26,12 @@ A compiled Rust Linux desktop app. No Electron, Tauri, WebKit, WebView, browser 
 
 The dependency direction is desktop/mcp/xtask → use cases → domain, pure calculators and repositories. Calculators consume typed facts; stores never call the UI, engine or MCP. Use modules and database files for content domains, not one Cargo crate for every table. Compile SQLite via a pinned dependency or require a verified distro minimum; use the same release schema in both. Commit lockfile and toolchain pin; make fixture tests runnable without GTK.
 
+**First implemented use case:** `app-core::gear_diff` validates the selected
+slot and exact source/target plan inputs, replaces only that slot, and returns
+headless player, resource, and uncapped/effective resistance reports. GTK
+renders that result; captured sets remain evidence-only. This is the first
+migration, not a claim that every screen or MCP tool now uses app-core.
+
 ## 3. State, UI and storage
 - Immutable game datasets in XDG data; build revisions, notes, campaign state, filters and settings in a separately migrated writable SQLite DB. Cache downloads/thumbnails in XDG cache. A local install ships a working baseline; later updates do not imply app updates. Keep preferences/window state separate from build calculations.
 - A build header stores stable UUID and class; a revision records parent, selected ascendancy, character inputs, two actual weapon sets, explicit node scopes, jewels, gear with exact/rolled/unknown values, gem instances and links, campaign choices, notes and dataset ID. Class change creates a copy and runs a migration review, not an edit that leaves unreachable nodes. Create, duplicate, rename, archive/restore and export/import backups. Autosave committed commands transactionally; undo/redo creates or selects revisions without losing history. Concurrent UI/MCP proposals carry expected revision to prevent stale writes.

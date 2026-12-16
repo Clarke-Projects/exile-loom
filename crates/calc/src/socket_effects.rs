@@ -15,7 +15,7 @@ pub struct ConfirmedSockets {
     pub slot: String,
     pub item_id: String,
     /// Explicit ordinary item capacity independently recorded by the caller.
-    /// This module covers one ordinary socket per reviewed base, not its total theoretical ceiling.
+    /// This module caps ordinary sockets separately from the total theoretical ceiling.
     pub capacity: u8,
     /// One record per observed socket, in order. A filled ID is the full native ID.
     pub sockets: Vec<SocketState>,
@@ -90,10 +90,9 @@ impl std::fmt::Display for Error {
                 f,
                 "Declared actual capacity and socket records disagree for {s}"
             ),
-            UnsupportedCapacity(s) => write!(
-                f,
-                "Only one ordinary socket per reviewed item is within the checked scope: {s}"
-            ),
+            UnsupportedCapacity(s) => {
+                write!(f, "Ordinary socket count exceeds the checked limit: {s}")
+            }
             UnverifiedItemState(s) => write!(
                 f,
                 "Captured, special, or unverified item state in {s}; refusing to reapply item rolls"
@@ -181,6 +180,63 @@ fn risky(item: &Value) -> bool {
                 .any(|k| l.contains(k))
             })
 }
+/// Decode checked projection rows. Legacy single-augment rows remain readable.
+pub fn decode_projection(v: &Value) -> Result<Vec<ConfirmedSockets>, &'static str> {
+    if v.is_null() {
+        return Ok(vec![]);
+    }
+    if v.as_object().is_none_or(|o| o.len() != 2) || v["schema"] != 1 {
+        return Err("Malformed planned socket projection");
+    }
+    v["placements"]
+        .as_array()
+        .filter(|a| (1..=6).contains(&a.len()))
+        .ok_or("Malformed saved socket placements")?
+        .iter()
+        .map(|r| {
+            if r.as_object().is_none_or(|m| m.len() != 3) {
+                return Err("Malformed saved socket placement");
+            }
+            let id = |v: &Value| {
+                v.as_str()
+                    .filter(|s| !s.is_empty() && s.len() <= 250)
+                    .map(str::to_owned)
+                    .ok_or("Missing stable saved socket ID")
+            };
+            let slot = id(&r["slot"])?;
+            let item_id = id(&r["item"])?;
+            let sockets = if let Some(rows) = r.get("sockets") {
+                let rows = rows
+                    .as_array()
+                    .filter(|a| a.len() == 2)
+                    .ok_or("Expected two explicitly recorded ordinary socket positions")?;
+                rows.iter()
+                    .map(|s| {
+                        if s.is_null() {
+                            Ok(SocketState::Empty)
+                        } else if s == "unknown" {
+                            Ok(SocketState::Unknown)
+                        } else {
+                            id(s).map(SocketState::Filled)
+                        }
+                    })
+                    .collect::<Result<Vec<_>, _>>()?
+            } else {
+                vec![SocketState::Filled(id(&r["augment"])?)]
+            };
+            if sockets.iter().all(|s| !matches!(s, SocketState::Filled(_))) {
+                return Err("No checked rune recorded in slot");
+            }
+            Ok(ConfirmedSockets {
+                slot,
+                item_id,
+                capacity: sockets.len() as u8,
+                sockets,
+            })
+        })
+        .collect()
+}
+
 /// Apply zero or more explicitly confirmed rows to a cloned base fixture. Unknown source
 /// sockets and empty sockets never emit a stat. An existing filled capture is never re-applied.
 pub fn apply(base: &Value, overlay: &[ConfirmedSockets]) -> Result<Report, Error> {
