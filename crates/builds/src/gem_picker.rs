@@ -22,19 +22,19 @@ pub struct Candidate {
     pub id: String,
     pub name: String,
 }
-fn record(id: &str) -> Option<&'static Value> {
+pub(super) fn record(id: &str) -> Option<&'static Value> {
     RECORDS["rows"].get(id)
 }
 fn text<'a>(v: &'a Value, k: &str) -> &'a str {
     v[k].as_str().unwrap_or("")
 }
-fn active(id: &str) -> bool {
+pub(super) fn active(id: &str) -> bool {
     record(id).is_some_and(|r| r["mult"].is_null())
         && rules::row(id).is_some_and(|r| matches!(r["role"].as_str(), Some("skill" | "companion")))
         && !id.contains("/SkillGemAscendancy")
         && id != MAGUS
 }
-fn support(id: &str) -> bool {
+pub(super) fn support(id: &str) -> bool {
     record(id).is_some_and(|r| r["mult"].is_u64())
 }
 fn compatible(skill: &str, link: &str, siblings: &[Value], proxy: bool) -> bool {
@@ -133,7 +133,7 @@ pub enum SlotKind {
     SocketedSpell,
 }
 
-fn magus_spell(id: &str) -> bool {
+pub(super) fn magus_spell(id: &str) -> bool {
     active(id)
         && rules::row(id).is_some_and(|r| {
             r["role"] == "skill"
@@ -143,7 +143,7 @@ fn magus_spell(id: &str) -> bool {
 fn spell_link_id(link: &Value) -> Option<&str> {
     link.as_str().or_else(|| link["id"].as_str())
 }
-fn compatible_slot(skill: &str, links: &[Value], link: &str) -> bool {
+pub(super) fn compatible_slot(skill: &str, links: &[Value], link: &str) -> bool {
     compatible(skill, link, links, false)
         || (skill == MAGUS
             && links.iter().any(|child| {
@@ -177,7 +177,11 @@ pub fn kind(v: &Value, t: Target) -> Option<SlotKind> {
         return None;
     }
     let link = &row["links"][i];
-    if link.is_null() || link["mult"].is_u64() {
+    if link.is_null()
+        || link["mult"].is_u64()
+        || link["kind"] == "support"
+        || link["unknown"] == true
+    {
         return Some(SlotKind::Support);
     }
     (parent == MAGUS && magus_spell(text(link, "id"))).then_some(SlotKind::SocketedSpell)

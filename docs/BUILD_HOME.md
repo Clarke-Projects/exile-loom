@@ -26,14 +26,27 @@ Native backups preserve the supported workspace and per-build test log. Exact
 GGG-compatible files and PoB 2 exports are imported as reference profiles, not
 promoted to the active build. Unknown or invalid content is not guessed.
 The archive is reversible; archive/restore does not touch the live game or HTML.
+To remove a local build, choose **Delete…** on its row and confirm. To find an
+archived build first, enable **Show archived**. Deletion removes the selected
+record and its saved planner data; it does not touch other builds. Export a
+backup first if you might want it again. The bundled Demon Magus plan is
+protected and becomes active if you delete the currently open local build.
 
 ## Gem edits in the current plan
 
 **Skill Gems → Planned gems** saves to the current build, including the built-in
 Demon Magus plan. The shipped seed stays untouched; its editable local links
 are saved under the same plan and included in its explicit exports. Creating a
-separate build still requires **Duplicate** or **New**. Captured builds and
-imported references are not edited through the planned picker.
+separate build still requires **Duplicate** or **New**.
+
+For the bundled character, **Skill Gems → In-game gems → Set I / Set II**
+lets you edit the recorded skill and support gems for that set. Click the
+gem or its socket. Edits are saved separately from the plan and the original
+capture, and don't change anything in PoE. Old screenshot damage isn't
+displayed as a reading of an edited skill. A screenshot cannot be attributed
+to another build automatically, so creator references remain read-only.
+After using the current release, do not open older binaries against the same
+saved database.
 
 Demon Magus's five planned sockets accept eligible socketed spells and supports.
 Pick the gem type for a socket or use **Clear socket**, then fill the empty

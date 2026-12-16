@@ -699,6 +699,7 @@ fn window_session(
             let dispatch = Rc::new(RefCell::new(None::<std::rc::Weak<ChangeBuild>>));
             let change: Rc<ChangeBuild> = {
                 let dispatch = dispatch.clone();
+                let captured_resume = Rc::new(Cell::new(None::<builds::captured_gems::WeaponSet>));
                 let p = p.to_owned();
                 let stack = stack.downgrade();
                 let store = store.clone();
@@ -869,13 +870,60 @@ fn window_session(
                     let live_model = Rc::new(RefCell::new(model.clone()));
                     let gem_editor = {
                         let (store, dispatch) = (store.clone(), dispatch.clone());
+                        let captured_resume = captured_resume.clone();
+                        let selected_capture = captured_resume.take();
                         Rc::new(move |source: &builds::Build| {
                             if !persistent || !source.snapshot || source.archived {
                                 return None;
                             }
                             let (source, store, dispatch) =
                                 (source.clone(), store.clone(), dispatch.clone());
+                            let capture = if source.id == 0 {
+                                use builds::captured_gems::WeaponSet;
+                                let sets =
+                                    store.captured_gem_groups(0, WeaponSet::I).and_then(|a| {
+                                        store
+                                            .captured_gem_groups(0, WeaponSet::II)
+                                            .map(|b| Rc::new([a, b]))
+                                    });
+                                sets.ok().map(|sets| {
+                                    let (store, dispatch, resume) =
+                                        (store.clone(), dispatch.clone(), captured_resume.clone());
+                                    let expected = sets.clone();
+                                    skill_browser::CaptureEdit {
+                                        sets,
+                                        resume: selected_capture,
+                                        save: Rc::new(move |set, target, id, level| {
+                                            let change = dispatch
+                                                .borrow()
+                                                .as_ref()
+                                                .and_then(std::rc::Weak::upgrade)
+                                                .ok_or(
+                                                    "Build navigation is no longer available.",
+                                                )?;
+                                            store
+                                                .edit_captured_gem(
+                                                    0,
+                                                    set,
+                                                    &expected[usize::from(set == WeaponSet::II)],
+                                                    target,
+                                                    id,
+                                                    level,
+                                                )
+                                                .map_err(|e| e.to_string())?;
+                                            let source =
+                                                store.builtin_plan().map_err(|e| e.to_string())?;
+                                            resume.set(Some(set));
+                                            change(source, false);
+                                            Ok(())
+                                        }),
+                                    }
+                                })
+                            } else {
+                                None
+                            };
                             Some(skill_browser::GemEdit {
+                                capture,
                                 save: Rc::new(move |target, id, level| {
                                     let change = dispatch
                                         .borrow()
@@ -1519,6 +1567,139 @@ mod session_tests {
         assert!(find(&root, |w| w.widget_name() == row).is_some());
         window.close();
         drop(db);
+        std::fs::remove_dir_all(&folder).unwrap();
+    }
+
+    #[test]
+    #[ignore = "requires a local GTK display and the pinned catalog"]
+    fn native_capture_gems_stay_in_set_and_keep_archive_and_plan() {
+        use builds::captured_gems::WeaponSet;
+        gtk::init().unwrap();
+        let folder =
+            std::env::temp_dir().join(format!("magus-captured-gem-ui-{}", std::process::id()));
+        std::fs::create_dir(&folder).unwrap();
+        let path = folder.join("local.sqlite");
+        let db = Rc::new(builds::Store::open(&path).unwrap());
+        let release = catalog::default_release();
+        let app = gtk::Application::builder()
+            .application_id("io.github.demonmagus.CapturedGemsQA")
+            .flags(gtk::gio::ApplicationFlags::NON_UNIQUE)
+            .build();
+        app.register(None::<&gtk::gio::Cancellable>).unwrap();
+        window_session(
+            &app,
+            &release,
+            false,
+            Some("skills"),
+            false,
+            Some(db.clone()),
+        );
+        let window = app.active_window().unwrap();
+        let root = window.child().unwrap();
+        let before = db.builtin_plan().unwrap().model(calc::planned());
+        let set_i = db.captured_gem_groups(0, WeaponSet::I).unwrap();
+        let control = |name| {
+            find(&root, |w| w.widget_name() == name && w.is_mapped())
+                .unwrap_or_else(|| panic!("missing visible control {name}"))
+        };
+        let open = || {
+            settle();
+            gtk::Window::list_toplevels()
+                .into_iter()
+                .filter_map(|w| w.downcast::<gtk::Window>().ok())
+                .find(|w| w.widget_name() == "gem-slot-picker" && w.is_mapped())
+                .unwrap()
+        };
+        let save = |d: &gtk::Window, query: &str, lv: Option<f64>| {
+            if let Some(level) = lv {
+                find(d.upcast_ref(), |w| w.widget_name() == "gem-picker-level")
+                    .unwrap()
+                    .downcast::<gtk::SpinButton>()
+                    .unwrap()
+                    .set_value(level);
+            }
+            find(d.upcast_ref(), |w| w.widget_name() == "gem-picker-query")
+                .unwrap()
+                .downcast::<gtk::SearchEntry>()
+                .unwrap()
+                .set_text(query);
+            let button = find(d.upcast_ref(), |w| w.widget_name() == "gem-picker-apply")
+                .unwrap()
+                .downcast::<gtk::Button>()
+                .unwrap();
+            assert!(button.is_sensitive(), "{query} is a pinned selection");
+            button.emit_clicked();
+            settle();
+            assert!(!d.is_visible(), "{query} was saved");
+        };
+        let label_has = |w: &gtk::Widget, needle: &str| {
+            find(w, |w| {
+                w.downcast_ref::<gtk::Label>()
+                    .is_some_and(|l| l.text().contains(needle))
+            })
+            .is_some()
+        };
+        settle();
+        control("skill-source-captured")
+            .downcast::<gtk::Button>()
+            .unwrap()
+            .emit_clicked();
+        control("skill-captured-set-II")
+            .downcast::<gtk::ToggleButton>()
+            .unwrap()
+            .set_active(true);
+        settle();
+        let entangle = |root: &gtk::Widget| {
+            find(root, |w| {
+                w.widget_name() == "skill-group-8" && w.is_mapped()
+            })
+            .unwrap()
+        };
+        assert!(label_has(&entangle(&root), "1,085.47 recorded tooltip DPS"));
+        control("skill-support-8-4")
+            .downcast::<gtk::Button>()
+            .unwrap()
+            .emit_clicked();
+        save(&open(), "Efficiency II", None);
+        assert!(
+            control("skill-captured-set-II")
+                .downcast::<gtk::ToggleButton>()
+                .unwrap()
+                .is_active()
+        );
+        assert!(!label_has(&entangle(&root), "1,085.47"));
+        assert!(label_has(&entangle(&root), "User-edited in-game record"));
+        let after_support = db.captured_gem_groups(0, WeaponSet::II).unwrap();
+        assert_eq!(after_support[8]["links"][4]["name"], "Efficiency II");
+        assert_eq!(after_support[8]["lv"], 17);
+        entangle(&root)
+            .downcast::<gtk::ToggleButton>()
+            .unwrap()
+            .emit_clicked();
+        save(&open(), "Spark", Some(24.));
+        assert!(
+            control("skill-captured-set-II")
+                .downcast::<gtk::ToggleButton>()
+                .unwrap()
+                .is_active()
+        );
+        let reopened = builds::Store::open(&path).unwrap();
+        let second = reopened.captured_gem_groups(0, WeaponSet::II).unwrap();
+        assert_eq!(second[8]["name"], "Spark");
+        assert_eq!(second[8]["lv"], 24);
+        assert_eq!(second[7], after_support[7]);
+        assert_eq!(
+            reopened.captured_gem_groups(0, WeaponSet::I).unwrap(),
+            set_i
+        );
+        assert_eq!(
+            reopened.builtin_plan().unwrap().model(calc::planned()),
+            before
+        );
+        assert_eq!(reopened.list().unwrap().len(), 1);
+        assert_eq!(reopened.active().unwrap(), 0);
+        window.close();
+        drop(reopened);
         std::fs::remove_dir_all(&folder).unwrap();
     }
 

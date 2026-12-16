@@ -1,6 +1,9 @@
 //! Native build directory. Built-in content is protected. User workspaces currently
 //! hold a blank model or a copy of the pinned source; they don't change legacy files.
 use rusqlite::{Connection, OptionalExtension, params};
+mod deletion;
+pub use deletion::DeletedBuild;
+pub mod captured_gems;
 pub mod gem_picker;
 mod planned_hound;
 pub mod readings;
@@ -232,7 +235,7 @@ impl Store {
                 tx.execute_batch("ALTER TABLE builds ADD COLUMN payload TEXT;")?;
                 tx.execute("UPDATE builds SET payload=?1 WHERE snapshot=1", [BUNDLED])?;
             }
-            2..=9 => {}
+            2..=10 => {}
             _ => {
                 return Err(
                     "Unsupported builds database schema; it has been left untouched.".into(),
@@ -267,6 +270,16 @@ impl Store {
                 "CREATE TABLE builtin_gem_edits(
                 singleton INTEGER PRIMARY KEY CHECK(singleton=0), payload TEXT NOT NULL);
                 PRAGMA user_version=9;",
+            )?;
+        }
+        if version < 10 {
+            tx.execute_batch(
+                "CREATE TABLE captured_gem_edits(
+                build_id INTEGER NOT NULL,
+                weapon_set TEXT NOT NULL CHECK(weapon_set IN ('I','II')),
+                payload TEXT NOT NULL,
+                PRIMARY KEY(build_id,weapon_set));
+                PRAGMA user_version=10;",
             )?;
         }
         tx.commit()?;
@@ -1490,7 +1503,7 @@ mod tests {
         assert_eq!(
             s.db.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0))
                 .unwrap(),
-            9
+            10
         );
         drop(s);
         std::fs::remove_dir_all(folder).unwrap();
@@ -1510,7 +1523,7 @@ mod tests {
             assert_ne!(copy.id, 0);
             store
                 .db
-                .execute_batch("DROP TABLE builtin_gem_edits; PRAGMA user_version=8;")
+                .execute_batch("DROP TABLE builtin_gem_edits; DROP TABLE captured_gem_edits; PRAGMA user_version=8;")
                 .unwrap();
         }
         let status = gem_picker::Target {

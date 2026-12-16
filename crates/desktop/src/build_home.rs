@@ -438,6 +438,82 @@ fn dialog(
     name.grab_focus();
     name.select_region(0, -1);
 }
+fn confirm_delete(
+    win: &gtk::ApplicationWindow,
+    store: Rc<Store>,
+    build: Build,
+    status: gtk::Label,
+    on: Change,
+    refresh: Refresh,
+) {
+    let dialog = gtk::Window::builder()
+        .title("Delete build?")
+        .transient_for(win)
+        .modal(true)
+        .default_width(460)
+        .resizable(false)
+        .build();
+    dialog.add_css_class("planner-app");
+    let body = content();
+    body.append(&heading(&format!("Delete {}?", build.name)));
+    body.append(&label(
+        "This permanently removes the local build and its saved planner data. It cannot be undone. Export a backup first if you want to keep a copy.",
+    ));
+    if store.active().ok() == Some(build.id) {
+        body.append(&styled(
+            "Demon Magus will become the active build.",
+            "planner-note",
+        ));
+    }
+    let error = styled("", "build-error");
+    body.append(&error);
+    let actions = gtk::Box::new(gtk::Orientation::Horizontal, 7);
+    actions.set_halign(gtk::Align::End);
+    let cancel = gtk::Button::with_label("Cancel");
+    let confirm = gtk::Button::with_label("Delete permanently");
+    confirm.add_css_class("destructive-action");
+    actions.append(&cancel);
+    actions.append(&confirm);
+    body.append(&actions);
+    dialog.set_child(Some(&body));
+    dialog.set_default_widget(Some(&cancel));
+    let dismiss = dialog.downgrade();
+    cancel.connect_clicked(move |_| {
+        if let Some(dialog) = dismiss.upgrade() {
+            dialog.close();
+        }
+    });
+    let dismiss = dialog.downgrade();
+    let escape = gtk::EventControllerKey::new();
+    escape.connect_key_pressed(move |_, key, _, _| {
+        if key == gtk::gdk::Key::Escape {
+            if let Some(dialog) = dismiss.upgrade() {
+                dialog.close();
+            }
+            return gtk::glib::Propagation::Stop;
+        }
+        gtk::glib::Propagation::Proceed
+    });
+    dialog.add_controller(escape);
+    let dismiss = dialog.downgrade();
+    confirm.connect_clicked(move |confirm| match store.delete(build.id) {
+        Ok(deleted) => {
+            confirm.set_sensitive(false);
+            if let Some(plan) = deleted.active_fallback {
+                on(plan, false);
+            }
+            refresh();
+            status.set_text(&format!("Deleted {}.", deleted.name));
+            if let Some(dialog) = dismiss.upgrade() {
+                dialog.close();
+            }
+        }
+        Err(e) => error.set_text(&e.to_string()),
+    });
+    dialog.present();
+    cancel.grab_focus();
+}
+
 pub fn page(
     win: &gtk::ApplicationWindow,
     release: &Path,
@@ -674,6 +750,26 @@ pub fn page(
                                 );
                             }
                         }));
+                        let (s, delete_on, delete_refresh, br, w, delete_status) = (
+                            store.clone(),
+                            on.clone(),
+                            rise.clone(),
+                            x.clone(),
+                            win.downgrade(),
+                            status.clone(),
+                        );
+                        line.append(&button("Delete…", move || {
+                            if let Some(w) = w.upgrade() {
+                                confirm_delete(
+                                    &w,
+                                    s.clone(),
+                                    br.clone(),
+                                    delete_status.clone(),
+                                    delete_on.clone(),
+                                    delete_refresh.clone(),
+                                );
+                            }
+                        }));
                         let (s, on, status, br) =
                             (store.clone(), on.clone(), status.clone(), x.clone());
                         line.append(&button(
@@ -777,25 +873,23 @@ pub fn page(
 mod tests {
     use super::*;
 
+    fn find(w: &gtk::Widget, pred: impl Fn(&gtk::Widget) -> bool + Copy) -> Option<gtk::Widget> {
+        if pred(w) {
+            return Some(w.clone());
+        }
+        let mut child = w.first_child();
+        while let Some(c) = child {
+            if let Some(found) = find(&c, pred) {
+                return Some(found);
+            }
+            child = c.next_sibling();
+        }
+        None
+    }
+
     #[test]
     #[ignore = "requires an isolated native GTK display"]
     fn native_pob_duplicate_notice_keeps_active_workspace() {
-        fn find(
-            w: &gtk::Widget,
-            pred: impl Fn(&gtk::Widget) -> bool + Copy,
-        ) -> Option<gtk::Widget> {
-            if pred(w) {
-                return Some(w.clone());
-            }
-            let mut child = w.first_child();
-            while let Some(c) = child {
-                if let Some(found) = find(&c, pred) {
-                    return Some(found);
-                }
-                child = c.next_sibling();
-            }
-            None
-        }
         gtk::init().unwrap();
         let host = gtk::ApplicationWindow::builder()
             .title("Builds test")
@@ -849,5 +943,98 @@ mod tests {
             assert_eq!(store.active().unwrap(), active.id);
         }
         assert_eq!(refreshes.get(), 1);
+    }
+    #[test]
+    #[ignore = "requires an isolated native GTK display"]
+    fn native_build_deletion_requires_confirmation_and_preserves_selection() {
+        fn within(win: &gtk::ApplicationWindow, id: i64) -> Option<gtk::Widget> {
+            find(win.upcast_ref(), |w| {
+                w.widget_name().as_str() == format!("build-record-{id}")
+            })
+        }
+        fn named_button(w: &gtk::Widget, label: &'static str) -> Option<gtk::Button> {
+            find(w, |w| {
+                w.downcast_ref::<gtk::Button>()
+                    .is_some_and(|b| b.label().as_deref() == Some(label))
+            })
+            .and_downcast::<gtk::Button>()
+        }
+        fn prompt() -> gtk::Window {
+            gtk::Window::list_toplevels()
+                .into_iter()
+                .filter_map(|w| w.downcast::<gtk::Window>().ok())
+                .find(|w| w.is_visible() && w.title().as_deref() == Some("Delete build?"))
+                .unwrap()
+        }
+        gtk::init().unwrap();
+        let host = gtk::ApplicationWindow::builder()
+            .title("Builds test")
+            .build();
+        let store = Rc::new(Store::memory().unwrap());
+        let keeper = store.create("Keep this", "Witch", "", false).unwrap();
+        let active = store.create("Delete active", "Witch", "", false).unwrap();
+        let archived = store.create("Delete archived", "Witch", "", false).unwrap();
+        store.archive(archived.id, true).unwrap();
+        store.select(active.id).unwrap();
+        let switches = Rc::new(RefCell::new(Vec::new()));
+        let on: Change = {
+            let switches = switches.clone();
+            Rc::new(move |b, navigate| switches.borrow_mut().push((b.id, navigate)))
+        };
+        let page = page(
+            &host,
+            &catalog::default_release(),
+            store.clone(),
+            true,
+            "",
+            on,
+        );
+        host.set_child(Some(&page));
+        host.present();
+
+        assert!(named_button(&within(&host, 0).unwrap(), "Delete…").is_none());
+        assert!(within(&host, archived.id).is_none());
+        let show = find(host.upcast_ref(), |w| {
+            w.downcast_ref::<gtk::CheckButton>()
+                .is_some_and(|b| b.label().as_deref() == Some("Show archived"))
+        })
+        .and_downcast::<gtk::CheckButton>()
+        .unwrap();
+        show.set_active(true);
+        named_button(&within(&host, archived.id).unwrap(), "Delete…")
+            .unwrap()
+            .emit_clicked();
+        let dialog = prompt();
+        assert_eq!(
+            dialog
+                .default_widget()
+                .and_downcast::<gtk::Button>()
+                .unwrap()
+                .label()
+                .as_deref(),
+            Some("Cancel")
+        );
+        named_button(dialog.upcast_ref(), "Cancel")
+            .unwrap()
+            .emit_clicked();
+        assert!(!dialog.is_visible());
+        assert!(within(&host, archived.id).is_some());
+        assert!(switches.borrow().is_empty());
+
+        for (id, expected_active) in [(archived.id, active.id), (active.id, 0)] {
+            named_button(&within(&host, id).unwrap(), "Delete…")
+                .unwrap()
+                .emit_clicked();
+            let dialog = prompt();
+            named_button(dialog.upcast_ref(), "Delete permanently")
+                .unwrap()
+                .emit_clicked();
+            assert!(!dialog.is_visible());
+            assert!(within(&host, id).is_none());
+            assert!(within(&host, keeper.id).is_some());
+            assert_eq!(store.active().unwrap(), expected_active);
+        }
+        assert_eq!(switches.borrow().as_slice(), &[(0, false)]);
+        host.close();
     }
 }

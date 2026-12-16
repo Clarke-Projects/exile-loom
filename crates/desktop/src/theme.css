@@ -48,6 +48,8 @@
 .planner-app .active-build { border-color: #9c8050; background: #24372a; }
 .planner-app .build-error { color: #ffb1a3; }
 .planner-app .suggested-action { background: #315740; border-color: #6b9478; color: #f0fff2; }
+.planner-app .destructive-action { background: #653731; border-color: #ac6459; color: #fff0e8; }
+.planner-app .destructive-action:hover { background: #823f35; border-color: #dc8d7e; }
 
 /* Breeze can combine a 6px cross-axis minimum, 10px of border and
    -18px of margins on GtkGizmo's scrollbar slider (-2px). Override
@@ -207,7 +209,7 @@
 .diff-slot-name { font-size: 12px; }
 .diff-item { min-height: 65px; }
 
-/* Read-only native gem workbench, shared by Overview and the dedicated page. */
+/* Native gem workbench, shared by Overview and the dedicated page. */
 .skill-browser .title-1 { color: #f2e7d0; }
 .skill-browser-tile, .skill-browser-inspector { background: #17231d; border: 1px solid #42584a; border-radius: 8px; padding: 7px; }
 .skill-browser-inspector { padding: 11px; }
@@ -218,10 +220,12 @@
 .skill-browser-caption { color: #d3ddc8; font-weight: bold; }
 .skill-browser-kind { color: #b6cabc; font-size: 11px; }
 .skill-browser-gem-name { color: #f0dfb8; font-weight: bold; }
-.skill-browser-unknown-icon { color: #d1bb87; border: 1px solid #716e4b; border-radius: 16px; }
+.skill-browser-unknown-icon { color: #d1bb87; border: 1px solid #716e4b; border-radius: 50%; }
+.skill-browser-unknown-icon label { font-size: 11px; }
 .planner-app .skill-browser-action, .planner-app .skill-browser-gem-button { border-color: #5b654e; background: #20352a; }
 .planner-app .skill-browser-action.active-build,
 .planner-app .skill-browser-action:checked,
 .planner-app .skill-browser-gem-button:checked { background: #393124; border-color: #b19560; color: #f4d396; }
 .planner-app .skill-browser-gem-button { padding: 4px; }
 .planner-app .skill-browser-socket { padding: 2px 4px; background: #1c2a22; border-color: #465e51; min-width: 0; min-height: 0; }
+.planner-app .skill-browser-socket-compact { padding: 3px; border-radius: 50%; }
