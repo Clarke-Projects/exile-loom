@@ -1133,6 +1133,42 @@ mod session_tests {
             info.width(),
             info.height()
         );
+        let search = find(pane.upcast_ref(), |w| w.widget_name() == "codex-query")
+            .unwrap()
+            .downcast::<gtk::SearchEntry>()
+            .unwrap();
+        let show_record = |name| {
+            search.set_text(name);
+            search.emit_by_name::<()>("search-changed", &[]);
+            settle();
+            let b = info.buffer();
+            b.text(&b.start_iter(), &b.end_iter(), true)
+        };
+        let headhunter = show_record("Headhunter");
+        for expected in [
+            "Path of Building template\nBase type: Heavy Belt",
+            "Implicit modifiers",
+            "Has (1-3) Charm Slot",
+            "(20-30)% increased Stun Threshold",
+            "Explicit modifiers",
+            "+(40-60) to maximum Life",
+            "+(10-20) to Strength",
+            "+(10-20) to Dexterity",
+            "When you kill a Rare monster, you gain its Modifiers for 60 seconds",
+        ] {
+            assert!(headhunter.contains(expected), "Headhunter missing: {expected}");
+        }
+        let ullr = show_record("Bones of Ullr");
+        assert!(ullr.contains("Verified current variant"));
+        assert!(ullr.contains("(20-30)% increased Reservation Efficiency"));
+        assert!(!ullr.contains("reduced Reservation Efficiency") && !ullr.contains("to maximum Mana"));
+        let belt = show_record("Heavy Belt");
+        assert!(belt.contains("Drop level: 50") && belt.contains("Inventory size: 2 × 1"));
+        assert!(belt.contains("(20-30)% increased Stun Threshold"));
+        assert!(!belt.contains("BeltImplicitIncreasedStunThreshold1"));
+        let unknown = show_record("Cradle of Blood");
+        assert!(unknown.contains("No modifier template is available"));
+        assert!(!unknown.contains("Explicit modifiers"));
         win.close();
     }
 

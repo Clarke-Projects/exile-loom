@@ -93,11 +93,169 @@ fn populate(
     }
 }
 
+/// Render the single verified current variant, or an unbranched pinned
+/// template. Never merge historical, alternate or versioned modifiers.
+fn append_unique_detail(out: &mut String, v: &serde_json::Value) {
+    let append_section = |out: &mut String, heading: &str, lines: &[&str]| {
+        if !lines.is_empty() {
+            out.push_str(&format!("{heading}\n{}\n\n", lines.join("\n")));
+        }
+    };
+    let current = &v["currentTemplate"];
+    let mut implicit = Vec::new();
+    let mut explicit = Vec::new();
+    let mut meta = Vec::new();
+    let mut level = None;
+    let (base, source) = if let Some(base) = current["base"].as_str() {
+        let template_lines = |key| {
+            current[key]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|line| line.as_str())
+                .collect::<Vec<_>>()
+        };
+        implicit = template_lines("implicit");
+        explicit = template_lines("explicit");
+        level = current["level"].as_u64();
+        (base, current["source"].as_str())
+    } else {
+        let Some(templates) = v["templates"].as_array() else {
+            return;
+        };
+        let [template] = templates.as_slice() else {
+            out.push_str(if templates.is_empty() {
+                "No modifier template is available in the pinned catalog.\n\n"
+            } else {
+                "Current modifiers are not resolved across the pinned templates. See Raw catalog record for source variants.\n\n"
+            });
+            return;
+        };
+        let Some(base) = template["base"].as_str().filter(|s| is_plain_base(s)) else {
+            out.push_str("Current base and modifiers are not resolved. See Raw catalog record for source variants.\n\n");
+            return;
+        };
+        let Some(lines) = template["lines"].as_array() else {
+            return;
+        };
+        let mut implicit_count = None;
+        for line in lines {
+            let Some(mut line) = line.as_str() else {
+                return;
+            };
+            if line.is_empty() {
+                continue;
+            }
+            if [
+                "Variant:",
+                "Selected Variant:",
+                "Has Alt Variant",
+                "Selected Alt Variant",
+                "Version:",
+                "Allow Duplicate Variants:",
+            ]
+            .iter()
+            .any(|prefix| line.starts_with(prefix))
+            {
+                out.push_str("Current modifiers are not resolved across the pinned variants. See Raw catalog record for source variants.\n\n");
+                return;
+            }
+            if let Some(n) = line.strip_prefix("Implicits: ") {
+                if implicit_count.is_some() || !implicit.is_empty() || !explicit.is_empty() {
+                    out.push_str("The source implicit and explicit modifiers cannot be separated safely.\n\n");
+                    return;
+                }
+                let Ok(n) = n.parse::<usize>() else { return };
+                implicit_count = Some(n);
+                continue;
+            }
+            if let Some(n) = line.strip_prefix("Requires Level ") {
+                level = n.parse().ok();
+                continue;
+            }
+            if [
+                "League:",
+                "Source:",
+                "Sockets:",
+                "Quality:",
+                "Limited to:",
+                "Radius:",
+            ]
+            .iter()
+            .any(|prefix| line.starts_with(prefix))
+            {
+                meta.push(line);
+                continue;
+            }
+            // Tags and unscalable flags describe the following effect; version
+            // and variant directives decide whether it exists and must not be stripped.
+            while let Some((tag, rest)) = line.strip_prefix('{').and_then(|s| s.split_once('}')) {
+                if tag.starts_with("tags:") || tag == "unscalable" {
+                    line = rest;
+                } else {
+                    out.push_str("Current modifiers are not resolved across the pinned variants. See Raw catalog record for source variants.\n\n");
+                    return;
+                }
+            }
+            if implicit.len() < implicit_count.unwrap_or(0) {
+                implicit.push(line);
+            } else {
+                explicit.push(line);
+            }
+        }
+        if implicit.len() != implicit_count.unwrap_or(0) {
+            out.push_str(
+                "The source implicit and explicit modifiers cannot be separated safely.\n\n",
+            );
+            return;
+        }
+        (base, template["source"].as_str())
+    };
+    out.push_str(if current["base"].is_string() {
+        "Verified current variant\n"
+    } else {
+        "Path of Building template\n"
+    });
+    out.push_str(&format!("Base type: {base}\n"));
+    if let Some(level) = level {
+        out.push_str(&format!("Requires Level {level}\n"));
+    }
+    out.push('\n');
+    append_section(out, "Implicit modifiers", &implicit);
+    append_section(out, "Explicit modifiers", &explicit);
+    append_section(out, "Template information", &meta);
+    if implicit.is_empty() && explicit.is_empty() {
+        out.push_str("No modifiers were provided by the pinned template.\n\n");
+    }
+    if let Some(source) = source {
+        out.push_str(&format!("Path of Building source\n{source}\n\n"));
+    }
+}
+
+fn is_plain_base(base: &str) -> bool {
+    !base.is_empty() && !base.starts_with('{') && !base.contains(':')
+}
+
 fn codex_detail(e: &Entry, release: &Path) -> String {
     let mut out = format!("{}\n{}\n\n", e.name, e.category);
     let Ok(v) = serde_json::from_str::<serde_json::Value>(&e.detail) else {
         return out + "No readable catalog detail.";
     };
+    if e.id.starts_with("unique:") {
+        append_unique_detail(&mut out, &v);
+    } else if v["properties"].is_object() && v["state"].is_string() {
+        if let Some(level) = v["dropLevel"].as_u64().filter(|level| *level > 0) {
+            out.push_str(&format!("Drop level: {level}\n"));
+        }
+        if let Some(size) = v["size"].as_array() {
+            if let [width, height] = size.as_slice() {
+                if let Some((width, height)) = width.as_u64().zip(height.as_u64()) {
+                    out.push_str(&format!("Inventory size: {width} × {height}\n"));
+                }
+            }
+        }
+        out.push('\n');
+    }
     for key in ["requirements", "properties"] {
         if let Some(fields) = v[key].as_object() {
             let lines = fields
@@ -121,6 +279,24 @@ fn codex_detail(e: &Entry, release: &Path) -> String {
                         if let Ok(Some(record)) = catalog::exact(release, Module::Skills, line) {
                             return record.name;
                         }
+                    }
+                    if key == "implicits" {
+                        let id = format!("mod:{line}");
+                        for module in [Module::Specials, Module::Prefixes, Module::Suffixes] {
+                            if let Ok(Some(record)) = catalog::exact(release, module, &id) {
+                                if let Ok(detail) =
+                                    serde_json::from_str::<serde_json::Value>(&record.detail)
+                                {
+                                    if let Some(text) = detail["text"]
+                                        .as_str()
+                                        .filter(|text| !text.trim().is_empty())
+                                    {
+                                        return clean_game_text(text);
+                                    }
+                                }
+                            }
+                        }
+                        return format!("Description unavailable ({line})");
                     }
                     clean_game_text(line)
                 })
