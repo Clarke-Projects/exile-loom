@@ -1,0 +1,49 @@
+{
+  "Witch": [
+    "Abyssal Lich",
+    "Blood Mage",
+    "Infernalist",
+    "Lich"
+  ],
+  "Ranger": [
+    "Deadeye",
+    "Pathfinder"
+  ],
+  "Duelist": [
+    "Knight",
+    "Master at Arms"
+  ],
+  "Shadow": [
+    "Assassin",
+    "Infiltrator"
+  ],
+  "Warrior": [
+    "Smith of Kitava",
+    "Titan",
+    "Warbringer"
+  ],
+  "Sorceress": [
+    "Chronomancer",
+    "Disciple of Varashta",
+    "Stormweaver"
+  ],
+  "Huntress": [
+    "Amazon",
+    "Ritualist",
+    "Spirit Walker"
+  ],
+  "Mercenary": [
+    "Gemling Legionnaire",
+    "Tactician",
+    "Witchhunter"
+  ],
+  "Monk": [
+    "Acolyte of Chayula",
+    "Invoker",
+    "Martial Artist"
+  ],
+  "Druid": [
+    "Oracle",
+    "Shaman"
+  ]
+}

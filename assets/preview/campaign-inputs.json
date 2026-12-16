@@ -1,0 +1,1138 @@
+{
+  "ruleset": "1.0.0.4",
+  "source_sha256": "e6d2d8578fbb08e67cfe819e96d3f66c37a570ba5e4d0ff640a253ff5bdf9c59",
+  "sources": {
+    "weaponSet": "https://poe2db.tw/us/Weapon_Set_Passive_Skill_Points",
+    "questItems": "https://poe2db.tw/us/Quest_Items",
+    "quests": "https://poe2db.tw/us/Quest",
+    "pobBudget": "https://github.com/PathOfBuildingCommunity/PathOfBuilding-PoE2/blob/v0.26.0/src/Modules/Build.lua#L970-L1029",
+    "officialSystem": "https://pathofexile2.com/community/post/2895"
+  },
+  "rows": [
+    {
+      "id": "beira",
+      "chapter": 1,
+      "name": "Beira of the Rotten Pack",
+      "location": "Clearfell",
+      "options": [
+        {
+          "id": "claim",
+          "label": "+10% Cold resistance",
+          "modeled": true,
+          "unmodeled": false,
+          "source": "https://poe2db.tw/us/Quest_Items",
+          "spirit": 0,
+          "attributes": [
+            0,
+            0,
+            0
+          ],
+          "resistances": [
+            0,
+            10,
+            0,
+            0
+          ],
+          "campaign_weapon_set_points": 0,
+          "expedition_weapon_set_points": 0
+        }
+      ]
+    },
+    {
+      "id": "crowbell",
+      "chapter": 1,
+      "name": "The Crowbell",
+      "location": "Hunting Grounds",
+      "options": [
+        {
+          "id": "claim",
+          "label": "+2 weapon-set points",
+          "modeled": true,
+          "unmodeled": false,
+          "source": "https://poe2db.tw/us/Weapon_Set_Passive_Skill_Points",
+          "spirit": 0,
+          "attributes": [
+            0,
+            0,
+            0
+          ],
+          "resistances": [
+            0,
+            0,
+            0,
+            0
+          ],
+          "campaign_weapon_set_points": 2,
+          "expedition_weapon_set_points": 0
+        }
+      ]
+    },
+    {
+      "id": "gembloom",
+      "chapter": 1,
+      "name": "Gembloom Skull",
+      "location": "Freythorn · King in the Mists",
+      "options": [
+        {
+          "id": "claim",
+          "label": "+30 Spirit",
+          "modeled": true,
+          "unmodeled": false,
+          "source": "https://poe2db.tw/us/Quest_Items",
+          "spirit": 30,
+          "attributes": [
+            0,
+            0,
+            0
+          ],
+          "resistances": [
+            0,
+            0,
+            0,
+            0
+          ],
+          "campaign_weapon_set_points": 0,
+          "expedition_weapon_set_points": 0
+        }
+      ]
+    },
+    {
+      "id": "una",
+      "chapter": 1,
+      "name": "Una’s Lute",
+      "location": "Ogham Farmlands",
+      "options": [
+        {
+          "id": "claim",
+          "label": "+2 weapon-set points",
+          "modeled": true,
+          "unmodeled": false,
+          "source": "https://poe2db.tw/us/Weapon_Set_Passive_Skill_Points",
+          "spirit": 0,
+          "attributes": [
+            0,
+            0,
+            0
+          ],
+          "resistances": [
+            0,
+            0,
+            0,
+            0
+          ],
+          "campaign_weapon_set_points": 2,
+          "expedition_weapon_set_points": 0
+        }
+      ]
+    },
+    {
+      "id": "candlemass",
+      "chapter": 1,
+      "name": "Candlemass’ Essence",
+      "location": "Ogham Manor",
+      "options": [
+        {
+          "id": "claim",
+          "label": "+20 maximum Life",
+          "modeled": false,
+          "unmodeled": true,
+          "source": "https://poe2db.tw/us/Quest_Items",
+          "spirit": 0,
+          "attributes": [
+            0,
+            0,
+            0
+          ],
+          "resistances": [
+            0,
+            0,
+            0,
+            0
+          ],
+          "campaign_weapon_set_points": 0,
+          "expedition_weapon_set_points": 0
+        }
+      ]
+    },
+    {
+      "id": "kabala-book",
+      "chapter": 2,
+      "name": "Kabala’s Book",
+      "location": "Keth",
+      "options": [
+        {
+          "id": "claim",
+          "label": "+2 weapon-set points",
+          "modeled": true,
+          "unmodeled": false,
+          "source": "https://poe2db.tw/us/Weapon_Set_Passive_Skill_Points",
+          "spirit": 0,
+          "attributes": [
+            0,
+            0,
+            0
+          ],
+          "resistances": [
+            0,
+            0,
+            0,
+            0
+          ],
+          "campaign_weapon_set_points": 2,
+          "expedition_weapon_set_points": 0
+        }
+      ]
+    },
+    {
+      "id": "clans",
+      "chapter": 2,
+      "name": "Ancient Vows",
+      "location": "Valley of the Titans · clan relic altar",
+      "options": [
+        {
+          "id": "kabala",
+          "label": "Kabala · +1 Charm slot, +30% Charm charges gained",
+          "modeled": false,
+          "unmodeled": true,
+          "source": "https://poe2db.tw/us/Quest_Items",
+          "spirit": 0,
+          "attributes": [
+            0,
+            0,
+            0
+          ],
+          "resistances": [
+            0,
+            0,
+            0,
+            0
+          ],
+          "campaign_weapon_set_points": 0,
+          "expedition_weapon_set_points": 0
+        },
+        {
+          "id": "sun",
+          "label": "Sun · +1 Charm slot, +30% Charm duration",
+          "modeled": false,
+          "unmodeled": true,
+          "source": "https://poe2db.tw/us/Quest_Items",
+          "spirit": 0,
+          "attributes": [
+            0,
+            0,
+            0
+          ],
+          "resistances": [
+            0,
+            0,
+            0,
+            0
+          ],
+          "campaign_weapon_set_points": 0,
+          "expedition_weapon_set_points": 0
+        }
+      ]
+    },
+    {
+      "id": "letter",
+      "chapter": 2,
+      "name": "Final Letter",
+      "location": "Deshar · Tradition’s Toll",
+      "options": [
+        {
+          "id": "claim",
+          "label": "+2 weapon-set points",
+          "modeled": true,
+          "unmodeled": false,
+          "source": "https://poe2db.tw/us/Weapon_Set_Passive_Skill_Points",
+          "spirit": 0,
+          "attributes": [
+            0,
+            0,
+            0
+          ],
+          "resistances": [
+            0,
+            0,
+            0,
+            0
+          ],
+          "campaign_weapon_set_points": 2,
+          "expedition_weapon_set_points": 0
+        }
+      ]
+    },
+    {
+      "id": "garukhan",
+      "chapter": 2,
+      "name": "Sisters of Garukhan",
+      "location": "Spires of Deshar",
+      "options": [
+        {
+          "id": "claim",
+          "label": "+10% Lightning resistance",
+          "modeled": true,
+          "unmodeled": false,
+          "source": "https://poe2db.tw/us/Quest_Items",
+          "spirit": 0,
+          "attributes": [
+            0,
+            0,
+            0
+          ],
+          "resistances": [
+            0,
+            0,
+            10,
+            0
+          ],
+          "campaign_weapon_set_points": 0,
+          "expedition_weapon_set_points": 0
+        }
+      ]
+    },
+    {
+      "id": "silverfist",
+      "chapter": 3,
+      "name": "Mighty Silverfist",
+      "location": "Jungle Ruins",
+      "options": [
+        {
+          "id": "claim",
+          "label": "+2 weapon-set points",
+          "modeled": true,
+          "unmodeled": false,
+          "source": "https://poe2db.tw/us/Weapon_Set_Passive_Skill_Points",
+          "spirit": 0,
+          "attributes": [
+            0,
+            0,
+            0
+          ],
+          "resistances": [
+            0,
+            0,
+            0,
+            0
+          ],
+          "campaign_weapon_set_points": 2,
+          "expedition_weapon_set_points": 0
+        }
+      ]
+    },
+    {
+      "id": "draught",
+      "chapter": 3,
+      "name": "Venom Draught",
+      "location": "Venom Crypts · The Slithering Dead",
+      "options": [
+        {
+          "id": "stone",
+          "label": "Stone · +25% Stun threshold",
+          "modeled": false,
+          "unmodeled": true,
+          "source": "https://poe2db.tw/us/Quest_Items",
+          "spirit": 0,
+          "attributes": [
+            0,
+            0,
+            0
+          ],
+          "resistances": [
+            0,
+            0,
+            0,
+            0
+          ],
+          "campaign_weapon_set_points": 0,
+          "expedition_weapon_set_points": 0
+        },
+        {
+          "id": "veil",
+          "label": "Veil · +30% Elemental ailment threshold",
+          "modeled": false,
+          "unmodeled": true,
+          "source": "https://poe2db.tw/us/Quest_Items",
+          "spirit": 0,
+          "attributes": [
+            0,
+            0,
+            0
+          ],
+          "resistances": [
+            0,
+            0,
+            0,
+            0
+          ],
+          "campaign_weapon_set_points": 0,
+          "expedition_weapon_set_points": 0
+        },
+        {
+          "id": "clarity",
+          "label": "Clarity · +25% Mana regeneration",
+          "modeled": false,
+          "unmodeled": true,
+          "source": "https://poe2db.tw/us/Quest_Items",
+          "spirit": 0,
+          "attributes": [
+            0,
+            0,
+            0
+          ],
+          "resistances": [
+            0,
+            0,
+            0,
+            0
+          ],
+          "campaign_weapon_set_points": 0,
+          "expedition_weapon_set_points": 0
+        }
+      ]
+    },
+    {
+      "id": "flame",
+      "chapter": 3,
+      "name": "Flame Core",
+      "location": "Jiquani’s Machinarium · Blackjaw",
+      "options": [
+        {
+          "id": "claim",
+          "label": "+10% Fire resistance",
+          "modeled": true,
+          "unmodeled": false,
+          "source": "https://poe2db.tw/us/Quest_Items",
+          "spirit": 0,
+          "attributes": [
+            0,
+            0,
+            0
+          ],
+          "resistances": [
+            10,
+            0,
+            0,
+            0
+          ],
+          "campaign_weapon_set_points": 0,
+          "expedition_weapon_set_points": 0
+        }
+      ]
+    },
+    {
+      "id": "gemrot",
+      "chapter": 3,
+      "name": "Gemrot Skull",
+      "location": "Azak Bog · Ignagduk",
+      "options": [
+        {
+          "id": "claim",
+          "label": "+30 Spirit",
+          "modeled": true,
+          "unmodeled": false,
+          "source": "https://poe2db.tw/us/Quest_Items",
+          "spirit": 30,
+          "attributes": [
+            0,
+            0,
+            0
+          ],
+          "resistances": [
+            0,
+            0,
+            0,
+            0
+          ],
+          "campaign_weapon_set_points": 0,
+          "expedition_weapon_set_points": 0
+        }
+      ]
+    },
+    {
+      "id": "sacrifice",
+      "chapter": 3,
+      "name": "Blood Sacrifice",
+      "location": "Aggorat · Sacrificial Heart",
+      "options": [
+        {
+          "id": "claim",
+          "label": "+2 weapon-set points",
+          "modeled": true,
+          "unmodeled": false,
+          "source": "https://poe2db.tw/us/Weapon_Set_Passive_Skill_Points",
+          "spirit": 0,
+          "attributes": [
+            0,
+            0,
+            0
+          ],
+          "resistances": [
+            0,
+            0,
+            0,
+            0
+          ],
+          "campaign_weapon_set_points": 2,
+          "expedition_weapon_set_points": 0
+        }
+      ]
+    },
+    {
+      "id": "mist",
+      "chapter": 4,
+      "name": "Mist-shrouded Tome",
+      "location": "Journey’s End · Dark Mists",
+      "options": [
+        {
+          "id": "claim",
+          "label": "+2 weapon-set points",
+          "modeled": true,
+          "unmodeled": false,
+          "source": "https://poe2db.tw/us/Weapon_Set_Passive_Skill_Points",
+          "spirit": 0,
+          "attributes": [
+            0,
+            0,
+            0
+          ],
+          "resistances": [
+            0,
+            0,
+            0,
+            0
+          ],
+          "campaign_weapon_set_points": 2,
+          "expedition_weapon_set_points": 0
+        }
+      ]
+    },
+    {
+      "id": "hinekora-book",
+      "chapter": 4,
+      "name": "Tattoo of Hinekora",
+      "location": "Halls of the Dead · Yama the White",
+      "options": [
+        {
+          "id": "claim",
+          "label": "+2 weapon-set points",
+          "modeled": true,
+          "unmodeled": false,
+          "source": "https://poe2db.tw/us/Weapon_Set_Passive_Skill_Points",
+          "spirit": 0,
+          "attributes": [
+            0,
+            0,
+            0
+          ],
+          "resistances": [
+            0,
+            0,
+            0,
+            0
+          ],
+          "campaign_weapon_set_points": 2,
+          "expedition_weapon_set_points": 0
+        }
+      ]
+    },
+    {
+      "id": "navali",
+      "chapter": 4,
+      "name": "Navali’s Rest",
+      "location": "Eye of Hinekora",
+      "options": [
+        {
+          "id": "claim",
+          "label": "+5% maximum Mana",
+          "modeled": false,
+          "unmodeled": true,
+          "source": "https://poe2db.tw/us/Quest_Items",
+          "spirit": 0,
+          "attributes": [
+            0,
+            0,
+            0
+          ],
+          "resistances": [
+            0,
+            0,
+            0,
+            0
+          ],
+          "campaign_weapon_set_points": 0,
+          "expedition_weapon_set_points": 0
+        }
+      ]
+    },
+    {
+      "id": "tawhoa",
+      "chapter": 4,
+      "name": "Tattoo of Tawhoa",
+      "location": "Halls of the Dead",
+      "options": [
+        {
+          "id": "dex",
+          "label": "+5 Dexterity",
+          "modeled": true,
+          "unmodeled": false,
+          "source": "https://poe2db.tw/us/Quest_Items",
+          "spirit": 0,
+          "attributes": [
+            0,
+            5,
+            0
+          ],
+          "resistances": [
+            0,
+            0,
+            0,
+            0
+          ],
+          "campaign_weapon_set_points": 0,
+          "expedition_weapon_set_points": 0
+        },
+        {
+          "id": "res",
+          "label": "+5% Lightning resistance",
+          "modeled": true,
+          "unmodeled": false,
+          "source": "https://poe2db.tw/us/Quest_Items",
+          "spirit": 0,
+          "attributes": [
+            0,
+            0,
+            0
+          ],
+          "resistances": [
+            0,
+            0,
+            5,
+            0
+          ],
+          "campaign_weapon_set_points": 0,
+          "expedition_weapon_set_points": 0
+        }
+      ]
+    },
+    {
+      "id": "tasalio",
+      "chapter": 4,
+      "name": "Tattoo of Tasalio",
+      "location": "Halls of the Dead",
+      "options": [
+        {
+          "id": "int",
+          "label": "+5 Intelligence",
+          "modeled": true,
+          "unmodeled": false,
+          "source": "https://poe2db.tw/us/Quest_Items",
+          "spirit": 0,
+          "attributes": [
+            0,
+            0,
+            5
+          ],
+          "resistances": [
+            0,
+            0,
+            0,
+            0
+          ],
+          "campaign_weapon_set_points": 0,
+          "expedition_weapon_set_points": 0
+        },
+        {
+          "id": "res",
+          "label": "+5% Cold resistance",
+          "modeled": true,
+          "unmodeled": false,
+          "source": "https://poe2db.tw/us/Quest_Items",
+          "spirit": 0,
+          "attributes": [
+            0,
+            0,
+            0
+          ],
+          "resistances": [
+            0,
+            5,
+            0,
+            0
+          ],
+          "campaign_weapon_set_points": 0,
+          "expedition_weapon_set_points": 0
+        }
+      ]
+    },
+    {
+      "id": "ngamahu",
+      "chapter": 4,
+      "name": "Tattoo of Ngamahu",
+      "location": "Halls of the Dead",
+      "options": [
+        {
+          "id": "str",
+          "label": "+5 Strength",
+          "modeled": true,
+          "unmodeled": false,
+          "source": "https://poe2db.tw/us/Quest_Items",
+          "spirit": 0,
+          "attributes": [
+            5,
+            0,
+            0
+          ],
+          "resistances": [
+            0,
+            0,
+            0,
+            0
+          ],
+          "campaign_weapon_set_points": 0,
+          "expedition_weapon_set_points": 0
+        },
+        {
+          "id": "res",
+          "label": "+5% Fire resistance",
+          "modeled": true,
+          "unmodeled": false,
+          "source": "https://poe2db.tw/us/Quest_Items",
+          "spirit": 0,
+          "attributes": [
+            0,
+            0,
+            0
+          ],
+          "resistances": [
+            5,
+            0,
+            0,
+            0
+          ],
+          "campaign_weapon_set_points": 0,
+          "expedition_weapon_set_points": 0
+        }
+      ]
+    },
+    {
+      "id": "lesson",
+      "chapter": 4,
+      "name": "Karui Lesson",
+      "location": "Whakapanu Island · Tribal Medicine",
+      "options": [
+        {
+          "id": "kaom",
+          "label": "Kaom · +30% Armour, Evasion and ES",
+          "modeled": false,
+          "unmodeled": true,
+          "source": "https://poe2db.tw/us/Quest_Items",
+          "spirit": 0,
+          "attributes": [
+            0,
+            0,
+            0
+          ],
+          "resistances": [
+            0,
+            0,
+            0,
+            0
+          ],
+          "campaign_weapon_set_points": 0,
+          "expedition_weapon_set_points": 0
+        },
+        {
+          "id": "rakiata",
+          "label": "Rakiata · 15% Armour to elemental hits, 12% Evasion as Deflection, 12% faster ES recharge start",
+          "modeled": false,
+          "unmodeled": true,
+          "source": "https://poe2db.tw/us/Quest_Items",
+          "spirit": 0,
+          "attributes": [
+            0,
+            0,
+            0
+          ],
+          "resistances": [
+            0,
+            0,
+            0,
+            0
+          ],
+          "campaign_weapon_set_points": 0,
+          "expedition_weapon_set_points": 0
+        }
+      ]
+    },
+    {
+      "id": "justice",
+      "chapter": 4,
+      "name": "Goddess of Justice",
+      "location": "Solitary Confinement · Abandoned Prison",
+      "options": [
+        {
+          "id": "life",
+          "label": "+30% Life recovery from flasks",
+          "modeled": false,
+          "unmodeled": true,
+          "source": "https://poe2db.tw/us/Quest_Items",
+          "spirit": 0,
+          "attributes": [
+            0,
+            0,
+            0
+          ],
+          "resistances": [
+            0,
+            0,
+            0,
+            0
+          ],
+          "campaign_weapon_set_points": 0,
+          "expedition_weapon_set_points": 0
+        },
+        {
+          "id": "mana",
+          "label": "+30% Mana recovery from flasks",
+          "modeled": false,
+          "unmodeled": true,
+          "source": "https://poe2db.tw/us/Quest_Items",
+          "spirit": 0,
+          "attributes": [
+            0,
+            0,
+            0
+          ],
+          "resistances": [
+            0,
+            0,
+            0,
+            0
+          ],
+          "campaign_weapon_set_points": 0,
+          "expedition_weapon_set_points": 0
+        }
+      ]
+    },
+    {
+      "id": "sulphite",
+      "chapter": 4,
+      "name": "Sulphite Potion",
+      "location": "Isle of Kin · The Blind Beast",
+      "options": [
+        {
+          "id": "claim",
+          "label": "+10% Lightning resistance",
+          "modeled": true,
+          "unmodeled": false,
+          "source": "https://poe2db.tw/us/Quest_Items",
+          "spirit": 0,
+          "attributes": [
+            0,
+            0,
+            0
+          ],
+          "resistances": [
+            0,
+            0,
+            10,
+            0
+          ],
+          "campaign_weapon_set_points": 0,
+          "expedition_weapon_set_points": 0
+        }
+      ]
+    },
+    {
+      "id": "thrax",
+      "chapter": 5,
+      "name": "Thrax’s Book",
+      "location": "Grand Arena · Dear Veronica",
+      "options": [
+        {
+          "id": "claim",
+          "label": "+2 weapon-set points",
+          "modeled": true,
+          "unmodeled": false,
+          "source": "https://poe2db.tw/us/Weapon_Set_Passive_Skill_Points",
+          "spirit": 0,
+          "attributes": [
+            0,
+            0,
+            0
+          ],
+          "resistances": [
+            0,
+            0,
+            0,
+            0
+          ],
+          "campaign_weapon_set_points": 2,
+          "expedition_weapon_set_points": 0
+        }
+      ]
+    },
+    {
+      "id": "armando",
+      "chapter": 5,
+      "name": "Armando’s Book",
+      "location": "Den of Pleasure · Pleasure and Pain",
+      "options": [
+        {
+          "id": "claim",
+          "label": "+2 weapon-set points",
+          "modeled": true,
+          "unmodeled": false,
+          "source": "https://poe2db.tw/us/Weapon_Set_Passive_Skill_Points",
+          "spirit": 0,
+          "attributes": [
+            0,
+            0,
+            0
+          ],
+          "resistances": [
+            0,
+            0,
+            0,
+            0
+          ],
+          "campaign_weapon_set_points": 2,
+          "expedition_weapon_set_points": 0
+        }
+      ]
+    },
+    {
+      "id": "vial",
+      "chapter": 5,
+      "name": "Mysterious Vial",
+      "location": "Cisterns · Restoring the Supply",
+      "options": [
+        {
+          "id": "claim",
+          "label": "+5% maximum Life",
+          "modeled": false,
+          "unmodeled": true,
+          "source": "https://poe2db.tw/us/Quest_Items",
+          "spirit": 0,
+          "attributes": [
+            0,
+            0,
+            0
+          ],
+          "resistances": [
+            0,
+            0,
+            0,
+            0
+          ],
+          "campaign_weapon_set_points": 0,
+          "expedition_weapon_set_points": 0
+        }
+      ]
+    },
+    {
+      "id": "gemcrust",
+      "chapter": 5,
+      "name": "Gemcrust Skull",
+      "location": "Blighted Crypt",
+      "options": [
+        {
+          "id": "claim",
+          "label": "+40 Spirit",
+          "modeled": true,
+          "unmodeled": false,
+          "source": "https://poe2db.tw/us/Quest_Items",
+          "spirit": 40,
+          "attributes": [
+            0,
+            0,
+            0
+          ],
+          "resistances": [
+            0,
+            0,
+            0,
+            0
+          ],
+          "campaign_weapon_set_points": 0,
+          "expedition_weapon_set_points": 0
+        }
+      ]
+    },
+    {
+      "id": "oriana",
+      "chapter": 6,
+      "name": "Oriana’s Book",
+      "location": "Oriana’s Dream · The Edge of Oblivion",
+      "options": [
+        {
+          "id": "claim",
+          "label": "+2 weapon-set points",
+          "modeled": true,
+          "unmodeled": false,
+          "source": "https://poe2db.tw/us/Weapon_Set_Passive_Skill_Points",
+          "spirit": 0,
+          "attributes": [
+            0,
+            0,
+            0
+          ],
+          "resistances": [
+            0,
+            0,
+            0,
+            0
+          ],
+          "campaign_weapon_set_points": 2,
+          "expedition_weapon_set_points": 0
+        }
+      ]
+    },
+    {
+      "id": "beast",
+      "chapter": 6,
+      "name": "The Beast’s Book",
+      "location": "Nexus of Nightmare",
+      "options": [
+        {
+          "id": "claim",
+          "label": "+2 weapon-set points",
+          "modeled": true,
+          "unmodeled": false,
+          "source": "https://poe2db.tw/us/Weapon_Set_Passive_Skill_Points",
+          "spirit": 0,
+          "attributes": [
+            0,
+            0,
+            0
+          ],
+          "resistances": [
+            0,
+            0,
+            0,
+            0
+          ],
+          "campaign_weapon_set_points": 2,
+          "expedition_weapon_set_points": 0
+        }
+      ]
+    },
+    {
+      "id": "vorana",
+      "chapter": 7,
+      "name": "Vorana’s Boon",
+      "location": "Ruins of Kingsmarch · Expedition",
+      "options": [
+        {
+          "id": "claim",
+          "label": "+5% all Elemental resistances",
+          "modeled": true,
+          "unmodeled": false,
+          "source": "https://poe2db.tw/us/Quest_Items",
+          "spirit": 0,
+          "attributes": [
+            0,
+            0,
+            0
+          ],
+          "resistances": [
+            5,
+            5,
+            5,
+            0
+          ],
+          "campaign_weapon_set_points": 0,
+          "expedition_weapon_set_points": 0
+        }
+      ]
+    },
+    {
+      "id": "uhtred",
+      "chapter": 7,
+      "name": "Uhtred’s Boon",
+      "location": "Ruins of Kingsmarch · Expedition",
+      "options": [
+        {
+          "id": "claim",
+          "label": "+10 Spirit",
+          "modeled": true,
+          "unmodeled": false,
+          "source": "https://poe2db.tw/us/Quest_Items",
+          "spirit": 10,
+          "attributes": [
+            0,
+            0,
+            0
+          ],
+          "resistances": [
+            0,
+            0,
+            0,
+            0
+          ],
+          "campaign_weapon_set_points": 0,
+          "expedition_weapon_set_points": 0
+        }
+      ]
+    },
+    {
+      "id": "medved",
+      "chapter": 7,
+      "name": "Medved’s Boon",
+      "location": "Ruins of Kingsmarch · Expedition",
+      "options": [
+        {
+          "id": "claim",
+          "label": "+5% maximum Life and Mana",
+          "modeled": false,
+          "unmodeled": true,
+          "source": "https://poe2db.tw/us/Quest_Items",
+          "spirit": 0,
+          "attributes": [
+            0,
+            0,
+            0
+          ],
+          "resistances": [
+            0,
+            0,
+            0,
+            0
+          ],
+          "campaign_weapon_set_points": 0,
+          "expedition_weapon_set_points": 0
+        }
+      ]
+    },
+    {
+      "id": "olroth",
+      "chapter": 7,
+      "name": "Olroth’s Boon",
+      "location": "Expedition · check your in-game reward",
+      "options": [
+        {
+          "id": "claim",
+          "label": "+1 weapon-set point",
+          "modeled": true,
+          "unmodeled": false,
+          "source": "https://poe2db.tw/us/Weapon_Set_Passive_Skill_Points",
+          "spirit": 0,
+          "attributes": [
+            0,
+            0,
+            0
+          ],
+          "resistances": [
+            0,
+            0,
+            0,
+            0
+          ],
+          "campaign_weapon_set_points": 0,
+          "expedition_weapon_set_points": 1
+        }
+      ]
+    }
+  ]
+}

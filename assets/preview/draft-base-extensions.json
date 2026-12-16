@@ -1,0 +1,55 @@
+{
+  "items": {
+    "Metadata/Items/Weapons/OneHandWeapons/Sceptres/FourSceptre1": {
+      "spirit": 100
+    },
+    "Metadata/Items/Weapons/OneHandWeapons/Sceptres/FourSceptre10": {
+      "spirit": 100
+    },
+    "Metadata/Items/Weapons/OneHandWeapons/Sceptres/FourSceptre11": {
+      "spirit": 100
+    },
+    "Metadata/Items/Weapons/OneHandWeapons/Sceptres/FourSceptre12": {
+      "spirit": 100
+    },
+    "Metadata/Items/Weapons/OneHandWeapons/Sceptres/FourSceptre13": {
+      "spirit": 100
+    },
+    "Metadata/Items/Weapons/OneHandWeapons/Sceptres/FourSceptre2": {
+      "spirit": 100
+    },
+    "Metadata/Items/Weapons/OneHandWeapons/Sceptres/FourSceptre3": {
+      "spirit": 100
+    },
+    "Metadata/Items/Weapons/OneHandWeapons/Sceptres/FourSceptre4": {
+      "spirit": 100
+    },
+    "Metadata/Items/Weapons/OneHandWeapons/Sceptres/FourSceptre5": {
+      "spirit": 100
+    },
+    "Metadata/Items/Weapons/OneHandWeapons/Sceptres/FourSceptre6a": {
+      "spirit": 100
+    },
+    "Metadata/Items/Weapons/OneHandWeapons/Sceptres/FourSceptre6b": {
+      "spirit": 100
+    },
+    "Metadata/Items/Weapons/OneHandWeapons/Sceptres/FourSceptre6c": {
+      "spirit": 100
+    },
+    "Metadata/Items/Weapons/OneHandWeapons/Sceptres/FourSceptre7": {
+      "spirit": 100
+    },
+    "Metadata/Items/Weapons/OneHandWeapons/Sceptres/FourSceptre8": {
+      "spirit": 100
+    },
+    "Metadata/Items/Weapons/OneHandWeapons/Sceptres/FourSceptre9": {
+      "spirit": 100
+    },
+    "Metadata/Items/Weapons/OneHandWeapons/Sceptres/FourSceptreUnique1": {
+      "spirit": 100
+    }
+  },
+  "schema": 1,
+  "sha256": "dd16f8ceed5cc0b7eaa164caeef5c2298dee1d6ddecc4da769c0e16b88ed0340",
+  "source": "PoB2 v0.26.0 pinned gear snapshot: pob/src/Data/Bases/sceptre.lua"
+}

@@ -1,0 +1,124 @@
+{
+  "observations": [
+    {
+      "averageHit": 977.9,
+      "caster": "Player",
+      "component": "Fissure",
+      "level": 17,
+      "skill": "Entangle",
+      "tooltipDps": 1085.47,
+      "weaponSet": "II"
+    },
+    {
+      "averageHit": 244.2,
+      "caster": "Player",
+      "component": "Vine",
+      "level": 17,
+      "skill": "Entangle",
+      "tooltipDps": null,
+      "weaponSet": "II"
+    },
+    {
+      "averageHit": 1928.14,
+      "caster": "Spectre",
+      "component": "Basic Attack (selected tab)",
+      "count": 3,
+      "level": 17,
+      "skill": "Spectre: Plague Harvester",
+      "tooltipDps": 1388.26,
+      "weaponSet": "II"
+    },
+    {
+      "averageHit": 194.25,
+      "caster": "Warrior",
+      "component": "Basic Attack",
+      "count": 2,
+      "level": 17,
+      "skill": "Skeletal Warrior",
+      "tooltipDps": 219.5,
+      "weaponSet": "II"
+    },
+    {
+      "averageHit": 1472.54,
+      "component": "Basic Attack · 15:07",
+      "count": 3,
+      "level": 16,
+      "skill": "Spectre: Plague Harvester",
+      "tooltipDps": 1060.23,
+      "weaponSet": "I"
+    }
+  ],
+  "reported_on": "2026-12-15",
+  "roadmap": {
+    "metric": "Self-cast Entangle -> Volcanic Fissure tooltip DPS, before enemy mitigation. Not whole-rotation or boss DPS. Excludes Zenith, kill conditions, enemy debuffs, guaranteed Freeze and Magus DPS unless a stage says so.",
+    "stages": [
+      {
+        "changes": "—",
+        "character_level": 60,
+        "cost": "none (this is the starting point)",
+        "dps": 4237,
+        "dps_source": "in-game read (unreconciled; HAL L21 model = 2825.82)",
+        "effective_gem_level": 22,
+        "gates": "meets current gem requirements; below the L90 gem-20 gate",
+        "gear": "ilvl 38-60 rares, no chase uniques; Horror Beads equipped",
+        "label": "You are here (live character)",
+        "stage": 0
+      },
+      {
+        "changes": "Level 60->90, ilvl-84 rare gear, Shattering cluster allocated",
+        "character_level": 90,
+        "cost": "time only — no unique chase items",
+        "dps": 11619.56,
+        "dps_source": "HAL planner model",
+        "effective_gem_level": 25,
+        "gates": "gem-20 gate L90 / 86 Str / 86 Int met (tree gives 87 Str)",
+        "gear": "ilvl-84 rares; +3 Minion amulet; freeze-first links (Accelerated Growth / Cold Attunement / Freeze / Physical Mastery / Efficiency II)",
+        "label": "Endgame gear + levels (no chase uniques)",
+        "stage": 1
+      },
+      {
+        "changes": "amulet +3 Minion -> +3 Spell levels",
+        "character_level": 90,
+        "cost": "-3 effective Minion levels; Spirit 239/163 reserved (tighter); amulet is a chase/craft if not Horror Beads",
+        "dps": 17887.67,
+        "dps_source": "HAL planner model (one-change test)",
+        "effective_gem_level": 28,
+        "gates": "same L90 gates",
+        "gear": "owned Horror Beads (+3 spell) OR a crafted Lunar Amulet chase target",
+        "label": "+ swap to a +3 SPELL amulet",
+        "stage": 2
+      },
+      {
+        "changes": "Considered Casting replaces Efficiency II (+35% more spell, -15% cast speed, 115% cost); crit wand; cold/mana ring+belt mods",
+        "character_level": 90,
+        "cost": "crit wand + Lunar Amulet are chase items; Considered Casting costs -15% cast speed + higher mana; ~81.8 mana/s headroom at L90 (1,677 max mana, 230.9/s floor vs 149.08/s continuous Entangle)",
+        "dps": 25195.15,
+        "dps_source": "HAL planner model (regenerated canonical, +116.83% vs stage 1)",
+        "effective_gem_level": 28,
+        "gates": "L90: 87 Str / 195 Int; all plant + Frost Mage/Brute gates met",
+        "gear": "crit Bone Wand (73% spell crit chance / 39% crit dmg bonus) + +3-spell Lunar Amulet (+45% spell, +39% crit dmg, +189 mana) + ring1 +40% cold + ring2 +179 mana + belt +124 mana",
+        "label": "Full retune — the NEW canonical planned build",
+        "stage": 3
+      }
+    ]
+  },
+  "schema": 1,
+  "sources": {
+    "damage-benchmarks.json": "e478fb44fb599c509edd23287b7b9ff62dc79d9c8222e36cc31d61ebce908d45",
+    "upgrade-path.json": "0927adca3dab52eb07763f8bf7c881aa5cb3fbbd33fbdb7d4d9e44ce93a5ee16"
+  },
+  "target_build": "Raxx · Plant Oracle",
+  "target_metric": "Owner-reported displayed damage; tooltip metric, buffs, target and weapon set not recorded. Not verified DPS.",
+  "targets": [
+    {
+      "displayedGemLevel": 28,
+      "reportedDamage": 48040,
+      "skill": "Thrashing Vines"
+    },
+    {
+      "displayedGemLevel": null,
+      "reportedDamage": 35258,
+      "skill": "Entangle"
+    }
+  ]
+}

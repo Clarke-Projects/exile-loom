@@ -1,0 +1,163 @@
+{
+  "bases": {
+    "body": {
+      "checked_ordinary_scope": 1,
+      "id": "Metadata/Items/Armours/BodyArmours/FourBodyInt8Endgame",
+      "native_category": "Body Armours",
+      "native_ceiling_including_special": 4,
+      "target": "Armour"
+    },
+    "gloves": {
+      "checked_ordinary_scope": 1,
+      "id": "Metadata/Items/Armours/Gloves/FourGlovesInt6Endgame",
+      "native_category": "Gloves",
+      "native_ceiling_including_special": 3,
+      "target": "Armour"
+    },
+    "head": {
+      "checked_ordinary_scope": 1,
+      "id": "Metadata/Items/Armours/Helmets/FourHelmetInt8Endgame",
+      "native_category": "Helmets",
+      "native_ceiling_including_special": 3,
+      "target": "Armour"
+    },
+    "main": {
+      "checked_ordinary_scope": 1,
+      "id": "Metadata/Items/Weapons/OneHandWeapons/Wands/FourWand2",
+      "native_category": "Wands",
+      "native_ceiling_including_special": 3,
+      "target": "Wand or Staff"
+    }
+  },
+  "native_dataset": "poe2-1.0.0.4-native-seed-v1",
+  "ruleset": "1.0.0.4",
+  "runes": {
+    "Metadata/Items/SoulCores/RuneCold": {
+      "name": "Glacial Rune",
+      "required_level": 15,
+      "targets": {
+        "Armour": {
+          "amount": 14,
+          "label": "+14% to Cold Resistance",
+          "local": false,
+          "stat_id": "base_cold_damage_resistance_%"
+        },
+        "Wand or Staff": {
+          "amount": 14,
+          "label": "Gain 14% of Damage as Extra Cold Damage",
+          "local": false,
+          "stat_id": "non_skill_base_all_damage_%_to_gain_as_cold"
+        }
+      }
+    },
+    "Metadata/Items/SoulCores/RuneColdGreater": {
+      "name": "Greater Glacial Rune",
+      "required_level": 30,
+      "targets": {
+        "Armour": {
+          "amount": 18,
+          "label": "+18% to Cold Resistance",
+          "local": false,
+          "stat_id": "base_cold_damage_resistance_%"
+        },
+        "Wand or Staff": {
+          "amount": 16,
+          "label": "Gain 16% of Damage as Extra Cold Damage",
+          "local": false,
+          "stat_id": "non_skill_base_all_damage_%_to_gain_as_cold"
+        }
+      }
+    },
+    "Metadata/Items/SoulCores/RuneEnhance": {
+      "name": "Iron Rune",
+      "required_level": 15,
+      "targets": {
+        "Armour": {
+          "amount": 16,
+          "label": "16% increased Armour, Evasion and Energy Shield",
+          "local": true,
+          "stat_id": "local_armour_and_evasion_and_energy_shield_+%"
+        },
+        "Wand or Staff": {
+          "amount": 40,
+          "label": "40% increased Spell Damage",
+          "local": false,
+          "stat_id": "spell_damage_+%"
+        }
+      }
+    },
+    "Metadata/Items/SoulCores/RuneEnhanceGreater": {
+      "name": "Greater Iron Rune",
+      "required_level": 30,
+      "targets": {
+        "Armour": {
+          "amount": 18,
+          "label": "18% increased Armour, Evasion and Energy Shield",
+          "local": true,
+          "stat_id": "local_armour_and_evasion_and_energy_shield_+%"
+        },
+        "Wand or Staff": {
+          "amount": 50,
+          "label": "50% increased Spell Damage",
+          "local": false,
+          "stat_id": "spell_damage_+%"
+        }
+      }
+    },
+    "Metadata/Items/SoulCores/RuneFire": {
+      "name": "Desert Rune",
+      "required_level": 15,
+      "targets": {
+        "Armour": {
+          "amount": 14,
+          "label": "+14% to Fire Resistance",
+          "local": false,
+          "stat_id": "base_fire_damage_resistance_%"
+        }
+      }
+    },
+    "Metadata/Items/SoulCores/RuneFireGreater": {
+      "name": "Greater Desert Rune",
+      "required_level": 30,
+      "targets": {
+        "Armour": {
+          "amount": 18,
+          "label": "+18% to Fire Resistance",
+          "local": false,
+          "stat_id": "base_fire_damage_resistance_%"
+        }
+      }
+    },
+    "Metadata/Items/SoulCores/RuneLightning": {
+      "name": "Storm Rune",
+      "required_level": 15,
+      "targets": {
+        "Armour": {
+          "amount": 14,
+          "label": "+14% to Lightning Resistance",
+          "local": false,
+          "stat_id": "base_lightning_damage_resistance_%"
+        }
+      }
+    },
+    "Metadata/Items/SoulCores/RuneLightningGreater": {
+      "name": "Greater Storm Rune",
+      "required_level": 30,
+      "targets": {
+        "Armour": {
+          "amount": 18,
+          "label": "+18% to Lightning Resistance",
+          "local": false,
+          "stat_id": "base_lightning_damage_resistance_%"
+        }
+      }
+    }
+  },
+  "schema": 1,
+  "source_sha256": {
+    "pinned_native_augments": "8025c656e9e99ea625af47951a527278cb4c672fffee810b03ef8c6892dba2ed",
+    "pinned_pob_bases": "17f2d83a4968ce5b7beec7c3c0871b5447f585b52e84acb4737e43153d37e1f1",
+    "pinned_repoe": "616b271b223f45ed14e3d41eb4c1ca653245f7c1d70af69cc4b2ffa30722c959"
+  },
+  "tree_revision": "73854d1d3484e99dac5a4f82f3b6e0ab9ee45c18"
+}

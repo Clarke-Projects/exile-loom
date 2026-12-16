@@ -1,0 +1,229 @@
+{
+  "schema": 1,
+  "catalog": "1.0.0.4",
+  "tree_revision": "73854d1d3484e99dac5a4f82f3b6e0ab9ee45c18",
+  "source_sha256": {
+    "gear-editor/hybrid-rings.json": "ec706d8d2e08cda4895475d5ac6cad7da231acb1fad1aad17ee27b35710ea1db",
+    "gear-editor/gear_catalog.base64": "e31336734cd7b044918fe8a04efc89f8313543ec8af0110779339a5c76e8deeb",
+    "passive-tree/Demon-Magus-Endgame-Plant-Magus.json": "73a1ad3f8ddd201182880b29634fea0e0296323f8f3a42cdaec4b5300fb8ab2a",
+    "skill-editor/skills.base64": "d3aec29b3ee7c9f22068c152e53c8f3b76f338ccf033e43c59453ff43709e9d1",
+    "skill-editor/planned-skills.json": "924158532e5566797093b9a6dece5ea7b9550c68981dff7e4659ed412a47ebeb",
+    "skill-editor/minion-data.json": "8989366418c91a162fa66452b9672519e6e452459f5a6e8ad50b082503f6b6ab"
+  },
+  "attributes": {
+    "47555": "Strength",
+    "53697": "Strength",
+    "3041": "Strength",
+    "19240": "Strength",
+    "46358": "Strength",
+    "30979": "Strength",
+    "44733": "Strength",
+    "1433": "Strength",
+    "15782": "Strength",
+    "46628": "Strength",
+    "50423": "Strength",
+    "38856": "Strength",
+    "49357": "Strength",
+    "32194": "Strength",
+    "39037": "Intelligence",
+    "11672": "Intelligence",
+    "31238": "Intelligence",
+    "44872": "Intelligence",
+    "11248": "Strength",
+    "47177": "Strength",
+    "8569": "Intelligence",
+    "31950": "Intelligence",
+    "58329": "Intelligence",
+    "61196": "Intelligence",
+    "56045": "Intelligence",
+    "11604": "Intelligence",
+    "48552": "Intelligence",
+    "44495": "Intelligence",
+    "23382": "Intelligence",
+    "59093": "Intelligence",
+    "4140": "Intelligence",
+    "40783": "Intelligence"
+  },
+  "skills": {
+    "Metadata/Items/Gems/SkillGemDemonMagus": {
+      "model": "base",
+      "by_level": {
+        "20": 100
+      },
+      "count": 1
+    },
+    "Metadata/Items/Gems/SkillGemHeartOfIce": {
+      "model": "item_granted",
+      "by_level": {},
+      "count": 1
+    },
+    "Metadata/Items/Gems/SkillGemSkeletalFrostMage": {
+      "model": "effective",
+      "by_level": {
+        "1": 120,
+        "10": 43,
+        "11": 43,
+        "12": 43,
+        "13": 41,
+        "14": 41,
+        "15": 41,
+        "16": 41,
+        "17": 39,
+        "18": 39,
+        "19": 39,
+        "2": 87,
+        "20": 39,
+        "21": 38,
+        "22": 38,
+        "23": 38,
+        "24": 38,
+        "25": 38,
+        "26": 37,
+        "27": 37,
+        "28": 37,
+        "29": 37,
+        "3": 66,
+        "30": 37,
+        "31": 36,
+        "32": 36,
+        "33": 36,
+        "34": 36,
+        "35": 36,
+        "36": 35,
+        "37": 35,
+        "38": 35,
+        "39": 35,
+        "4": 54,
+        "40": 35,
+        "5": 49,
+        "6": 49,
+        "7": 46,
+        "8": 46,
+        "9": 46
+      },
+      "count": 1
+    },
+    "Metadata/Items/Gems/SkillGemSkeletalBrute": {
+      "model": "effective",
+      "by_level": {
+        "1": 165,
+        "10": 54,
+        "11": 54,
+        "12": 54,
+        "13": 51,
+        "14": 51,
+        "15": 51,
+        "16": 51,
+        "17": 48,
+        "18": 48,
+        "19": 48,
+        "2": 119,
+        "20": 48,
+        "21": 46,
+        "22": 46,
+        "23": 46,
+        "24": 46,
+        "25": 46,
+        "26": 45,
+        "27": 45,
+        "28": 45,
+        "29": 45,
+        "3": 91,
+        "30": 45,
+        "31": 44,
+        "32": 44,
+        "33": 44,
+        "34": 44,
+        "35": 44,
+        "36": 43,
+        "37": 43,
+        "38": 43,
+        "39": 43,
+        "4": 74,
+        "40": 43,
+        "5": 63,
+        "6": 63,
+        "7": 58,
+        "8": 58,
+        "9": 58
+      },
+      "count": 1
+    }
+  },
+  "supports": {
+    "Metadata/Items/Gems/SupportGemExplosiveGrowth": 0,
+    "Metadata/Items/Gems/SupportGemColdInfusion": 0,
+    "Metadata/Items/Gems/SupportGemGlaciation": 0,
+    "Metadata/Items/Gems/SupportGemPhysicalMastery": 0,
+    "Metadata/Items/Gems/SupportGemConsideredCasting": 0,
+    "Metadata/Items/Gems/SupportGemInspirationTwo": 0,
+    "Metadata/Items/Gems/SupportGemConcentratedEffect": 0,
+    "Metadata/Items/Gems/SupportGemArcaneTempoTwo": 0,
+    "Metadata/Items/Gems/SupportGemHeft": 0,
+    "Metadata/Items/Gems/SupportGemPersistenceTwo": 0,
+    "Metadata/Items/Gems/SupportGemMagnifiedEffectTwo": 0,
+    "Metadata/Items/Gems/SupportGemMinionMastery": 0,
+    "Metadata/Items/Gems/SupportGemHeightenedCurse": 0,
+    "Metadata/Items/Gems/SupportGemElementalArmy": 0,
+    "Metadata/Items/Gems/SupportGemFeedingFrenzy": 0,
+    "Metadata/Items/Gems/SupportGemClarity": {
+      "spirit": 10,
+      "mana_regen_increased": 30
+    },
+    "Metadata/Items/Gems/SupportGemClarityTwo": {
+      "spirit": 20,
+      "mana_regen_increased": 50
+    }
+  },
+  "base_implicit_stats": {
+    "Metadata/Items/Armours/BodyArmours/FourBodyInt8Endgame": [
+      [
+        20,
+        25,
+        "energy_shield_recharge_rate_+%"
+      ]
+    ],
+    "Metadata/Items/Amulets/FourAmulet6": [
+      [
+        20,
+        30,
+        "base_maximum_energy_shield"
+      ]
+    ],
+    "Metadata/Items/Rings/FourRing6": [
+      [
+        7,
+        13,
+        "base_chaos_damage_resistance_%"
+      ]
+    ],
+    "Metadata/Items/Belts/FourBelt2": [
+      [
+        30,
+        40,
+        "flask_mana_to_recover_+%"
+      ]
+    ],
+    "Metadata/Items/Flasks/FourCharm6": [
+      [
+        1,
+        1,
+        "local_flask_use_on_stunned"
+      ]
+    ],
+    "Metadata/Items/Flasks/FourCharm1": [
+      [
+        1,
+        1,
+        "local_flask_use_on_affected_by_freeze"
+      ]
+    ],
+    "Metadata/Items/Flasks/FourCharm2": [
+      [
+        1,
+        1,
+        "local_flask_use_on_affected_by_bleed"
+      ]
+    ]
+  }
+}

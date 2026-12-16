@@ -1,0 +1,402 @@
+{
+  "source_sha256": "ede145cad6ef043b209bcaf4622e516ff03fefd4850b80adec9108027dc8ab56",
+  "boot_socket_evidence_sha256": "25ff98ad20ca260b16918bd860ca1132d53f3991a105c646efdf54901ed8d4d6",
+  "label": "In-game equipment · captured Set I",
+  "slots": {
+    "gloves": {
+      "id": "Metadata/Items/Armours/Gloves/FourGlovesStrDex1Verisium",
+      "name": "Tempest Knuckle",
+      "rarity": "Rare",
+      "level": 6,
+      "properties": {
+        "Quality": "+4%",
+        "Armour": 16,
+        "Evasion Rating": 13,
+        "Runic Ward": 12
+      },
+      "innate": [
+        "+10% to Cold Resistance"
+      ],
+      "lines": [
+        "12% increased Armour and Evasion",
+        "Adds 2 to 3 Fire Damage to Attacks",
+        "+12 to Accuracy Rating",
+        "+7 to maximum Life",
+        "6% increased Rarity of Items found",
+        "+8% to Lightning Resistance",
+        "Gain 2 Life per Enemy Hit with Attacks"
+      ],
+      "corrupted": false
+    },
+    "belt": {
+      "id": "Metadata/Items/Belts/FourBelt2",
+      "name": "Nemesis Shackle",
+      "rarity": "Rare",
+      "level": 38,
+      "properties": {},
+      "innate": [
+        "Has 2 Charm Slots",
+        "31% increased Mana Recovery from Flasks"
+      ],
+      "lines": [
+        "+34 to maximum Mana",
+        "17% increased Flask Mana Recovery Rate",
+        "11% increased Charm Effect Duration",
+        "+27% to Fire Resistance",
+        "+22% to Lightning Resistance",
+        "9% increased Charm Charges gained"
+      ],
+      "corrupted": false
+    },
+    "boots": {
+      "id": "unique:110",
+      "name": "Bones of Ullr",
+      "baseName": "Lattice Sandals",
+      "rarity": "Unique",
+      "level": 50,
+      "properties": {
+        "Energy Shield": 41,
+        "Requires Intelligence": 23
+      },
+      "innate": [
+        "+21% to Fire Resistance",
+        "30% increased Stun Threshold",
+        "5% increased Movement Speed"
+      ],
+      "lines": [
+        "6% increased Movement Speed",
+        "52% increased Energy Shield",
+        "+26 to maximum Life",
+        "+22 to maximum Mana",
+        "30% increased Reservation Efficiency of Skills which create Undead Minions"
+      ],
+      "corrupted": true,
+      "corruption": "Twice Corrupted",
+      "evidence": "11:38 owner screenshot: equipped in the boots slot. Exact source of individual inherent lines not inferred.",
+      "sockets": [
+        {
+          "state": "unknown"
+        }
+      ]
+    },
+    "ring1": {
+      "id": "Metadata/Items/Rings/FourRing6",
+      "name": "Grim Coil",
+      "rarity": "Rare",
+      "level": 26,
+      "properties": {},
+      "innate": [
+        "+9% to Chaos Resistance"
+      ],
+      "lines": [
+        "Adds 2 to 4 Physical Damage to Attacks",
+        "Adds 1 to 5 Lightning Damage to Attacks",
+        "+18 to Evasion Rating",
+        "+11 to all Attributes",
+        "+19 to Intelligence",
+        "+5% to all Elemental Resistances"
+      ],
+      "corrupted": false
+    },
+    "ring2": {
+      "id": "Metadata/Items/Rings/FourRing4",
+      "name": "Glyph Knuckle",
+      "rarity": "Rare",
+      "level": 19,
+      "properties": {},
+      "innate": [
+        "+26% to Cold Resistance"
+      ],
+      "lines": [
+        "Adds 4 to 7 Cold Damage to Attacks",
+        "+51 to Evasion Rating",
+        "+58 to maximum Life",
+        "+15 to Dexterity",
+        "+6% to Fire Resistance",
+        "17% increased Mana Regeneration Rate",
+        "10% increased Light Radius"
+      ],
+      "corrupted": false
+    },
+    "body": {
+      "id": "unique:32",
+      "name": "Enfolding Dawn",
+      "baseName": "Runemastered Pilgrim Vestments",
+      "rarity": "Unique",
+      "level": 38,
+      "properties": {
+        "Quality": "+20%",
+        "Armour": 439,
+        "Energy Shield": 130,
+        "Runic Ward": 66,
+        "Requires Strength": 35,
+        "Requires Intelligence": 35
+      },
+      "innate": [
+        "+18% to Cold Resistance",
+        "+18% to Lightning Resistance"
+      ],
+      "lines": [
+        "81% increased Armour and Energy Shield",
+        "+100 to Spirit",
+        "+12% to all Elemental Resistances",
+        "Gain no inherent bonus from Intelligence"
+      ],
+      "corrupted": true
+    },
+    "amulet": {
+      "id": "Metadata/Items/Amulets/FourAmulet9",
+      "name": "Gale Locket",
+      "baseName": "Solar Amulet",
+      "rarity": "Rare",
+      "level": 36,
+      "properties": {},
+      "innate": [
+        "+14 to Spirit"
+      ],
+      "lines": [
+        "22% increased Evasion Rating",
+        "+24 to maximum Energy Shield",
+        "+46 to Spirit",
+        "+19 to Strength",
+        "+15% to Fire Resistance",
+        "12% of Damage taken Recouped as Life"
+      ]
+    },
+    "off": {
+      "id": "Metadata/Items/Weapons/OneHandWeapons/Sceptres/FourSceptre1",
+      "name": "Onslaught Grinder",
+      "baseName": "Rattling Sceptre",
+      "rarity": "Rare",
+      "level": 44,
+      "properties": {
+        "Quality": "+20%",
+        "Spirit": 130
+      },
+      "innate": [
+        "+12 to Strength"
+      ],
+      "lines": [
+        "30% increased Spirit",
+        "Allies in your Presence deal 1 to 37 added Attack Lightning Damage",
+        "Allies in your Presence have 20% increased Critical Hit Chance",
+        "+3 to Level of all Minion Skills",
+        "Minions have 36% increased maximum Life",
+        "Allies in your Presence deal 8 to 12 added Attack Cold Damage"
+      ],
+      "granted": "Level 13 Skeletal Warrior Minion (Max Level 14)",
+      "weaponSet": "II"
+    },
+    "head": {
+      "id": "Metadata/Items/Armours/Helmets/FourHelmetInt2",
+      "name": "Rage Peak",
+      "baseName": "Wicker Tiara",
+      "rarity": "Rare",
+      "level": 10,
+      "properties": {
+        "Quality": "+20%",
+        "Energy Shield": 44,
+        "Requires Intelligence": 17
+      },
+      "innate": [
+        "14% increased Armour, Evasion and Energy Shield"
+      ],
+      "lines": [
+        "12% increased Energy Shield",
+        "+22 to maximum Life",
+        "+7 to maximum Mana",
+        "10% increased Rarity of Items found",
+        "+1 to Level of all Minion Skills",
+        "+6 to Intelligence",
+        "+8% to Fire Resistance"
+      ]
+    },
+    "main": {
+      "id": "Metadata/Items/Weapons/OneHandWeapons/Wands/FourWand4",
+      "name": "Eagle Cry",
+      "baseName": "Siphoning Wand",
+      "rarity": "Rare",
+      "level": 48,
+      "properties": {
+        "Requires Intelligence": 14
+      },
+      "innate": [
+        "50% increased Spell Damage"
+      ],
+      "lines": [
+        "Gain 21% of Damage as Extra Cold Damage",
+        "114% increased Spell Damage",
+        "+27 to maximum Mana",
+        "35% reduced Attribute Requirements",
+        "16% increased Mana Regeneration Rate",
+        "10% increased Light Radius",
+        "+4 to Level of all Physical Spell Skills"
+      ],
+      "granted": "Level 13 Power Siphon (Max Level 15)",
+      "weaponSet": "II"
+    }
+  },
+  "current": {
+    "weaponSet": "I",
+    "slots": {
+      "main": {
+        "id": "Metadata/Items/Weapons/OneHandWeapons/Wands/FourWand4",
+        "name": "Eagle Cry",
+        "baseName": "Siphoning Wand",
+        "rarity": "Rare",
+        "level": 48,
+        "properties": {
+          "Requires Intelligence": 14
+        },
+        "innate": [
+          "50% increased Spell Damage"
+        ],
+        "lines": [
+          "Gain 21% of Damage as Extra Cold Damage",
+          "114% increased Spell Damage",
+          "+27 to maximum Mana",
+          "35% reduced Attribute Requirements",
+          "16% increased Mana Regeneration Rate",
+          "10% increased Light Radius",
+          "+4 to Level of all Physical Spell Skills"
+        ],
+        "granted": "Level 13 Power Siphon (Max Level 15)",
+        "weaponSet": "I",
+        "evidence": "Owner confirmed Set I main hand at 14:19. Rolls carried from the recorded Eagle Cry tooltip."
+      },
+      "off": {
+        "id": "Metadata/Items/Weapons/OneHandWeapons/Sceptres/FourSceptre8",
+        "name": "Woe Bane",
+        "baseName": "Clasped Sceptre",
+        "rarity": "Rare",
+        "level": 38,
+        "properties": {
+          "Spirit": 167,
+          "Requires Intelligence": 65
+        },
+        "innate": [],
+        "granted": "Level 13 Heart of Ice",
+        "lines": [
+          "67% increased Spirit",
+          "+28 to maximum Mana",
+          "Allies in your Presence have 18% increased Critical Damage Bonus",
+          "Allies in your Presence Regenerate 3.4 Life per second",
+          "+1 to Level of all Minion Skills",
+          "Minions have 40% increased maximum Life"
+        ],
+        "weaponSet": "I",
+        "evidence": "Owner tooltip 14:14 and Set I pairing confirmed at 14:19. Spirit header already includes the local roll."
+      },
+      "ring1": {
+        "id": "Metadata/Items/Rings/FourRing11",
+        "name": "Miracle Spiral",
+        "baseName": "Unset Ring",
+        "rarity": "Rare",
+        "level": 56,
+        "properties": {},
+        "innate": [
+          "Grants 1 additional Skill Slot"
+        ],
+        "lines": [
+          "+303 to Accuracy Rating",
+          "+187 to Evasion Rating",
+          "22% increased Cast Speed",
+          "+15% to all Elemental Resistances",
+          "Leech 7.35% of Physical Attack Damage as Life",
+          "Minions deal 25% increased Damage if you’ve Hit Recently"
+        ],
+        "evidence": "15:02 Set I tooltip: Miracle Spiral is equipped in the left ring slot. The right ring is visible but its name and rolls are not readable."
+      },
+      "amulet": {
+        "id": "Metadata/Items/Amulets/FourAmulet1",
+        "name": "Horror Beads",
+        "baseName": "Crimson Amulet",
+        "rarity": "Rare",
+        "level": 60,
+        "properties": {
+          "Quality (Caster Modifiers)": "+20%"
+        },
+        "innate": [
+          "Allocates Barbaric Strength",
+          "2.4 Life Regeneration per second"
+        ],
+        "lines": [
+          "38% increased Spell Damage",
+          "+40 to Spirit",
+          "+3 to Level of all Spell Skills",
+          "25% increased Critical Damage Bonus",
+          "27% increased Cast Speed",
+          "27% increased Global Armour, Evasion and Energy Shield"
+        ],
+        "evidence": "Exact rolls from the 12:05 Horror Beads tooltip; equipped confirmed by owner at 19:42. Displayed rolls already include applicable catalyst quality.",
+        "grantedPassive": {
+          "id": "50562",
+          "name": "Barbaric Strength",
+          "stats": [
+            "35% increased Critical Damage Bonus",
+            "10% increased Mana Cost of Skills",
+            "+15 to Strength"
+          ]
+        }
+      },
+      "ring2": {
+        "id": "Metadata/Items/Rings/FourRing6",
+        "name": "Amethyst Ring",
+        "baseName": "Amethyst Ring",
+        "properties": {},
+        "innate": [],
+        "lines": [],
+        "capture": "art-only",
+        "evidence": "Equipped slot and base artwork visible in the 15:02 Set I screenshot. Exact item name and rolls are not readable. No implicit or affix value is assumed."
+      },
+      "mana": {
+        "id": "unique:392",
+        "name": "Lavianga's Spirits",
+        "baseName": "Gargantuan Mana Flask",
+        "rarity": "Unique",
+        "level": 49,
+        "properties": {
+          "Recovers": "43 Mana every 2 seconds",
+          "Consumes": "10 of 75 charges on use",
+          "Current charges": 75
+        },
+        "innate": [],
+        "lines": [
+          "This Flask cannot be Used but applies its Effect constantly",
+          "77% reduced Amount Recovered"
+        ],
+        "evidence": "Owner’s 16:06 tooltip. 43 Mana is the shown amount after the local 77% reduction."
+      }
+    },
+    "omittedSlots": []
+  },
+  "sheet": {
+    "captured": "16 Dec 2026 · 07:43 (owner screenshots: character + skill panels — L60 + Horror Beads confirmed equipped)",
+    "stats": {
+      "life": 1007,
+      "es": 452,
+      "ward": 78,
+      "mana": 461,
+      "spirit": 382,
+      "spiritFree": 9,
+      "level": 60,
+      "str": 74,
+      "dex": 17,
+      "int": 110,
+      "fire": 75,
+      "cold": 20,
+      "lightning": 40,
+      "chaos": 0,
+      "fireCap": 75,
+      "coldCap": 75,
+      "lightningCap": 75,
+      "chaosCap": 75,
+      "fireRaw": 79,
+      "coldRaw": 20,
+      "lightningRaw": 40,
+      "chaosRaw": 0,
+      "armour": 455,
+      "evasion": 109
+    }
+  }
+}

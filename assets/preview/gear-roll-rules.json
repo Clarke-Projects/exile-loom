@@ -1,0 +1,932 @@
+[
+  {
+    "slot": "main",
+    "item": "Metadata/Items/Weapons/OneHandWeapons/Wands/FourWand2",
+    "mod": "MoreSpellDamageOnWeapon8",
+    "label": "(52-57)% more Spell Damage",
+    "parts": [
+      "",
+      "% more Spell Damage"
+    ],
+    "stat_index": 1,
+    "line_index": 1,
+    "fields": [
+      {
+        "min": 52,
+        "max": 57,
+        "id": "wand_mod_all_spell_damage_+%_final"
+      }
+    ]
+  },
+  {
+    "slot": "main",
+    "item": "Metadata/Items/Weapons/OneHandWeapons/Wands/FourWand2",
+    "mod": "SpellDamageGainedAsCold6",
+    "label": "Gain (28-30)% of Damage as Extra Cold Damage",
+    "parts": [
+      "Gain ",
+      "% of Damage as Extra Cold Damage"
+    ],
+    "stat_index": 2,
+    "line_index": 2,
+    "fields": [
+      {
+        "min": 28,
+        "max": 30,
+        "id": "non_skill_base_all_damage_%_to_gain_as_cold"
+      }
+    ]
+  },
+  {
+    "slot": "main",
+    "item": "Metadata/Items/Weapons/OneHandWeapons/Wands/FourWand2",
+    "mod": "IncreasedCastSpeed7",
+    "label": "(28-30)% increased Cast Speed",
+    "parts": [
+      "",
+      "% increased Cast Speed"
+    ],
+    "stat_index": 3,
+    "line_index": 3,
+    "fields": [
+      {
+        "min": 28,
+        "max": 30,
+        "id": "base_cast_speed_+%"
+      }
+    ]
+  },
+  {
+    "slot": "main",
+    "item": "Metadata/Items/Weapons/OneHandWeapons/Wands/FourWand2",
+    "mod": "SpellCriticalStrikeChance6_",
+    "label": "(60-73)% increased Critical Hit Chance for Spells",
+    "parts": [
+      "",
+      "% increased Critical Hit Chance for Spells"
+    ],
+    "stat_index": 4,
+    "line_index": 4,
+    "fields": [
+      {
+        "min": 60,
+        "max": 73,
+        "id": "spell_critical_strike_chance_+%"
+      }
+    ]
+  },
+  {
+    "slot": "main",
+    "item": "Metadata/Items/Weapons/OneHandWeapons/Wands/FourWand2",
+    "mod": "SpellCriticalStrikeMultiplier6",
+    "label": "(35-39)% increased Critical Spell Damage Bonus",
+    "parts": [
+      "",
+      "% increased Critical Spell Damage Bonus"
+    ],
+    "stat_index": 5,
+    "line_index": 5,
+    "fields": [
+      {
+        "min": 35,
+        "max": 39,
+        "id": "base_spell_critical_strike_multiplier_+"
+      }
+    ]
+  },
+  {
+    "slot": "off",
+    "item": "Metadata/Items/Weapons/OneHandWeapons/Sceptres/FourSceptre8",
+    "mod": "NearbyAlliesAllDamage8",
+    "label": "Allies in your Presence deal (105-119)% increased Damage",
+    "parts": [
+      "Allies in your Presence deal ",
+      "% increased Damage"
+    ],
+    "stat_index": 1,
+    "line_index": 1,
+    "fields": [
+      {
+        "min": 105,
+        "max": 119,
+        "id": "allies_in_presence_damage_+%"
+      }
+    ]
+  },
+  {
+    "slot": "off",
+    "item": "Metadata/Items/Weapons/OneHandWeapons/Sceptres/FourSceptre8",
+    "mod": "LocalIncreasedSpiritAndMana7",
+    "label": "(35-38)% increased Spirit\n+(42-45) to maximum Mana",
+    "parts": [
+      "",
+      "% increased Spirit\n+",
+      " to maximum Mana"
+    ],
+    "stat_index": 2,
+    "line_index": 2,
+    "fields": [
+      {
+        "min": 35,
+        "max": 38,
+        "id": "local_spirit_+%"
+      },
+      {
+        "min": 42,
+        "max": 45,
+        "id": "base_maximum_mana"
+      }
+    ]
+  },
+  {
+    "slot": "off",
+    "item": "Metadata/Items/Weapons/OneHandWeapons/Sceptres/FourSceptre8",
+    "mod": "MinionLife6",
+    "label": "Minions have (46-50)% increased maximum Life",
+    "parts": [
+      "Minions have ",
+      "% increased maximum Life"
+    ],
+    "stat_index": 4,
+    "line_index": 3,
+    "fields": [
+      {
+        "min": 46,
+        "max": 50,
+        "id": "minion_maximum_life_+%"
+      }
+    ]
+  },
+  {
+    "slot": "off",
+    "item": "Metadata/Items/Weapons/OneHandWeapons/Sceptres/FourSceptre8",
+    "mod": "NearbyAlliesIncreasedCastSpeed4",
+    "label": "Allies in your Presence have (17-20)% increased Cast Speed",
+    "parts": [
+      "Allies in your Presence have ",
+      "% increased Cast Speed"
+    ],
+    "stat_index": 5,
+    "line_index": 4,
+    "fields": [
+      {
+        "min": 17,
+        "max": 20,
+        "id": "allies_in_presence_cast_speed_+%"
+      }
+    ]
+  },
+  {
+    "slot": "off",
+    "item": "Metadata/Items/Weapons/OneHandWeapons/Sceptres/FourSceptre8",
+    "mod": "NearbyAlliesAllResistances6",
+    "label": "Allies in your Presence have +(17-18)% to all Elemental Resistances",
+    "parts": [
+      "Allies in your Presence have +",
+      "% to all Elemental Resistances"
+    ],
+    "stat_index": 6,
+    "line_index": 5,
+    "fields": [
+      {
+        "min": 17,
+        "max": 18,
+        "id": "allies_in_presence_resist_all_elements_%"
+      }
+    ]
+  },
+  {
+    "slot": "head",
+    "item": "Metadata/Items/Armours/Helmets/FourHelmetInt8Endgame",
+    "mod": "LocalIncreasedEnergyShieldAndLife6",
+    "label": "(39-42)% increased Energy Shield\n+(42-49) to maximum Life",
+    "parts": [
+      "",
+      "% increased Energy Shield\n+",
+      " to maximum Life"
+    ],
+    "stat_index": 0,
+    "line_index": 0,
+    "fields": [
+      {
+        "min": 39,
+        "max": 42,
+        "id": "local_energy_shield_+%"
+      },
+      {
+        "min": 42,
+        "max": 49,
+        "id": "base_maximum_life"
+      }
+    ]
+  },
+  {
+    "slot": "head",
+    "item": "Metadata/Items/Armours/Helmets/FourHelmetInt8Endgame",
+    "mod": "LocalIncreasedEnergyShieldPercent7_",
+    "label": "(92-100)% increased Energy Shield",
+    "parts": [
+      "",
+      "% increased Energy Shield"
+    ],
+    "stat_index": 2,
+    "line_index": 1,
+    "fields": [
+      {
+        "min": 92,
+        "max": 100,
+        "id": "local_energy_shield_+%"
+      }
+    ]
+  },
+  {
+    "slot": "head",
+    "item": "Metadata/Items/Armours/Helmets/FourHelmetInt8Endgame",
+    "mod": "Intelligence9",
+    "label": "+(34-36) to Intelligence",
+    "parts": [
+      "+",
+      " to Intelligence"
+    ],
+    "stat_index": 4,
+    "line_index": 3,
+    "fields": [
+      {
+        "min": 34,
+        "max": 36,
+        "id": "additional_intelligence"
+      }
+    ]
+  },
+  {
+    "slot": "head",
+    "item": "Metadata/Items/Armours/Helmets/FourHelmetInt8Endgame",
+    "mod": "ChaosResist6",
+    "label": "+(24-27)% to Chaos Resistance",
+    "parts": [
+      "+",
+      "% to Chaos Resistance"
+    ],
+    "stat_index": 5,
+    "line_index": 4,
+    "fields": [
+      {
+        "min": 24,
+        "max": 27,
+        "id": "base_chaos_damage_resistance_%"
+      }
+    ]
+  },
+  {
+    "slot": "body",
+    "item": "Metadata/Items/Armours/BodyArmours/FourBodyInt8Endgame",
+    "mod": "IncreasedSpirit8",
+    "label": "+(57-61) to Spirit",
+    "parts": [
+      "+",
+      " to Spirit"
+    ],
+    "stat_index": 0,
+    "line_index": 1,
+    "fields": [
+      {
+        "min": 57,
+        "max": 61,
+        "id": "base_spirit_from_equipment"
+      }
+    ]
+  },
+  {
+    "slot": "body",
+    "item": "Metadata/Items/Armours/BodyArmours/FourBodyInt8Endgame",
+    "mod": "LocalIncreasedEnergyShieldPercent8",
+    "label": "(101-110)% increased Energy Shield",
+    "parts": [
+      "",
+      "% increased Energy Shield"
+    ],
+    "stat_index": 1,
+    "line_index": 2,
+    "fields": [
+      {
+        "min": 101,
+        "max": 110,
+        "id": "local_energy_shield_+%"
+      }
+    ]
+  },
+  {
+    "slot": "body",
+    "item": "Metadata/Items/Armours/BodyArmours/FourBodyInt8Endgame",
+    "mod": "LocalIncreasedEnergyShieldAndBase6",
+    "label": "(39-42)% increased Energy Shield\n+(26-30) to maximum Energy Shield",
+    "parts": [
+      "",
+      "% increased Energy Shield\n+",
+      " to maximum Energy Shield"
+    ],
+    "stat_index": 2,
+    "line_index": 3,
+    "fields": [
+      {
+        "min": 39,
+        "max": 42,
+        "id": "local_energy_shield_+%"
+      },
+      {
+        "min": 26,
+        "max": 30,
+        "id": "local_energy_shield"
+      }
+    ]
+  },
+  {
+    "slot": "body",
+    "item": "Metadata/Items/Armours/BodyArmours/FourBodyInt8Endgame",
+    "mod": "ChaosResist6",
+    "label": "+(24-27)% to Chaos Resistance",
+    "parts": [
+      "+",
+      "% to Chaos Resistance"
+    ],
+    "stat_index": 5,
+    "line_index": 5,
+    "fields": [
+      {
+        "min": 24,
+        "max": 27,
+        "id": "base_chaos_damage_resistance_%"
+      }
+    ]
+  },
+  {
+    "slot": "body",
+    "item": "Metadata/Items/Armours/BodyArmours/FourBodyInt8Endgame",
+    "mod": "ColdResist8",
+    "label": "+(41-45)% to Cold Resistance",
+    "parts": [
+      "+",
+      "% to Cold Resistance"
+    ],
+    "stat_index": 6,
+    "line_index": 6,
+    "fields": [
+      {
+        "min": 41,
+        "max": 45,
+        "id": "base_cold_damage_resistance_%"
+      }
+    ]
+  },
+  {
+    "slot": "amulet",
+    "item": "Metadata/Items/Amulets/FourAmulet6",
+    "mod": "IncreasedSpirit5",
+    "label": "+(47-50) to Spirit",
+    "parts": [
+      "+",
+      " to Spirit"
+    ],
+    "stat_index": 0,
+    "line_index": 1,
+    "fields": [
+      {
+        "min": 47,
+        "max": 50,
+        "id": "base_spirit_from_equipment"
+      }
+    ]
+  },
+  {
+    "slot": "amulet",
+    "item": "Metadata/Items/Amulets/FourAmulet6",
+    "mod": "SpellDamage6",
+    "label": "(39-45)% increased Spell Damage",
+    "parts": [
+      "",
+      "% increased Spell Damage"
+    ],
+    "stat_index": 1,
+    "line_index": 2,
+    "fields": [
+      {
+        "min": 39,
+        "max": 45,
+        "id": "spell_damage_+%"
+      }
+    ]
+  },
+  {
+    "slot": "amulet",
+    "item": "Metadata/Items/Amulets/FourAmulet6",
+    "mod": "CastSpeedJewellery6",
+    "label": "(21-24)% increased Cast Speed",
+    "parts": [
+      "",
+      "% increased Cast Speed"
+    ],
+    "stat_index": 2,
+    "line_index": 3,
+    "fields": [
+      {
+        "min": 21,
+        "max": 24,
+        "id": "base_cast_speed_+%"
+      }
+    ]
+  },
+  {
+    "slot": "amulet",
+    "item": "Metadata/Items/Amulets/FourAmulet6",
+    "mod": "CriticalMultiplier6",
+    "label": "(35-39)% increased Critical Damage Bonus",
+    "parts": [
+      "",
+      "% increased Critical Damage Bonus"
+    ],
+    "stat_index": 4,
+    "line_index": 5,
+    "fields": [
+      {
+        "min": 35,
+        "max": 39,
+        "id": "base_critical_strike_multiplier_+"
+      }
+    ]
+  },
+  {
+    "slot": "amulet",
+    "item": "Metadata/Items/Amulets/FourAmulet6",
+    "mod": "IncreasedMana13",
+    "label": "+(180-189) to maximum Mana",
+    "parts": [
+      "+",
+      " to maximum Mana"
+    ],
+    "stat_index": 5,
+    "line_index": 6,
+    "fields": [
+      {
+        "min": 180,
+        "max": 189,
+        "id": "base_maximum_mana"
+      }
+    ]
+  },
+  {
+    "slot": "ring1",
+    "item": "Metadata/Items/Rings/FourRing6",
+    "mod": "IncreasedLife8",
+    "label": "+(120-139) to maximum Life",
+    "parts": [
+      "+",
+      " to maximum Life"
+    ],
+    "stat_index": 0,
+    "line_index": 1,
+    "fields": [
+      {
+        "min": 120,
+        "max": 139,
+        "id": "base_maximum_life"
+      }
+    ]
+  },
+  {
+    "slot": "ring1",
+    "item": "Metadata/Items/Rings/FourRing6",
+    "mod": "ChaosResist6",
+    "label": "+(24-27)% to Chaos Resistance",
+    "parts": [
+      "+",
+      "% to Chaos Resistance"
+    ],
+    "stat_index": 1,
+    "line_index": 2,
+    "fields": [
+      {
+        "min": 24,
+        "max": 27,
+        "id": "base_chaos_damage_resistance_%"
+      }
+    ]
+  },
+  {
+    "slot": "ring1",
+    "item": "Metadata/Items/Rings/FourRing6",
+    "mod": "CastSpeedJewellery5",
+    "label": "(19-20)% increased Cast Speed",
+    "parts": [
+      "",
+      "% increased Cast Speed"
+    ],
+    "stat_index": 2,
+    "line_index": 3,
+    "fields": [
+      {
+        "min": 19,
+        "max": 20,
+        "id": "base_cast_speed_+%"
+      }
+    ]
+  },
+  {
+    "slot": "ring1",
+    "item": "Metadata/Items/Rings/FourRing6",
+    "mod": "AbyssModRingAmuletAmanamuPrefixMinionDamageIfYou'veHitRecently",
+    "label": "Minions deal (15-25)% increased Damage if you've Hit Recently",
+    "parts": [
+      "Minions deal ",
+      "% increased Damage if you've Hit Recently"
+    ],
+    "stat_index": 3,
+    "line_index": 4,
+    "fields": [
+      {
+        "min": 15,
+        "max": 25,
+        "id": "minion_damage_+%_if_enemy_hit_recently"
+      }
+    ]
+  },
+  {
+    "slot": "ring1",
+    "item": "Metadata/Items/Rings/FourRing6",
+    "mod": "FireResist8",
+    "label": "+(41-45)% to Fire Resistance",
+    "parts": [
+      "+",
+      "% to Fire Resistance"
+    ],
+    "stat_index": 4,
+    "line_index": 5,
+    "fields": [
+      {
+        "min": 41,
+        "max": 45,
+        "id": "base_fire_damage_resistance_%"
+      }
+    ]
+  },
+  {
+    "slot": "ring1",
+    "item": "Metadata/Items/Rings/FourRing6",
+    "mod": "ColdDamagePercent6",
+    "label": "(35-40)% increased Cold Damage",
+    "parts": [
+      "",
+      "% increased Cold Damage"
+    ],
+    "stat_index": 5,
+    "line_index": 6,
+    "fields": [
+      {
+        "min": 35,
+        "max": 40,
+        "id": "cold_damage_+%"
+      }
+    ]
+  },
+  {
+    "slot": "ring2",
+    "item": "Metadata/Items/Rings/FourRing6",
+    "mod": "IncreasedLife8",
+    "label": "+(120-139) to maximum Life",
+    "parts": [
+      "+",
+      " to maximum Life"
+    ],
+    "stat_index": 0,
+    "line_index": 1,
+    "fields": [
+      {
+        "min": 120,
+        "max": 139,
+        "id": "base_maximum_life"
+      }
+    ]
+  },
+  {
+    "slot": "ring2",
+    "item": "Metadata/Items/Rings/FourRing6",
+    "mod": "ColdResist8",
+    "label": "+(41-45)% to Cold Resistance",
+    "parts": [
+      "+",
+      "% to Cold Resistance"
+    ],
+    "stat_index": 1,
+    "line_index": 2,
+    "fields": [
+      {
+        "min": 41,
+        "max": 45,
+        "id": "base_cold_damage_resistance_%"
+      }
+    ]
+  },
+  {
+    "slot": "ring2",
+    "item": "Metadata/Items/Rings/FourRing6",
+    "mod": "LightningResist8",
+    "label": "+(41-45)% to Lightning Resistance",
+    "parts": [
+      "+",
+      "% to Lightning Resistance"
+    ],
+    "stat_index": 2,
+    "line_index": 3,
+    "fields": [
+      {
+        "min": 41,
+        "max": 45,
+        "id": "base_lightning_damage_resistance_%"
+      }
+    ]
+  },
+  {
+    "slot": "ring2",
+    "item": "Metadata/Items/Rings/FourRing6",
+    "mod": "CastSpeedJewellery5",
+    "label": "(19-20)% increased Cast Speed",
+    "parts": [
+      "",
+      "% increased Cast Speed"
+    ],
+    "stat_index": 3,
+    "line_index": 4,
+    "fields": [
+      {
+        "min": 19,
+        "max": 20,
+        "id": "base_cast_speed_+%"
+      }
+    ]
+  },
+  {
+    "slot": "ring2",
+    "item": "Metadata/Items/Rings/FourRing6",
+    "mod": "AbyssModRingAmuletAmanamuPrefixMinionDamageIfYou'veHitRecently",
+    "label": "Minions deal (15-25)% increased Damage if you've Hit Recently",
+    "parts": [
+      "Minions deal ",
+      "% increased Damage if you've Hit Recently"
+    ],
+    "stat_index": 4,
+    "line_index": 5,
+    "fields": [
+      {
+        "min": 15,
+        "max": 25,
+        "id": "minion_damage_+%_if_enemy_hit_recently"
+      }
+    ]
+  },
+  {
+    "slot": "ring2",
+    "item": "Metadata/Items/Rings/FourRing6",
+    "mod": "IncreasedMana12",
+    "label": "+(165-179) to maximum Mana",
+    "parts": [
+      "+",
+      " to maximum Mana"
+    ],
+    "stat_index": 5,
+    "line_index": 6,
+    "fields": [
+      {
+        "min": 165,
+        "max": 179,
+        "id": "base_maximum_mana"
+      }
+    ]
+  },
+  {
+    "slot": "gloves",
+    "item": "Metadata/Items/Armours/Gloves/FourGlovesInt6Endgame",
+    "mod": "LocalIncreasedEnergyShieldPercent7_",
+    "label": "(92-100)% increased Energy Shield",
+    "parts": [
+      "",
+      "% increased Energy Shield"
+    ],
+    "stat_index": 0,
+    "line_index": 0,
+    "fields": [
+      {
+        "min": 92,
+        "max": 100,
+        "id": "local_energy_shield_+%"
+      }
+    ]
+  },
+  {
+    "slot": "gloves",
+    "item": "Metadata/Items/Armours/Gloves/FourGlovesInt6Endgame",
+    "mod": "Intelligence8",
+    "label": "+(31-33) to Intelligence",
+    "parts": [
+      "+",
+      " to Intelligence"
+    ],
+    "stat_index": 1,
+    "line_index": 1,
+    "fields": [
+      {
+        "min": 31,
+        "max": 33,
+        "id": "additional_intelligence"
+      }
+    ]
+  },
+  {
+    "slot": "gloves",
+    "item": "Metadata/Items/Armours/Gloves/FourGlovesInt6Endgame",
+    "mod": "FireResist8",
+    "label": "+(41-45)% to Fire Resistance",
+    "parts": [
+      "+",
+      "% to Fire Resistance"
+    ],
+    "stat_index": 2,
+    "line_index": 2,
+    "fields": [
+      {
+        "min": 41,
+        "max": 45,
+        "id": "base_fire_damage_resistance_%"
+      }
+    ]
+  },
+  {
+    "slot": "gloves",
+    "item": "Metadata/Items/Armours/Gloves/FourGlovesInt6Endgame",
+    "mod": "LightningResist8",
+    "label": "+(41-45)% to Lightning Resistance",
+    "parts": [
+      "+",
+      "% to Lightning Resistance"
+    ],
+    "stat_index": 3,
+    "line_index": 3,
+    "fields": [
+      {
+        "min": 41,
+        "max": 45,
+        "id": "base_lightning_damage_resistance_%"
+      }
+    ]
+  },
+  {
+    "slot": "belt",
+    "item": "Metadata/Items/Belts/FourBelt2",
+    "mod": "IncreasedLife10",
+    "label": "+(160-179) to maximum Life",
+    "parts": [
+      "+",
+      " to maximum Life"
+    ],
+    "stat_index": 0,
+    "line_index": 1,
+    "fields": [
+      {
+        "min": 160,
+        "max": 179,
+        "id": "base_maximum_life"
+      }
+    ]
+  },
+  {
+    "slot": "belt",
+    "item": "Metadata/Items/Belts/FourBelt2",
+    "mod": "BeltFlaskManaRecoveryRate6",
+    "label": "(35-40)% increased Flask Mana Recovery rate",
+    "parts": [
+      "",
+      "% increased Flask Mana Recovery rate"
+    ],
+    "stat_index": 1,
+    "line_index": 2,
+    "fields": [
+      {
+        "min": 35,
+        "max": 40,
+        "id": "flask_mana_recovery_rate_+%"
+      }
+    ]
+  },
+  {
+    "slot": "belt",
+    "item": "Metadata/Items/Belts/FourBelt2",
+    "mod": "FireResist8",
+    "label": "+(41-45)% to Fire Resistance",
+    "parts": [
+      "+",
+      "% to Fire Resistance"
+    ],
+    "stat_index": 2,
+    "line_index": 3,
+    "fields": [
+      {
+        "min": 41,
+        "max": 45,
+        "id": "base_fire_damage_resistance_%"
+      }
+    ]
+  },
+  {
+    "slot": "belt",
+    "item": "Metadata/Items/Belts/FourBelt2",
+    "mod": "ColdResist8",
+    "label": "+(41-45)% to Cold Resistance",
+    "parts": [
+      "+",
+      "% to Cold Resistance"
+    ],
+    "stat_index": 3,
+    "line_index": 4,
+    "fields": [
+      {
+        "min": 41,
+        "max": 45,
+        "id": "base_cold_damage_resistance_%"
+      }
+    ]
+  },
+  {
+    "slot": "belt",
+    "item": "Metadata/Items/Belts/FourBelt2",
+    "mod": "LightningResist8",
+    "label": "+(41-45)% to Lightning Resistance",
+    "parts": [
+      "+",
+      "% to Lightning Resistance"
+    ],
+    "stat_index": 4,
+    "line_index": 5,
+    "fields": [
+      {
+        "min": 41,
+        "max": 45,
+        "id": "base_lightning_damage_resistance_%"
+      }
+    ]
+  },
+  {
+    "slot": "belt",
+    "item": "Metadata/Items/Belts/FourBelt2",
+    "mod": "IncreasedMana9",
+    "label": "+(105-124) to maximum Mana",
+    "parts": [
+      "+",
+      " to maximum Mana"
+    ],
+    "stat_index": 5,
+    "line_index": 6,
+    "fields": [
+      {
+        "min": 105,
+        "max": 124,
+        "id": "base_maximum_mana"
+      }
+    ]
+  },
+  {
+    "slot": "life",
+    "item": "Metadata/Items/Flasks/FourFlaskLife9",
+    "mod": "FlaskHealsMinions5",
+    "label": "Grants (75-80)% of Life Recovery to Minions",
+    "parts": [
+      "Grants ",
+      "% of Life Recovery to Minions"
+    ],
+    "stat_index": 0,
+    "line_index": 0,
+    "fields": [
+      {
+        "min": 75,
+        "max": 80,
+        "id": "local_flask_minion_heal_%"
+      }
+    ]
+  },
+  {
+    "slot": "life",
+    "item": "Metadata/Items/Flasks/FourFlaskLife9",
+    "mod": "FlaskIncreasedRecoveryOnLowLife5",
+    "label": "(91-100)% more Recovery if used while on Low Life",
+    "parts": [
+      "",
+      "% more Recovery if used while on Low Life"
+    ],
+    "stat_index": 1,
+    "line_index": 1,
+    "fields": [
+      {
+        "min": 91,
+        "max": 100,
+        "id": "local_flask_amount_to_recover_+%_when_on_low_life"
+      }
+    ]
+  }
+]

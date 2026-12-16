@@ -1,0 +1,2834 @@
+{
+  "schema": 1,
+  "name": "Endgame · Plant critical hybrid",
+  "character_class": "Witch",
+  "ascendancy": "Infernalist",
+  "level": 90,
+  "catalog": "1.0.0.4",
+  "tree_revision": "73854d1d3484e99dac5a4f82f3b6e0ab9ee45c18",
+  "source_sha256": {
+    "gear-editor/hybrid-rings.json": "ec706d8d2e08cda4895475d5ac6cad7da231acb1fad1aad17ee27b35710ea1db",
+    "gear-editor/gear_catalog.base64": "e31336734cd7b044918fe8a04efc89f8313543ec8af0110779339a5c76e8deeb",
+    "passive-tree/Demon-Magus-Endgame-Plant-Magus.json": "73a1ad3f8ddd201182880b29634fea0e0296323f8f3a42cdaec4b5300fb8ab2a",
+    "passive-tree/tree.base64": "962f9ec953c1c734e215a2208243b97d7267fbb7d96f234006982cc23b6b624e",
+    "skill-editor/skills.base64": "d3aec29b3ee7c9f22068c152e53c8f3b76f338ccf033e43c59453ff43709e9d1",
+    "skill-editor/planned-skills.json": "924158532e5566797093b9a6dece5ea7b9550c68981dff7e4659ed412a47ebeb",
+    "skill-editor/skill-damage.json": "aa57078515c0f381eef565a43f7aa1111b9a1eb930fe60340f6be672eaa4ba6a",
+    "skill-editor/minion-data.json": "8989366418c91a162fa66452b9672519e6e452459f5a6e8ad50b082503f6b6ab",
+    "gear-editor/owned-ullr.json": "25ff98ad20ca260b16918bd860ca1132d53f3991a105c646efdf54901ed8d4d6"
+  },
+  "items": [
+    {
+      "slot": "main",
+      "id": "Metadata/Items/Weapons/OneHandWeapons/Wands/FourWand2",
+      "name": "Bone Wand",
+      "rarity": "Rare",
+      "ilvl": 84,
+      "category": "Wands",
+      "properties": {},
+      "requirements": {
+        "level": 2
+      },
+      "lines": [
+        "+4 to Level of all Physical Spell Skills",
+        "57% more Spell Damage",
+        "Gain 30% of Damage as Extra Cold Damage",
+        "30% increased Cast Speed",
+        "73% increased Critical Hit Chance for Spells",
+        "39% increased Critical Spell Damage Bonus"
+      ],
+      "art": "gear-2c5a98c410b8c981d107.webp",
+      "stats": [
+        [
+          "physical_spell_skill_gem_level_+",
+          4,
+          "+4 to Level of all Physical Spell Skills"
+        ],
+        [
+          "wand_mod_all_spell_damage_+%_final",
+          57,
+          "57% more Spell Damage"
+        ],
+        [
+          "non_skill_base_all_damage_%_to_gain_as_cold",
+          30,
+          "Gain 30% of Damage as Extra Cold Damage"
+        ],
+        [
+          "base_cast_speed_+%",
+          30,
+          "30% increased Cast Speed"
+        ],
+        [
+          "spell_critical_strike_chance_+%",
+          73,
+          "73% increased Critical Hit Chance for Spells"
+        ],
+        [
+          "base_spell_critical_strike_multiplier_+",
+          39,
+          "39% increased Critical Spell Damage Bonus"
+        ]
+      ],
+      "sockets": null,
+      "granted": [
+        "Bone Blast"
+      ]
+    },
+    {
+      "slot": "off",
+      "id": "Metadata/Items/Weapons/OneHandWeapons/Sceptres/FourSceptre8",
+      "name": "Clasped Sceptre",
+      "rarity": "Rare",
+      "ilvl": 84,
+      "category": "Sceptres",
+      "properties": {
+        "spirit": 100
+      },
+      "requirements": {
+        "intelligence": 65,
+        "level": 36
+      },
+      "lines": [
+        "+4 to Level of all Minion Skills",
+        "Allies in your Presence deal 119% increased Damage",
+        "38% increased Spirit\n+45 to maximum Mana",
+        "Minions have 50% increased maximum Life",
+        "Allies in your Presence have 20% increased Cast Speed",
+        "Allies in your Presence have +18% to all Elemental Resistances"
+      ],
+      "art": "gear-00dddf2b4533790490d5.webp",
+      "stats": [
+        [
+          "minion_skill_gem_level_+",
+          4,
+          "+4 to Level of all Minion Skills"
+        ],
+        [
+          "allies_in_presence_damage_+%",
+          119,
+          "Allies in your Presence deal 119% increased Damage"
+        ],
+        [
+          "local_spirit_+%",
+          38,
+          "38% increased Spirit\n+45 to maximum Mana"
+        ],
+        [
+          "base_maximum_mana",
+          45,
+          "38% increased Spirit\n+45 to maximum Mana"
+        ],
+        [
+          "minion_maximum_life_+%",
+          50,
+          "Minions have 50% increased maximum Life"
+        ],
+        [
+          "allies_in_presence_cast_speed_+%",
+          20,
+          "Allies in your Presence have 20% increased Cast Speed"
+        ],
+        [
+          "allies_in_presence_resist_all_elements_%",
+          18,
+          "Allies in your Presence have +18% to all Elemental Resistances"
+        ]
+      ],
+      "sockets": null,
+      "granted": [
+        "Heart of Ice"
+      ]
+    },
+    {
+      "slot": "head",
+      "id": "Metadata/Items/Armours/Helmets/FourHelmetInt8Endgame",
+      "name": "Ancestral Tiara",
+      "rarity": "Rare",
+      "ilvl": 84,
+      "category": "Helmets",
+      "properties": {
+        "energy_shield": {
+          "max": 109,
+          "min": 109
+        }
+      },
+      "requirements": {
+        "intelligence": 115,
+        "level": 80
+      },
+      "lines": [
+        "42% increased Energy Shield\n+49 to maximum Life",
+        "100% increased Energy Shield",
+        "+2 to Level of all Minion Skills",
+        "+36 to Intelligence",
+        "+27% to Chaos Resistance"
+      ],
+      "art": "gear-59cad737fc5f41431d71.webp",
+      "stats": [
+        [
+          "local_energy_shield_+%",
+          42,
+          "42% increased Energy Shield\n+49 to maximum Life"
+        ],
+        [
+          "base_maximum_life",
+          49,
+          "42% increased Energy Shield\n+49 to maximum Life"
+        ],
+        [
+          "local_energy_shield_+%",
+          100,
+          "100% increased Energy Shield"
+        ],
+        [
+          "minion_skill_gem_level_+",
+          2,
+          "+2 to Level of all Minion Skills"
+        ],
+        [
+          "additional_intelligence",
+          36,
+          "+36 to Intelligence"
+        ],
+        [
+          "base_chaos_damage_resistance_%",
+          27,
+          "+27% to Chaos Resistance"
+        ]
+      ],
+      "sockets": null,
+      "granted": []
+    },
+    {
+      "slot": "body",
+      "id": "Metadata/Items/Armours/BodyArmours/FourBodyInt8Endgame",
+      "name": "Sacramental Robe",
+      "rarity": "Rare",
+      "ilvl": 84,
+      "category": "Body Armours",
+      "properties": {
+        "energy_shield": {
+          "max": 153,
+          "min": 153
+        }
+      },
+      "requirements": {
+        "intelligence": 121,
+        "level": 75
+      },
+      "lines": [
+        "(20-25)% increased Energy Shield Recharge Rate",
+        "+61 to Spirit",
+        "110% increased Energy Shield",
+        "42% increased Energy Shield\n+30 to maximum Energy Shield",
+        "(33.1-36) Life Regeneration per second",
+        "+27% to Chaos Resistance",
+        "+45% to Cold Resistance"
+      ],
+      "art": "gear-5e405d1427822440850b.webp",
+      "stats": [
+        [
+          "base_spirit_from_equipment",
+          61,
+          "+61 to Spirit"
+        ],
+        [
+          "local_energy_shield_+%",
+          110,
+          "110% increased Energy Shield"
+        ],
+        [
+          "local_energy_shield_+%",
+          42,
+          "42% increased Energy Shield\n+30 to maximum Energy Shield"
+        ],
+        [
+          "local_energy_shield",
+          30,
+          "42% increased Energy Shield\n+30 to maximum Energy Shield"
+        ],
+        [
+          "base_life_regeneration_rate_per_minute",
+          2160,
+          "(33.1-36) Life Regeneration per second"
+        ],
+        [
+          "base_chaos_damage_resistance_%",
+          27,
+          "+27% to Chaos Resistance"
+        ],
+        [
+          "base_cold_damage_resistance_%",
+          45,
+          "+45% to Cold Resistance"
+        ]
+      ],
+      "sockets": null,
+      "granted": []
+    },
+    {
+      "slot": "amulet",
+      "id": "Metadata/Items/Amulets/FourAmulet6",
+      "name": "Lunar Amulet",
+      "rarity": "Rare",
+      "ilvl": 84,
+      "category": "Amulets",
+      "properties": {},
+      "requirements": {},
+      "lines": [
+        "+(20-30) to maximum Energy Shield",
+        "+50 to Spirit",
+        "45% increased Spell Damage",
+        "24% increased Cast Speed",
+        "+3 to Level of all Spell Skills",
+        "39% increased Critical Damage Bonus",
+        "+189 to maximum Mana",
+        "Allocates Lord of Horrors"
+      ],
+      "art": "gear-829508fe286b14157235.webp",
+      "stats": [
+        [
+          "base_spirit_from_equipment",
+          50,
+          "+50 to Spirit"
+        ],
+        [
+          "spell_damage_+%",
+          45,
+          "45% increased Spell Damage"
+        ],
+        [
+          "base_cast_speed_+%",
+          24,
+          "24% increased Cast Speed"
+        ],
+        [
+          "spell_skill_gem_level_+",
+          3,
+          "+3 to Level of all Spell Skills"
+        ],
+        [
+          "base_critical_strike_multiplier_+",
+          39,
+          "39% increased Critical Damage Bonus"
+        ],
+        [
+          "base_maximum_mana",
+          189,
+          "+189 to maximum Mana"
+        ]
+      ],
+      "sockets": null,
+      "granted": []
+    },
+    {
+      "slot": "ring1",
+      "id": "Metadata/Items/Rings/FourRing6",
+      "name": "Amethyst Ring",
+      "rarity": "Rare",
+      "ilvl": 84,
+      "category": "Rings",
+      "properties": {},
+      "requirements": {},
+      "lines": [
+        "+(7-13)% to Chaos Resistance",
+        "+139 to maximum Life",
+        "+27% to Chaos Resistance",
+        "20% increased Cast Speed",
+        "Minions deal 25% increased Damage if you've Hit Recently",
+        "+45% to Fire Resistance",
+        "40% increased Cold Damage"
+      ],
+      "art": "gear-e45f7171ab317be75f5e.webp",
+      "stats": [
+        [
+          "base_maximum_life",
+          139,
+          "+139 to maximum Life"
+        ],
+        [
+          "base_chaos_damage_resistance_%",
+          27,
+          "+27% to Chaos Resistance"
+        ],
+        [
+          "base_cast_speed_+%",
+          20,
+          "20% increased Cast Speed"
+        ],
+        [
+          "minion_damage_+%_if_enemy_hit_recently",
+          25,
+          "Minions deal 25% increased Damage if you've Hit Recently"
+        ],
+        [
+          "base_fire_damage_resistance_%",
+          45,
+          "+45% to Fire Resistance"
+        ],
+        [
+          "cold_damage_+%",
+          40,
+          "40% increased Cold Damage"
+        ]
+      ],
+      "sockets": null,
+      "granted": []
+    },
+    {
+      "slot": "ring2",
+      "id": "Metadata/Items/Rings/FourRing6",
+      "name": "Amethyst Ring",
+      "rarity": "Rare",
+      "ilvl": 84,
+      "category": "Rings",
+      "properties": {},
+      "requirements": {},
+      "lines": [
+        "+(7-13)% to Chaos Resistance",
+        "+139 to maximum Life",
+        "+45% to Cold Resistance",
+        "+45% to Lightning Resistance",
+        "20% increased Cast Speed",
+        "Minions deal 25% increased Damage if you've Hit Recently",
+        "+179 to maximum Mana"
+      ],
+      "art": "gear-e45f7171ab317be75f5e.webp",
+      "stats": [
+        [
+          "base_maximum_life",
+          139,
+          "+139 to maximum Life"
+        ],
+        [
+          "base_cold_damage_resistance_%",
+          45,
+          "+45% to Cold Resistance"
+        ],
+        [
+          "base_lightning_damage_resistance_%",
+          45,
+          "+45% to Lightning Resistance"
+        ],
+        [
+          "base_cast_speed_+%",
+          20,
+          "20% increased Cast Speed"
+        ],
+        [
+          "minion_damage_+%_if_enemy_hit_recently",
+          25,
+          "Minions deal 25% increased Damage if you've Hit Recently"
+        ],
+        [
+          "base_maximum_mana",
+          179,
+          "+179 to maximum Mana"
+        ]
+      ],
+      "sockets": null,
+      "granted": []
+    },
+    {
+      "slot": "gloves",
+      "id": "Metadata/Items/Armours/Gloves/FourGlovesInt6Endgame",
+      "name": "Sirenscale Gloves",
+      "rarity": "Rare",
+      "ilvl": 84,
+      "category": "Gloves",
+      "properties": {
+        "energy_shield": {
+          "max": 54,
+          "min": 54
+        }
+      },
+      "requirements": {
+        "intelligence": 101,
+        "level": 80
+      },
+      "lines": [
+        "100% increased Energy Shield",
+        "+33 to Intelligence",
+        "+45% to Fire Resistance",
+        "+45% to Lightning Resistance"
+      ],
+      "art": "gear-bde5ec2068f985974205.webp",
+      "stats": [
+        [
+          "local_energy_shield_+%",
+          100,
+          "100% increased Energy Shield"
+        ],
+        [
+          "additional_intelligence",
+          33,
+          "+33 to Intelligence"
+        ],
+        [
+          "base_fire_damage_resistance_%",
+          45,
+          "+45% to Fire Resistance"
+        ],
+        [
+          "base_lightning_damage_resistance_%",
+          45,
+          "+45% to Lightning Resistance"
+        ]
+      ],
+      "sockets": null,
+      "granted": []
+    },
+    {
+      "slot": "boots",
+      "id": "unique:110",
+      "name": "Bones of Ullr",
+      "rarity": "Unique",
+      "ilvl": null,
+      "category": "Boots",
+      "properties": {
+        "Energy Shield": 41,
+        "Requires Intelligence": 23
+      },
+      "requirements": {
+        "intelligence": 23,
+        "level": 16
+      },
+      "lines": [
+        "+21% to Fire Resistance",
+        "30% increased Stun Threshold",
+        "5% increased Movement Speed",
+        "6% increased Movement Speed",
+        "52% increased Energy Shield",
+        "+26 to maximum Life",
+        "+22 to maximum Mana",
+        "30% increased Reservation Efficiency of Skills which create Undead Minions"
+      ],
+      "art": "gear-bc3e7fc5dcba61d67b00.webp",
+      "stats": [
+        [
+          "base_fire_damage_resistance_%",
+          21,
+          "+21% to Fire Resistance"
+        ],
+        [
+          "base_maximum_life",
+          26,
+          "+26 to maximum Life"
+        ],
+        [
+          "base_maximum_mana",
+          22,
+          "+22 to maximum Mana"
+        ]
+      ],
+      "sockets": [
+        {
+          "state": "unknown"
+        }
+      ],
+      "granted": []
+    },
+    {
+      "slot": "belt",
+      "id": "Metadata/Items/Belts/FourBelt2",
+      "name": "Linen Belt",
+      "rarity": "Rare",
+      "ilvl": 84,
+      "category": "Belts",
+      "properties": {},
+      "requirements": {},
+      "lines": [
+        "(30-40)% increased Mana Recovery from Flasks",
+        "+179 to maximum Life",
+        "40% increased Flask Mana Recovery rate",
+        "+45% to Fire Resistance",
+        "+45% to Cold Resistance",
+        "+45% to Lightning Resistance",
+        "+124 to maximum Mana"
+      ],
+      "art": "gear-7e4b3c8b2d5408bb2874.webp",
+      "stats": [
+        [
+          "base_maximum_life",
+          179,
+          "+179 to maximum Life"
+        ],
+        [
+          "flask_mana_recovery_rate_+%",
+          40,
+          "40% increased Flask Mana Recovery rate"
+        ],
+        [
+          "base_fire_damage_resistance_%",
+          45,
+          "+45% to Fire Resistance"
+        ],
+        [
+          "base_cold_damage_resistance_%",
+          45,
+          "+45% to Cold Resistance"
+        ],
+        [
+          "base_lightning_damage_resistance_%",
+          45,
+          "+45% to Lightning Resistance"
+        ],
+        [
+          "base_maximum_mana",
+          124,
+          "+124 to maximum Mana"
+        ]
+      ],
+      "sockets": null,
+      "granted": []
+    },
+    {
+      "slot": "life",
+      "id": "Metadata/Items/Flasks/FourFlaskLife9",
+      "name": "Ultimate Life Flask",
+      "rarity": "Rare",
+      "ilvl": 84,
+      "category": "Life Flasks",
+      "properties": {
+        "charges_max": 75,
+        "charges_per_use": 10,
+        "duration": 30,
+        "life_per_use": 920
+      },
+      "requirements": {},
+      "lines": [
+        "Grants 80% of Life Recovery to Minions",
+        "100% more Recovery if used while on Low Life"
+      ],
+      "art": "gear-ac0b7a92b7a75cfac3b2.webp",
+      "stats": [
+        [
+          "local_flask_minion_heal_%",
+          80,
+          "Grants 80% of Life Recovery to Minions"
+        ],
+        [
+          "local_flask_amount_to_recover_+%_when_on_low_life",
+          100,
+          "100% more Recovery if used while on Low Life"
+        ]
+      ],
+      "sockets": null,
+      "granted": []
+    },
+    {
+      "slot": "mana",
+      "id": "unique:392",
+      "name": "Lavianga's Spirits",
+      "rarity": "Unique",
+      "ilvl": 84,
+      "category": "Mana Flasks",
+      "properties": {
+        "charges_max": 75,
+        "charges_per_use": 10,
+        "duration": 20,
+        "mana_per_use": 185
+      },
+      "requirements": {},
+      "lines": [
+        "League: Fate of the Vaal",
+        "This Flask cannot be Used but applies its Effect constantly",
+        "(70-80)% reduced Amount Recovered"
+      ],
+      "art": "gear-093e35b2663592e14c12.webp",
+      "stats": [],
+      "sockets": null,
+      "granted": []
+    },
+    {
+      "slot": "charm1",
+      "id": "Metadata/Items/Flasks/FourCharm6",
+      "name": "Stone Charm",
+      "rarity": "Normal",
+      "ilvl": 84,
+      "category": "Charms",
+      "properties": {
+        "charges_max": 40,
+        "charges_per_use": 20,
+        "duration": 30
+      },
+      "requirements": {},
+      "lines": [
+        "Used when you become Stunned"
+      ],
+      "art": "gear-db93aa7fe8de71bd0aa7.webp",
+      "stats": [],
+      "sockets": null,
+      "granted": []
+    },
+    {
+      "slot": "charm2",
+      "id": "Metadata/Items/Flasks/FourCharm1",
+      "name": "Thawing Charm",
+      "rarity": "Normal",
+      "ilvl": 84,
+      "category": "Charms",
+      "properties": {
+        "charges_max": 40,
+        "charges_per_use": 40,
+        "duration": 30
+      },
+      "requirements": {},
+      "lines": [
+        "Used when you become Frozen"
+      ],
+      "art": "gear-2a0bbdce9a07a7ecad61.webp",
+      "stats": [],
+      "sockets": null,
+      "granted": []
+    },
+    {
+      "slot": "charm3",
+      "id": "Metadata/Items/Flasks/FourCharm2",
+      "name": "Staunching Charm",
+      "rarity": "Normal",
+      "ilvl": 84,
+      "category": "Charms",
+      "properties": {
+        "charges_max": 40,
+        "charges_per_use": 30,
+        "duration": 30
+      },
+      "requirements": {},
+      "lines": [
+        "Used when you start Bleeding"
+      ],
+      "art": "gear-e57460458122def5eb32.webp",
+      "stats": [],
+      "sockets": null,
+      "granted": []
+    }
+  ],
+  "gems": [
+    {
+      "id": "Metadata/Items/Gem/SkillGemEntangle",
+      "name": "Entangle",
+      "lv": 20,
+      "art": "gem-ba314d280b505b3eea38.webp",
+      "mult": null,
+      "stat": [
+        "Fissure length is 8 metres",
+        "Attaches Vines to enemies within 1.5 metres",
+        "Fissure duration is 8 seconds",
+        "Attaches a Vine every 0.1 seconds",
+        "Overgrown fissures expire 25% slower",
+        "Vines can stretch to a 2 metre length before breaking",
+        "Each attached Vine Slows enemy by 15%",
+        "Vines remain attached for up to 1 second",
+        "Overgrown fissures can attach up to 3 additional Vines",
+        "Can attach up to 3 Vines to each enemy"
+      ],
+      "links": [
+        {
+          "id": "Metadata/Items/Gems/SupportGemExplosiveGrowth",
+          "name": "Accelerated Growth",
+          "lv": null,
+          "art": "gem-5cf1a570781c78db9a6c.webp",
+          "mult": 100,
+          "stat": [
+            "Plants from Supported Skills Trigger the Matching Accelerated Growth skill when Overgrowing"
+          ],
+          "links": [],
+          "tags": [
+            "Triggerable",
+            "Triggered",
+            "InbuiltTrigger",
+            "Hit",
+            "Area",
+            "SkillGrantedBySupport",
+            "AttackInPlace",
+            "Spell",
+            "Physical"
+          ]
+        },
+        {
+          "id": "Metadata/Items/Gems/SupportGemColdInfusion",
+          "name": "Cold Attunement",
+          "lv": null,
+          "art": "gem-811aa85cd5891db01735.webp",
+          "mult": 100,
+          "stat": [
+            "Supported Skills Gain 25% of Damage as Extra Cold Damage",
+            "Supported Skills deal 50% less Fire and Lightning Damage"
+          ],
+          "links": [],
+          "tags": [
+            "support",
+            "cold"
+          ]
+        },
+        {
+          "id": "Metadata/Items/Gems/SupportGemGlaciation",
+          "name": "Freeze",
+          "lv": null,
+          "art": "gem-0c5f5269688be60bf022.webp",
+          "mult": 120,
+          "stat": [
+            "Supported Skills cause 50% more Freeze Buildup"
+          ],
+          "links": [],
+          "tags": [
+            "support",
+            "cold"
+          ]
+        },
+        {
+          "id": "Metadata/Items/Gems/SupportGemPhysicalMastery",
+          "name": "Physical Mastery",
+          "lv": null,
+          "art": "gem-6558de0b0b5de29d8c93.webp",
+          "mult": 100,
+          "stat": [
+            "+1 to Level of Supported Physical Skills"
+          ],
+          "links": [],
+          "tags": [
+            "support",
+            "physical"
+          ]
+        },
+        {
+          "id": "Metadata/Items/Gem/SupportGemConsideredCasting",
+          "name": "Considered Casting",
+          "lv": null,
+          "art": "gem-c51d9de007a0dc4f799d.webp",
+          "mult": 115,
+          "stat": [
+            "Supported Spell Skills have 15% less Cast Speed",
+            "Supported Spells deal 35% more Damage"
+          ],
+          "links": [],
+          "tags": [
+            "support",
+            "spell"
+          ]
+        }
+      ],
+      "tags": [
+        "Spell",
+        "Physical",
+        "Unleashable",
+        "Area",
+        "Duration",
+        "Limit",
+        "UsableWhileMoving",
+        "Sustained",
+        "CreatesFissure",
+        "Hit",
+        "Plant",
+        "Triggerable",
+        "Totemable",
+        "Nature"
+      ]
+    },
+    {
+      "id": "Metadata/Items/Gem/SkillGemThrashingVines",
+      "name": "Thrashing Vines",
+      "lv": 20,
+      "art": "gem-219a74964c2405dcc8ff.webp",
+      "mult": null,
+      "stat": [
+        "Vine length is 2.5 metres",
+        "Vine growth area radius is 4 metres",
+        "Overgrown vines are 50% larger",
+        "Time between vine growths is 50% of this Skill's Cast Time",
+        "Limit 1 vine growth area",
+        "Vines grow for 8 second duration",
+        "Overgrown vines deal 50% more damage",
+        "Modifiers to Cast Speed also apply to per-target vine facing interval",
+        "Vines grow facing nearby targets, no more than once per\n0.5 seconds for each target"
+      ],
+      "links": [
+        {
+          "id": "Metadata/Items/Gems/SupportGemInspirationTwo",
+          "name": "Efficiency II",
+          "lv": null,
+          "art": "gem-de52e64eb1d9ed578f03.webp",
+          "mult": 100,
+          "stat": [
+            "Supported Skills have 40% less Cost"
+          ],
+          "links": [],
+          "tags": [
+            "support"
+          ]
+        },
+        {
+          "id": "Metadata/Items/Gems/SupportGemConcentratedEffect",
+          "name": "Concentrated Area",
+          "lv": null,
+          "art": "gem-35b778d1b489d59f4986.webp",
+          "mult": 100,
+          "stat": [
+            "Supported Skills deal 30% more Area Damage",
+            "Supported Skills have 50% less Area of Effect"
+          ],
+          "links": [],
+          "tags": [
+            "support",
+            "area"
+          ]
+        },
+        {
+          "id": "Metadata/Items/Gems/SupportGemArcaneTempoTwo",
+          "name": "Rapid Casting II",
+          "lv": null,
+          "art": "gem-c293ef8e2320a328b987.webp",
+          "mult": 100,
+          "stat": [
+            "Supported Skills have 20% increased Cast Speed"
+          ],
+          "links": [],
+          "tags": [
+            "support",
+            "spell"
+          ]
+        },
+        {
+          "id": "Metadata/Items/Gems/SupportGemPhysicalMastery",
+          "name": "Physical Mastery",
+          "lv": null,
+          "art": "gem-6558de0b0b5de29d8c93.webp",
+          "mult": 100,
+          "stat": [
+            "+1 to Level of Supported Physical Skills"
+          ],
+          "links": [],
+          "tags": [
+            "support",
+            "physical"
+          ]
+        },
+        {
+          "id": "Metadata/Items/Gem/SupportGemHeft",
+          "name": "Heft",
+          "lv": null,
+          "art": "gem-fd441bb79cc40e74857b.webp",
+          "mult": 120,
+          "stat": [
+            "Supported Skills deal 30% more Maximum Physical Hit Damage"
+          ],
+          "links": [],
+          "tags": [
+            "support",
+            "physical"
+          ]
+        }
+      ],
+      "tags": [
+        "Spell",
+        "Hit",
+        "Area",
+        "Totemable",
+        "AreaSpell",
+        "Sustained",
+        "GamepadDeflectable",
+        "Cascadable",
+        "Plant",
+        "Physical",
+        "Duration",
+        "Limit",
+        "Triggerable",
+        "Nature"
+      ]
+    },
+    {
+      "id": "Metadata/Items/Gems/SkillGemThunderstorm",
+      "name": "Thunderstorm",
+      "lv": 20,
+      "art": "gem-714d08f4c2b73a94cb6a.webp",
+      "mult": null,
+      "stat": [
+        "Storm radius is 2.3 metres",
+        "Impact radius is 0.8 metres",
+        "Drenched lingers on targets for a 2 second duration",
+        "Storm duration is 12 seconds",
+        "Hits one target every 0.35 seconds",
+        "Can Hit each enemy only once every 0.5 seconds",
+        "Limit 1 Thunderstorm"
+      ],
+      "links": [
+        {
+          "id": "Metadata/Items/Gems/SupportGemInspirationTwo",
+          "name": "Efficiency II",
+          "lv": null,
+          "art": "gem-de52e64eb1d9ed578f03.webp",
+          "mult": 100,
+          "stat": [
+            "Supported Skills have 40% less Cost"
+          ],
+          "links": [],
+          "tags": [
+            "support"
+          ]
+        },
+        {
+          "id": "Metadata/Items/Gems/SupportGemPersistenceTwo",
+          "name": "Prolonged Duration II",
+          "lv": null,
+          "art": "gem-372f8c2df57f5b5a06ec.webp",
+          "mult": 120,
+          "stat": [
+            "Supported Skills have 35% more Skill Effect Duration"
+          ],
+          "links": [],
+          "tags": [
+            "support",
+            "duration"
+          ]
+        },
+        {
+          "id": "Metadata/Items/Gems/SupportGemMagnifiedEffectTwo",
+          "name": "Magnified Area II",
+          "lv": null,
+          "art": "gem-32c158ac9f5767658a1a.webp",
+          "mult": 130,
+          "stat": [
+            "Supported Skills have 45% increased Area of Effect"
+          ],
+          "links": [],
+          "tags": [
+            "support",
+            "area"
+          ]
+        }
+      ],
+      "tags": [
+        "Spell",
+        "Hit",
+        "Area",
+        "Duration",
+        "Cascadable",
+        "AreaSpell",
+        "Totemable",
+        "Triggerable",
+        "Lightning",
+        "UsableWhileMoving",
+        "Limit",
+        "Sustained",
+        "Storm"
+      ]
+    },
+    {
+      "id": "Metadata/Items/Gems/SkillGemDemonMagus",
+      "name": "Demon Magus",
+      "lv": 20,
+      "art": "gem-7a506dbceadd464b03b8.webp",
+      "mult": null,
+      "stat": [
+        "Spells cast by Minion cost 50% less",
+        "Minion deals 15% more Damage per different socketed Skill",
+        "Cost of Spells cast by Minion are paid by you"
+      ],
+      "links": [
+        {
+          "id": "Metadata/Items/Gem/SkillGemEntangle",
+          "name": "Entangle",
+          "lv": 20,
+          "art": "gem-ba314d280b505b3eea38.webp",
+          "mult": null,
+          "stat": [
+            "Fissure length is 8 metres",
+            "Attaches Vines to enemies within 1.5 metres",
+            "Fissure duration is 8 seconds",
+            "Attaches a Vine every 0.1 seconds",
+            "Overgrown fissures expire 25% slower",
+            "Vines can stretch to a 2 metre length before breaking",
+            "Each attached Vine Slows enemy by 15%",
+            "Vines remain attached for up to 1 second",
+            "Overgrown fissures can attach up to 3 additional Vines",
+            "Can attach up to 3 Vines to each enemy"
+          ],
+          "links": [],
+          "tags": [
+            "Spell",
+            "Physical",
+            "Unleashable",
+            "Area",
+            "Duration",
+            "Limit",
+            "UsableWhileMoving",
+            "Sustained",
+            "CreatesFissure",
+            "Hit",
+            "Plant",
+            "Triggerable",
+            "Totemable",
+            "Nature"
+          ]
+        },
+        {
+          "id": "Metadata/Items/Gem/SkillGemThrashingVines",
+          "name": "Thrashing Vines",
+          "lv": 20,
+          "art": "gem-219a74964c2405dcc8ff.webp",
+          "mult": null,
+          "stat": [
+            "Vine length is 2.5 metres",
+            "Vine growth area radius is 4 metres",
+            "Overgrown vines are 50% larger",
+            "Time between vine growths is 50% of this Skill's Cast Time",
+            "Limit 1 vine growth area",
+            "Vines grow for 8 second duration",
+            "Overgrown vines deal 50% more damage",
+            "Modifiers to Cast Speed also apply to per-target vine facing interval",
+            "Vines grow facing nearby targets, no more than once per\n0.5 seconds for each target"
+          ],
+          "links": [],
+          "tags": [
+            "Spell",
+            "Hit",
+            "Area",
+            "Totemable",
+            "AreaSpell",
+            "Sustained",
+            "GamepadDeflectable",
+            "Cascadable",
+            "Plant",
+            "Physical",
+            "Duration",
+            "Limit",
+            "Triggerable",
+            "Nature"
+          ]
+        },
+        {
+          "id": "Metadata/Items/Gems/SkillGemThunderstorm",
+          "name": "Thunderstorm",
+          "lv": 20,
+          "art": "gem-714d08f4c2b73a94cb6a.webp",
+          "mult": null,
+          "stat": [
+            "Storm radius is 2.3 metres",
+            "Impact radius is 0.8 metres",
+            "Drenched lingers on targets for a 2 second duration",
+            "Storm duration is 12 seconds",
+            "Hits one target every 0.35 seconds",
+            "Can Hit each enemy only once every 0.5 seconds",
+            "Limit 1 Thunderstorm"
+          ],
+          "links": [],
+          "tags": [
+            "Spell",
+            "Hit",
+            "Area",
+            "Duration",
+            "Cascadable",
+            "AreaSpell",
+            "Totemable",
+            "Triggerable",
+            "Lightning",
+            "UsableWhileMoving",
+            "Limit",
+            "Sustained",
+            "Storm"
+          ]
+        },
+        {
+          "id": "Metadata/Items/Gems/SupportGemInspirationTwo",
+          "name": "Efficiency II",
+          "lv": null,
+          "art": "gem-de52e64eb1d9ed578f03.webp",
+          "mult": 100,
+          "stat": [
+            "Supported Skills have 40% less Cost"
+          ],
+          "links": [],
+          "tags": [
+            "support"
+          ]
+        },
+        {
+          "id": "Metadata/Items/Gems/SupportGemMinionMastery",
+          "name": "Minion Mastery",
+          "lv": null,
+          "art": "gem-6558de0b0b5de29d8c93.webp",
+          "mult": 100,
+          "stat": [
+            "+1 to Level of Supported Minion Skills"
+          ],
+          "links": [],
+          "tags": [
+            "support",
+            "minion"
+          ]
+        }
+      ],
+      "tags": [
+        "Minion",
+        "CreatesMinion",
+        "HasReservation",
+        "Meta",
+        "Persistent",
+        "Singlular",
+        "Companion",
+        "CreatesCompanion",
+        "CreatesDemonMinion",
+        "AttackInPlace"
+      ]
+    },
+    {
+      "id": "Metadata/Items/Gems/SkillGemVulnerability",
+      "name": "Vulnerability",
+      "lv": 20,
+      "art": "gem-075aac824163fe1c2afe.webp",
+      "mult": null,
+      "stat": [
+        "Curse applies after 1.5 seconds delay"
+      ],
+      "links": [
+        {
+          "id": "Metadata/Items/Gems/SupportGemInspirationTwo",
+          "name": "Efficiency II",
+          "lv": null,
+          "art": "gem-de52e64eb1d9ed578f03.webp",
+          "mult": 100,
+          "stat": [
+            "Supported Skills have 40% less Cost"
+          ],
+          "links": [],
+          "tags": [
+            "support"
+          ]
+        },
+        {
+          "id": "Metadata/Items/Gems/SupportGemHeightenedCurse",
+          "name": "Heightened Curse",
+          "lv": null,
+          "art": "gem-1f4596b581d366248700.webp",
+          "mult": 140,
+          "stat": [
+            "Supported Curses have 25% increased Magnitudes"
+          ],
+          "links": [],
+          "tags": [
+            "support",
+            "curse"
+          ]
+        },
+        {
+          "id": "Metadata/Items/Gems/SupportGemPersistenceTwo",
+          "name": "Prolonged Duration II",
+          "lv": null,
+          "art": "gem-372f8c2df57f5b5a06ec.webp",
+          "mult": 120,
+          "stat": [
+            "Supported Skills have 35% more Skill Effect Duration"
+          ],
+          "links": [],
+          "tags": [
+            "support",
+            "duration"
+          ]
+        }
+      ],
+      "tags": [
+        "Spell",
+        "Area",
+        "Duration",
+        "Totemable",
+        "Multicastable",
+        "Triggerable",
+        "Cascadable",
+        "AppliesCurse",
+        "Unleashable",
+        "AreaSpell",
+        "Physical",
+        "UsableWhileMoving"
+      ]
+    },
+    {
+      "id": "Metadata/Items/Gem/SkillGemHeartOfIce",
+      "name": "Heart of Ice",
+      "lv": 13,
+      "art": "gem-fb7b412e7497122b7512.webp",
+      "mult": null,
+      "stat": [],
+      "links": [],
+      "tags": [
+        "Buff",
+        "HasReservation",
+        "Aura",
+        "OngoingSkill",
+        "Persistent",
+        "AffectsPresence",
+        "Cold",
+        "Spell",
+        "AttackInPlace"
+      ]
+    },
+    {
+      "id": "Metadata/Items/Gems/SkillGemSkeletalFrostMage",
+      "name": "Skeletal Frost Mage",
+      "lv": 20,
+      "art": "gem-53ec65d7faca1d4ab858.webp",
+      "mult": null,
+      "stat": [],
+      "links": [
+        {
+          "id": "Metadata/Items/Gems/SupportGemGlaciation",
+          "name": "Freeze",
+          "lv": null,
+          "art": "gem-0c5f5269688be60bf022.webp",
+          "mult": 120,
+          "stat": [
+            "Supported Skills cause 50% more Freeze Buildup"
+          ],
+          "links": [],
+          "tags": [
+            "support",
+            "cold"
+          ]
+        },
+        {
+          "id": "Metadata/Items/Gems/SupportGemMinionMastery",
+          "name": "Minion Mastery",
+          "lv": null,
+          "art": "gem-6558de0b0b5de29d8c93.webp",
+          "mult": 100,
+          "stat": [
+            "+1 to Level of Supported Minion Skills"
+          ],
+          "links": [],
+          "tags": [
+            "support",
+            "minion"
+          ]
+        },
+        {
+          "id": "Metadata/Items/Gems/SupportGemElementalArmy",
+          "name": "Elemental Army",
+          "lv": null,
+          "art": "gem-769e499dcec90d1ab9e9.webp",
+          "mult": 100,
+          "stat": [
+            "Minions from Supported Skills have +30% to all Elemental Resistances"
+          ],
+          "links": [],
+          "tags": [
+            "support",
+            "minion"
+          ]
+        }
+      ],
+      "tags": [
+        "Minion",
+        "MinionsCanExplode",
+        "CreatesMinion",
+        "CreatesUndeadMinion",
+        "CreatesSkeletonMinion",
+        "HasReservation",
+        "Persistent",
+        "MultipleReservation",
+        "Cold",
+        "CommandableMinion"
+      ]
+    },
+    {
+      "id": "Metadata/Items/Gems/SkillGemSkeletalBrute",
+      "name": "Skeletal Brute",
+      "lv": 20,
+      "art": "gem-0ac1d4d619b8d220946d.webp",
+      "mult": null,
+      "stat": [],
+      "links": [
+        {
+          "id": "Metadata/Items/Gems/SupportGemMinionMastery",
+          "name": "Minion Mastery",
+          "lv": null,
+          "art": "gem-6558de0b0b5de29d8c93.webp",
+          "mult": 100,
+          "stat": [
+            "+1 to Level of Supported Minion Skills"
+          ],
+          "links": [],
+          "tags": [
+            "support",
+            "minion"
+          ]
+        },
+        {
+          "id": "Metadata/Items/Gems/SupportGemElementalArmy",
+          "name": "Elemental Army",
+          "lv": null,
+          "art": "gem-769e499dcec90d1ab9e9.webp",
+          "mult": 100,
+          "stat": [
+            "Minions from Supported Skills have +30% to all Elemental Resistances"
+          ],
+          "links": [],
+          "tags": [
+            "support",
+            "minion"
+          ]
+        },
+        {
+          "id": "Metadata/Items/Gems/SupportGemFeedingFrenzy",
+          "name": "Feeding Frenzy I",
+          "lv": null,
+          "art": "gem-e6257297066d4d150264.webp",
+          "mult": 100,
+          "stat": [
+            "Minions from Supported Skills deal 30% more Damage",
+            "Minions from Supported Skills take 20% more Damage"
+          ],
+          "links": [],
+          "tags": [
+            "support",
+            "minion"
+          ]
+        }
+      ],
+      "tags": [
+        "Minion",
+        "MinionsCanExplode",
+        "CreatesMinion",
+        "CreatesUndeadMinion",
+        "CreatesSkeletonMinion",
+        "HasReservation",
+        "Persistent",
+        "MultipleReservation",
+        "Physical",
+        "CommandableMinion"
+      ]
+    }
+  ],
+  "tree": [
+    {
+      "id": "4739",
+      "name": "Spell and Minion Damage",
+      "kind": "small",
+      "allocation": "witch",
+      "stats": [
+        "10% increased Spell Damage",
+        "Minions deal 10% increased Damage"
+      ]
+    },
+    {
+      "id": "18845",
+      "name": "Spell and Minion Damage",
+      "kind": "small",
+      "allocation": "witch",
+      "stats": [
+        "10% increased Spell Damage",
+        "Minions deal 10% increased Damage"
+      ]
+    },
+    {
+      "id": "1755",
+      "name": "Spell and Minion Damage",
+      "kind": "small",
+      "allocation": "witch",
+      "stats": [
+        "8% increased Spell Damage",
+        "Minions deal 8% increased Damage"
+      ]
+    },
+    {
+      "id": "41965",
+      "name": "Spell and Minion Damage",
+      "kind": "small",
+      "allocation": "witch",
+      "stats": [
+        "8% increased Spell Damage",
+        "Minions deal 8% increased Damage"
+      ]
+    },
+    {
+      "id": "51184",
+      "name": "Raw Destruction",
+      "kind": "notable",
+      "allocation": "witch",
+      "stats": [
+        "16% increased Spell Damage",
+        "Minions deal 16% increased Damage",
+        "+10 to Intelligence"
+      ]
+    },
+    {
+      "id": "47555",
+      "name": "Attribute",
+      "kind": "attribute",
+      "allocation": "witch",
+      "stats": [
+        "+5 to any Attribute"
+      ]
+    },
+    {
+      "id": "53697",
+      "name": "Attribute",
+      "kind": "attribute",
+      "allocation": "witch",
+      "stats": [
+        "+5 to any Attribute"
+      ]
+    },
+    {
+      "id": "3041",
+      "name": "Attribute",
+      "kind": "attribute",
+      "allocation": "witch",
+      "stats": [
+        "+5 to any Attribute"
+      ]
+    },
+    {
+      "id": "19240",
+      "name": "Attribute",
+      "kind": "attribute",
+      "allocation": "witch",
+      "stats": [
+        "+5 to any Attribute"
+      ]
+    },
+    {
+      "id": "46358",
+      "name": "Attribute",
+      "kind": "attribute",
+      "allocation": "witch",
+      "stats": [
+        "+5 to any Attribute"
+      ]
+    },
+    {
+      "id": "30979",
+      "name": "Attribute",
+      "kind": "attribute",
+      "allocation": "witch",
+      "stats": [
+        "+5 to any Attribute"
+      ]
+    },
+    {
+      "id": "44733",
+      "name": "Attribute",
+      "kind": "attribute",
+      "allocation": "witch",
+      "stats": [
+        "+5 to any Attribute"
+      ]
+    },
+    {
+      "id": "1433",
+      "name": "Attribute",
+      "kind": "attribute",
+      "allocation": "witch",
+      "stats": [
+        "+5 to any Attribute"
+      ]
+    },
+    {
+      "id": "15782",
+      "name": "Attribute",
+      "kind": "attribute",
+      "allocation": "witch",
+      "stats": [
+        "+5 to any Attribute"
+      ]
+    },
+    {
+      "id": "46628",
+      "name": "Attribute",
+      "kind": "attribute",
+      "allocation": "witch",
+      "stats": [
+        "+5 to any Attribute"
+      ]
+    },
+    {
+      "id": "49363",
+      "name": "Wildsurge Incantation",
+      "kind": "keystone",
+      "allocation": "witch",
+      "stats": [
+        "Storm and Plant Spells:\n• deal 50% more damage\n• cost 50% less\n• have 75% less duration"
+      ]
+    },
+    {
+      "id": "22314",
+      "name": "Spell and Minion Damage",
+      "kind": "small",
+      "allocation": "witch",
+      "stats": [
+        "8% increased Spell Damage",
+        "Minions deal 8% increased Damage"
+      ]
+    },
+    {
+      "id": "51968",
+      "name": "Physical Damage",
+      "kind": "small",
+      "allocation": "witch",
+      "stats": [
+        "12% increased Physical Damage"
+      ]
+    },
+    {
+      "id": "51335",
+      "name": "Jagged Shards",
+      "kind": "notable",
+      "allocation": "witch",
+      "stats": [
+        "Gain 5% of Damage as Extra Physical Damage",
+        "20% increased Physical Damage"
+      ]
+    },
+    {
+      "id": "3242",
+      "name": "Mana Regeneration",
+      "kind": "small",
+      "allocation": "witch",
+      "stats": [
+        "10% increased Mana Regeneration Rate"
+      ]
+    },
+    {
+      "id": "59636",
+      "name": "Open Mind",
+      "kind": "notable",
+      "allocation": "witch",
+      "stats": [
+        "25% increased Mana Regeneration Rate"
+      ]
+    },
+    {
+      "id": "13769",
+      "name": "Mana Regeneration",
+      "kind": "small",
+      "allocation": "witch",
+      "stats": [
+        "10% increased Mana Regeneration Rate"
+      ]
+    },
+    {
+      "id": "2254",
+      "name": "Pure Energy",
+      "kind": "notable",
+      "allocation": "witch",
+      "stats": [
+        "30% increased maximum Energy Shield",
+        "+10 to Intelligence"
+      ]
+    },
+    {
+      "id": "22821",
+      "name": "Minion Damage",
+      "kind": "small",
+      "allocation": "witch",
+      "stats": [
+        "Minions deal 10% increased Damage"
+      ]
+    },
+    {
+      "id": "3823",
+      "name": "Power of the Dead",
+      "kind": "notable",
+      "allocation": "witch",
+      "stats": [
+        "Minions deal 20% increased Damage",
+        "Minions have 4% increased Attack and Cast Speed"
+      ]
+    },
+    {
+      "id": "50423",
+      "name": "Attribute",
+      "kind": "attribute",
+      "allocation": "witch",
+      "stats": [
+        "+5 to any Attribute"
+      ]
+    },
+    {
+      "id": "56547",
+      "name": "Plant Skill Damage",
+      "kind": "small",
+      "allocation": "witch",
+      "stats": [
+        "12% increased Damage with Plant Skills"
+      ]
+    },
+    {
+      "id": "12189",
+      "name": "Plant Skill Damage",
+      "kind": "small",
+      "allocation": "witch",
+      "stats": [
+        "12% increased Damage with Plant Skills"
+      ]
+    },
+    {
+      "id": "32859",
+      "name": "Plant Skill Damage",
+      "kind": "small",
+      "allocation": "witch",
+      "stats": [
+        "12% increased Damage with Plant Skills"
+      ]
+    },
+    {
+      "id": "15114",
+      "name": "Boundless Growth",
+      "kind": "notable",
+      "allocation": "witch",
+      "stats": [
+        "Plants have a 20% chance to immediately Overgrow"
+      ]
+    },
+    {
+      "id": "38856",
+      "name": "Attribute",
+      "kind": "attribute",
+      "allocation": "witch",
+      "stats": [
+        "+5 to any Attribute"
+      ]
+    },
+    {
+      "id": "49357",
+      "name": "Attribute",
+      "kind": "attribute",
+      "allocation": "witch",
+      "stats": [
+        "+5 to any Attribute"
+      ]
+    },
+    {
+      "id": "32194",
+      "name": "Attribute",
+      "kind": "attribute",
+      "allocation": "witch",
+      "stats": [
+        "+5 to any Attribute"
+      ]
+    },
+    {
+      "id": "29652",
+      "name": "Spell Damage",
+      "kind": "small",
+      "allocation": "witch",
+      "stats": [
+        "10% increased Spell Damage"
+      ]
+    },
+    {
+      "id": "6008",
+      "name": "Spell Damage",
+      "kind": "small",
+      "allocation": "witch",
+      "stats": [
+        "10% increased Spell Damage"
+      ]
+    },
+    {
+      "id": "58096",
+      "name": "Lasting Incantations",
+      "kind": "notable",
+      "allocation": "witch",
+      "stats": [
+        "20% increased Spell Damage",
+        "15% increased Skill Effect Duration"
+      ]
+    },
+    {
+      "id": "6356",
+      "name": "Physical Damage and Increased Duration",
+      "kind": "small",
+      "allocation": "witch",
+      "stats": [
+        "4% increased Skill Effect Duration",
+        "8% increased Physical Damage"
+      ]
+    },
+    {
+      "id": "27900",
+      "name": "Physical Damage and Increased Duration",
+      "kind": "small",
+      "allocation": "witch",
+      "stats": [
+        "4% increased Skill Effect Duration",
+        "8% increased Physical Damage"
+      ]
+    },
+    {
+      "id": "54640",
+      "name": "Constricting",
+      "kind": "notable",
+      "allocation": "witch",
+      "stats": [
+        "Debuffs you inflict have 5% increased Slow Magnitude",
+        "25% increased Physical Damage"
+      ]
+    },
+    {
+      "id": "14666",
+      "name": "Stun and Ailment Threshold from Energy Shield",
+      "kind": "small",
+      "allocation": "witch",
+      "stats": [
+        "Add 8% of maximum Energy Shield to your Stun Threshold",
+        "Add 8% of maximum Energy Shield to your Ailment Threshold"
+      ]
+    },
+    {
+      "id": "9642",
+      "name": "Dampening Shield",
+      "kind": "notable",
+      "allocation": "witch",
+      "stats": [
+        "28% increased maximum Energy Shield",
+        "Add 12% of maximum Energy Shield to your Stun Threshold",
+        "Add 12% of maximum Energy Shield to your Ailment Threshold"
+      ]
+    },
+    {
+      "id": "31238",
+      "name": "Attribute",
+      "kind": "attribute",
+      "allocation": "witch",
+      "stats": [
+        "+5 to any Attribute"
+      ]
+    },
+    {
+      "id": "42825",
+      "name": "Energy Shield Delay",
+      "kind": "small",
+      "allocation": "witch",
+      "stats": [
+        "6% faster start of Energy Shield Recharge"
+      ]
+    },
+    {
+      "id": "21404",
+      "name": "Energy Shield Delay",
+      "kind": "small",
+      "allocation": "witch",
+      "stats": [
+        "6% faster start of Energy Shield Recharge"
+      ]
+    },
+    {
+      "id": "4931",
+      "name": "Dependable Ward",
+      "kind": "notable",
+      "allocation": "witch",
+      "stats": [
+        "+8% to Chaos Resistance",
+        "12% faster start of Energy Shield Recharge"
+      ]
+    },
+    {
+      "id": "20848",
+      "name": "Plant Skill Damage",
+      "kind": "small",
+      "allocation": "witch",
+      "stats": [
+        "12% increased Damage with Plant Skills"
+      ]
+    },
+    {
+      "id": "16721",
+      "name": "Plant Skill Damage",
+      "kind": "small",
+      "allocation": "witch",
+      "stats": [
+        "12% increased Damage with Plant Skills"
+      ]
+    },
+    {
+      "id": "34187",
+      "name": "Plant Skill Damage",
+      "kind": "small",
+      "allocation": "witch",
+      "stats": [
+        "12% increased Damage with Plant Skills"
+      ]
+    },
+    {
+      "id": "7128",
+      "name": "Dangerous Blossom",
+      "kind": "notable",
+      "allocation": "witch",
+      "stats": [
+        "Gain 10% of Damage as Extra Physical Damage"
+      ]
+    },
+    {
+      "id": "32239",
+      "name": "Plant Skill Damage",
+      "kind": "small",
+      "allocation": "witch",
+      "stats": [
+        "12% increased Damage with Plant Skills"
+      ]
+    },
+    {
+      "id": "9009",
+      "name": "Return to Nature",
+      "kind": "notable",
+      "allocation": "witch",
+      "stats": [
+        "25% increased Damage if you've Killed Recently",
+        "20% increased Skill Effect Duration for Plant Skills"
+      ]
+    },
+    {
+      "id": "4748",
+      "name": "Minion Life",
+      "kind": "small",
+      "allocation": "witch",
+      "stats": [
+        "Minions have 10% increased maximum Life"
+      ]
+    },
+    {
+      "id": "17973",
+      "name": "Living Death",
+      "kind": "notable",
+      "allocation": "witch",
+      "stats": [
+        "Minions have 15% increased maximum Life",
+        "Minions Revive 15% faster"
+      ]
+    },
+    {
+      "id": "58651",
+      "name": "Minion Damage",
+      "kind": "small",
+      "allocation": "witch",
+      "stats": [
+        "Minions deal 10% increased Damage"
+      ]
+    },
+    {
+      "id": "5777",
+      "name": "Deadly Swarm",
+      "kind": "notable",
+      "allocation": "witch",
+      "stats": [
+        "Minions deal 15% increased Damage",
+        "Minions gain 20% increased Movement Speed if they have dealt a Critical Hit Recently"
+      ]
+    },
+    {
+      "id": "44872",
+      "name": "Attribute",
+      "kind": "attribute",
+      "allocation": "witch",
+      "stats": [
+        "+5 to any Attribute"
+      ]
+    },
+    {
+      "id": "3363",
+      "name": "Minion Life",
+      "kind": "small",
+      "allocation": "witch",
+      "stats": [
+        "Minions have 10% increased maximum Life"
+      ]
+    },
+    {
+      "id": "38433",
+      "name": "Minion Life",
+      "kind": "small",
+      "allocation": "witch",
+      "stats": [
+        "Minions have 10% increased maximum Life"
+      ]
+    },
+    {
+      "id": "55375",
+      "name": "Licking Wounds",
+      "kind": "notable",
+      "allocation": "witch",
+      "stats": [
+        "Minions have 15% increased maximum Life",
+        "5% increased Life and Mana Regeneration Rate for each Minion in your Presence, up to a maximum of 40%"
+      ]
+    },
+    {
+      "id": "517",
+      "name": "Stun and Ailment Threshold from Energy Shield",
+      "kind": "small",
+      "allocation": "witch",
+      "stats": [
+        "Add 8% of maximum Energy Shield to your Stun Threshold",
+        "Add 8% of maximum Energy Shield to your Ailment Threshold"
+      ]
+    },
+    {
+      "id": "39037",
+      "name": "Attribute",
+      "kind": "attribute",
+      "allocation": "witch",
+      "stats": [
+        "+5 to any Attribute"
+      ]
+    },
+    {
+      "id": "11672",
+      "name": "Attribute",
+      "kind": "attribute",
+      "allocation": "witch",
+      "stats": [
+        "+5 to any Attribute"
+      ]
+    },
+    {
+      "id": "65393",
+      "name": "Mana Cost Efficiency",
+      "kind": "small",
+      "allocation": "witch",
+      "stats": [
+        "8% increased Mana Cost Efficiency"
+      ]
+    },
+    {
+      "id": "2732",
+      "name": "Mana Cost Efficiency",
+      "kind": "small",
+      "allocation": "witch",
+      "stats": [
+        "8% increased Mana Cost Efficiency"
+      ]
+    },
+    {
+      "id": "16790",
+      "name": "Efficient Casting",
+      "kind": "notable",
+      "allocation": "witch",
+      "stats": [
+        "15% increased Mana Regeneration Rate",
+        "20% increased Mana Cost Efficiency"
+      ]
+    },
+    {
+      "id": "48030",
+      "name": "Energy Shield",
+      "kind": "small",
+      "allocation": "witch",
+      "stats": [
+        "15% increased maximum Energy Shield"
+      ]
+    },
+    {
+      "id": "41372",
+      "name": "Energy Shield and Mana Regeneration",
+      "kind": "small",
+      "allocation": "witch",
+      "stats": [
+        "10% increased maximum Energy Shield",
+        "6% increased Mana Regeneration Rate"
+      ]
+    },
+    {
+      "id": "6715",
+      "name": "Energy Shield and Mana Regeneration",
+      "kind": "small",
+      "allocation": "witch",
+      "stats": [
+        "10% increased maximum Energy Shield",
+        "6% increased Mana Regeneration Rate"
+      ]
+    },
+    {
+      "id": "116",
+      "name": "Insightfulness",
+      "kind": "notable",
+      "allocation": "witch",
+      "stats": [
+        "18% increased maximum Energy Shield",
+        "12% increased Mana Regeneration Rate",
+        "6% increased Intelligence"
+      ]
+    },
+    {
+      "id": "61027",
+      "name": "Mana Blessing",
+      "kind": "notable",
+      "allocation": "witch",
+      "stats": [
+        "+20 to maximum Mana",
+        "20% increased Mana Regeneration Rate"
+      ]
+    },
+    {
+      "id": "40894",
+      "name": "Minion Life",
+      "kind": "small",
+      "allocation": "witch",
+      "stats": [
+        "Minions have 10% increased maximum Life"
+      ]
+    },
+    {
+      "id": "1218",
+      "name": "Minion Life",
+      "kind": "small",
+      "allocation": "witch",
+      "stats": [
+        "Minions have 10% increased maximum Life"
+      ]
+    },
+    {
+      "id": "14945",
+      "name": "Growing Swarm",
+      "kind": "notable",
+      "allocation": "witch",
+      "stats": [
+        "Minions have 20% increased Area of Effect",
+        "Minions have 20% increased Cooldown Recovery Rate"
+      ]
+    },
+    {
+      "id": "17378",
+      "name": "Minion Life",
+      "kind": "small",
+      "allocation": "witch",
+      "stats": [
+        "Minions have 10% increased maximum Life"
+      ]
+    },
+    {
+      "id": "61026",
+      "name": "Crystalline Flesh",
+      "kind": "notable",
+      "allocation": "witch",
+      "stats": [
+        "Minions have +20% to all Elemental Resistances",
+        "Minions have +5% to all Maximum Elemental Resistances"
+      ]
+    },
+    {
+      "id": "29432",
+      "name": "Energy Shield",
+      "kind": "small",
+      "allocation": "witch",
+      "stats": [
+        "15% increased maximum Energy Shield"
+      ]
+    },
+    {
+      "id": "4061",
+      "name": "Energy Shield",
+      "kind": "small",
+      "allocation": "witch",
+      "stats": [
+        "15% increased maximum Energy Shield"
+      ]
+    },
+    {
+      "id": "44098",
+      "name": "Stun and Ailment Threshold from Energy Shield",
+      "kind": "small",
+      "allocation": "witch",
+      "stats": [
+        "Add 8% of maximum Energy Shield to your Stun Threshold",
+        "Add 8% of maximum Energy Shield to your Ailment Threshold"
+      ]
+    },
+    {
+      "id": "34531",
+      "name": "Hallowed",
+      "kind": "notable",
+      "allocation": "witch",
+      "stats": [
+        "Add 20% of maximum Energy Shield to your Stun Threshold",
+        "Add 20% of maximum Energy Shield to your Ailment Threshold"
+      ]
+    },
+    {
+      "id": "11248",
+      "name": "Attribute",
+      "kind": "attribute",
+      "allocation": "witch",
+      "stats": [
+        "+5 to any Attribute"
+      ]
+    },
+    {
+      "id": "35831",
+      "name": "Mana Regeneration",
+      "kind": "small",
+      "allocation": "witch",
+      "stats": [
+        "10% increased Mana Regeneration Rate"
+      ]
+    },
+    {
+      "id": "27068",
+      "name": "Mana Regeneration",
+      "kind": "small",
+      "allocation": "witch",
+      "stats": [
+        "10% increased Mana Regeneration Rate"
+      ]
+    },
+    {
+      "id": "25503",
+      "name": "Mana Regeneration",
+      "kind": "small",
+      "allocation": "witch",
+      "stats": [
+        "10% increased Mana Regeneration Rate"
+      ]
+    },
+    {
+      "id": "45632",
+      "name": "Mind Eraser",
+      "kind": "notable",
+      "allocation": "witch",
+      "stats": [
+        "20% increased Mana Regeneration Rate",
+        "15% increased Mana Cost Efficiency"
+      ]
+    },
+    {
+      "id": "47177",
+      "name": "Attribute",
+      "kind": "attribute",
+      "allocation": "witch",
+      "stats": [
+        "+5 to any Attribute"
+      ]
+    },
+    {
+      "id": "8569",
+      "name": "Attribute",
+      "kind": "attribute",
+      "allocation": "witch",
+      "stats": [
+        "+5 to any Attribute"
+      ]
+    },
+    {
+      "id": "31950",
+      "name": "Attribute",
+      "kind": "attribute",
+      "allocation": "witch",
+      "stats": [
+        "+5 to any Attribute"
+      ]
+    },
+    {
+      "id": "58329",
+      "name": "Attribute",
+      "kind": "attribute",
+      "allocation": "witch",
+      "stats": [
+        "+5 to any Attribute"
+      ]
+    },
+    {
+      "id": "61196",
+      "name": "Attribute",
+      "kind": "attribute",
+      "allocation": "witch",
+      "stats": [
+        "+5 to any Attribute"
+      ]
+    },
+    {
+      "id": "56045",
+      "name": "Attribute",
+      "kind": "attribute",
+      "allocation": "witch",
+      "stats": [
+        "+5 to any Attribute"
+      ]
+    },
+    {
+      "id": "11604",
+      "name": "Attribute",
+      "kind": "attribute",
+      "allocation": "witch",
+      "stats": [
+        "+5 to any Attribute"
+      ]
+    },
+    {
+      "id": "29408",
+      "name": "Mana Cost Efficiency",
+      "kind": "small",
+      "allocation": "witch",
+      "stats": [
+        "8% increased Mana Cost Efficiency"
+      ]
+    },
+    {
+      "id": "31888",
+      "name": "Mana Cost Efficiency",
+      "kind": "small",
+      "allocation": "witch",
+      "stats": [
+        "8% increased Mana Cost Efficiency"
+      ]
+    },
+    {
+      "id": "34300",
+      "name": "Conservative Casting",
+      "kind": "notable",
+      "allocation": "witch",
+      "stats": [
+        "20% increased Mana Regeneration Rate",
+        "15% increased Mana Cost Efficiency"
+      ]
+    },
+    {
+      "id": "21080",
+      "name": "Freeze Buildup",
+      "kind": "small",
+      "allocation": "witch",
+      "stats": [
+        "15% increased Freeze Buildup"
+      ]
+    },
+    {
+      "id": "1869",
+      "name": "Freeze Buildup",
+      "kind": "small",
+      "allocation": "witch",
+      "stats": [
+        "15% increased Freeze Buildup"
+      ]
+    },
+    {
+      "id": "27095",
+      "name": "Freeze Buildup",
+      "kind": "small",
+      "allocation": "witch",
+      "stats": [
+        "15% increased Freeze Buildup"
+      ]
+    },
+    {
+      "id": "48658",
+      "name": "Shattering",
+      "kind": "notable",
+      "allocation": "witch",
+      "stats": [
+        "30% increased Freeze Buildup",
+        "20% increased Chill Duration on Enemies",
+        "20% increased Magnitude of Chill you inflict"
+      ]
+    },
+    {
+      "id": "48552",
+      "name": "Attribute",
+      "kind": "attribute",
+      "allocation": "witch",
+      "stats": [
+        "+5 to any Attribute"
+      ]
+    },
+    {
+      "id": "44495",
+      "name": "Attribute",
+      "kind": "attribute",
+      "allocation": "witch",
+      "stats": [
+        "+5 to any Attribute"
+      ]
+    },
+    {
+      "id": "23382",
+      "name": "Attribute",
+      "kind": "attribute",
+      "allocation": "witch",
+      "stats": [
+        "+5 to any Attribute"
+      ]
+    },
+    {
+      "id": "59093",
+      "name": "Attribute",
+      "kind": "attribute",
+      "allocation": "witch",
+      "stats": [
+        "+5 to any Attribute"
+      ]
+    },
+    {
+      "id": "4140",
+      "name": "Attribute",
+      "kind": "attribute",
+      "allocation": "witch",
+      "stats": [
+        "+5 to any Attribute"
+      ]
+    },
+    {
+      "id": "4725",
+      "name": "Sentinels",
+      "kind": "small",
+      "allocation": "witch",
+      "stats": [
+        "10% increased Damage",
+        "Minions deal 10% increased Damage"
+      ]
+    },
+    {
+      "id": "49593",
+      "name": "Sentinels",
+      "kind": "small",
+      "allocation": "witch",
+      "stats": [
+        "10% increased Damage",
+        "Minions deal 10% increased Damage"
+      ]
+    },
+    {
+      "id": "34493",
+      "name": "Sentinels",
+      "kind": "small",
+      "allocation": "witch",
+      "stats": [
+        "10% increased Damage",
+        "Minions deal 10% increased Damage"
+      ]
+    },
+    {
+      "id": "65328",
+      "name": "Sentinels",
+      "kind": "small",
+      "allocation": "witch",
+      "stats": [
+        "10% increased Damage",
+        "Minions deal 10% increased Damage"
+      ]
+    },
+    {
+      "id": "48565",
+      "name": "Bringer of Order",
+      "kind": "notable",
+      "allocation": "witch",
+      "stats": [
+        "20% increased Damage",
+        "Minions deal 20% increased Damage"
+      ]
+    },
+    {
+      "id": "40783",
+      "name": "Attribute",
+      "kind": "attribute",
+      "allocation": "witch",
+      "stats": [
+        "+5 to any Attribute"
+      ]
+    },
+    {
+      "id": "15358",
+      "name": "Minion Life and Minion Revive Speed",
+      "kind": "small",
+      "allocation": "witch",
+      "stats": [
+        "Minions have 8% increased maximum Life",
+        "Minions Revive 8% faster"
+      ]
+    },
+    {
+      "id": "10320",
+      "name": "Minion Revive Speed",
+      "kind": "small",
+      "allocation": "witch",
+      "stats": [
+        "Minions Revive 10% faster"
+      ]
+    },
+    {
+      "id": "14548",
+      "name": "Minion Revive Speed",
+      "kind": "small",
+      "allocation": "witch",
+      "stats": [
+        "Minions Revive 10% faster"
+      ]
+    },
+    {
+      "id": "3443",
+      "name": "Minion Damage",
+      "kind": "small",
+      "allocation": "witch",
+      "stats": [
+        "Minions deal 10% increased Damage"
+      ]
+    },
+    {
+      "id": "55180",
+      "name": "Relentless Fallen",
+      "kind": "notable",
+      "allocation": "witch",
+      "stats": [
+        "3% increased Movement Speed",
+        "Minions have 20% increased Movement Speed",
+        "Minions have 8% increased Attack and Cast Speed"
+      ]
+    },
+    {
+      "id": "2071",
+      "name": "Mana Regeneration",
+      "kind": "small",
+      "allocation": "witch",
+      "stats": [
+        "10% increased Mana Regeneration Rate"
+      ]
+    },
+    {
+      "id": "38420",
+      "name": "Mana Regeneration",
+      "kind": "small",
+      "allocation": "witch",
+      "stats": [
+        "10% increased Mana Regeneration Rate"
+      ]
+    },
+    {
+      "id": "29502",
+      "name": "Cast Speed",
+      "kind": "small",
+      "allocation": "witch",
+      "stats": [
+        "3% increased Cast Speed"
+      ]
+    },
+    {
+      "id": "36302",
+      "name": "Practiced Signs",
+      "kind": "notable",
+      "allocation": "witch",
+      "stats": [
+        "8% increased Cast Speed"
+      ]
+    },
+    {
+      "id": "34096",
+      "name": "Spell Damage",
+      "kind": "small",
+      "allocation": "witch",
+      "stats": [
+        "12% increased Spell Damage"
+      ]
+    },
+    {
+      "id": "18270",
+      "name": "Plant Skill Damage",
+      "kind": "small",
+      "allocation": "witch",
+      "stats": [
+        "12% increased Damage with Plant Skills"
+      ]
+    },
+    {
+      "id": "23880",
+      "name": "Minion Damage",
+      "kind": "small",
+      "allocation": "asc",
+      "stats": [
+        "Minions deal 15% increased Damage"
+      ]
+    },
+    {
+      "id": "13174",
+      "name": "Vassal of K'Tash",
+      "kind": "notable",
+      "allocation": "asc",
+      "stats": [
+        "Grants Skill: Demon Magus"
+      ]
+    },
+    {
+      "id": "7793",
+      "name": "Life",
+      "kind": "small",
+      "allocation": "asc",
+      "stats": [
+        "3% increased maximum Life"
+      ]
+    },
+    {
+      "id": "18348",
+      "name": "Altered Flesh",
+      "kind": "notable",
+      "allocation": "asc",
+      "stats": [
+        "15% of Physical Damage taken as Fire Damage",
+        "20% of Lightning Damage taken as Fire Damage",
+        "20% of Cold Damage taken as Fire Damage"
+      ]
+    },
+    {
+      "id": "39470",
+      "name": "Minion Life",
+      "kind": "small",
+      "allocation": "asc",
+      "stats": [
+        "Minions have 12% increased maximum Life"
+      ]
+    },
+    {
+      "id": "17754",
+      "name": "Loyal Hellhound",
+      "kind": "notable",
+      "allocation": "asc",
+      "stats": [
+        "Grants Skill: Summon Infernal Hound"
+      ]
+    },
+    {
+      "id": "19482",
+      "name": "Life",
+      "kind": "small",
+      "allocation": "asc",
+      "stats": [
+        "3% increased maximum Life"
+      ]
+    },
+    {
+      "id": "36564",
+      "name": "Beidat's Gaze",
+      "kind": "notable",
+      "allocation": "asc",
+      "stats": [
+        "Reserves 33% of Life",
+        "+1 to Maximum Mana per 6 Maximum Life"
+      ]
+    }
+  ],
+  "instill": {
+    "id": "33240",
+    "name": "Lord of Horrors",
+    "stats": [
+      "12% increased Reservation Efficiency of Minion Skills"
+    ],
+    "recipe": [
+      "ConcentratedLiquidIsolation",
+      "ConcentratedLiquidIsolation",
+      "DilutedLiquidIre"
+    ],
+    "ingredients": [
+      "Concentrated Liquid Isolation",
+      "Concentrated Liquid Isolation",
+      "Diluted Liquid Ire"
+    ]
+  },
+  "entangle": {
+    "label": "Fissure",
+    "type": "physical",
+    "area": true,
+    "levels": {
+      "1": [
+        4,
+        6
+      ],
+      "2": [
+        5,
+        8
+      ],
+      "3": [
+        7,
+        10
+      ],
+      "4": [
+        9,
+        13
+      ],
+      "5": [
+        11,
+        17
+      ],
+      "6": [
+        14,
+        21
+      ],
+      "7": [
+        17,
+        25
+      ],
+      "8": [
+        20,
+        30
+      ],
+      "9": [
+        24,
+        36
+      ],
+      "10": [
+        28,
+        42
+      ],
+      "11": [
+        32,
+        49
+      ],
+      "12": [
+        38,
+        57
+      ],
+      "13": [
+        44,
+        65
+      ],
+      "14": [
+        50,
+        75
+      ],
+      "15": [
+        58,
+        86
+      ],
+      "16": [
+        66,
+        99
+      ],
+      "17": [
+        75,
+        113
+      ],
+      "18": [
+        86,
+        129
+      ],
+      "19": [
+        98,
+        147
+      ],
+      "20": [
+        111,
+        167
+      ],
+      "21": [
+        127,
+        190
+      ],
+      "22": [
+        144,
+        216
+      ],
+      "23": [
+        164,
+        246
+      ],
+      "24": [
+        186,
+        279
+      ],
+      "25": [
+        211,
+        317
+      ],
+      "26": [
+        240,
+        360
+      ],
+      "27": [
+        272,
+        408
+      ],
+      "28": [
+        309,
+        464
+      ],
+      "29": [
+        351,
+        527
+      ],
+      "30": [
+        400,
+        599
+      ],
+      "31": [
+        454,
+        682
+      ],
+      "32": [
+        517,
+        776
+      ],
+      "33": [
+        589,
+        883
+      ],
+      "34": [
+        671,
+        1006
+      ],
+      "35": [
+        765,
+        1148
+      ],
+      "36": [
+        873,
+        1310
+      ],
+      "37": [
+        997,
+        1496
+      ],
+      "38": [
+        1140,
+        1710
+      ],
+      "39": [
+        1305,
+        1957
+      ],
+      "40": [
+        1494,
+        2241
+      ]
+    },
+    "tooltip": {
+      "castMs": 900,
+      "critChance": 10.0
+    }
+  },
+  "entangle_mana": {
+    "1": 9,
+    "10": 32,
+    "11": 36,
+    "12": 41,
+    "13": 46,
+    "14": 51,
+    "15": 57,
+    "16": 63,
+    "17": 70,
+    "18": 78,
+    "19": 86,
+    "2": 11,
+    "20": 95,
+    "21": 105,
+    "22": 116,
+    "23": 127,
+    "24": 140,
+    "25": 154,
+    "26": 169,
+    "27": 185,
+    "28": 203,
+    "29": 222,
+    "3": 12,
+    "30": 243,
+    "31": 266,
+    "32": 290,
+    "33": 317,
+    "34": 346,
+    "35": 377,
+    "36": 411,
+    "37": 448,
+    "38": 487,
+    "39": 530,
+    "4": 15,
+    "40": 577,
+    "5": 17,
+    "6": 19,
+    "7": 22,
+    "8": 25,
+    "9": 29
+  }
+}
