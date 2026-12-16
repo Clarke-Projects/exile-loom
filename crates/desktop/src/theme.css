@@ -229,3 +229,42 @@
 .planner-app .skill-browser-gem-button { padding: 4px; }
 .planner-app .skill-browser-socket { padding: 2px 4px; background: #1c2a22; border-color: #465e51; min-width: 0; min-height: 0; }
 .planner-app .skill-browser-socket-compact { padding: 3px; border-radius: 50%; }
+
+/* Item hover card. GTK's transient tooltip lives outside the app window,
+   so scope these rules by the card itself, not the planner-app ancestor. */
+.gear-hover-card {
+    background: #090e0d; color: #e4e6df;
+    border: 1px solid #6f7264; border-radius: 6px;
+}
+.gear-hover-header {
+    background-image: linear-gradient(#2c3b35, #18201e);
+    border-radius: 5px 5px 0 0;
+    border-bottom: 1px solid #62685a; padding: 8px 11px 7px;
+}
+.gear-hover-rare .gear-hover-header {
+    background-image: linear-gradient(#514425, #221d12); border-bottom-color: #847239;
+}
+.gear-hover-magic .gear-hover-header {
+    background-image: linear-gradient(#2a3a6e, #17213d); border-bottom-color: #697cb6;
+}
+.gear-hover-unique .gear-hover-header {
+    background-image: linear-gradient(#5b3524, #251915); border-bottom-color: #a5683f;
+}
+.gear-hover-card .gear-hover-title {
+    color: #f5e8c1; font-family: serif; font-weight: bold; font-size: 19px;
+}
+.gear-hover-unique .gear-hover-title { color: #f3be8a; }
+.gear-hover-card .gear-hover-subtitle { color: #c3bca7; font-size: 12px; }
+.gear-hover-body { padding: 8px 11px; }
+.gear-hover-card .gear-hover-property { color: #e4e6df; }
+.gear-hover-card .gear-hover-implicit { color: #bce5ef; }
+.gear-hover-card .gear-hover-mod { color: #bfc7fa; }
+.gear-hover-card .gear-hover-note { color: #b1beb9; font-size: 12px; }
+.gear-hover-card .gear-hover-section {
+    color: #e9d39f; font-family: serif; font-weight: bold;
+    margin-top: 4px; padding-top: 5px; border-top: 1px solid #34413a;
+}
+tooltip.gear-hover-shell, tooltip.gear-hover-shell > box {
+    background-color: transparent; background-image: none; border-width: 0;
+    padding: 0; box-shadow: none;
+}

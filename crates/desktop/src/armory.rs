@@ -214,10 +214,27 @@ fn item_name(i: &Value) -> &str {
         .unwrap_or("Not recorded")
 }
 
+#[derive(Clone, Copy)]
 enum DetailTone {
+    Property,
+    Implicit,
     Note,
     Mod,
     Heading,
+}
+
+fn item_subtitle(i: &Value) -> String {
+    if i.is_null() {
+        return "No item assigned".into();
+    }
+    ["baseName", "category", "rarity"]
+        .into_iter()
+        .filter_map(|k| {
+            i[k].as_str()
+                .filter(|s| !s.is_empty() && *s != item_name(i))
+        })
+        .collect::<Vec<_>>()
+        .join(" · ")
 }
 
 fn applied_socket_ids(i: &Value) -> Option<Vec<Option<&str>>> {
@@ -232,39 +249,89 @@ fn item_rows(i: &Value) -> Vec<(DetailTone, String)> {
         return vec![(DetailTone::Note, UNRECORDED_ITEM.into())];
     }
     let mut rows = Vec::new();
-    let description = ["rarity", "category", "baseName"]
-        .into_iter()
-        .filter_map(|k| i[k].as_str())
-        .collect::<Vec<_>>()
-        .join(" · ");
-    if !description.is_empty() {
-        rows.push((DetailTone::Note, description));
+    if let Some(props) = i["properties"].as_object() {
+        for (k, v) in props {
+            if let Some((key, value)) = item_property(k, v, i["catalog_base_units"] == true) {
+                rows.push((DetailTone::Property, format!("{key}: {value}")));
+            }
+        }
+    }
+    if let Some(l) = i["level"]
+        .as_u64()
+        .or_else(|| i["requirements"]["level"].as_u64())
+    {
+        rows.push((DetailTone::Property, format!("Requires Level {l}")));
+    }
+    for (key, name) in [
+        ("strength", "Strength"),
+        ("dexterity", "Dexterity"),
+        ("intelligence", "Intelligence"),
+    ] {
+        if i["properties"].get(format!("Requires {name}")).is_none()
+            && let Some(n) = i["requirements"][key].as_u64()
+        {
+            rows.push((DetailTone::Property, format!("Requires {name}: {n}")));
+        }
     }
     if let Some(l) = i["ilvl"].as_u64() {
         rows.push((DetailTone::Note, format!("Item level {l}")));
     }
-    if let Some(l) = i["level"].as_u64() {
-        rows.push((DetailTone::Note, format!("Required level {l}")));
-    }
-    if let Some(props) = i["properties"].as_object() {
-        for (k, v) in props {
-            if let Some((key, value)) = item_property(k, v, i["catalog_base_units"] == true) {
-                rows.push((DetailTone::Note, format!("{key}: {value}")));
-            }
-        }
-    }
-    for k in ["innate", "lines"] {
-        let lines = i[k]
+    let granted = i["granted"].as_str().into_iter().chain(
+        i["granted"]
             .as_array()
             .into_iter()
             .flatten()
-            .filter_map(Value::as_str);
-        for l in lines {
-            rows.push((DetailTone::Mod, crate::clean_game_text(l)));
+            .filter_map(Value::as_str),
+    );
+    for name in granted {
+        rows.push((
+            DetailTone::Implicit,
+            format!("Grants Skill: {}", crate::clean_game_text(name)),
+        ));
+    }
+    for (key, tone) in [("innate", DetailTone::Implicit), ("lines", DetailTone::Mod)] {
+        for line in i[key]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+        {
+            rows.push((tone, crate::clean_game_text(line)));
         }
     }
-    if let Some(granted) = i["granted"].as_str() {
-        rows.push((DetailTone::Note, granted.into()));
+    if i["corrupted"] == true {
+        rows.push((
+            DetailTone::Note,
+            i["corruption"].as_str().unwrap_or("Corrupted").into(),
+        ));
+    }
+    if let Some(finish) = i["finish"].as_str() {
+        rows.push((DetailTone::Note, finish.into()));
+    }
+    if let Some(name) = i["grantedPassive"]["name"].as_str()
+        && let Some(stats) = i["grantedPassive"]["stats"].as_array()
+    {
+        let effects = stats
+            .iter()
+            .filter_map(Value::as_str)
+            .collect::<Vec<_>>()
+            .join(" · ");
+        if !effects.is_empty() {
+            rows.push((
+                DetailTone::Implicit,
+                format!("{name}: {effects} · one allocation only"),
+            ));
+        }
+    }
+    if let Some(kind) = i["captured_kind"].as_str()
+        && i["capture"] != "art-only"
+    {
+        let kind = if let Some(set) = i["weaponSet"].as_str() {
+            format!("In-game tooltip · Weapon Set {set}")
+        } else {
+            kind.to_owned()
+        };
+        rows.push((DetailTone::Note, format!("{kind} · item level not shown")));
     }
     if let Some(obs) = i["evidence"].as_str() {
         rows.push((DetailTone::Note, obs.into()));
@@ -276,7 +343,7 @@ fn item_rows(i: &Value) -> Vec<(DetailTone, String)> {
         ));
     }
     if let Some(records) = i["sockets"].as_array() {
-        rows.push((DetailTone::Heading, "Source socket evidence".into()));
+        rows.push((DetailTone::Heading, "Item sockets".into()));
         if records.is_empty() {
             rows.push((DetailTone::Note, "No sockets recorded.".into()));
         }
@@ -293,8 +360,17 @@ fn item_rows(i: &Value) -> Vec<(DetailTone, String)> {
             rows.push((DetailTone::Note, format!("Socket {}: {status}", ix + 1)));
         }
     }
+    if !i["sockets"].is_array() {
+        rows.push((DetailTone::Heading, "Item sockets".into()));
+        if applied_socket_ids(i).is_none() {
+            rows.push((DetailTone::Note, "Socket count not recorded.".into()));
+        }
+    }
     for (ix, id) in applied_socket_ids(i).into_iter().flatten().enumerate() {
-        let Some(id) = id else { continue };
+        let Some(id) = id else {
+            rows.push((DetailTone::Note, format!("Socket {}: Empty", ix + 1)));
+            continue;
+        };
         if id == "unknown" {
             rows.push((
                 DetailTone::Note,
@@ -319,16 +395,99 @@ fn item_rows(i: &Value) -> Vec<(DetailTone, String)> {
     rows
 }
 
-/// Hover and the durable keyboard inspector share the same exact item
-/// input; the display name is not used to reconstruct rolls.
+fn hover_label(text: &str, class: &str) -> gtk::Label {
+    let l = gtk::Label::new(Some(text));
+    l.add_css_class(class);
+    l.set_wrap(true);
+    l.set_wrap_mode(gtk::pango::WrapMode::WordChar);
+    l.set_justify(gtk::Justification::Center);
+    l.set_max_width_chars(47);
+    l.set_xalign(0.5);
+    l
+}
+
+fn item_hover_card(slot: &Slot, item: &Value) -> gtk::Box {
+    let card = vertical(0);
+    card.set_widget_name("gear-hover-card");
+    card.add_css_class("gear-hover-card");
+    card.add_css_class(match item["rarity"].as_str() {
+        Some("Rare") => "gear-hover-rare",
+        Some("Unique") => "gear-hover-unique",
+        Some("Magic") => "gear-hover-magic",
+        _ => "gear-hover-normal",
+    });
+    let head = vertical(3);
+    head.add_css_class("gear-hover-header");
+    let title = if item.is_null() {
+        slot.label
+    } else {
+        item_name(item)
+    };
+    head.append(&hover_label(title, "gear-hover-title"));
+    let subtitle = item_subtitle(item);
+    if !subtitle.is_empty() {
+        head.append(&hover_label(&subtitle, "gear-hover-subtitle"));
+    }
+    card.append(&head);
+    let body = vertical(4);
+    body.add_css_class("gear-hover-body");
+    for (tone, text) in item_rows(item) {
+        body.append(&hover_label(
+            &text,
+            match tone {
+                DetailTone::Property => "gear-hover-property",
+                DetailTone::Implicit => "gear-hover-implicit",
+                DetailTone::Mod => "gear-hover-mod",
+                DetailTone::Note => "gear-hover-note",
+                DetailTone::Heading => "gear-hover-section",
+            },
+        ));
+    }
+    if let Some(marks) = socket_marks(item) {
+        marks.set_halign(gtk::Align::Center);
+        body.append(&marks);
+    }
+    card.append(&body);
+    card
+}
+
+// GTK wraps custom content in a theme-owned tooltip. Scope the transparent
+// outer shell to this card while it is attached, then restore the shared shell
+// before GTK reuses it for an ordinary tooltip.
+fn style_gear_hover_shell(card: &gtk::Box) {
+    let shell: Rc<std::cell::RefCell<Option<gtk::glib::WeakRef<gtk::Widget>>>> =
+        Rc::new(std::cell::RefCell::new(None));
+    card.connect_parent_notify(move |card| {
+        if let Some(old) = shell.borrow_mut().take().and_then(|w| w.upgrade()) {
+            old.remove_css_class("gear-hover-shell");
+        }
+        let mut ancestor = card.parent();
+        while let Some(widget) = ancestor {
+            if widget.css_name() == "tooltip" {
+                widget.add_css_class("gear-hover-shell");
+                shell.replace(Some(widget.downgrade()));
+                break;
+            }
+            ancestor = widget.parent();
+        }
+    });
+}
+
+/// On native hover GTK owns popup timing, surface constraints and dismissal.
+/// The persistent keyboard inspector uses the very same evidence rows.
 fn bind_slot_tooltip(button: &gtk::ToggleButton, slot: &Slot, item: &Value) {
     let title = format!("{} · {}", slot.label, item_name(item));
     button.update_property(&[gtk::accessible::Property::Label(&title)]);
-    let tooltip = std::iter::once(title)
-        .chain(item_rows(item).into_iter().map(|(_, text)| text))
-        .collect::<Vec<_>>()
-        .join("\n");
-    button.set_tooltip_text(Some(&tooltip));
+    let (slot, item) = (*slot, item.clone());
+    button.set_has_tooltip(true);
+    button.connect_query_tooltip(move |_, _, _, _, tooltip| {
+        let card = item_hover_card(&slot, &item);
+        card.set_hexpand(true);
+        card.set_vexpand(true);
+        style_gear_hover_shell(&card);
+        tooltip.set_custom(Some(&card));
+        true
+    });
 }
 
 fn fill(p: &gtk::Box, slot: &Slot, i: &Value, sockets: Option<&SocketPanel>) {
@@ -350,10 +509,14 @@ fn fill(p: &gtk::Box, slot: &Slot, i: &Value, sockets: Option<&SocketPanel>) {
         art.set_halign(gtk::Align::Start);
         p.append(&art);
     }
+    let subtitle = item_subtitle(i);
+    if !subtitle.is_empty() {
+        p.append(&note(&subtitle));
+    }
     for (tone, text) in item_rows(i) {
         let row = match tone {
             DetailTone::Note => note(&text),
-            DetailTone::Mod => {
+            DetailTone::Property | DetailTone::Implicit | DetailTone::Mod => {
                 let row = label(&text);
                 row.set_selectable(true);
                 row
@@ -794,6 +957,9 @@ pub fn capture_set(source: &Value, plan: &Value, set: &str) -> Value {
             || (!text(i, "name").is_empty() && text(i, "name") == text(record, "name"))
         {
             item["art"] = record["art"].clone();
+            if item["category"].is_null() && record["category"].is_string() {
+                item["category"] = record["category"].clone();
+            }
         }
         slots.insert(slot.to_owned(), item);
     }
@@ -861,27 +1027,64 @@ mod tests {
                 .downcast::<gtk::ToggleButton>()
                 .unwrap()
         };
-        let tooltip =
-            |root: &gtk::Widget, name| slot(root, name).tooltip_text().unwrap().to_string();
-
-        let sceptre = tooltip(board.upcast_ref(), "overview-slot-off");
-        assert!(sceptre.contains("Off hand · Woe Bane"));
-        assert!(sceptre.contains("Displayed Spirit: 167"));
-        assert!(sceptre.contains("67% increased Spirit"));
-        assert!(sceptre.contains("Level 13 Heart of Ice"));
-        let unknown = tooltip(board.upcast_ref(), "overview-slot-ring2");
-        assert!(unknown.contains("Exact rolls were not recorded."));
-        let boots = tooltip(board.upcast_ref(), "overview-slot-boots");
-        assert!(boots.contains("Occupied marker recorded; contents unknown"));
-        let planned_wand = tooltip(equipment.widget.upcast_ref(), "armory-main");
-        assert!(planned_wand.contains("Bone Wand"));
-        assert!(planned_wand.contains("Spell Damage"));
-        let rune = tooltip(equipment.widget.upcast_ref(), "armory-head");
-        assert!(rune.contains("Greater Desert Rune"), "{rune}");
-        let other_set = tooltip(old_equipment.widget.upcast_ref(), "armory-off");
-        assert!(!other_set.contains("Displayed Spirit: 167"));
-        let empty = view(&Value::Null, None);
-        assert!(tooltip(empty.widget.upcast_ref(), "armory-head").contains(UNRECORDED_ITEM));
+        let hover = |items: &Value, id| {
+            let slot = SHAPE.iter().find(|s| s.id == id).unwrap();
+            item_hover_card(slot, &items[id])
+        };
+        let sceptre = hover(&captured, "off");
+        assert!(sceptre.has_css_class("gear-hover-rare"));
+        for evidence in [
+            "Woe Bane",
+            "Clasped Sceptre · Sceptres · Rare",
+            "Displayed Spirit: 167",
+            "Requires Intelligence: 65",
+            "Requires Level 38",
+            "Grants Skill: Level 13 Heart of Ice",
+            "67% increased Spirit",
+            "In-game tooltip · Weapon Set I · item level not shown",
+            "Socket count not recorded.",
+        ] {
+            assert!(has_label(sceptre.upcast_ref(), evidence), "{evidence}");
+        }
+        assert!(has_label(
+            hover(&captured, "ring2").upcast_ref(),
+            "Base identified by artwork only. Exact rolls were not recorded."
+        ));
+        assert!(has_label(
+            hover(&captured, "boots").upcast_ref(),
+            "Socket 1: Occupied marker recorded; contents unknown"
+        ));
+        let planned_wand = hover(&plan, "main");
+        assert!(has_label(planned_wand.upcast_ref(), "Bone Wand"));
+        assert!(has_label(
+            planned_wand.upcast_ref(),
+            "57% more Spell Damage"
+        ));
+        assert!(has_label(
+            planned_wand.upcast_ref(),
+            "Grants Skill: Bone Blast"
+        ));
+        assert!(has_label(
+            hover(&plan, "head").upcast_ref(),
+            "Socket 1: Greater Desert Rune · ordinary rune applied to the planned calculation"
+        ));
+        assert!(!has_label(
+            hover(&old, "off").upcast_ref(),
+            "Displayed Spirit: 167"
+        ));
+        assert!(has_label(
+            hover(&Value::Null, "head").upcast_ref(),
+            UNRECORDED_ITEM
+        ));
+        for (root, id) in [
+            (board.upcast_ref::<gtk::Widget>(), "overview-slot-off"),
+            (equipment.widget.upcast_ref(), "armory-main"),
+            (old_equipment.widget.upcast_ref(), "armory-off"),
+        ] {
+            let tip_target = slot(root, id);
+            assert!(tip_target.has_tooltip());
+            assert!(tip_target.tooltip_text().is_none());
+        }
 
         let page = vertical(4);
         page.append(&board);
