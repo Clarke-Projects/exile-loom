@@ -38,6 +38,11 @@ cd "$tmp"
 env -u GSK_RENDERER -u GDK_DISABLE XDG_CONFIG_HOME="$tmp/fresh/config" XDG_DATA_HOME="$tmp/fresh/data" G_DEBUG=fatal-warnings timeout 40 "$incoming/demon-magus-linux/bin/exile-loom" --smoke
 ) > "$incoming/default-renderer.log" 2>&1 || { cat "$incoming/default-renderer.log"; exit 1; }
 grep -q 'all ten pages' "$incoming/default-renderer.log"
+if [[ -n "${EXILE_HTML_PARITY_OUT:-}" ]]; then
+    PYTHONDONTWRITEBYTECODE=1 python3 tools/cross_app_parity.py \
+        --html-root "$root/../My build" --bundle "$incoming/demon-magus-linux" \
+        --output "$EXILE_HTML_PARITY_OUT"
+fi
 clean_revision
 [[ "$(readlink "$out/current" || true)" == "$initial_current" ]] ||
     { echo 'Another promotion changed the launcher during QA; no overwrite.' >&2; exit 1; }

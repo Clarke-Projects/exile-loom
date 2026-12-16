@@ -17,5 +17,8 @@ tests=(tools/native_qa.sh "$out/native")
 tools/wayland_qa.sh "$out/wayland" | tee "$out/wayland.log"
 tools/passive_perf_gate.sh | tee "$out/tree-1080p.log"
 PASSIVE_QA_WINDOW_HEIGHT=883 PASSIVE_QA_WIDE_ZOOM=1 tools/passive_perf_gate.sh | tee "$out/tree-wide-zoom.log"
+if [[ "${EXILE_RUN_HTML_PARITY:-0}" == 1 ]]; then
+    export EXILE_HTML_PARITY_OUT="$out/cross-app"
+fi
 tools/promote_local_preview.sh "$revision" "$initial_current" | tee "$out/promotion.log"
 
