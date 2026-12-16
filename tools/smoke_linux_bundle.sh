@@ -17,7 +17,7 @@ if command -v desktop-file-validate >/dev/null 2>&1; then
     desktop-file-validate "$bundle/share/applications/io.github.demonmagus.Planner.desktop"
 fi
 cd "$work/cwd outside checkout"
-ln -s -- "$bundle/bin/demon-magus" 'Launch planner'
+ln -s -- "$bundle/bin/exile-loom" 'Launch planner'
 if command -v strace >/dev/null 2>&1; then
     run_status=0
     timeout 30 strace -f -qq -e trace=open,openat,openat2 -s 512 -o "$work/opens" './Launch planner' --smoke >"$work/app.log" 2>&1 || run_status=$?

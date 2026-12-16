@@ -12,7 +12,7 @@ export XDG_CONFIG_HOME="$tmp/config" XDG_DATA_HOME="$tmp/data" GTK_A11Y=none
 app=$!
 win=""
 for i in $(seq 1 60); do
-  win=$(xdotool search --onlyvisible --name 'Demon Magus' 2>/dev/null | tail -1 || true)
+  win=$(xdotool search --onlyvisible --name 'Exile Loom' 2>/dev/null | tail -1 || true)
   [ -n "$win" ] && break
   sleep 0.5
 done

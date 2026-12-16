@@ -38,6 +38,7 @@ launcher=$(readlink -f -- "$0")
 prefix=$(dirname -- "$(dirname -- "$launcher")")
 export DEMON_DATA_DIR="$prefix/share/demon-magus/data/@DATASET@"
 export DEMON_ASSET_DIR="$prefix/share/demon-magus/assets/preview"
+export DEMON_ICON_DIR="$prefix/share/icons"
 export DEMON_CATALOG_ART_DIR="$prefix/share/demon-magus/assets/catalog-art"
 unset DEMON_SOURCE_REVISION
 if [ -r "$prefix/SOURCE-COMMIT" ]; then
@@ -61,19 +62,20 @@ exec "$prefix/libexec/demon-planner-mcp" --release "$prefix/share/demon-magus/da
 """.replace("@DATASET@", DATASET)
 DESKTOP = f"""[Desktop Entry]
 Type=Application
-Name=Demon Magus
+Name=Exile Loom
 GenericName=Path of Exile 2 Build Planner
 Comment=Plan builds, inspect gear and manage loot filters offline
-Exec=demon-magus
+Exec=exile-loom
 Icon={APP_ID}
 Terminal=false
 Categories=Game;
 StartupNotify=true
 """
 ICON = ROOT / "assets/branding/planner.svg"
-NOTES = """Demon Magus local Linux QA bundle
+NOTES = """Exile Loom local Linux QA bundle
 =================================
-Run bin/demon-magus, not libexec/demon-magus directly.
+Run bin/exile-loom, not libexec/demon-magus directly. The previous
+bin/demon-magus launcher remains a compatibility alias.
 If bundled, bin/demon-planner-mcp is a separate read-only stdio endpoint.
 It opens the bundled catalog only and does not register with any MCP client.
 The desktop-entry template expects the launcher on PATH and its matching
@@ -173,7 +175,8 @@ def stage(binary, release, images, bundle, mcp_binary=None, layouts=None, source
     arch = elf_architecture(binary)
     verify_release(release)
     copy(binary, bundle / "libexec/demon-magus", 0o755)
-    write(bundle / "bin/demon-magus", LAUNCHER, 0o755)
+    write(bundle / "bin/exile-loom", LAUNCHER, 0o755)
+    write(bundle / "bin/demon-magus", '#!/bin/sh\nexec "$(dirname -- "$(readlink -f -- "$0")")/exile-loom" "$@"\n', 0o755)
     if mcp_binary is not None:
         if elf_architecture(mcp_binary) != arch:
             raise ValueError("desktop and MCP binaries must target the same Linux architecture")

@@ -1,6 +1,10 @@
 use gtk::prelude::*;
 use gtk4 as gtk;
 
+pub const APP_NAME: &str = "Exile Loom";
+pub const WINDOW_TITLE: &str = "Exile Loom · PoE2 Planner";
+pub const APP_ID: &str = "io.github.demonmagus.Planner";
+
 #[derive(Clone, Copy)]
 enum Control {
     Minimize,
@@ -9,7 +13,7 @@ enum Control {
 }
 pub fn header(win: &gtk::ApplicationWindow) -> gtk::HeaderBar {
     let banner = gtk::HeaderBar::builder().show_title_buttons(false).build();
-    let title = gtk::Label::new(Some("Demon Magus · PoE2 Planner"));
+    let title = gtk::Label::new(Some(WINDOW_TITLE));
     title.add_css_class("planner-brand");
     let brand = gtk::Box::new(gtk::Orientation::Horizontal, 8);
     let bytes =

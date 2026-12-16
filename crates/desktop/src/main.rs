@@ -615,10 +615,15 @@ fn window_session(
 ) {
     let win = gtk::ApplicationWindow::builder()
         .application(app)
-        .title("Demon Magus · PoE2 Planner")
+        .title(chrome::WINDOW_TITLE)
         .default_width(1030)
         .default_height(720)
         .build();
+    if let Some(path) = std::env::var_os("DEMON_ICON_DIR") {
+        gtk::IconTheme::for_display(&gtk::prelude::WidgetExt::display(&win))
+            .add_search_path(std::path::PathBuf::from(path));
+    }
+    win.set_icon_name(Some(chrome::APP_ID));
     build_view::install_theme(&win);
     let header = chrome::header(&win);
     let options = gtk::Button::with_label("Options");
@@ -1243,8 +1248,9 @@ fn main() -> std::process::ExitCode {
         eprintln!("{e}");
         return std::process::ExitCode::FAILURE;
     }
+    gtk::glib::set_application_name(chrome::APP_NAME);
     let app = gtk::Application::builder()
-        .application_id("io.github.demonmagus.Planner")
+        .application_id(chrome::APP_ID)
         .flags(gtk::gio::ApplicationFlags::NON_UNIQUE)
         .build();
     let preview_page = std::env::args_os().skip(1).find_map(|v| {
@@ -1256,7 +1262,7 @@ fn main() -> std::process::ExitCode {
     app.connect_activate(move |a| {
         window(a, &p, smoke_mode, preview_page.as_deref(), gamepad_enabled)
     });
-    let status = app.run_with_args(&["demon-magus"]);
+    let status = app.run_with_args(&["exile-loom"]);
     options_view::stop_managed_server();
     if status == gtk::glib::ExitCode::SUCCESS {
         std::process::ExitCode::SUCCESS

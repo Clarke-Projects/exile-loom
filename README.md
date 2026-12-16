@@ -1,4 +1,4 @@
-# Ice Plant Demon Magus — Linux-Native Build Planner
+# Exile Loom
 
 A **native Rust** Linux desktop rebuild of the PoE2 "Ice Plant Demon Magus" build planner — **no Electron, no web runtime**. Modular databases (one per data domain) + modular calculation units (stats / damage / minions / sustain), ported from the sibling web planner with its **verified damage numbers as golden-test oracle**.
 
@@ -36,7 +36,7 @@ TBD (decide before the repo becomes public).
 
 ## Current local preview
 
-From this checkout, open **Run Demon Magus** (or run `./Run\ Demon\ Magus`).
+From this checkout, open **Run Exile Loom** (or run `./Run\ Exile\ Loom`).
 It starts the last verified private bundle without invoking Cargo. The original
 HTML planner and installed loot filters are not changed. The status banner above
 documents the initial preview, not today's feature coverage. See
@@ -48,12 +48,12 @@ preview; full controller-only completion and physical Steam Deck are not verifie
 
 ### One launcher, one promotion path
 
-Use **Run Demon Magus** for the released preview; close any old app window
+Use **Run Exile Loom** for the released preview; close any old app window
 first. The footer shows the release's Git revision. To check the active bundle
 without opening a window, run:
 
 ```sh
-./Run\ Demon\ Magus --release-info
+./Run\ Exile\ Loom --release-info
 ```
 
 `cargo run` is a developer build, not the released app. Developers: integrate
@@ -63,3 +63,5 @@ changes on the shared branch, leave the checkout clean, then run
 source commit in the package, checks that the source and previously active
 release haven't changed, and refuses an overlapping promotion. Release
 coordination and QA evidence live in the parent `coordination/` directory.
+
+The Exile Loom name is for the native app. Demon Magus is the optional sample build. Old launchers keep working, and app identity and XDG save locations are retained.

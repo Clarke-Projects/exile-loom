@@ -35,7 +35,7 @@ sh tools/smoke_linux_bundle.sh "$incoming/demon-magus-linux" > "$incoming/qa.log
 mkdir -p "$tmp/fresh/config" "$tmp/fresh/data"
 (
 cd "$tmp"
-env -u GSK_RENDERER -u GDK_DISABLE XDG_CONFIG_HOME="$tmp/fresh/config" XDG_DATA_HOME="$tmp/fresh/data" G_DEBUG=fatal-warnings timeout 40 "$incoming/demon-magus-linux/bin/demon-magus" --smoke
+env -u GSK_RENDERER -u GDK_DISABLE XDG_CONFIG_HOME="$tmp/fresh/config" XDG_DATA_HOME="$tmp/fresh/data" G_DEBUG=fatal-warnings timeout 40 "$incoming/demon-magus-linux/bin/exile-loom" --smoke
 ) > "$incoming/default-renderer.log" 2>&1 || { cat "$incoming/default-renderer.log"; exit 1; }
 grep -q 'all ten pages' "$incoming/default-renderer.log"
 clean_revision
@@ -43,4 +43,4 @@ clean_revision
     { echo 'Another promotion changed the launcher during QA; no overwrite.' >&2; exit 1; }
 ln -s -- "$stamp/demon-magus-linux" "$out/.current-$stamp"
 mv -Tf -- "$out/.current-$stamp" "$out/current"
-printf '%s\n' "Verified local preview: $root/Run Demon Magus ($stamp)"
+printf '%s\n' "Verified local preview: $root/Run Exile Loom ($stamp)"
