@@ -29,6 +29,8 @@ pub fn baseline(release: &Path) -> Result<Vec<Row>> {
     }
     for (file, table, domain) in [
         ("tree-graph.sqlite", "nodes", "Passive tree nodes"),
+        ("tree-graph.sqlite", "edges", "Passive tree edges"),
+        ("tree-graph.sqlite", "groups", "Passive tree groups"),
         ("tree-graph.sqlite", "class_index", "Class identities"),
         ("item-pools.sqlite", "base_pool", "Base-to-pool links"),
         ("item-pools.sqlite", "pool_mods", "Affix pool rows"),
@@ -52,6 +54,14 @@ mod tests {
         let summary = baseline(&crate::default_release()).unwrap();
         let unique = summary.iter().find(|r| r.domain == "Uniques").unwrap();
         assert_eq!((unique.records, unique.art_bindings), (517, Some(514)));
-        assert_eq!(summary[9].records, 5593);
+        for (domain, expected) in [
+            ("Passive tree nodes", 5593),
+            ("Passive tree edges", 6610),
+            ("Passive tree groups", 2046),
+            ("Class identities", 12),
+        ] {
+            let row = summary.iter().find(|r| r.domain == domain).unwrap();
+            assert_eq!(row.records, expected, "{domain}");
+        }
     }
 }

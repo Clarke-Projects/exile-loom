@@ -1,6 +1,6 @@
 # Exile Loom: open native parity tasks
 
-Owner feedback recorded 2026-12-16. These are **open tasks**, not fixes or confirmed root causes. The HTML planner is the UI parity reference; matching in-game evidence and pinned data determine stat correctness. See [Architecture](ARCHITECTURE.md), [Master Plan](../PLAN.md), and [Roadmap](ROADMAP.md).
+Owner feedback recorded 2026-12-16. The table defines the full acceptance criteria. The checkpoint below separates shipped fixes from issues that still need evidence or implementation. The HTML planner is the UI parity reference; matching in-game evidence and pinned data determine stat correctness. See [Architecture](ARCHITECTURE.md), [Master Plan](../PLAN.md), and [Roadmap](ROADMAP.md).
 
 | ID | Priority / status | Task | Acceptance check |
 |---|---|---|---|
@@ -24,8 +24,8 @@ Owner feedback recorded 2026-12-16. These are **open tasks**, not fixes or confi
 
 - **EL-01:** exact hover/keyboard inspector evidence shipped in c2539f7. Missing capture rolls remain unknown.
 - **EL-02:** shared headless, read-only one-slot Gear Diff now reports uncapped, effective and maximum resistances separately. A verified ordinary Sacramental Robe can apply two checked runes; Greater Desert Rune tests cover 0/+18/+36 uncapped Fire, removal, persistence and slot isolation. Other reviewed items retain their documented limits. An unknown capture or unsupported source does not become an inferred stat.
-- **EL-03/04:** native Codex can filter exact base/unique item types and order before limiting results. Original art is not enlarged beyond source pixel resolution. Missing bindings remain an explicit gap.
-- **EL-05:** exact seed coverage and audit tooling distinguishes missing records from missing field-level evidence, art, or live-patch coverage. A verified seed does not prove complete game coverage.
+- **EL-03/04:** native Codex can filter exact base/unique item types and order before limiting results. Original art is not enlarged beyond source pixel resolution (including 2×). The pinned templates identify another 33 unique item classes. Of 517 uniques, 19 remain explicitly unclassified by exact subtype: 15 Sword, 3 Shield, 1 Flask. Do not assign those by name, original PoE1 base, or category guess. Three unique art bindings remain missing.
+- **EL-05:** Exact seed coverage and audit tooling distinguish missing records from missing field-level evidence, art, or live-patch coverage. The offline release audit checks complete pinned records, including the contents of all 5,593 nodes, 6,610 edges, 2,046 groups and 12 class records. All 102,627 pool-to-affix rows resolve. The audit separately lists 53 pool base IDs that the pinned base catalog does not expose (52 Gamble IDs and one development sword); they are not made selectable by this audit. This does not certify complete campaign/reward/filter vocabulary coverage or the live game database.
 - **EL-06:** new read-only Tree Diff compares saved same-class routes on the pinned tree, with explicit scoped weapon-set inputs. It does not write or act as an HTML-style visual overlay. Toolbar work is Hermes’s independent lane; ascendancy views and verified campaign-marker links are separate acceptance checks.
 - **EL-07/08:** Minions shows sourced combat and defence rows and links to the searchable pinned Spectre catalog. Pinned template stats are not automatically attached to a captured or imported display name; matching a bound variant requires its native ID. Unrecorded values stay unknown, and raw action timing is never treated as AI cadence.
 
