@@ -17,3 +17,9 @@
 *.swp
 .idea/
 .vscode/
+# LibreOffice lock files
+.~lock.*
+# Local scratch docs (owner's drafts, not repo content)
+/*.odt
+# Local probed native releases
+/releases/

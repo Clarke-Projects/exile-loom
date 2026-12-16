@@ -1,0 +1,13 @@
+{
+  "augments.sqlite": "9f26aad5b5c96d305e65ed846aedde14ce045860dfca3c3ef54d59ab9572e826",
+  "base-items.sqlite": "0bbb6ad6dd812f7a86da495667ca6b2a2c455ac4fbc4a0ae7a7da376ffd9d7bb",
+  "item-pools.sqlite": "9014e90bb3661dc324a2206ac63cfe1b1f4ce9bc9d8848bb1e47145016cb0bae",
+  "prefixes.sqlite": "a99f937815d1d75552e5f9a9c38b14ba6345b34bca3a14fedf104218a1d2234e",
+  "reference.sqlite": "0ffd1b92a9c2be7fcb0c0a1b4cd294d4f66a2f4d71ceecd603926fc572924e7b",
+  "skill-gems.sqlite": "4952c559c695e3899e023c231fc03a31843c7f5867c3d919aa9788a707062dc2",
+  "special-mods.sqlite": "fd969083b10c65cdb29aa6b2b68bb2a4baf68b3646f26ac9cd0685b7fa5b48eb",
+  "suffixes.sqlite": "af122d379b68b2d4539568f40eea4ce6561e9671ed713accf513dd8594e5c6d9",
+  "support-gems.sqlite": "d45e6f9523b97cb7837e164a7158eed577dcf8168ab4cca9683fc716dee281cf",
+  "tree-graph.sqlite": "d9a45516d89177c165766e8b9492406083f57d8f70de298d987e720b66765f52",
+  "uniques.sqlite": "9cb85e2ac902dd70c20120d03f4c50ecd853defe61f4834986c5214f8787bdff"
+}

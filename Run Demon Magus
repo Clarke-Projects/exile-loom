@@ -1,0 +1,10 @@
+#!/usr/bin/env bash
+# Launch only the last verified native build. No compilation or installation.
+set -euo pipefail
+root="$(cd -- "$(dirname -- "$(readlink -f -- "$0")")" && pwd)"
+binary="$root/releases/current/bin/demon-magus"
+if [[ ! -x "$binary" ]]; then
+    printf '%s\n' 'No verified native release staged yet. See README.md.' >&2
+    exit 1
+fi
+exec "$binary" "$@"
