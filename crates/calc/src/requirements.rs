@@ -312,7 +312,11 @@ pub fn evaluate(b: &Value, options: Options) -> Result<Report, &'static str> {
         if n["kind"] == "attribute" {
             let selected = n["attribute"]
                 .as_str()
-                .or_else(|| t["attributes"][id].as_str())
+                .or_else(|| {
+                    (b["passive_route_edited"] != true)
+                        .then(|| t["attributes"][id].as_str())
+                        .flatten()
+                })
                 .map(str::to_ascii_lowercase);
             let qty = n["stats"][0]
                 .as_str()

@@ -344,7 +344,7 @@ pub fn overview(data: &Value) -> gtk::Box {
     let r = &data["reference"];
     b.append(&heading(label_val(data, "name")));
     b.append(&tag(&format!(
-        "{} · {} · imported read-only reference",
+        "{} · {} · imported guide evidence",
         label_val(data, "character_class"),
         label_val(data, "ascendancy")
     )));

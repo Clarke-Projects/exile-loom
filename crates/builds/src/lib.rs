@@ -5,6 +5,7 @@ mod deletion;
 pub use deletion::DeletedBuild;
 pub mod captured_gems;
 pub mod gem_picker;
+mod passive_edits;
 mod planned_hound;
 pub mod readings;
 pub mod rolls;
@@ -159,13 +160,13 @@ fn validate_reference(v: &Value) -> Result<()> {
 fn route_shape(v: &Value) -> Result<passives::RouteState> {
     passives::RouteState::from_json(v).map_err(Into::into)
 }
-fn verified_route(release: &Path, class: &str, v: &Value) -> Result<()> {
+fn verified_route(release: &Path, class: &str, ascendancy: &str, v: &Value) -> Result<()> {
     let state = route_shape(v)?;
-    if state.allocated.is_empty() {
+    if state.allocated.is_empty() && state.ascendancy.is_empty() && state.marks.is_empty() {
         return Ok(());
     }
     let tree = catalog::tree(release)?;
-    passives::RouteGraph::new(&tree, class)
+    passives::RouteGraph::with_ascendancy(&tree, class, ascendancy)
         .and_then(|graph| graph.validate(&state))
         .map_err(|e| e.note().into())
 }
@@ -527,7 +528,7 @@ impl Store {
             .ok_or("The source workspace is unavailable.")?;
         let route = self.load_route(current.id)?.map(|(_, v)| v);
         if let Some(ref r) = route {
-            verified_route(release, &current.class, r)?;
+            verified_route(release, &current.class, &current.ascendancy, r)?;
         }
         let campaign = self.load_campaign(current.id)?.map(|(_, v)| v);
         let draft = self.load_workspace(current.id, release)?.map(|(_, d)| d);
@@ -958,10 +959,7 @@ impl Store {
         };
         let route = (!route.is_null()).then_some(route);
         if let Some(r) = route {
-            if payload.is_some() {
-                return Err("A pinned snapshot or read-only reference cannot contain an editable route draft.".into());
-            }
-            verified_route(release, class, r)?;
+            verified_route(release, class, asc, r)?;
         }
         let worksheet = match doc["schema"].as_u64() {
             Some(3 | 4 | 5 | 6) => p
@@ -1056,8 +1054,7 @@ impl Store {
         tx.commit()?;
         Ok(b)
     }
-    /// Drafts are separate from calculated models; only new native empty
-    /// builds expose editing until the mutable calc layer has broader support.
+    /// Read the local route overlay; the original snapshot remains separate.
     pub fn load_route(&self, id: i64) -> Result<Option<(i64, Value)>> {
         let row: Option<(i64, String)> = self
             .db
@@ -1075,6 +1072,15 @@ impl Store {
         .transpose()
     }
     pub fn save_route(&self, id: i64, expected_rev: i64, draft: &Value) -> Result<i64> {
+        self.save_route_at(id, expected_rev, draft, &catalog::default_release())
+    }
+    pub fn save_route_at(
+        &self,
+        id: i64,
+        expected_rev: i64,
+        draft: &Value,
+        release: &Path,
+    ) -> Result<i64> {
         route_shape(draft)?;
         let tx = self.db.unchecked_transaction()?;
         if Self::workspace_row(&tx, id)?.is_some_and(|(_, v)| v["weapon_scope"].is_object()) {
@@ -1082,16 +1088,19 @@ impl Store {
                 "This build uses scoped weapon routes. Edit its shared nodes there instead.".into(),
             );
         }
-        let editable = tx
-            .query_row(
-                "SELECT snapshot=0 AND archived=0 FROM builds WHERE id=?1",
+        let (class, ascendancy) = if id == 0 && self.example_visible()? {
+            let original = Build::original();
+            (original.class, original.ascendancy)
+        } else {
+            tx.query_row(
+                "SELECT class,ascendancy FROM builds WHERE id=?1 AND archived=0",
                 [id],
-                |r| r.get::<_, bool>(0),
+                |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)),
             )
-            .optional()?;
-        if editable != Some(true) {
-            return Err("Only a new, unarchived native build accepts editable tree drafts.".into());
-        }
+            .optional()?
+            .ok_or("This build is archived or no longer available.")?
+        };
+        verified_route(release, &class, &ascendancy, draft)?;
         let rev = tx
             .query_row(
                 "SELECT rev FROM route_drafts WHERE build_id=?1",
@@ -1848,7 +1857,7 @@ mod tests {
         let db = Store::memory().unwrap();
         let a = db.create("A", "Warrior", "", false).unwrap();
         let b = db.create("B", "Monk", "", false).unwrap();
-        let value = json!({"budget":2,"allocated":["123"]});
+        let value = json!({"budget":2,"allocated":[]});
         assert_eq!(db.save_route(a.id, 0, &value).unwrap(), 1);
         assert!(db.save_route(a.id, 0, &value).is_err());
         assert_eq!(db.load_route(a.id).unwrap(), Some((1, value.clone())));
@@ -1857,7 +1866,11 @@ mod tests {
             db.save_route(b.id, 0, &json!({"budget":1,"allocated":["1","2"]}))
                 .is_err()
         );
-        assert!(db.save_route(0, 0, &value).is_err());
+        assert!(
+            db.save_route(0, 0, &json!({"budget":2,"allocated":["123"]}))
+                .is_err()
+        );
+        assert_eq!(db.load_route(0).unwrap(), None);
         db.archive(a.id, true).unwrap();
         assert!(db.save_route(a.id, 1, &value).is_err());
     }

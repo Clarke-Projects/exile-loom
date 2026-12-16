@@ -100,39 +100,85 @@ fn friendly(key: &str) -> String {
         .map(|c| c.to_uppercase().collect::<String>() + chars.as_str())
         .unwrap_or_default()
 }
+type PassiveSaved = Rc<dyn Fn(i64)>;
+
 fn passive(
     release: &Path,
     build: &serde_json::Value,
     store: Rc<builds::Store>,
-    editable: bool,
+    chosen: Option<&builds::Build>,
+    changed: PassiveSaved,
 ) -> gtk::Box {
-    let id = build["workspace_id"].as_i64().unwrap_or(0);
-    if !editable || id == 0 {
+    let Some(chosen) = chosen.filter(|b| b.allows_passive_edit()) else {
         return passive_view::page(release, build);
-    }
-    let loaded = store
-        .load_route(id)
-        .map_err(|e| e.to_string())
-        .and_then(|row| match row {
-            Some((rev, data)) => Ok((rev, passive_view::RouteState::from_json(&data)?)),
-            None => Ok((0, passive_view::RouteState::default())),
-        });
-    let (version, state) = match loaded {
+    };
+    let id = chosen.id;
+    let (version, state) = match store.passive_plan(chosen, release, build) {
         Ok(v) => v,
+        Err(e) if chosen.is_reference() && matches!(store.load_route(id), Ok(None)) => {
+            // An incomplete published route can be preserved as source
+            // evidence while the user starts a separate local allocation.
+            let container = vertical(0);
+            let banner = content();
+            let start = gtk::Button::with_label("Start editable route on this build");
+            banner.append(&label(&format!("This guide’s route could not be seeded on the pinned tree. Its original stays in the guide. {e}")));
+            banner.append(&start);
+            container.append(&banner);
+            container.append(&passive_view::page(release, build));
+            let (container_ref, store, build, chosen, release) = (
+                container.downgrade(),
+                store.clone(),
+                build.clone(),
+                chosen.clone(),
+                release.to_owned(),
+            );
+            let banner = banner.downgrade();
+            start.connect_clicked(move |_| {
+                let state = passives::RouteState {
+                    budget: Some(passives::MAX_BUDGET),
+                    ..Default::default()
+                };
+                match store.save_route_at(id, 0, &state.to_json(), &release) {
+                    Ok(_) => {
+                        if let Some(host) = container_ref.upgrade() {
+                            replace_page(
+                                &host,
+                                &passive(
+                                    &release,
+                                    &build,
+                                    store.clone(),
+                                    Some(&chosen),
+                                    changed.clone(),
+                                ),
+                            );
+                        }
+                        changed(id);
+                    }
+                    Err(e) => {
+                        if let Some(banner) = banner.upgrade() {
+                            banner.append(&label(&e.to_string()));
+                        }
+                    }
+                }
+            });
+            return container;
+        }
         Err(e) => {
             let b = passive_view::page(release, build);
-            b.append(&label(&format!(
-                "Saved tree draft could not be opened; not changed. {e}"
+            b.prepend(&label(&format!(
+                "Saved tree could not be opened safely. Nothing was changed. {e}"
             )));
             return b;
         }
     };
+    let release_path = release.to_owned();
     let revision = Cell::new(version);
     let save = Rc::new(move |state: &passive_view::RouteState| {
         let next = store
-            .save_route(id, revision.get(), &state.to_json())
+            .save_route_at(id, revision.get(), &state.to_json(), &release_path)
             .map_err(|e| e.to_string())?;
         revision.set(next);
+        changed(id);
         Ok(())
     });
     passive_view::page_editable(
@@ -150,6 +196,7 @@ fn tree_and_campaign(
     persistent: bool,
     on: campaign_view::Changed,
     workspace: Option<workspace_view::Controller>,
+    changed: PassiveSaved,
 ) -> gtk::Notebook {
     let tabs = gtk::Notebook::new();
     tabs.set_vexpand(true);
@@ -159,7 +206,7 @@ fn tree_and_campaign(
         let model = model.clone();
         let store = store.clone();
         let release = p.to_owned();
-        let editable = persistent && !chosen.snapshot;
+        let edit_build = persistent.then(|| chosen.clone());
         // Don't construct an interactive graph while the user is still in
         // Builds, Overview or Equipment. On remap, only rebuild if the actual
         // workspace route or weapon scope changed.
@@ -195,7 +242,13 @@ fn tree_and_campaign(
                 }
             }
             if host.first_child().is_none() {
-                host.append(&passive(&release, &model, store.clone(), editable));
+                host.append(&passive(
+                    &release,
+                    &model,
+                    store.clone(),
+                    edit_build.as_ref(),
+                    changed.clone(),
+                ));
             }
         });
     }
@@ -470,10 +523,14 @@ fn window_session(
                 }
                 _ => "  ·  Unversioned preview".to_owned(),
             };
+            let deferred_tree_refresh = Rc::new(Cell::new(None::<i64>));
+            let keep_tree = Rc::new(Cell::new(false));
             type ChangeBuild = dyn Fn(builds::Build, bool);
             let dispatch = Rc::new(RefCell::new(None::<std::rc::Weak<ChangeBuild>>));
             let change: Rc<ChangeBuild> = {
                 let dispatch = dispatch.clone();
+                let keep_tree = keep_tree.clone();
+                let deferred_tree_refresh = deferred_tree_refresh.clone();
                 let captured_resume = Rc::new(Cell::new(None::<builds::captured_gems::WeaponSet>));
                 let p = p.to_owned();
                 let stack = stack.downgrade();
@@ -533,7 +590,22 @@ fn window_session(
                         stack.set_visible_child_name("builds");
                         return;
                     }
-                    let model = chosen.model(calc::planned());
+                    let preserve_tree = keep_tree.replace(false);
+                    if !preserve_tree {
+                        deferred_tree_refresh.set(None);
+                    }
+                    let mut model = chosen.model(calc::planned());
+                    if let Err(e) = store.overlay_passives(&chosen, &p, &mut model) {
+                        context.set_tooltip_text(Some(&format!(
+                            "Saved passive projection could not be verified: {e}"
+                        )));
+                    } else {
+                        context.set_tooltip_text(None);
+                    }
+                    let after_route = {
+                        let pending = deferred_tree_refresh.clone();
+                        Rc::new(move |id| pending.set(Some(id))) as PassiveSaved
+                    };
                     *filter_active.borrow_mut() = model.clone();
                     context.set_text(&format!(
                         "Active build: {}  ·  {}{}  ·  Offline{release_label}",
@@ -549,7 +621,18 @@ fn window_session(
                         replace_page(&ov, &scrolled(&import_reference::overview(&model)));
                         replace_page(&eq, &import_reference::equipment(&model));
                         replace_page(&sk, &import_reference::skills(&model));
-                        replace_page(&tr, &passive(&p, &model, store.clone(), false));
+                        if !preserve_tree {
+                            replace_page(
+                                &tr,
+                                &passive(
+                                    &p,
+                                    &model,
+                                    store.clone(),
+                                    persistent.then_some(&chosen),
+                                    after_route,
+                                ),
+                            );
+                        }
                         for (slot, title, explanation) in [
                             (
                                 &diff,
@@ -629,6 +712,7 @@ fn window_session(
                                         persistent,
                                         Rc::new(|_| {}),
                                         Some(controller),
+                                        Rc::new(|_| {}),
                                     ),
                                 );
                                 let panel = content();
@@ -785,8 +869,11 @@ fn window_session(
                             let (live, c) = (live_model.clone(), recorded.clone());
                             let progress = progress_host.downgrade();
                             let editor = gem_editor.clone();
+                            let (projection_store, release) = (store.clone(), p.clone());
                             let updated: Rc<dyn Fn(builds::Build)> = Rc::new(move |changed| {
-                                let v = changed.model(calc::planned());
+                                let mut v = changed.model(calc::planned());
+                                let _ =
+                                    projection_store.overlay_passives(&changed, &release, &mut v);
                                 let gem_action = editor(&changed);
                                 live.replace(v.clone());
                                 if let (Some(o), Some(s)) = (o.upgrade(), s.upgrade()) {
@@ -888,24 +975,45 @@ fn window_session(
                             }
                         })
                     };
-                    replace_page(
-                        &tr,
-                        &tree_and_campaign(
-                            &p,
-                            &model,
-                            chosen.clone(),
-                            store.clone(),
-                            persistent,
-                            campaign_change,
-                            None,
-                        ),
-                    );
+                    if !preserve_tree {
+                        replace_page(
+                            &tr,
+                            &tree_and_campaign(
+                                &p,
+                                &model,
+                                chosen.clone(),
+                                store.clone(),
+                                persistent,
+                                campaign_change,
+                                None,
+                                after_route,
+                            ),
+                        );
+                    }
                     if open {
                         stack.set_visible_child_name("overview");
                     }
                 })
             };
             *dispatch.borrow_mut() = Some(Rc::downgrade(&change));
+            {
+                let store = store.clone();
+                let dispatch = Rc::downgrade(&change);
+                stack.connect_visible_child_name_notify(move |stack| {
+                    if stack.visible_child_name().as_deref() == Some("tree") {
+                        return;
+                    }
+                    if let Some(id) = deferred_tree_refresh.take()
+                        && let Ok(build) = store.active_build()
+                        && build.id == id
+                        && let Some(dispatch) = dispatch.upgrade()
+                    {
+                        keep_tree.set(true);
+                        dispatch(build, false);
+                    }
+                });
+            }
+
             stack.add_titled(
                 &build_home::page(&win, p, store, persistent, &warning, change.clone()),
                 Some("builds"),
@@ -1493,6 +1601,74 @@ mod session_tests {
         window.close();
         drop(db);
         std::fs::remove_dir_all(&folder).unwrap();
+    }
+
+    #[test]
+    #[ignore = "requires a local GTK display and the pinned catalog"]
+    fn native_builtin_passives_edit_in_place() {
+        gtk::init().unwrap();
+        let db = Rc::new(builds::Store::memory().unwrap());
+        let release = catalog::default_release();
+        let app = gtk::Application::builder()
+            .application_id("io.github.demonmagus.PassiveOverlayQA")
+            .flags(gtk::gio::ApplicationFlags::NON_UNIQUE)
+            .build();
+        app.register(None::<&gtk::gio::Cancellable>).unwrap();
+        window_session(&app, &release, false, Some("tree"), false, Some(db.clone()));
+        let window = app.active_window().unwrap();
+        let root = window.child().unwrap();
+        settle();
+        let tree = catalog::tree(&release).unwrap();
+        let graph = passives::RouteGraph::with_ascendancy(&tree, "Witch", "Infernalist").unwrap();
+        let source = db.builtin_plan().unwrap();
+        let plan = source.model(calc::planned());
+        let (_, baseline) = db.passive_plan(&source, &release, &plan).unwrap();
+        let target = graph
+            .allocatable_frontier(&baseline)
+            .into_iter()
+            .next()
+            .unwrap();
+        let query = find(&root, |w| w.is_mapped() && w.is::<gtk::SearchEntry>())
+            .unwrap()
+            .downcast::<gtk::SearchEntry>()
+            .unwrap();
+        query.set_text(&format!("#{target}"));
+        query.emit_by_name::<()>("search-changed", &[]);
+        query.emit_by_name::<()>("activate", &[]);
+        settle();
+        let allocate = find(&root, |w| {
+            w.is_mapped()
+                && w.downcast_ref::<gtk::Button>()
+                    .is_some_and(|b| b.label().as_deref() == Some("Allocate passive"))
+        })
+        .unwrap()
+        .downcast::<gtk::Button>()
+        .unwrap();
+        assert!(allocate.is_sensitive());
+        allocate.emit_clicked();
+        settle();
+        let saved = passives::RouteState::from_json(&db.load_route(0).unwrap().unwrap().1).unwrap();
+        assert!(saved.allocated.contains(&target));
+        assert_eq!(saved.ascendancy, baseline.ascendancy);
+        assert_eq!(db.list().unwrap().len(), 1);
+        assert_eq!(db.active().unwrap(), 0);
+        let stack = find(&root, |w| {
+            w.downcast_ref::<gtk::Stack>()
+                .is_some_and(|s| s.child_by_name("tree").is_some())
+        })
+        .unwrap()
+        .downcast::<gtk::Stack>()
+        .unwrap();
+        stack.set_visible_child_name("overview");
+        settle();
+        stack.set_visible_child_name("tree");
+        settle();
+        assert!(
+            query.is_mapped(),
+            "switching tabs did not replace the live tree"
+        );
+        assert_eq!(allocate.label().as_deref(), Some("Refund passive"));
+        window.close();
     }
 
     #[test]

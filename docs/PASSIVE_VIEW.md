@@ -1,8 +1,10 @@
 # Native passive-tree viewer
 
-The GTK passive tab reads the same verified tree graph database as the native Codex. The bundled Demon Magus plan and imported references are read-only. To allocate your own route, use **Builds → New build**, open **Passive Tree**, enter a budget and select **Set point budget**. Blank builds start at the actual class root.
+The GTK passive tab uses the verified graph database. Open any unarchived saved build, including Demon Magus, then select **Passive Tree → Passive graph**. Plan up to **123 main** points and **8 separate Ascendancy** points. A lower main planning limit is optional; the displayed caps are not a claim that the character has earned those points. Allocated points at an old limit are preserved, not silently refunded.
 
-On the editable **Passive graph**, click an adjacent passive to spend a point. The allocated node and its connections update immediately. Clicking an already allocated, disconnected or unaffordable node only inspects it. **Refund passive** in the inspector is deliberate and cannot disconnect the remaining route. **Shift-click** marks a node without spending, even after using search. **Undo**, **Redo** and **Find routes** operate on an editable route. Search by an exact ID with a leading `#`, or by the name/stat.
+On the canvas, click an eligible adjacent node to allocate. Click an allocated, disconnected or unaffordable node to inspect it. Use **Refund passive** in the inspector to refund without disconnecting the remaining route. **Shift-click** marks without spending. Use **Find routes** and select a row to fit and preview that route in dashed gold. This spends nothing until **Apply selected route**. The inspector scrolls independently so route text and search results cannot resize or displace the canvas.
+
+Edits are saved to the same build and feed its calculated views. Published guide evidence, original snapshots, in-game captures, and other builds stay untouched. An incomplete imported tree can start a local route on the same saved build without replacing its source evidence. Weapon-set allocations remain in **Weapon routes**. Archive or temporary read-only views cannot write.
 
 - Scroll to zoom around the pointer; drag to pan. Click the minimap to reposition, and use its cyan outline to see the viewport.
 - **Whole tree**, **Main tree** and **Allocated only** filter the graph without mutating the plan. **Fit allocation** is unavailable for an empty plan. **Class start** jumps to the graph's actual class root.

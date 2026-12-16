@@ -378,7 +378,8 @@ fn rates(
     }
     let mut seen = BTreeSet::new();
     let attr_source = "passive-tree/Demon-Magus-Endgame-Plant-Magus.json";
-    let confirmed_attribute_source = b["source_sha256"][attr_source].is_string()
+    let confirmed_attribute_source = b["passive_route_edited"] != true
+        && b["source_sha256"][attr_source].is_string()
         && b["source_sha256"][attr_source] == tables["source_sha256"][attr_source];
     for n in tree {
         let id = text(n, "id");

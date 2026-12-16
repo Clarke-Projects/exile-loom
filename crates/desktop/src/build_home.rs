@@ -73,7 +73,7 @@ fn report_reference_import(
         builds::ReferenceImport::Created(build) => {
             refresh();
             status.set_text(&format!(
-                "Imported {} as a read-only reference. Your active build is unchanged.",
+                "Imported {} as a reference. You can edit its local Passive Tree without changing the source. Your active build is unchanged.",
                 build.name
             ));
         }
@@ -128,7 +128,7 @@ fn pob_import(
     window.add_css_class("planner-app");
     let body = content();
     body.append(&heading("Import from Path of Building 2"));
-    body.append(&label("Paste the exported build code or open a local XML or code file. This creates a read-only reference, not a calculator profile. Web links are not fetched."));
+    body.append(&label("Paste the exported build code or open a local XML or code file. This preserves the source as reference evidence and allows a separate local Passive Tree. Web links are not fetched."));
     let editor = gtk::TextView::builder()
         .monospace(true)
         .wrap_mode(gtk::WrapMode::Char)
@@ -659,13 +659,13 @@ pub fn page(
                 }
                 card.append(&styled(&x.name, "title-2"));
                 let kind = if x.id == 0 && persistent {
-                    "Demon Magus plan · editable gems"
+                    "Demon Magus plan · editable gems and passives"
                 } else if x.id == 0 {
                     "Bundled plan · read-only"
                 } else if x.is_reference() {
-                    "Imported guide · read-only"
+                    "Imported guide · editable passive plan"
                 } else if x.snapshot {
-                    "Pinned Demon Magus copy"
+                    "Demon Magus copy · editable passives"
                 } else {
                     "Empty build"
                 };

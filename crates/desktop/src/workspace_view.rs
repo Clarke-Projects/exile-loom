@@ -46,6 +46,7 @@ pub struct Controller {
     store: Rc<Store>,
     release: PathBuf,
     class: Rc<str>,
+    ascendancy: Rc<str>,
     tree: Rc<WorkspaceTree>,
     id: i64,
     changed: Changed,
@@ -59,6 +60,7 @@ impl Controller {
             store,
             release: release.to_owned(),
             class: Rc::from(build.class.as_str()),
+            ascendancy: Rc::from(build.ascendancy.as_str()),
             tree: Rc::new(WorkspaceTree::default()),
             id: build.id,
             changed,
@@ -95,7 +97,10 @@ impl Controller {
             return Ok(g.clone());
         }
         let data = self.tree_data()?;
-        let g = Rc::new(passives::RouteGraph::new(&data, &self.class).map_err(|e| e.note())?);
+        let g = Rc::new(
+            passives::RouteGraph::with_ascendancy(&data, &self.class, &self.ascendancy)
+                .map_err(|e| e.note())?,
+        );
         let _ = self.tree.ordinary_graph.set(g.clone());
         Ok(g)
     }
@@ -223,6 +228,7 @@ fn draft_report(
         let ids = paths
             .active(set)
             .into_iter()
+            .chain(saved.ascendancy.iter().map(String::as_str))
             .map(str::to_owned)
             .collect::<std::collections::BTreeSet<_>>();
         let mut selected = [0u64; 3];
@@ -257,7 +263,7 @@ fn draft_report(
         )
     } else {
         let (totals, unknown) = graph.attributes(&saved).map_err(|e| e.note())?;
-        (saved.allocated, totals, unknown, None)
+        (saved.all_allocated(), totals, unknown, None)
     };
     let ordinary = data
         .nodes
