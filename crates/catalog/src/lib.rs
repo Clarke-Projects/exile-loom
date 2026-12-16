@@ -391,18 +391,47 @@ const CODEX_ITEMS: &str = "
         FROM main.entries GROUP BY name HAVING count(DISTINCT category) = 1
     ), native_classes AS (
         SELECT DISTINCT category FROM main.entries WHERE category <> ''
+    ), template_classes AS (
+        SELECT u.id, min(b.category) AS category
+        FROM codex_uniques.entries AS u
+        JOIN json_each(u.detail_json, '$.templates') AS t
+        LEFT JOIN base_classes AS b ON b.name = json_extract(t.value, '$.base')
+        WHERE ?1 IN (0,2)
+        GROUP BY u.id
+        HAVING count(*) = count(b.category) AND count(DISTINCT b.category) = 1
+    ), variant_classes AS (
+        -- Verified PoB 0.26 base declarations that cover every named variant.
+        -- Require the exact stable ID and both unchanged declarations on a repin.
+        SELECT u.id, a.category
+        FROM codex_uniques.entries AS u
+        JOIN base_classes AS a ON a.name = substr(json_extract(u.detail_json, '$.templates[0].base'),
+            instr(json_extract(u.detail_json, '$.templates[0].base'), '}') + 1)
+        JOIN base_classes AS b ON b.name = substr(json_extract(u.detail_json, '$.templates[0].lines[0]'),
+            instr(json_extract(u.detail_json, '$.templates[0].lines[0]'), '}') + 1)
+        WHERE ?1 IN (0,2) AND a.category = b.category
+          AND json_array_length(u.detail_json, '$.templates') = 1
+          AND ((u.id = 'unique:195'
+                AND json_extract(u.detail_json, '$.templates[0].base') = '{variant:1,2}Plated Mace'
+                AND json_extract(u.detail_json, '$.templates[0].lines[0]') = '{variant:3}Marching Mace'
+                AND json_extract(u.detail_json, '$.templates[0].lines[4]') = 'Implicits: 1')
+            OR (u.id = 'unique:124'
+                AND json_extract(u.detail_json, '$.templates[0].base') = '{variant:1}Stone Tower Shield'
+                AND json_extract(u.detail_json, '$.templates[0].lines[0]') = '{variant:2}Vaal Tower Shield'
+                AND json_extract(u.detail_json, '$.templates[0].lines[3]') = 'Implicits: 1'))
     ), items AS (
         SELECT id, name, category, detail_json
         FROM main.entries WHERE ?1 IN (0,1)
         UNION ALL
         SELECT u.id, u.name,
-            coalesce(b.category, c.category,
+            coalesce(b.category, c.category, t.category, v.category,
                 CASE u.category WHEN 'Charm' THEN 'Charms' WHEN 'Focii' THEN 'Foci' END,
                 'Unclassified (' || nullif(u.category, '') || ')', 'Unclassified'),
             u.detail_json
         FROM codex_uniques.entries AS u
         LEFT JOIN base_classes AS b ON b.name = json_extract(u.detail_json, '$.currentTemplate.base')
         LEFT JOIN native_classes AS c ON c.category = u.category
+        LEFT JOIN template_classes AS t ON t.id = u.id
+        LEFT JOIN variant_classes AS v ON v.id = u.id
         WHERE ?1 IN (0,2)
     )";
 
@@ -475,6 +504,23 @@ pub fn codex_search_items(
 #[cfg(test)]
 mod codex_tests {
     use super::*;
+
+    #[test]
+    fn codex_variant_base_class_is_unanimous_or_unclassified() {
+        let p =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/poe2-1.0.0.4-native-seed-v1");
+        for (id, class) in [
+            ("unique:195", "One Hand Maces"), // Seeing Stars: Plated or Marching
+            ("unique:124", "Tower Shields"),  // The Surrender: Stone or Vaal
+            ("unique:242", "Life Flasks"),    // Pin template has one exact base
+            ("unique:129", "Unclassified (Shield)"), // Oaksworn is unresolved
+            ("unique:463", "Unclassified (Sword)"), // Agnar has no typed base
+        ] {
+            let rows = codex_search_items(&p, ItemScope::Uniques, id, Some(class), ItemOrder::Type)
+                .unwrap();
+            assert!(rows.iter().any(|row| row.id == id), "{id} not in {class}");
+        }
+    }
 
     #[test]
     fn codex_browse_uses_exact_item_types_before_the_display_limit() {
