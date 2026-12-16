@@ -1,6 +1,8 @@
 # Implementation roadmap and release gates
 Status: in progress — see the "Native QA checkpoint" below for what has landed as of 2026-12-16. [Architecture](ARCHITECTURE.md) · [Data contracts](DATA_CONTRACTS.md) · [Integrations](INTEGRATIONS.md).
 
+**Open owner-reported tasks:** [Native parity backlog and acceptance checks (EL-01–EL-06)](NATIVE_PARITY_TASKS.md).
+
 | Phase | Build | Release gate |
 |---|---|---|
 | 0. First technical spike | Rust workspace, native GTK window, CLI test harness, smallest build snapshot, three starter DBs (bases, skill gems and tree graph), read-only loader | Runs on target desktop offline with no web runtime; build/toolchain and dependency licenses recorded; DB open/close, accessibility and performance check with real data |
