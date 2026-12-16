@@ -2406,30 +2406,36 @@ mod tests {
             ..Default::default()
         };
         let frontier = graph.allocatable_frontier(&state);
-        assert!(!frontier.is_empty(), "class start has allocatable neighbours");
+        assert!(
+            !frontier.is_empty(),
+            "class start has allocatable neighbours"
+        );
         let neighbour = frontier.iter().next().unwrap().clone();
         assert!(canvas_alloc_gate(&state, &graph, &neighbour));
-        assert!(!frontier.contains(&root), "start is never click-allocatable");
+        assert!(
+            !frontier.contains(&root),
+            "start is never click-allocatable"
+        );
         assert!(!canvas_alloc_gate(&state, &graph, &root));
 
-        // Once the start is allocated, its neighbours remain the frontier.
-        let owned = RouteState {
-            budget: Some(5),
-            allocated: BTreeSet::from([root.clone()]),
-            ..Default::default()
-        };
-        assert!(!canvas_alloc_gate(&owned, &graph, &root));
-        let next = graph
-            .allocatable_frontier(&owned)
-            .into_iter()
-            .next()
-            .expect("neighbours of an owned node stay allocatable");
-        assert!(canvas_alloc_gate(&owned, &graph, &next));
+        // A legal first allocation opens the next step, but clicking the
+        // now-owned node cannot refund it. The root is implicitly owned.
+        let first = "4739";
+        let second = "18845";
+        assert!(canvas_alloc_gate(&state, &graph, first));
+        assert!(!canvas_alloc_gate(&state, &graph, second));
+        let owned = graph
+            .toggle(&state, first)
+            .expect("allocate the first Witch node");
+        assert!(!canvas_alloc_gate(&owned, &graph, first));
+        assert!(canvas_alloc_gate(&owned, &graph, second));
 
         // No budget or spent budget: nothing allocates from the canvas.
-        assert!(graph
-            .allocatable_frontier(&RouteState::default())
-            .is_empty());
+        assert!(
+            graph
+                .allocatable_frontier(&RouteState::default())
+                .is_empty()
+        );
         assert!(!canvas_alloc_gate(
             &RouteState::default(),
             &graph,
