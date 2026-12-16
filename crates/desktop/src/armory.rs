@@ -205,50 +205,44 @@ pub(super) fn item_property(key: &str, v: &Value, base_units: bool) -> Option<(S
     (!value.is_empty()).then_some((label, value))
 }
 
-fn fill(p: &gtk::Box, slot: &Slot, i: &Value, sockets: Option<&SocketPanel>) {
-    while let Some(w) = p.first_child() {
-        p.remove(&w);
-    }
-    let h = label(slot.label);
-    h.add_css_class("kicker");
-    p.append(&h);
-    let name = text(i, "name");
-    let title = label(if name.is_empty() {
-        "Not recorded"
-    } else {
-        name
-    });
-    title.add_css_class("title-2");
-    title.set_selectable(true);
-    p.append(&title);
+const UNRECORDED_ITEM: &str = "This slot isn't recorded. No item or stat is inferred.";
+
+fn item_name(i: &Value) -> &str {
+    i["name"]
+        .as_str()
+        .filter(|n| !n.is_empty())
+        .unwrap_or("Not recorded")
+}
+
+enum DetailTone {
+    Note,
+    Mod,
+    Heading,
+}
+
+fn item_rows(i: &Value) -> Vec<(DetailTone, String)> {
     if i.is_null() {
-        p.append(&note(
-            "This slot isn't recorded. No item or stat is inferred.",
-        ));
-        return;
+        return vec![(DetailTone::Note, UNRECORDED_ITEM.into())];
     }
-    if let Some(art) = safe_art(i, 104, 160) {
-        art.set_halign(gtk::Align::Start);
-        p.append(&art);
-    }
+    let mut rows = Vec::new();
     let description = ["rarity", "category", "baseName"]
         .into_iter()
         .filter_map(|k| i[k].as_str())
         .collect::<Vec<_>>()
         .join(" · ");
     if !description.is_empty() {
-        p.append(&note(&description));
+        rows.push((DetailTone::Note, description));
     }
     if let Some(l) = i["ilvl"].as_u64() {
-        p.append(&note(&format!("Item level {l}")));
+        rows.push((DetailTone::Note, format!("Item level {l}")));
     }
     if let Some(l) = i["level"].as_u64() {
-        p.append(&note(&format!("Required level {l}")));
+        rows.push((DetailTone::Note, format!("Required level {l}")));
     }
     if let Some(props) = i["properties"].as_object() {
         for (k, v) in props {
             if let Some((key, value)) = item_property(k, v, i["catalog_base_units"] == true) {
-                p.append(&note(&format!("{key}: {value}")));
+                rows.push((DetailTone::Note, format!("{key}: {value}")));
             }
         }
     }
@@ -259,26 +253,26 @@ fn fill(p: &gtk::Box, slot: &Slot, i: &Value, sockets: Option<&SocketPanel>) {
             .flatten()
             .filter_map(Value::as_str);
         for l in lines {
-            let a = label(&crate::clean_game_text(l));
-            a.set_selectable(true);
-            p.append(&a);
+            rows.push((DetailTone::Mod, crate::clean_game_text(l)));
         }
     }
     if let Some(granted) = i["granted"].as_str() {
-        p.append(&note(granted));
+        rows.push((DetailTone::Note, granted.into()));
     }
     if let Some(obs) = i["evidence"].as_str() {
-        p.append(&note(obs));
+        rows.push((DetailTone::Note, obs.into()));
     }
     if i["capture"] == "art-only" {
-        p.append(&note(
-            "Base identified by artwork only. Exact rolls were not recorded.",
+        rows.push((
+            DetailTone::Note,
+            "Base identified by artwork only. Exact rolls were not recorded.".into(),
         ));
     }
     if let Some(records) = i["sockets"].as_array() {
-        let l = label("Source socket evidence");
-        l.add_css_class("kicker");
-        p.append(&l);
+        rows.push((DetailTone::Heading, "Source socket evidence".into()));
+        if records.is_empty() {
+            rows.push((DetailTone::Note, "No sockets recorded.".into()));
+        }
         for (ix, data) in records.iter().enumerate() {
             let status = match data["state"].as_str() {
                 Some("empty") => "Empty".to_owned(),
@@ -289,16 +283,76 @@ fn fill(p: &gtk::Box, slot: &Slot, i: &Value, sockets: Option<&SocketPanel>) {
                     .to_owned(),
                 _ => "Occupied marker recorded; contents unknown".to_owned(),
             };
-            p.append(&note(&format!("Socket {}: {status}", ix + 1)));
+            rows.push((DetailTone::Note, format!("Socket {}: {status}", ix + 1)));
         }
     }
-    if let Some(exact) = i["applied_socket"].as_str() {
-        let visual = gtk::Box::new(gtk::Orientation::Horizontal, 7);
-        if let Some(art) = crate::equipment::socket_icon(exact, 30) {
-            visual.append(&art);
-        }
-        visual.append(&note("Ordinary rune applied to the planned calculation"));
-        p.append(&visual);
+    if let Some(id) = i["applied_socket"].as_str() {
+        let rune = calc::socket_effects::catalog()["runes"]
+            .get(format!("Metadata/Items/SoulCores/{id}"))
+            .and_then(|r| r["name"].as_str());
+        rows.push((
+            DetailTone::Note,
+            match rune {
+                Some(name) => format!("{name} · ordinary rune applied to the planned calculation"),
+                None => "Ordinary rune applied to the planned calculation".into(),
+            },
+        ));
+    }
+    rows
+}
+
+/// Hover and the durable keyboard inspector share the same exact item
+/// input; the display name is not used to reconstruct rolls.
+fn bind_slot_tooltip(button: &gtk::ToggleButton, slot: &Slot, item: &Value) {
+    let title = format!("{} · {}", slot.label, item_name(item));
+    button.update_property(&[gtk::accessible::Property::Label(&title)]);
+    let tooltip = std::iter::once(title)
+        .chain(item_rows(item).into_iter().map(|(_, text)| text))
+        .collect::<Vec<_>>()
+        .join("\n");
+    button.set_tooltip_text(Some(&tooltip));
+}
+
+fn fill(p: &gtk::Box, slot: &Slot, i: &Value, sockets: Option<&SocketPanel>) {
+    while let Some(w) = p.first_child() {
+        p.remove(&w);
+    }
+    let h = label(slot.label);
+    h.add_css_class("kicker");
+    p.append(&h);
+    let title = label(item_name(i));
+    title.add_css_class("title-2");
+    title.set_selectable(true);
+    p.append(&title);
+    if i.is_null() {
+        p.append(&note(UNRECORDED_ITEM));
+        return;
+    }
+    if let Some(art) = safe_art(i, 104, 160) {
+        art.set_halign(gtk::Align::Start);
+        p.append(&art);
+    }
+    for (tone, text) in item_rows(i) {
+        let row = match tone {
+            DetailTone::Note => note(&text),
+            DetailTone::Mod => {
+                let row = label(&text);
+                row.set_selectable(true);
+                row
+            }
+            DetailTone::Heading => {
+                let row = label(&text);
+                row.add_css_class("kicker");
+                row
+            }
+        };
+        p.append(&row);
+    }
+    if let Some(icon) = i["applied_socket"]
+        .as_str()
+        .and_then(|id| crate::equipment::socket_icon(id, 30))
+    {
+        p.append(&icon);
     }
     if let Some(contents) = sockets.and_then(|get| get(slot.id)) {
         p.append(&contents);
@@ -500,13 +554,7 @@ pub(super) fn overview_view(items: &Value) -> (InventoryBoard, gtk::Expander) {
         caption.add_css_class("overview-slot-caption");
         body.append(&caption);
         b.set_child(Some(&body));
-        let label = format!(
-            "{} · {}",
-            slot.label,
-            if i.is_null() { "Not recorded" } else { name }
-        );
-        b.set_tooltip_text(Some(&label));
-        b.update_property(&[gtk::accessible::Property::Label(&label)]);
+        bind_slot_tooltip(&b, slot, i);
         if let Some(lead) = &group {
             b.set_group(Some(lead));
         } else {
@@ -642,24 +690,7 @@ fn view_inner(items: &Value, sockets: Option<SocketPanel>, inline: bool) -> Refr
             name
         }));
         b.set_child(Some(&body));
-        b.set_tooltip_text(Some(&format!(
-            "{} · {}",
-            slot.label,
-            if name.is_empty() {
-                "not recorded"
-            } else {
-                name
-            }
-        )));
-        b.update_property(&[gtk::accessible::Property::Label(&format!(
-            "{}: {}",
-            slot.label,
-            if name.is_empty() {
-                "not recorded"
-            } else {
-                name
-            }
-        ))]);
+        bind_slot_tooltip(&b, slot, i);
         if let Some(g) = group.as_ref() {
             b.set_group(Some(g));
         } else {
@@ -741,6 +772,106 @@ pub fn capture_set(source: &Value, plan: &Value, set: &str) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    #[ignore = "requires an isolated native GTK display"]
+    fn native_gear_tooltip_uses_exact_slot_evidence() {
+        fn child_named(root: &gtk::Widget, name: &str) -> Option<gtk::Widget> {
+            if root.widget_name() == name {
+                return Some(root.clone());
+            }
+            let mut child = root.first_child();
+            while let Some(widget) = child {
+                if let Some(found) = child_named(&widget, name) {
+                    return Some(found);
+                }
+                child = widget.next_sibling();
+            }
+            None
+        }
+        fn has_label(root: &gtk::Widget, text: &str) -> bool {
+            if root
+                .downcast_ref::<gtk::Label>()
+                .is_some_and(|l| l.text() == text)
+            {
+                return true;
+            }
+            let mut child = root.first_child();
+            while let Some(widget) = child {
+                if has_label(&widget, text) {
+                    return true;
+                }
+                child = widget.next_sibling();
+            }
+            false
+        }
+        fn settle() {
+            for _ in 0..28 {
+                while gtk::glib::MainContext::default().pending() {
+                    gtk::glib::MainContext::default().iteration(false);
+                }
+                std::thread::sleep(std::time::Duration::from_millis(12));
+            }
+        }
+        gtk::init().unwrap();
+        let source: Value = serde_json::from_str(include_str!(
+            "../../../assets/preview/in-game-equipment.json"
+        ))
+        .unwrap();
+        let mut plan = planned(&calc::planned());
+        plan["head"]["applied_socket"] = json!("RuneFireGreater");
+        let captured = capture(&source, &plan);
+        let old = capture_set(&source, &plan, "II");
+        let (board, inspector) = overview_view(&captured);
+        let equipment = view(&plan, None);
+        let old_equipment = view(&old, None);
+        let slot = |root: &gtk::Widget, name| {
+            child_named(root, name)
+                .unwrap()
+                .downcast::<gtk::ToggleButton>()
+                .unwrap()
+        };
+        let tooltip =
+            |root: &gtk::Widget, name| slot(root, name).tooltip_text().unwrap().to_string();
+
+        let sceptre = tooltip(board.upcast_ref(), "overview-slot-off");
+        assert!(sceptre.contains("Off hand · Woe Bane"));
+        assert!(sceptre.contains("Displayed Spirit: 167"));
+        assert!(sceptre.contains("67% increased Spirit"));
+        assert!(sceptre.contains("Level 13 Heart of Ice"));
+        let unknown = tooltip(board.upcast_ref(), "overview-slot-ring2");
+        assert!(unknown.contains("Exact rolls were not recorded."));
+        let boots = tooltip(board.upcast_ref(), "overview-slot-boots");
+        assert!(boots.contains("Occupied marker recorded; contents unknown"));
+        let planned_wand = tooltip(equipment.widget.upcast_ref(), "armory-main");
+        assert!(planned_wand.contains("Bone Wand"));
+        assert!(planned_wand.contains("Spell Damage"));
+        let rune = tooltip(equipment.widget.upcast_ref(), "armory-head");
+        assert!(rune.contains("Greater Desert Rune"), "{rune}");
+        let other_set = tooltip(old_equipment.widget.upcast_ref(), "armory-off");
+        assert!(!other_set.contains("Displayed Spirit: 167"));
+        let empty = view(&Value::Null, None);
+        assert!(tooltip(empty.widget.upcast_ref(), "armory-head").contains(UNRECORDED_ITEM));
+
+        let page = vertical(4);
+        page.append(&board);
+        page.append(&inspector);
+        let window = gtk::Window::builder()
+            .default_width(930)
+            .default_height(800)
+            .child(&page)
+            .build();
+        crate::build_view::install_theme(&window);
+        window.present();
+        settle();
+        let target = slot(board.upcast_ref(), "overview-slot-off");
+        assert!(target.grab_focus());
+        assert!(target.activate());
+        settle();
+        assert!(inspector.is_expanded());
+        assert!(has_label(inspector.upcast_ref(), "Displayed Spirit: 167"));
+        window.close();
+    }
+
     #[test]
     fn capture_preserves_current_unknown_rings() {
         let a: Value = serde_json::from_str(include_str!(

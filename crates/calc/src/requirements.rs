@@ -255,6 +255,31 @@ pub fn evaluate(b: &Value, options: Options) -> Result<Report, &'static str> {
     }
     let mut notes = Vec::new();
     let mut sources = vec!["Pinned Witch class start and 75% base maximum resistances".into()];
+    for (name, value) in ["Strength", "Dexterity", "Intelligence"]
+        .into_iter()
+        .zip(options.campaign_attributes)
+    {
+        if value != 0 {
+            sources.push(format!("Recorded campaign reward: {value:+} {name}"));
+        }
+    }
+    for (i, (name, value)) in ["Fire", "Cold", "Lightning", "Chaos"]
+        .into_iter()
+        .zip(options.campaign_resistances)
+        .enumerate()
+    {
+        if value != 0 {
+            sources.push(format!(
+                "Recorded campaign reward: {value:+}% {name} resistance"
+            ));
+        }
+        if i < 3 && options.elemental_penalty != 0 {
+            sources.push(format!(
+                "Recorded campaign penalty: {:+}% {name} resistance",
+                options.elemental_penalty
+            ));
+        }
+    }
     if options.elemental_penalty == 0 {
         notes.push(
             "No elemental penalty entered; do not infer campaign progress from level.".into(),
@@ -581,6 +606,52 @@ mod tests {
                 .support_capacity
                 .state,
             State::Unknown
+        );
+    }
+}
+
+#[cfg(test)]
+mod campaign_trace_test {
+    use super::*;
+    #[test]
+    fn campaign_options_are_in_totals_and_exact_stat_sources() {
+        let b = crate::planned();
+        let base = evaluate(&b, Options::default()).unwrap();
+        let changed = evaluate(
+            &b,
+            Options {
+                campaign_attributes: [5, 0, 0],
+                campaign_resistances: [10, 0, 0, 2],
+                elemental_penalty: -20,
+            },
+        )
+        .unwrap();
+        assert_eq!(changed.attributes[0][0], base.attributes[0][0] + 5);
+        assert_eq!(
+            changed.resistances[0].uncapped[0],
+            base.resistances[0].uncapped[0] - 10
+        );
+        assert_eq!(
+            changed.resistances[3].uncapped[0],
+            base.resistances[3].uncapped[0] + 2
+        );
+        for expected in [
+            "Recorded campaign reward: +5 Strength",
+            "Recorded campaign reward: +10% Fire resistance",
+            "Recorded campaign reward: +2% Chaos resistance",
+            "Recorded campaign penalty: -20% Fire resistance",
+            "Recorded campaign penalty: -20% Cold resistance",
+        ] {
+            assert!(
+                changed.sources.iter().any(|source| source == expected),
+                "{expected}"
+            );
+        }
+        assert!(
+            !changed
+                .sources
+                .iter()
+                .any(|source| source.contains("penalty") && source.contains("Chaos"))
         );
     }
 }

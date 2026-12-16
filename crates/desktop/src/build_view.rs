@@ -1535,12 +1535,15 @@ pub fn overview_campaign(
         &format!("Planned gear · {sub}"),
         text(data, "ascendancy") == "Infernalist",
     );
-    if let Ok(r) = &verified {
-        sheet.append(&character_sheet(
+    match &verified {
+        Ok(r) => sheet.append(&character_sheet(
             r,
             defences.as_ref(),
             campaign_count.unwrap_or_default() > 0,
-        ));
+        )),
+        Err(e) => sheet.append(&note_line(&format!(
+            "Attributes and resistances unavailable: {e}"
+        ))),
     }
     match &resources {
         Ok(r) => sheet.append(&verified_resources(
@@ -1805,6 +1808,58 @@ pub fn skills(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    #[ignore = "requires a local GTK display"]
+    fn native_overview_campaign_stat_sources() {
+        gtk::init().unwrap();
+        let data = calc::planned();
+        let report = calc::requirements::evaluate(
+            &data,
+            calc::requirements::Options {
+                campaign_attributes: [5, 0, 0],
+                campaign_resistances: [10, 0, 0, 2],
+                elemental_penalty: -20,
+            },
+        )
+        .unwrap();
+        let sheet = character_sheet(&report, None, true);
+        fn visit(w: &gtk::Widget, f: &mut impl FnMut(&gtk::Widget)) {
+            f(w);
+            let mut child = w.first_child();
+            while let Some(w) = child {
+                child = w.next_sibling();
+                visit(&w, f);
+            }
+        }
+        let mut sources = Vec::new();
+        visit(sheet.upcast_ref(), &mut |w| {
+            if let Some(menu) = w.downcast_ref::<gtk::MenuButton>()
+                && let Some(pop) = menu.popover()
+                && let Some(child) = pop.child()
+            {
+                let mut lines = Vec::new();
+                visit(&child, &mut |w| {
+                    if let Some(l) = w.downcast_ref::<gtk::Label>() {
+                        lines.push(l.text().to_string());
+                    }
+                });
+                sources.push(lines);
+            }
+        });
+        for (tile, expected) in [
+            ("Strength", "Recorded campaign reward: +5 Strength"),
+            ("Fire", "Recorded campaign reward: +10% Fire resistance"),
+            ("Fire", "Recorded campaign penalty: -20% Fire resistance"),
+            ("Chaos", "Recorded campaign reward: +2% Chaos resistance"),
+        ] {
+            let lines = sources
+                .iter()
+                .find(|r| r.first().is_some_and(|s| s == tile))
+                .unwrap();
+            assert!(lines.iter().any(|s| s == expected), "{tile}: {expected}");
+        }
+    }
+
     #[test]
     fn exact_skill_and_support_details() {
         let m = calc::planned();
