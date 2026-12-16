@@ -1156,12 +1156,17 @@ mod session_tests {
             "+(10-20) to Dexterity",
             "When you kill a Rare monster, you gain its Modifiers for 60 seconds",
         ] {
-            assert!(headhunter.contains(expected), "Headhunter missing: {expected}");
+            assert!(
+                headhunter.contains(expected),
+                "Headhunter missing: {expected}"
+            );
         }
         let ullr = show_record("Bones of Ullr");
         assert!(ullr.contains("Verified current variant"));
         assert!(ullr.contains("(20-30)% increased Reservation Efficiency"));
-        assert!(!ullr.contains("reduced Reservation Efficiency") && !ullr.contains("to maximum Mana"));
+        assert!(
+            !ullr.contains("reduced Reservation Efficiency") && !ullr.contains("to maximum Mana")
+        );
         let belt = show_record("Heavy Belt");
         assert!(belt.contains("Drop level: 50") && belt.contains("Inventory size: 2 × 1"));
         assert!(belt.contains("(20-30)% increased Stun Threshold"));
