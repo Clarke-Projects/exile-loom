@@ -15,14 +15,19 @@ mod gear_diff;
 mod gear_roll_editor;
 mod import_reference;
 mod jewel_view;
+mod mcp_clients;
+mod mcp_service;
 mod minions_view;
 mod navigation;
+mod options_view;
 mod overview_layout;
 mod passive_view;
 mod patch_discovery_view;
 mod patch_view;
 mod planned_skill_editor;
 mod reading_view;
+mod skill_browser;
+mod skill_layout;
 mod weapon_view;
 mod workspace_view;
 use catalog::{Entry, Module};
@@ -615,7 +620,19 @@ fn window_session(
         .default_height(720)
         .build();
     build_view::install_theme(&win);
-    win.set_titlebar(Some(&chrome::header(&win)));
+    let header = chrome::header(&win);
+    let options = gtk::Button::with_label("Options");
+    options.set_widget_name("open-planner-options");
+    options.set_tooltip_text(Some("Application settings and local MCP setup"));
+    let target = win.downgrade();
+    let release = p.to_owned();
+    options.connect_clicked(move |_| {
+        if let Some(win) = target.upgrade() {
+            options_view::show(&win, &release);
+        }
+    });
+    header.pack_start(&options);
+    win.set_titlebar(Some(&header));
     let outer = vertical(0);
     let stack = gtk::Stack::builder()
         .vexpand(true)
@@ -669,7 +686,19 @@ fn window_session(
             let context = label("");
             context.add_css_class("plan-footer");
             context.set_widget_name("active-build-context");
-            let change: Rc<dyn Fn(builds::Build, bool)> = {
+            let release_label = match std::env::var("DEMON_SOURCE_REVISION") {
+                Ok(rev)
+                    if matches!(rev.len(), 40 | 64)
+                        && rev.bytes().all(|c| c.is_ascii_hexdigit()) =>
+                {
+                    format!("  ·  Release {}", &rev[..8])
+                }
+                _ => "  ·  Unversioned preview".to_owned(),
+            };
+            type ChangeBuild = dyn Fn(builds::Build, bool);
+            let dispatch = Rc::new(RefCell::new(None::<std::rc::Weak<ChangeBuild>>));
+            let change: Rc<ChangeBuild> = {
+                let dispatch = dispatch.clone();
                 let p = p.to_owned();
                 let stack = stack.downgrade();
                 let store = store.clone();
@@ -709,7 +738,7 @@ fn window_session(
                     let model = chosen.model(calc::planned());
                     *filter_active.borrow_mut() = model.clone();
                     context.set_text(&format!(
-                        "Active build: {}  ·  {}{}  ·  Offline",
+                        "Active build: {}  ·  {}{}  ·  Offline{release_label}",
                         chosen.name,
                         chosen.class,
                         if chosen.ascendancy.is_empty() {
@@ -838,12 +867,42 @@ fn window_session(
                             .map(|(_, v)| v),
                     ));
                     let live_model = Rc::new(RefCell::new(model.clone()));
+                    let gem_editor = {
+                        let (store, dispatch) = (store.clone(), dispatch.clone());
+                        Rc::new(move |source: &builds::Build| {
+                            if !persistent || !source.snapshot || source.archived {
+                                return None;
+                            }
+                            let (source, store, dispatch) =
+                                (source.clone(), store.clone(), dispatch.clone());
+                            Some(skill_browser::GemEdit {
+                                save: Rc::new(move |target, id, level| {
+                                    let change = dispatch
+                                        .borrow()
+                                        .as_ref()
+                                        .and_then(std::rc::Weak::upgrade)
+                                        .ok_or("Build navigation is no longer available.")?;
+                                    let changed = store
+                                        .edit_gem(&source, target, id, level)
+                                        .map_err(|e| e.to_string())?;
+                                    change(changed, false);
+                                    Ok(())
+                                }),
+                            })
+                        })
+                    };
+                    let gem_action = gem_editor(&chosen);
                     replace_page(
                         &ov,
-                        &build_view::overview_campaign(&model, &stack, recorded.borrow().as_ref()),
+                        &build_view::overview_campaign(
+                            &model,
+                            &stack,
+                            recorded.borrow().as_ref(),
+                            gem_action.clone(),
+                        ),
                     );
                     let skill_host = vertical(0);
-                    replace_page(&skill_host, &build_view::skills(&model));
+                    replace_page(&skill_host, &build_view::skills(&model, gem_action.clone()));
                     let progress_host = vertical(0);
                     let progress_catalog = Rc::new(
                         chosen
@@ -880,13 +939,20 @@ fn window_session(
                             );
                             let (live, c) = (live_model.clone(), recorded.clone());
                             let progress = progress_host.downgrade();
+                            let editor = gem_editor.clone();
                             let updated: Rc<dyn Fn(builds::Build)> = Rc::new(move |changed| {
                                 let v = changed.model(calc::planned());
+                                let gem_action = editor(&changed);
                                 live.replace(v.clone());
                                 if let (Some(o), Some(s)) = (o.upgrade(), s.upgrade()) {
                                     replace_page(
                                         &o,
-                                        &build_view::overview_campaign(&v, &s, c.borrow().as_ref()),
+                                        &build_view::overview_campaign(
+                                            &v,
+                                            &s,
+                                            c.borrow().as_ref(),
+                                            gem_action.clone(),
+                                        ),
                                     );
                                 }
                                 if let Some(d) = d.upgrade() {
@@ -903,7 +969,7 @@ fn window_session(
                                     replace_page(&m, &minions_view::page(&v));
                                 }
                                 if let Some(sk) = view.upgrade() {
-                                    replace_page(&sk, &build_view::skills(&v));
+                                    replace_page(&sk, &build_view::skills(&v, gem_action));
                                 }
                                 if let Some(host) = progress.upgrade() {
                                     replace_page(
@@ -971,6 +1037,7 @@ fn window_session(
                                         &live_model.borrow(),
                                         &s,
                                         Some(ledger),
+                                        gem_action.clone(),
                                     ),
                                 );
                             }
@@ -993,6 +1060,7 @@ fn window_session(
                     }
                 })
             };
+            *dispatch.borrow_mut() = Some(Rc::downgrade(&change));
             stack.add_titled(
                 &build_home::page(&win, p, store, persistent, &warning, change.clone()),
                 Some("builds"),
@@ -1128,6 +1196,7 @@ fn main() -> std::process::ExitCode {
         window(a, &p, smoke_mode, preview_page.as_deref(), gamepad_enabled)
     });
     let status = app.run_with_args(&["demon-magus"]);
+    options_view::stop_managed_server();
     if status == gtk::glib::ExitCode::SUCCESS {
         std::process::ExitCode::SUCCESS
     } else {
@@ -1212,6 +1281,245 @@ mod session_tests {
             info.height()
         );
         win.close();
+    }
+
+    #[test]
+    #[ignore = "requires a local GTK display and the pinned catalog"]
+    fn native_options_and_gem_draft_entry() {
+        gtk::init().unwrap();
+        let folder =
+            std::env::temp_dir().join(format!("magus-direct-id-zero-{}", std::process::id()));
+        std::fs::create_dir(&folder).unwrap();
+        let db_file = folder.join("magus.sqlite");
+        let db = Rc::new(builds::Store::open(&db_file).unwrap());
+        let release = catalog::default_release();
+        let app = gtk::Application::builder()
+            .application_id("io.github.demonmagus.PlannerOptionsQA")
+            .flags(gtk::gio::ApplicationFlags::NON_UNIQUE)
+            .build();
+        app.register(None::<&gtk::gio::Cancellable>).unwrap();
+        window_session(
+            &app,
+            &release,
+            false,
+            Some("overview"),
+            false,
+            Some(db.clone()),
+        );
+        let window = app.active_window().unwrap();
+        let root = window.child().unwrap();
+        let title = window.titlebar().unwrap();
+        find(&title, |w| w.widget_name() == "open-planner-options")
+            .unwrap()
+            .downcast::<gtk::Button>()
+            .unwrap()
+            .emit_clicked();
+        settle();
+        let dialog = gtk::Window::list_toplevels()
+            .into_iter()
+            .filter_map(|w| w.downcast::<gtk::Window>().ok())
+            .find(|w| w.widget_name() == "planner-options")
+            .expect("application Options opened");
+        assert!(
+            find(dialog.upcast_ref(), |w| w.widget_name()
+                == "mcp-service-status")
+            .is_some()
+        );
+        dialog.close();
+        let select = |page: &str| {
+            let target = format!("nav-{page}");
+            find(&root, |w| w.widget_name() == target)
+                .unwrap()
+                .downcast::<gtk::ToggleButton>()
+                .unwrap()
+                .emit_clicked();
+            settle();
+        };
+        let saved = builds::Build::original().model(calc::planned());
+        let picker = || {
+            settle();
+            gtk::Window::list_toplevels()
+                .into_iter()
+                .filter_map(|w| w.downcast::<gtk::Window>().ok())
+                .find(|w| w.widget_name() == "gem-slot-picker" && w.is_mapped())
+                .expect("editing the clicked planned slot opens its picker")
+        };
+        let save = |d: &gtk::Window, query: &str| {
+            let field = find(d.upcast_ref(), |w| w.widget_name() == "gem-picker-query")
+                .unwrap()
+                .downcast::<gtk::SearchEntry>()
+                .unwrap();
+            field.set_text(query);
+            field.emit_by_name::<()>("activate", &[]);
+            let apply = find(d.upcast_ref(), |w| w.widget_name() == "gem-picker-apply")
+                .unwrap()
+                .downcast::<gtk::Button>()
+                .unwrap();
+            assert!(apply.is_sensitive(), "{query} is a verified option");
+            apply.emit_clicked();
+            settle();
+            assert!(!d.is_visible(), "{query} saved and closed the picker");
+        };
+        select("skills");
+        let magus_socket = |name| {
+            find(&root, |w| w.widget_name() == name && w.is_mapped())
+                .expect("visible Demon Magus socket")
+                .downcast::<gtk::Button>()
+                .unwrap()
+        };
+        magus_socket("skill-support-3-0").emit_clicked();
+        let d = picker();
+        assert!(d.title().is_some_and(|s| s.contains("socketed spell 1")));
+        let field = find(d.upcast_ref(), |w| w.widget_name() == "gem-picker-query")
+            .unwrap()
+            .downcast::<gtk::SearchEntry>()
+            .unwrap();
+        let level = find(d.upcast_ref(), |w| w.widget_name() == "gem-picker-level")
+            .unwrap()
+            .downcast::<gtk::SpinButton>()
+            .unwrap();
+        level.set_value(17.);
+        // The text signal must update results without pressing Enter.
+        field.set_text("Unearth");
+        assert!(
+            !find(d.upcast_ref(), |w| w.widget_name() == "gem-picker-apply")
+                .unwrap()
+                .is_sensitive(),
+            "a minion-creating spell cannot go in Magus"
+        );
+        save(&d, "Spark");
+        let magus_id = db.active().unwrap();
+        assert_eq!(magus_id, 0, "editing Magus stays in the built-in build");
+        assert_eq!(db.list().unwrap().len(), 1, "no build was created");
+        let magus_model = || {
+            db.list()
+                .unwrap()
+                .into_iter()
+                .find(|b| b.id == magus_id)
+                .unwrap()
+                .model(calc::planned())
+        };
+        let after_spell = magus_model();
+        assert_eq!(after_spell["gems"][3]["links"][0]["name"], "Spark");
+        assert_eq!(after_spell["gems"][3]["links"][0]["lv"], 17);
+        let calc = calc::minions::evaluate(&after_spell, Default::default()).unwrap();
+        assert!(calc.magus.is_none() && !calc.basic_actions.is_empty());
+        assert_eq!(
+            after_spell["gems"][3]["links"][1],
+            saved["gems"][3]["links"][1]
+        );
+        magus_socket("skill-support-3-3").emit_clicked();
+        let d = picker();
+        assert!(d.title().is_some_and(|s| s.contains("support 4")));
+        save(&d, "Meat Shield II");
+        let after_magus = magus_model();
+        assert_eq!(after_magus["gems"][3]["links"][3]["name"], "Meat Shield II");
+        assert_eq!(
+            after_magus["gems"][3]["links"][0],
+            after_spell["gems"][3]["links"][0]
+        );
+        assert_eq!(db.active().unwrap(), magus_id);
+        magus_socket("skill-support-3-1").emit_clicked();
+        let d = picker();
+        find(d.upcast_ref(), |w| w.widget_name() == "gem-picker-clear")
+            .unwrap()
+            .downcast::<gtk::Button>()
+            .unwrap()
+            .emit_clicked();
+        settle();
+        assert!(magus_model()["gems"][3]["links"][1].is_null());
+        magus_socket("skill-support-3-1").emit_clicked();
+        let d = picker();
+        assert!(d.title().is_some_and(|s| s.contains("empty socket 2")));
+        save(&d, "Last Gasp");
+        let after_magus = magus_model();
+        assert_eq!(after_magus["gems"][3]["links"][1]["name"], "Last Gasp");
+        assert_eq!(after_magus["gems"][3]["links"][3]["name"], "Meat Shield II");
+        assert_eq!(db.list().unwrap().len(), 1);
+        let slot = find(&root, |w| {
+            w.widget_name() == "skill-support-0-4" && w.is_mapped()
+        })
+        .expect("actual Entangle support row")
+        .downcast::<gtk::Button>()
+        .unwrap();
+        slot.emit_clicked();
+        save(&picker(), "Efficiency II");
+        let active = db.active().unwrap();
+        assert_eq!(active, magus_id);
+        let model = || {
+            db.list()
+                .unwrap()
+                .into_iter()
+                .find(|b| b.id == active)
+                .unwrap()
+                .model(calc::planned())
+        };
+        let after_support = model();
+        assert_eq!(
+            after_support["gems"][0]["links"][4]["name"],
+            "Efficiency II"
+        );
+        assert!(
+            calc::evaluate(&after_support).is_ok(),
+            "audited replacement is still calculated"
+        );
+        select("overview");
+        find(&root, |w| {
+            w.widget_name() == "overview-jump-skills" && w.is_mapped()
+        })
+        .expect("Overview skill anchor")
+        .downcast::<gtk::Button>()
+        .unwrap()
+        .emit_clicked();
+        settle();
+        find(&root, |w| {
+            w.widget_name() == "skill-group-1" && w.is_mapped()
+        })
+        .expect("actual Overview active-gem card")
+        .downcast::<gtk::ToggleButton>()
+        .unwrap()
+        .emit_clicked();
+        save(&picker(), "Unearth");
+        assert_eq!(
+            db.active().unwrap(),
+            active,
+            "subsequent edits stay in the same build"
+        );
+        let changed = model();
+        assert_eq!(changed["gems"][1]["name"], "Unearth");
+        assert_eq!(changed["items"], saved["items"]);
+        assert_eq!(changed["tree"], saved["tree"]);
+        assert_eq!(changed["gems"][0], after_support["gems"][0]);
+        assert_eq!(changed["gems"][2], saved["gems"][2]);
+        assert_eq!(changed["gems"][3], after_magus["gems"][3]);
+        assert_eq!(builds::Build::original().model(calc::planned()), saved);
+        assert_eq!(db.list().unwrap().len(), 1, "no hidden copied build");
+        assert_eq!(changed["name"], saved["name"]);
+        {
+            let reopened = builds::Store::open(&db_file).unwrap();
+            assert_eq!(reopened.active().unwrap(), 0);
+            assert_eq!(reopened.list().unwrap().len(), 1);
+            assert_eq!(
+                reopened.builtin_plan().unwrap().model(calc::planned()),
+                changed
+            );
+        }
+
+        let backup = db.export_backup(active).unwrap();
+        let other = builds::Store::memory()
+            .unwrap()
+            .import_backup_at(&backup, &release)
+            .unwrap()
+            .model(calc::planned());
+        for key in ["items", "gems", "tree"] {
+            assert_eq!(changed[key], other[key]);
+        }
+        select("builds");
+        let row = format!("build-record-{}", active);
+        assert!(find(&root, |w| w.widget_name() == row).is_some());
+        window.close();
+        drop(db);
+        std::fs::remove_dir_all(&folder).unwrap();
     }
 
     #[test]

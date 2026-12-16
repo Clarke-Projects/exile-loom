@@ -46,7 +46,7 @@ fn expression(seq: &Value, tags: &BTreeSet<&str>) -> Option<bool> {
     }
     Some(stack.into_iter().any(|b| b))
 }
-pub(super) fn type_compatibility(skill: &Value, support: &Value) -> Option<bool> {
+pub(crate) fn type_compatibility(skill: &Value, support: &Value) -> Option<bool> {
     if skill["refOnly"] == true || support["refOnly"] == true {
         return None;
     }
@@ -55,10 +55,28 @@ pub(super) fn type_compatibility(skill: &Value, support: &Value) -> Option<bool>
         .iter()
         .map(Value::as_str)
         .collect::<Option<BTreeSet<_>>>()?;
+    type_compatibility_for_tags(skill, support, &tags)
+}
+pub(crate) fn type_compatibility_for_tags(
+    skill: &Value,
+    support: &Value,
+    tags: &BTreeSet<&str>,
+) -> Option<bool> {
+    type_compatibility_for_context(skill, support, tags, tags)
+}
+pub(crate) fn type_compatibility_for_context(
+    skill: &Value,
+    support: &Value,
+    allowed_tags: &BTreeSet<&str>,
+    excluded_tags: &BTreeSet<&str>,
+) -> Option<bool> {
+    if skill["refOnly"] == true || support["refOnly"] == true {
+        return None;
+    }
     let rule = &support["rule"];
     let allowed = rule["allowed_types"].as_array()?;
-    let any = allowed.is_empty() || expression(&rule["allowed_types"], &tags)?;
-    let excluded = expression(&rule["excluded_types"], &tags)?;
+    let any = allowed.is_empty() || expression(&rule["allowed_types"], allowed_tags)?;
+    let excluded = expression(&rule["excluded_types"], excluded_tags)?;
     let type_gate = any && !excluded && !(rule["onlyGem"] == true && skill["role"] == "item");
     // Active skills socketed into a Meta gem may use a different applicable
     // support context. Do not prohibit a possible child link by parent tags.

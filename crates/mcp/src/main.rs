@@ -1,3 +1,4 @@
+mod http;
 mod reports;
 
 use catalog::Module;
@@ -98,6 +99,7 @@ enum Phase {
 #[derive(Default)]
 struct Server {
     phase: Phase,
+    without_calculations: bool,
     catalog: Option<Catalog>,
 }
 fn err(id: Value, code: i64, message: &str) -> Value {
@@ -132,7 +134,7 @@ fn bounded(x: &Value, max: usize) -> Option<&str> {
     x.as_str()
         .filter(|s| !s.trim().is_empty() && s.len() <= max && !s.chars().any(char::is_control))
 }
-fn tools(lookup: bool) -> Value {
+fn tools(lookup: bool, without_calculations: bool) -> Value {
     fn tool(n: &str, d: &str, p: Value, r: Value) -> Value {
         json!({"name":n,"description":d,"inputSchema":{"type":"object","properties":p,
             "required":r,"additionalProperties":false},
@@ -152,6 +154,9 @@ fn tools(lookup: bool) -> Value {
             json!(["section"]),
         ),
     ];
+    if without_calculations {
+        list.pop();
+    }
     if lookup {
         list.push(tool("catalog_lookup","Look up literal IDs, exact names or narrow name prefixes in one pinned local catalog module.",
         json!({"module":{"type":"string","enum":MODULES.map(|(n,_)|n)},
@@ -229,7 +234,7 @@ impl Server {
                 if !only(&p, &["_meta", "cursor"]) || p.contains_key("cursor") {
                     return Some(err(id, -32602, "No pagination cursor is supported."));
                 }
-                tools(self.catalog.is_some())
+                tools(self.catalog.is_some(), self.without_calculations)
             }
             "tools/call" => {
                 if !only(&p, &["_meta", "name", "arguments"]) {
@@ -241,7 +246,9 @@ impl Server {
                 };
                 match name {
                     Some("planned_profile") if a.is_empty() => tool_result(reports::profile()),
-                    Some("planned_calculations") if only(&a, &["section"]) => {
+                    Some("planned_calculations")
+                        if !self.without_calculations && only(&a, &["section"]) =>
+                    {
                         match a
                             .get("section")
                             .and_then(|s| bounded(s, 32))
@@ -333,17 +340,49 @@ fn run(mut input: impl BufRead, mut output: impl Write, mut server: Server) -> i
         }
     }
 }
-fn cli() -> Result<Option<PathBuf>, ()> {
-    let a: Vec<_> = std::env::args_os().skip(1).take(3).collect();
-    match a.as_slice() {
-        [] => Ok(None),
-        [flag, path] if flag == "--release" && !path.is_empty() => Ok(Some(path.into())),
-        _ => Err(()),
+#[derive(Default)]
+struct Cli {
+    release: Option<PathBuf>,
+    port: Option<u16>,
+    exit_on_stdin_eof: bool,
+    without_calculations: bool,
+}
+fn cli() -> Result<Cli, ()> {
+    let mut args = std::env::args_os().skip(1);
+    let mut c = Cli::default();
+    while let Some(a) = args.next() {
+        if a == "--release" && c.release.is_none() {
+            c.release = Some(args.next().filter(|v| !v.is_empty()).ok_or(())?.into());
+        } else if a == "--http-port" && c.port.is_none() {
+            c.port = Some(
+                args.next()
+                    .and_then(|v| v.to_str()?.parse().ok())
+                    .ok_or(())?,
+            );
+        } else if a == "--without-calculations" && !c.without_calculations {
+            c.without_calculations = true;
+        } else if a == "--exit-on-stdin-eof" && !c.exit_on_stdin_eof {
+            c.exit_on_stdin_eof = true;
+        } else {
+            return Err(());
+        }
     }
+    if c.exit_on_stdin_eof && c.port.is_none() {
+        return Err(());
+    }
+    Ok(c)
 }
 fn main() -> std::process::ExitCode {
-    let Ok(path) = cli() else {
-        eprintln!("Usage: demon-planner-mcp [--release CATALOG_DIR]");
+    let Ok(Cli {
+        release: path,
+        port,
+        without_calculations,
+        exit_on_stdin_eof,
+    }) = cli()
+    else {
+        eprintln!(
+            "Usage: demon-planner-mcp [--release CATALOG_DIR] [--http-port PORT] [--without-calculations] [--exit-on-stdin-eof]"
+        );
         return std::process::ExitCode::FAILURE;
     };
     let catalog = match path {
@@ -356,16 +395,27 @@ fn main() -> std::process::ExitCode {
             }
         },
     };
-    if run(
-        io::stdin().lock(),
-        io::stdout().lock(),
-        Server {
-            catalog,
-            ..Default::default()
-        },
-    )
-    .is_err()
-    {
+    let server = Server {
+        catalog,
+        without_calculations,
+        ..Default::default()
+    };
+    if let Some(port) = port {
+        if exit_on_stdin_eof {
+            std::thread::spawn(|| {
+                let _ = io::copy(&mut io::stdin().lock(), &mut io::sink());
+                std::process::exit(0);
+            });
+        }
+        return match http::run(port, server) {
+            Ok(()) => std::process::ExitCode::SUCCESS,
+            Err(e) => {
+                eprintln!("MCP HTTP server could not run: {e}");
+                std::process::ExitCode::FAILURE
+            }
+        };
+    }
+    if run(io::stdin().lock(), io::stdout().lock(), server).is_err() {
         eprintln!("MCP stdio transport closed with an I/O error.");
         std::process::ExitCode::FAILURE
     } else {

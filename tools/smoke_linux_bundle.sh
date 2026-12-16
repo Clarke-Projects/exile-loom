@@ -70,6 +70,7 @@ messages = [
     dict(jsonrpc="2.0", method="notifications/initialized"),
     dict(jsonrpc="2.0", id=2, method="tools/list", params={}),
     dict(jsonrpc="2.0", id=3, method="tools/call", params={"name": "catalog_lookup", "arguments": {"module":"skills", "mode":"name", "value":"Entangle", "limit":1}}),
+    dict(jsonrpc="2.0", id=4, method="tools/call", params={"name": "planned_calculations", "arguments": {"section":"skill_damage"}}),
 ]
 response = subprocess.run([sys.argv[1]], input="".join(json.dumps(msg)+"\n" for msg in messages), capture_output=True, check=True, timeout=30, text=True)
 replies = {reply["id"]: reply for reply in map(json.loads, response.stdout.splitlines())}
@@ -77,7 +78,54 @@ assert replies[1]["result"]["protocolVersion"] == "2025-11-25"
 assert {t["name"] for t in replies[2]["result"]["tools"]} == {"planned_profile", "planned_calculations", "catalog_lookup"}
 row, = replies[3]["result"]["structuredContent"]["entries"]
 assert row["name"] == "Entangle" and row["id"].endswith("SkillGemEntangle")
-print("Packaged stdio MCP opened the relocated verified catalog and found exact Entangle.")
+report = replies[4]["result"]["structuredContent"]["values"]
+hound, = [r for r in report["skills"] if r["skill"] == "Summon Infernal Hound" and r["actor"] == "minion"]
+assert hound["effectiveLevel"] == 26 and hound["parts"][0]["dpsKind"] == "perMinionAction"
+assert abs(hound["parts"][0]["dps"] - 1444.82) < 0.01
+magus = [r for r in report["skills"] if r["actor"] == "demonMagus"]
+assert len(magus) == 3 and all(p["dps"] is None and p["rate"] is None for r in magus for p in r["parts"])
+print("Packaged stdio MCP verified the relocated catalog and shared native Hound/Magus calculations.")
+response = subprocess.run([sys.argv[1], "--without-catalog"], input="".join(json.dumps(msg)+"\n" for msg in messages[:3]), capture_output=True, check=True, timeout=30, text=True)
+replies = {reply["id"]: reply for reply in map(json.loads, response.stdout.splitlines())}
+assert {t["name"] for t in replies[2]["result"]["tools"]} == {"planned_profile", "planned_calculations"}
+print("Packaged stdio MCP also works with client catalog lookup disabled.")
+
+# Use the same executable and control pipe as the native dashboard, not only
+# the compatibility stdio wrapper. No network beyond the isolated loopback.
+from pathlib import Path
+import http.client
+from select import select
+prefix = Path(sys.argv[1]).parent.parent
+proc = subprocess.Popen([str(prefix / "libexec/demon-planner-mcp"),
+    "--http-port", "0", "--exit-on-stdin-eof", "--without-calculations"],
+    stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+try:
+    assert select([proc.stdout], [], [], 12)[0], "HTTP MCP did not announce readiness"
+    marker = proc.stdout.readline().strip()
+    assert marker.startswith("MCP_HTTP_READY http://127.0.0.1:") and marker.endswith("/mcp"), marker
+    port = int(marker.rsplit(":", 1)[1].split("/")[0])
+    def rpc(message):
+        conn = http.client.HTTPConnection("127.0.0.1", port, timeout=4)
+        try:
+            conn.request("POST", "/mcp", json.dumps(message), {"Content-Type":"application/json",
+                "Accept":"application/json, text/event-stream","MCP-Protocol-Version":"2025-11-25"})
+            response = conn.getresponse()
+            body = response.read(32768)
+            return response.status, json.loads(body) if body else None
+        finally:
+            conn.close()
+    code, init = rpc(messages[0])
+    assert code == 200 and init["result"]["protocolVersion"] == "2025-11-25"
+    assert rpc(messages[1]) == (202, None)
+    code, listing = rpc(messages[2])
+    assert code == 200 and {tool["name"] for tool in listing["result"]["tools"]} == {"planned_profile"}
+    proc.stdin.close()
+    assert proc.wait(timeout=5) == 0
+    print("Packaged loopback HTTP MCP verified startup, tool-group controls and parent shutdown.")
+finally:
+    if proc.poll() is None:
+        proc.kill()
+        proc.wait()
 PYMCP
 fi
 printf 'Packaged GTK smoke passed from a directory outside the checkout with isolated XDG data.\n'

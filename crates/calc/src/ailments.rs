@@ -12,6 +12,10 @@ pub struct Report {
     pub sources: Vec<String>,
 }
 pub fn entangle(b: &Value) -> Result<Report, &'static str> {
+    if b.get("gem_overrides").is_some() {
+        return Err("Freeze and chill calculations require the audited active gem setup.");
+    }
+
     if b["catalog"] != "1.0.0.4"
         || b["character_class"] != "Witch"
         || b["ascendancy"] != "Infernalist"

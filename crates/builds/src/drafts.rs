@@ -133,6 +133,16 @@ impl<'a> Catalog<'a> {
         }
         Some(outcome)
     }
+    /// A gem that can be put into a general draft skill socket. Granted skills
+    /// require the granting item/ascendancy and do not belong in this picker.
+    pub fn socketable_skill(&self, id: &str) -> Option<GemSpec> {
+        const DEMON_MAGUS: &str = "Metadata/Items/Gems/SkillGemDemonMagus";
+        let row = rules::row(id)?;
+        if id.contains("/SkillGemAscendancy") || id == DEMON_MAGUS || row["role"] == "item" {
+            return None;
+        }
+        self.gem(id).filter(|g| g.kind == GemKind::Skill)
+    }
     pub fn gem_label(&self, id: &str, support: bool) -> Option<String> {
         self.entry(
             if support {

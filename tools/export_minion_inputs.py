@@ -21,14 +21,42 @@ meta=model(parent['id'])
 assert all(s in meta['static'] for s in [
     "Spells cast by Minion cost 50% less",
     "Minion deals 15% more Damage per different socketed Skill"])
+hound='Metadata/Items/Gem/SkillGemAscendancySummonInfernalHound'
+hound_row=model(hound)
+hellhound_node='17754'
+assert hellhound_node in tree['state']['asc']
+hound_supports=[
+    'Metadata/Items/Gem/SupportGemLastGasp',
+    'Metadata/Items/Gems/SupportGemMeatShieldTwo',
+    'Metadata/Items/Gems/SupportGemElementalArmy',
+]
+# The pinned browser model explicitly treats this free tree grant as zero base
+# reservation, not as an ordinary spirit-reserving minion gem.
+editor=(src/'skill-editor/editor.js').read_bytes()
+assert b"const freeBase=['Heart of Ice','Summon Infernal Hound'].includes(gem?.n);" in editor
+sources['skill-editor/editor.js (hound free-base rule)']=hashlib.sha256(next(l for l in editor.splitlines() if b'const freeBase=' in l)).hexdigest()
+for s in hound_supports:
+    support=model(s)
+    assert support['role']=='support' and support['mult']==100
+    assert all(v[1] is None or v[1]==0 for v in support['levels'].values())
+    rule=support['rule']; types=set(hound_row['tags'])
+    allowed=set(rule['allowed_types'])
+    compatible = (allowed - {"AND"} <= types if "AND" in allowed else bool(types & allowed))
+    assert compatible, (s, rule, types)
+    assert not types.intersection(rule['excluded_types'])
 basic={canonical(ids[n]):{'name':n,'row':m['rows'][n]} for n in ('Skeletal Frost Mage','Skeletal Brute')}
+basic[hound]={'name':hound_row['n'],'row':m['rows'][hound_row['n']]}
 spells={}
 for g in parent['links']:
     if not g or model(g['id'])['role']!='skill':continue
     i=canonical(g['id']); d=damage['rows'].get(i) or damage['rows'][g['id']]
     spells[i]=dict(name=d['name'],parts=[dict(label=p['label'],type=p['type'],area=p.get('area',False),crit=p.get('hitCritChance',(p.get('tooltip') or {}).get('critChance')),levels=p['levels']) for p in d['parts']],mana=m['mana'].get(d['skill']))
 out={'schema':1,'catalog':gems['version'],'tree_revision':tree['revision'],'source_sha256':sources,
-     'basic':basic,'spells':spells,'magus':dict(id=canonical(parent['id']),less_mana=50,more_per_spell=15)}
+     'basic':basic,'spells':spells,
+     'hound':dict(id=hound,grant_node=hellhound_node,base_reservation=0,count=1,
+                  required_levels={lv: fields[3] for lv,fields in hound_row['levels'].items()},
+                  approved_support_reservations={i:0 for i in hound_supports}),
+     'magus':dict(id=canonical(parent['id']),less_mana=50,more_per_spell=15)}
 dest=root/'assets/preview/minion-inputs.json'; text=json.dumps(out,ensure_ascii=False,separators=(',',':'))+'\n'
 if '--check' in sys.argv:assert dest.read_text()==text,'Pinned native minion inputs have drifted'
 else:dest.write_text(text)

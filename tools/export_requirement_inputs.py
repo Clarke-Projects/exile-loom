@@ -18,7 +18,11 @@ assert gems['version']==gear['version']=='1.0.0.4'
 # These supplemental inputs intentionally cover only the fixture's reviewed equipment.
 fixture=json.loads((root/'assets/preview/planned-input.json').read_text())
 def row(data, id):return data.get('aliases',{}).get(id,id)
-ids={row(gems,g['id']) for e in fixture['gems'] for g in [e,*e['links']]}
+hound_path=root/'assets/preview/planned-hound.json'
+hound_bytes=hound_path.read_bytes()
+sources['native:planned-hound.json']=hashlib.sha256(hound_bytes).hexdigest()
+hound=json.loads(hound_bytes)['skill']
+ids={row(gems,g['id']) for e in [*fixture['gems'],hound] for g in [e,*e['links']]}
 entries={}
 for id in sorted(ids):
     g=gems['rows'][id]

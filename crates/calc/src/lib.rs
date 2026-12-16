@@ -1,6 +1,7 @@
 //! Native evaluator for the documented planned Entangle fixture. No imported damage totals.
 use serde_json::Value;
 pub mod campaign;
+pub mod damage;
 pub mod defences;
 pub mod minions;
 pub mod recovery;
@@ -23,6 +24,8 @@ pub struct Report {
     pub low: f64,
     pub high: f64,
     pub crit: f64,
+    pub crit_bonus: f64,
+    pub average: f64,
     pub cast_rate: f64,
     pub sources: Vec<String>,
 }
@@ -38,7 +41,19 @@ fn increase(line: &str, suffix: &str) -> Option<f64> {
     }
 }
 
+/// The native editor does not infer a roster count for a new active gem.
+pub(crate) fn new_gem_without_roster_count(model: &Value, index: usize, gem: &Value) -> bool {
+    model["gem_editor_base"]
+        .get(index)
+        .is_some_and(|source| source["id"].is_string() && source["id"] != gem["id"])
+        && gem["count"].as_u64().is_none()
+}
+
 pub fn evaluate(b: &Value) -> Result<Report, &'static str> {
+    evaluate_entangle(b, true)
+}
+
+pub(crate) fn evaluate_entangle(b: &Value, fissure: bool) -> Result<Report, &'static str> {
     if b["schema"] != 1
         || b["catalog"] != "1.0.0.4"
         || b["character_class"] != "Witch"
@@ -48,12 +63,15 @@ pub fn evaluate(b: &Value) -> Result<Report, &'static str> {
     }
     let items = b["items"].as_array().ok_or("Missing equipment")?;
     let tree = b["tree"].as_array().ok_or("Missing passive tree")?;
-    let g = b["gems"]
+    let mut groups = b["gems"]
         .as_array()
         .ok_or("Missing skills")?
         .iter()
-        .find(|g| g["name"] == "Entangle")
-        .ok_or("Missing Entangle")?;
+        .filter(|g| g["id"] == "Metadata/Items/Gem/SkillGemEntangle");
+    let g = groups.next().ok_or("Missing Entangle")?;
+    if groups.next().is_some() {
+        return Err("Entangle group is ambiguous.");
+    }
     let mut inc = 0.;
     let mut phys = 0.;
     let mut cold = 0.;
@@ -137,14 +155,10 @@ pub fn evaluate(b: &Value) -> Result<Report, &'static str> {
         for stat in node["stats"].as_array().ok_or("Missing node stats")? {
             let l = stat.as_str().ok_or("Invalid node stat")?;
             let mut used = false;
-            if let Some(n) = [
-                "Spell Damage",
-                "Damage",
-                "Damage with Plant Skills",
-                "Area Damage",
-            ]
-            .iter()
-            .find_map(|s| increase(l, s))
+            if let Some(n) = ["Spell Damage", "Damage", "Damage with Plant Skills"]
+                .iter()
+                .find_map(|s| increase(l, s))
+                .or_else(|| fissure.then(|| increase(l, "Area Damage")).flatten())
             {
                 inc += n;
                 used = true;
@@ -187,7 +201,12 @@ pub fn evaluate(b: &Value) -> Result<Report, &'static str> {
         }
     }
     let mut support_cost = 1.;
-    for support in g["links"].as_array().ok_or("Missing support links")? {
+    for support in g["links"]
+        .as_array()
+        .ok_or("Missing support links")?
+        .iter()
+        .filter(|s| !s.is_null())
+    {
         let n = support["name"].as_str().ok_or("Unnamed support")?;
         let effects = support["stat"].as_array().ok_or("Missing support text")?;
         let exact = |s: &str| effects.iter().any(|v| v == s);
@@ -225,9 +244,19 @@ pub fn evaluate(b: &Value) -> Result<Report, &'static str> {
     let effective = g["lv"].as_u64().ok_or("Missing skill level")? + levels as u64;
     let key = effective.to_string();
     let part = &b["entangle"];
+    let pinned_vine = (!fissure)
+        .then(|| {
+            damage::pinned_base_range("Metadata/Items/Gem/SkillGemEntangle", "Vine", effective)
+        })
+        .flatten();
     let range = &part["levels"][&key];
     let endpoint = |i| {
-        let n = range[i].as_f64().ok_or("Missing skill damage level")?;
+        let n = if fissure {
+            range[i].as_f64()
+        } else {
+            pinned_vine.map(|values| values[i])
+        }
+        .ok_or("Missing skill damage level")?;
         let round = |x: f64| (x + 8. * f64::EPSILON * x.abs().max(1.)).round();
         let physical = round(n * (1. + phys_gain / 100.) * (1. + (inc + phys) / 100.) * more);
         let cold = round(n * (cold / 100.) * (1. + (inc + cold_inc) / 100.) * more);
@@ -262,6 +291,8 @@ pub fn evaluate(b: &Value) -> Result<Report, &'static str> {
         low,
         high,
         crit,
+        crit_bonus,
+        average,
         cast_rate: rate,
         sources,
     })

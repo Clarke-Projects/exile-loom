@@ -39,7 +39,9 @@ Initial tools: `list_builds`, `get_build`, `get_catalog_record`, `calculate_buil
 
 - Native backups, GGG-compatible local guide exports and PoB 2 XML/share-code
   import have separate handlers. The latter two produce read-only references
-  and do not infer missing rolls. Direct live Mobalytics/Maxroll/PoE Vault URL
+  and do not infer missing rolls. Identical source bytes show a duplicate notice
+  without changing the active build. Older imports without a saved hash cannot
+  be matched by byte identity. Direct live Mobalytics/Maxroll/PoE Vault URL
   adapters are not claimed.
 - Codex ships a patch-note review ledger, manual official historical index
   discovery, and read-only catalog candidate inspection. Coverage gaps remain
@@ -48,6 +50,18 @@ Initial tools: `list_builds`, `get_build`, `get_catalog_record`, `calculate_buil
   controls, conservative rule checks and exact build-target additions. Export
   writes a new file, never overwrites the game filter. Full FilterBlade parity
   is still open.
-- The private bundle can ship the verified, read-only MCP executable. Client
-  registration is manual and the bundled endpoint exposes no personal builds,
-  command execution or edits.
+- The native **Options → MCP Server** dashboard starts, tests, stops and
+  restarts the bundled localhost Streamable HTTP service. Its configurable
+  endpoint is `http://127.0.0.1:8765/mcp` by default. **Clients** manages only
+  the app-owned entries for supported VS Code/Cursor/OpenCode Linux JSON
+  configurations; Codex and Claude Code offer their native setup commands.
+  **Tools** reviews the live tool list and saves optional Calculations and
+  Catalog groups. The app closes its own server on exit. Existing stdio
+  clients remain supported. No WebSocket listener, LAN access, telemetry,
+  personal-build access, or mutation tools are provided.
+
+- `planned_calculations(section: "skill_damage")` reports the same protected
+  planned build as GTK, including the reviewed Infernal Hound supports. The
+  response separates player spells, minion actions, and Magus socketed spell
+  hits; null never means zero, and no encounter DPS is inferred. This
+  remains local, read-only and does not open personal workspaces.

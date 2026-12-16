@@ -2,6 +2,7 @@ use serde_json::{Value, json};
 type R = Result<Value, &'static str>;
 pub const SECTIONS: &[&str] = &[
     "entangle",
+    "skill_damage",
     "recovery",
     "minions",
     "requirements",
@@ -11,8 +12,12 @@ pub const SECTIONS: &[&str] = &[
     "thunderstorm",
 ];
 
+fn bundled_plan() -> Value {
+    builds::Build::original().model(calc::planned())
+}
+
 pub fn profile() -> Value {
-    let v = calc::planned();
+    let v = bundled_plan();
     json!({
         "scope":"Bundled planned build, not a live game or personal save.",
         "name":v["name"],"class":v["character_class"],"ascendancy":v["ascendancy"],
@@ -26,8 +31,9 @@ fn hit(h: &calc::minions::Hit) -> Value {
         "damageTypes":h.damage_types})
 }
 pub fn calculations(section: &str) -> R {
-    let v = calc::planned();
+    let v = bundled_plan();
     let result = match section {
+        "skill_damage" => skill_damage(&v),
         "entangle" => {
             let r = calc::evaluate(&v)?;
             json!({"effectiveLevel":r.effective,"fissureTooltipDps":r.dps,
@@ -126,4 +132,49 @@ fn state(s: calc::requirements::State) -> &'static str {
         calc::requirements::State::Unknown => "unknown",
         calc::requirements::State::ItemGranted => "itemGranted",
     }
+}
+
+fn skill_damage(v: &Value) -> Value {
+    use calc::damage::{Actor, DpsKind, RateKind};
+    let reports = calc::damage::evaluate(v, Default::default());
+    let unavailable: Vec<_> = v["gems"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|g| g["name"].as_str())
+        .filter(|name| {
+            if *name == "Demon Magus" {
+                !reports.iter().any(|r| r.actor == Actor::DemonMagus)
+            } else {
+                !reports
+                    .iter()
+                    .any(|r| r.actor != Actor::DemonMagus && r.name == *name)
+            }
+        })
+        .collect();
+    let skills: Vec<_> = reports.iter().map(|r| {
+        let actor = match r.actor {
+            Actor::Player => "player",
+            Actor::Minion => "minion",
+            Actor::DemonMagus => "demonMagus",
+        };
+        let parts: Vec<_> = r.parts.iter().map(|p| {
+            let dps_kind = p.dps_kind.map(|t| match t {
+                DpsKind::Tooltip => "tooltip",
+                DpsKind::PerMinionAction => "perMinionAction",
+            });
+            let rate_kind = p.rate_kind.map(|t| match t {
+                RateKind::CastsPerSecond => "castsPerSecond",
+                RateKind::ActionsPerSecond => "actionsPerSecond",
+            });
+            json!({"part":p.name,"hitRange":[p.minimum,p.maximum],"averageHitWithCriticals":p.average,
+                "dps":p.dps,"dpsKind":dps_kind,"rate":p.rate,"rateKind":rate_kind,
+                "manaPerUse":p.mana_per_use,"criticalChancePercent":p.crit_chance,
+                "criticalDamageBonusPercent":p.crit_bonus,"note":p.note})
+        }).collect();
+        json!({"skill":r.name,"actor":actor,"effectiveLevel":r.effective_level,
+            "count":r.count,"parts":parts,"sources":r.sources})
+    }).collect();
+    json!({"skills":skills,"withoutModeledDamage":unavailable,
+        "scope":"Bundled planned build, baseline conditions. Hit bounds are before criticals and enemy mitigation. No cross-skill sum, overlap, target uptime or encounter DPS. Null means not reported, never zero."})
 }

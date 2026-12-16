@@ -175,3 +175,53 @@
 .overview-slot .armory-sockets {
     border-color: #9c79bb; color: #e5cffb; background: #2b2034; border-radius: 999px;
 }
+
+/* Native Equipment Diff: desktop inspector and compact, scrollable comparison. */
+.diff-page { padding: 18px 22px; background: #111916; color: #eee9db; }
+.diff-page .title-1 { color: #f2e7d0; font-size: 41px; }
+.diff-controls { padding: 8px 10px; border: 1px solid #34463a; background: #18231d; border-radius: 9px; }
+.diff-controls dropdown button { min-height: 28px; font-weight: bold; border-color: #556c5d; }
+.planner-app .diff-action, .planner-app .diff-jump { color: #edcc91; border-color: #7e6a46; background: #202a22; }
+.planner-app .diff-action:checked, .planner-app .diff-action:hover { background: #3a3123; border-color: #b19560; }
+.diff-panel { background: #17211c; border: 1px solid #35473d; border-radius: 9px; padding: 12px; }
+.diff-section-title { color: #f2e7d0; font-family: serif; font-weight: bold; font-size: 23px; }
+.diff-muted { color: #adc0b3; font-size: 12px; }
+.diff-slot-name, .diff-item-name, .diff-change { font-weight: bold; }
+.planner-app .diff-slot { min-width: 0; min-height: 0; padding: 6px 7px; color: #e8e3d4; background: #1c2721; border: 1px solid #3c5044; border-radius: 7px; }
+.planner-app .diff-slot:checked, .planner-app .diff-slot:hover { border-color: #c1a06b; background: #30291f; }
+.diff-item { background: #1b2821; border: 1px solid #364b3e; border-radius: 7px; padding: 9px; }
+.diff-status-pill { color: #b9dbe0; border: 1px solid #556b5c; border-radius: 12px; padding: 2px 8px; font-size: 11px; }
+.diff-replace { color: #edc586; }
+.diff-modified { color: #afd9e7; }
+.diff-same, .diff-up { color: #a8e4ba; }
+.diff-unknown { color: #aeb8af; }
+.diff-down { color: #ffb5a3; }
+.diff-table { border-top: 1px solid #3a4b41; border-left: 1px solid #3a4b41; }
+.diff-cell { padding: 5px 6px; border-bottom: 1px solid #34463f; border-right: 1px solid #34463f; }
+.diff-cell-head { color: #b7c8bd; font-weight: bold; background: #23322a; }
+.diff-odd { background: #1b2921; }
+.diff-modifier { color: #e5c992; }
+.diff-notice { color: #f0cd98; background: #30291f; border-left: 3px solid #a87e49; padding: 8px; }
+
+.diff-tile-status { font-size: 11px; }
+.diff-slot-name { font-size: 12px; }
+.diff-item { min-height: 65px; }
+
+/* Read-only native gem workbench, shared by Overview and the dedicated page. */
+.skill-browser .title-1 { color: #f2e7d0; }
+.skill-browser-tile, .skill-browser-inspector { background: #17231d; border: 1px solid #42584a; border-radius: 8px; padding: 7px; }
+.skill-browser-inspector { padding: 11px; }
+.skill-browser-notice { background: #29261a; border: 1px solid #615339; border-radius: 7px; padding: 8px; color: #e0d4b8; }
+.skill-browser-calc { background: #182b22; border: 1px solid #486656; border-radius: 7px; padding: 9px; }
+.skill-browser-part { background: #1b2c23; border: 1px solid #3c574a; border-radius: 7px; padding: 7px; }
+.skill-browser-result { color: #a9ddd0; font-weight: bold; }
+.skill-browser-caption { color: #d3ddc8; font-weight: bold; }
+.skill-browser-kind { color: #b6cabc; font-size: 11px; }
+.skill-browser-gem-name { color: #f0dfb8; font-weight: bold; }
+.skill-browser-unknown-icon { color: #d1bb87; border: 1px solid #716e4b; border-radius: 16px; }
+.planner-app .skill-browser-action, .planner-app .skill-browser-gem-button { border-color: #5b654e; background: #20352a; }
+.planner-app .skill-browser-action.active-build,
+.planner-app .skill-browser-action:checked,
+.planner-app .skill-browser-gem-button:checked { background: #393124; border-color: #b19560; color: #f4d396; }
+.planner-app .skill-browser-gem-button { padding: 4px; }
+.planner-app .skill-browser-socket { padding: 2px 4px; background: #1c2a22; border-color: #465e51; min-width: 0; min-height: 0; }

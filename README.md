@@ -45,3 +45,21 @@ documents the initial preview, not today's feature coverage. See
 For source development: `cargo build --locked --offline -p desktop` and
 `cargo test --locked --offline --workspace`. `--gamepad` is an opt-in navigation
 preview; full controller-only completion and physical Steam Deck are not verified.
+
+### One launcher, one promotion path
+
+Use **Run Demon Magus** for the released preview; close any old app window
+first. The footer shows the release's Git revision. To check the active bundle
+without opening a window, run:
+
+```sh
+./Run\ Demon\ Magus --release-info
+```
+
+`cargo run` is a developer build, not the released app. Developers: integrate
+changes on the shared branch, leave the checkout clean, then run
+`tools/release_check.sh <fresh-qa-directory>`. Do not repoint
+`releases/current` or promote scratch builds by hand. The gate records the
+source commit in the package, checks that the source and previously active
+release haven't changed, and refuses an overlapping promotion. Release
+coordination and QA evidence live in the parent `coordination/` directory.

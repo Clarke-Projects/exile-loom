@@ -150,53 +150,6 @@ fn text(s: &str) -> gtk::Label {
         .build()
 }
 
-fn heading(s: &str) -> gtk::Label {
-    let l = text(s);
-    l.add_css_class("title-3");
-    l
-}
-
-fn item_summary(i: &Value) -> gtk::Box {
-    let b = gtk::Box::new(gtk::Orientation::Vertical, 6);
-    b.append(&heading(i["name"].as_str().unwrap_or("Not recorded")));
-    for key in ["rarity", "evidence", "corruption", "grantedPassive"] {
-        if let Some(s) = i[key].as_str() {
-            b.append(&text(s));
-        }
-    }
-    if let Some(level) = i["ilvl"].as_u64() {
-        b.append(&text(&format!("Item level {level}")));
-    }
-    if let Some(props) = i["properties"].as_object() {
-        for (key, v) in props {
-            if let Some((key, value)) =
-                crate::armory::item_property(key, v, i["catalog_base_units"] == true)
-            {
-                b.append(&text(&format!("{key}: {value}")));
-            }
-        }
-    }
-    if let Some(sockets) = i["sockets"].as_array() {
-        if sockets.is_empty() {
-            b.append(&text("No socket entries."));
-        }
-        for (index, s) in sockets.iter().enumerate() {
-            let value = match s["state"].as_str() {
-                Some("empty") => "Empty",
-                _ => s["name"]
-                    .as_str()
-                    .or_else(|| s["augment"]["name"].as_str())
-                    .or_else(|| s["effect"].as_str())
-                    .unwrap_or("Unknown"),
-            };
-            b.append(&text(&format!("Socket {}: {value}", index + 1)));
-        }
-    } else {
-        b.append(&text("Socket contents not recorded."));
-    }
-    b
-}
-
 /// A game's item header already incorporates its own local Spirit roll. A
 /// structured planner record stores base Spirit and that local roll separately.
 fn item_spirit(v: &Value) -> Option<(u64, &'static str)> {
@@ -253,367 +206,1002 @@ fn impact(before: &Value, after: &Value, slot: &str) -> Result<Option<Impact>, S
         ],
     }))
 }
-fn triple(a: f64, b: f64, digits: usize) -> String {
-    let d = b - a;
-    if d.abs() < 0.5 * 10f64.powi(-(digits as i32)) {
-        format!("{a:.digits$} → {b:.digits$} · no change")
-    } else {
-        format!("{a:.digits$} → {b:.digits$} · {d:+.digits$}")
-    }
-}
 fn append_impact(box_: &gtk::Box, v: &Impact) {
     let [a, b] = &v.player;
     let [x, y] = &v.resources;
-    let grid = gtk::Grid::builder()
-        .column_spacing(16)
+    let grid = gtk::FlowBox::builder()
+        .selection_mode(gtk::SelectionMode::None)
+        .homogeneous(true)
+        .min_children_per_line(1)
+        .max_children_per_line(3)
+        .column_spacing(6)
         .row_spacing(6)
         .build();
-    let mut row = 0;
-    let mut add = |n: &str, s: String| {
-        grid.attach(&text(n), 0, row, 1, 1);
-        grid.attach(&text(&s), 1, row, 1, 1);
-        row += 1;
-    };
-    add(
-        "Entangle effective level",
-        triple(a.effective as f64, b.effective as f64, 0),
-    );
-    add("Entangle Fissure tooltip DPS", triple(a.dps, b.dps, 2));
-    add(
-        "Entangle held cast mana/s",
-        triple(a.mana_per_second, b.mana_per_second, 2),
-    );
-    add("Maximum Mana", triple(x.maximum_mana, y.maximum_mana, 0));
-    add(
-        "Mana regeneration/s · lower bound",
-        triple(x.mana_regen[0], y.mana_regen[0], 1),
-    );
-    add(
-        "Energy Shield · lower bound",
-        triple(x.maximum_es[0], y.maximum_es[0], 0),
-    );
-    add(
-        "ES recharge/s · lower bound",
-        triple(x.es_recharge[0], y.es_recharge[0], 1),
-    );
-    add("Maximum Spirit", triple(x.spirit_total, y.spirit_total, 0));
-    add(
-        "Unreserved Spirit",
-        triple(x.spirit_unreserved, y.spirit_unreserved, 0),
-    );
-    box_.append(&grid);
-    box_.append(&text("Only the selected slot changed; all other source gear, skills and passives stayed fixed. These metrics do not cover every affix, including resistance, Presence, minion-only and low-life effects."));
-}
-fn layout(
-    content: &gtk::Box,
-    a: &Value,
-    b: &Value,
-    comparison_context: Option<(&Value, &Value, &str)>,
-) {
-    while let Some(w) = content.first_child() {
-        content.remove(&w);
-    }
-    let pair = gtk::Box::new(gtk::Orientation::Horizontal, 24);
-    pair.set_homogeneous(true);
-    pair.append(&item_summary(a));
-    pair.append(&item_summary(b));
-    content.append(&pair);
-    if let (Some((a, ak)), Some((b, bk))) = (item_spirit(a), item_spirit(b)) {
-        let d = b as i64 - a as i64;
-        content.append(&text(&format!(
-            "Item Spirit: {a} ({ak}) → {b} ({bk}) · {d:+} before character-wide modifiers."
-        )));
-    }
-    content.append(&heading("Modifier changes"));
-    let rows = comparison(&lines(a), &lines(b));
-    if rows.is_empty() {
-        content.append(&text("No modifier values were recorded for either item."));
-    }
-    let grid = gtk::Grid::builder()
-        .column_spacing(16)
-        .row_spacing(8)
-        .column_homogeneous(true)
-        .build();
-    for (i, s) in ["Source roll", "Target roll", "Change"].iter().enumerate() {
-        grid.attach(&heading(s), i as i32, 0, 1, 1);
-    }
-    for (i, (a, b, d)) in rows.into_iter().enumerate() {
-        let delta = if let Some(d) = d {
-            if d.abs() < 1e-10 {
-                "Same roll".to_owned()
-            } else {
-                let unit = if a.is_some_and(|s| s.contains('%')) {
-                    " pp"
+    for (title, p, q, digits, invert) in [
+        (
+            "Entangle effective level",
+            a.effective as f64,
+            b.effective as f64,
+            0,
+            false,
+        ),
+        ("Entangle Fissure tooltip DPS", a.dps, b.dps, 2, false),
+        (
+            "Entangle held cast mana/s",
+            a.mana_per_second,
+            b.mana_per_second,
+            2,
+            true,
+        ),
+        ("Maximum Mana", x.maximum_mana, y.maximum_mana, 0, false),
+        (
+            "Mana regen/s · lower bound",
+            x.mana_regen[0],
+            y.mana_regen[0],
+            1,
+            false,
+        ),
+        (
+            "Energy Shield · lower bound",
+            x.maximum_es[0],
+            y.maximum_es[0],
+            0,
+            false,
+        ),
+        (
+            "ES recharge/s · lower bound",
+            x.es_recharge[0],
+            y.es_recharge[0],
+            1,
+            false,
+        ),
+        ("Maximum Spirit", x.spirit_total, y.spirit_total, 0, false),
+        (
+            "Unreserved Spirit",
+            x.spirit_unreserved,
+            y.spirit_unreserved,
+            0,
+            false,
+        ),
+    ] {
+        let c = crate::vertical(4);
+        c.add_css_class("diff-item");
+        c.append(&styled_diff(title, "diff-muted"));
+        c.append(&styled_diff(
+            &format!("{p:.digits$} → {q:.digits$}"),
+            "diff-item-name",
+        ));
+        let d = q - p;
+        if d.abs() >= 0.5 * 10f64.powi(-(digits as i32)) {
+            c.append(&styled_diff(
+                &format!("{d:+.digits$}"),
+                if (d > 0.) ^ invert {
+                    "diff-up"
                 } else {
-                    ""
-                };
-                format!("{d:+.4}")
-                    .trim_end_matches('0')
-                    .trim_end_matches('.')
-                    .to_owned()
-                    + unit
-            }
-        } else if a.is_some() && b.is_some() {
-            "Same text".to_owned()
+                    "diff-down"
+                },
+            ));
         } else {
-            "No matching recorded roll".to_owned()
-        };
-        for (col, s) in [
-            a.unwrap_or("Not recorded"),
-            b.unwrap_or("Not recorded"),
-            &delta,
-        ]
-        .into_iter()
-        .enumerate()
-        {
-            grid.attach(&text(s), col as i32, i as i32 + 1, 1, 1);
+            c.append(&styled_diff("Unchanged", "diff-muted"));
+        }
+        grid.insert(&c, -1);
+    }
+    box_.append(&grid);
+    box_.append(&styled_diff("Only the selected slot changed; all other source gear, skills and passives stayed fixed. These metrics do not cover every affix, including resistance, Presence, minion-only and low-life effects.","diff-muted"));
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum SlotStatus {
+    Replace,
+    Modified,
+    Same,
+    Unknown,
+}
+impl SlotStatus {
+    fn label(self) -> &'static str {
+        match self {
+            Self::Replace => "Replace",
+            Self::Modified => "Modified",
+            Self::Same => "Same",
+            Self::Unknown => "Unknown",
         }
     }
-    content.append(&grid);
-    content.append(&text("Missing values are not zero."));
-    content.append(&heading("One-slot build impact"));
-    if let Some((before, after, slot)) = comparison_context {
-        match impact(before, after, slot) {
-            Ok(Some(v)) => append_impact(content, &v),
-            Ok(None) => content.append(&text(
-                "No supported rolls in this slot differ from the unedited plan.",
-            )),
-            Err(e) => content.append(&text(&format!("No calculation: {e}"))),
+    fn css(self) -> &'static str {
+        match self {
+            Self::Replace => "diff-replace",
+            Self::Modified => "diff-modified",
+            Self::Same => "diff-same",
+            Self::Unknown => "diff-unknown",
         }
-    } else {
-        content.append(&text("Not calculated for this capture: complete normalized gear, skills and passives for the same in-game weapon set were not recorded. Compare a native edited copy with the bundled plan for exact supported roll effects."));
     }
 }
 
+struct DiffSource {
+    name: &'static str,
+    items: Value,
+    capture: bool,
+    model: Option<Value>,
+    saved: Option<Vec<(&'static str, i64, bool)>>,
+}
+impl DiffSource {
+    fn item(&self, key: &str) -> &Value {
+        &self.items[key]
+    }
+    fn unknown(&self, key: &str) -> bool {
+        let v = self.item(key);
+        v["capture"] == "art-only" || (self.capture && v.is_null())
+    }
+}
+fn diff_status(a: &DiffSource, b: &DiffSource, slot: &str) -> SlotStatus {
+    let (a_item, b_item) = (a.item(slot), b.item(slot));
+    if a.unknown(slot) || b.unknown(slot) {
+        return SlotStatus::Unknown;
+    }
+    let identity = |item: &Value| {
+        item["id"]
+            .as_str()
+            .or_else(|| item["baseName"].as_str())
+            .or_else(|| item["name"].as_str())
+            .unwrap_or_default()
+            .to_owned()
+    };
+    if identity(a_item) != identity(b_item) {
+        return SlotStatus::Replace;
+    }
+    if rows_for(a_item, b_item, false, false)
+        .iter()
+        .any(|r| r.change != "Unchanged" && (r.change != "Unknown" || r.from != r.to))
+    {
+        SlotStatus::Modified
+    } else {
+        SlotStatus::Same
+    }
+}
+#[derive(Debug)]
+struct DisplayRow {
+    modifier: String,
+    from: String,
+    to: String,
+    change: String,
+    tone: &'static str,
+}
+fn numeric(v: f64) -> String {
+    format!("{v:.4}")
+        .trim_end_matches('0')
+        .trim_end_matches('.')
+        .to_owned()
+}
+fn delta_label(d: f64, percent: bool) -> (String, &'static str) {
+    if d.abs() < 1e-10 {
+        return ("Unchanged".into(), "");
+    }
+    (
+        format!(
+            "{}{}{}",
+            if d > 0. { "+" } else { "−" },
+            numeric(d.abs()),
+            if percent { " pp" } else { "" }
+        ),
+        if d > 0. { "diff-up" } else { "diff-down" },
+    )
+}
+fn capitalization(value: &str) -> String {
+    let mut chars = value.chars();
+    chars
+        .next()
+        .map(|f| f.to_uppercase().collect::<String>() + chars.as_str())
+        .unwrap_or_default()
+}
+fn expression(s: &str) -> (String, String, bool) {
+    let Some(((prefix, tail), v)) = roll(s) else {
+        return ("Recorded modifier".into(), crate::clean_game_text(s), false);
+    };
+    let pct = tail.starts_with('%');
+    let after = tail.strip_prefix('%').unwrap_or(tail).trim_start();
+    let before = prefix.trim().trim_end_matches(['+', '-', '−']).trim_end();
+    let key = if before == "Gain" || before == "Minions Gain" {
+        if let Some((source, kind)) = after.strip_prefix("of ").and_then(|s| s.split_once(" as ")) {
+            format!(
+                "{}{} gained as extra {}",
+                if before.starts_with("Minions") {
+                    "Minions: "
+                } else {
+                    ""
+                },
+                source,
+                kind.strip_prefix("Extra ").unwrap_or(kind)
+            )
+        } else {
+            format!("{before} {after}")
+        }
+    } else if before.is_empty() {
+        capitalization(after.strip_prefix("to ").unwrap_or(after))
+    } else {
+        format!("{before} · {after}")
+    };
+    (
+        crate::clean_game_text(&key),
+        format!("{}{}", numeric(v), if pct { "%" } else { "" }),
+        pct,
+    )
+}
+#[derive(PartialEq)]
+enum Field {
+    N(f64),
+    Text(String),
+    Unknown,
+}
+fn field(value: String) -> Field {
+    Field::Text(value)
+}
+impl Field {
+    fn shown(&self) -> String {
+        match self {
+            Self::N(n) => numeric(*n),
+            Self::Text(s) => s.clone(),
+            Self::Unknown => "Unknown".into(),
+        }
+    }
+}
+fn headers(item: &Value) -> Vec<(String, Field)> {
+    let mut out = Vec::new();
+    if let Some((spirit, _)) = item_spirit(item) {
+        out.push(("Spirit on item".into(), Field::N(spirit as f64)));
+    }
+    if let Some(props) = item["properties"].as_object() {
+        for (k, v) in props {
+            if k.eq_ignore_ascii_case("spirit") {
+                continue;
+            }
+            if let Some((title, value)) =
+                crate::armory::item_property(k, v, item["catalog_base_units"] == true)
+            {
+                let name = if title.starts_with("Requires ") {
+                    title
+                } else {
+                    format!("{title} on item")
+                };
+                if value.is_empty() {
+                    continue;
+                }
+                let value = if let Ok(n) = value.parse::<f64>() {
+                    Field::N(n)
+                } else {
+                    field(value)
+                };
+                out.push((name, value));
+            }
+        }
+    }
+    if let Some(level) = item["level"].as_f64() {
+        out.push(("Requires level".into(), Field::N(level)));
+    }
+    let granted = item["granted"].as_str().map(str::to_owned).or_else(|| {
+        item["granted"]
+            .as_array()
+            .filter(|v| !v.is_empty())
+            .map(|v| {
+                v.iter()
+                    .filter_map(Value::as_str)
+                    .collect::<Vec<_>>()
+                    .join(" · ")
+            })
+    });
+    if let Some(s) = granted {
+        out.push(("Granted skill".into(), field(crate::clean_game_text(&s))));
+    }
+    if let Some(p) = item["grantedPassive"]
+        .as_str()
+        .or_else(|| item["grantedPassive"]["name"].as_str())
+    {
+        out.push(("Instilled passive".into(), field(p.into())));
+    }
+    if item["corrupted"] == true {
+        out.push((
+            "Corruption".into(),
+            field(item["corruption"].as_str().unwrap_or("Corrupted").into()),
+        ));
+    }
+    if let Some(sockets) = item["sockets"].as_array() {
+        out.push((
+            "Recorded item sockets".into(),
+            Field::N(sockets.len() as f64),
+        ));
+        for (i, s) in sockets.iter().enumerate() {
+            let f = match s["state"].as_str() {
+                Some("empty") => field("Empty".into()),
+                Some("unknown") | None => Field::Unknown,
+                _ => s["name"]
+                    .as_str()
+                    .or_else(|| s["augment"]["name"].as_str())
+                    .or_else(|| s["effect"].as_str())
+                    .map(|s| field(s.into()))
+                    .unwrap_or(Field::Unknown),
+            };
+            out.push((format!("Item socket {}", i + 1), f));
+        }
+    }
+    if let Some(id) = item["applied_socket"].as_str() {
+        out.push(("Applied rune".into(), field(crate::friendly(id))));
+    }
+    out
+}
+fn rows_for(a: &Value, b: &Value, left_unknown: bool, right_unknown: bool) -> Vec<DisplayRow> {
+    let missing = |unknown| if unknown { "Unknown" } else { "—" };
+    let (alines, blines) = (lines(a), lines(b));
+    let mut out = comparison(&alines, &blines)
+        .into_iter()
+        .map(|(old, new, d)| {
+            let (modifier, _, pct) = expression(old.or(new).unwrap_or_default());
+            let shown = |value: Option<&str>, unknown| {
+                value
+                    .map(|s| expression(s).1)
+                    .unwrap_or_else(|| missing(unknown).to_owned())
+            };
+            let ambiguous = old.or(new).and_then(roll).is_some_and(|(key, _)| {
+                [&alines, &blines].iter().any(|lines| {
+                    lines
+                        .iter()
+                        .filter(|s| roll(s).is_some_and(|(k, _)| k == key))
+                        .count()
+                        > 1
+                })
+            });
+            let (change, tone) = if left_unknown || right_unknown {
+                ("Unknown".into(), "diff-unknown")
+            } else if let Some(d) = d {
+                delta_label(d, pct)
+            } else if old == new {
+                ("Unchanged".into(), "")
+            } else if ambiguous {
+                ("Multiple rolls".into(), "diff-unknown")
+            } else if old.is_some() {
+                ("Removed".into(), "")
+            } else {
+                ("Added".into(), "")
+            };
+            DisplayRow {
+                modifier,
+                from: shown(old, left_unknown),
+                to: shown(new, right_unknown),
+                change,
+                tone,
+            }
+        })
+        .collect::<Vec<_>>();
+    let (al, bl) = (headers(a), headers(b));
+    let mut seen = BTreeSet::new();
+    for (name, _) in al.iter().chain(bl.iter()) {
+        if !seen.insert(name) {
+            continue;
+        }
+        let old = al.iter().find(|(k, _)| k == name).map(|p| &p.1);
+        let new = bl.iter().find(|(k, _)| k == name).map(|p| &p.1);
+        let missing_socket =
+            name.contains("socket") && (a["sockets"].is_null() || b["sockets"].is_null());
+        let (change, tone) = if left_unknown
+            || right_unknown
+            || missing_socket
+            || matches!(old, Some(Field::Unknown))
+            || matches!(new, Some(Field::Unknown))
+        {
+            ("Unknown".into(), "diff-unknown")
+        } else if old == new {
+            ("Unchanged".into(), "")
+        } else {
+            match (old, new) {
+                (Some(Field::N(x)), Some(Field::N(y))) => delta_label(y - x, false),
+                (Some(_), Some(_)) => ("Changed".into(), ""),
+                (Some(_), None) => ("Removed".into(), ""),
+                (None, Some(_)) => ("Added".into(), ""),
+                _ => ("Unchanged".into(), ""),
+            }
+        };
+        out.push(DisplayRow {
+            modifier: name.clone(),
+            from: old
+                .map(Field::shown)
+                .unwrap_or_else(|| missing(left_unknown || missing_socket).into()),
+            to: new
+                .map(Field::shown)
+                .unwrap_or_else(|| missing(right_unknown || missing_socket).into()),
+            change,
+            tone,
+        });
+    }
+    out
+}
+
+fn saved_totals(
+    report: Result<&calc::draft_sheet::Sheet, &String>,
+) -> Vec<(&'static str, i64, bool)> {
+    let Ok(r) = report else { return Vec::new() };
+    let mut rows = vec![("Known Spirit before reservation", r.known_spirit, false)];
+    if let Some(n) = r.known_mana {
+        rows.push(("Known Mana", n, false));
+    }
+    if let Some(n) = r.known_life {
+        rows.push(("Known Life", n, false));
+    }
+    for (name, n) in ["Strength", "Dexterity", "Intelligence"]
+        .into_iter()
+        .zip(r.attributes)
+    {
+        rows.push((name, n, false));
+    }
+    rows.push(("Known cast speed", r.cast_speed_increased, true));
+    rows.push(("Known minion damage", r.minion_damage_increased, true));
+    for (name, n) in [
+        "Fire resistance contribution",
+        "Cold resistance contribution",
+        "Lightning resistance contribution",
+        "Chaos resistance contribution",
+    ]
+    .into_iter()
+    .zip(r.resistance_contributions)
+    {
+        rows.push((name, n, true));
+    }
+    rows
+}
 pub(super) fn saved_sets(
     a: &[Value],
     b: &[Value],
     left: Result<&calc::draft_sheet::Sheet, &String>,
     right: Result<&calc::draft_sheet::Sheet, &String>,
-) -> gtk::ScrolledWindow {
-    let list = crate::vertical(10);
-    if let (Ok(l), Ok(r)) = (left, right) {
-        let result = crate::vertical(6);
-        result.add_css_class("plan-card");
-        result.append(&heading("Verified subtotal changes · Set I → Set II"));
-        let row = |name: &str, a: i64, b: i64| text(&format!("{name}: {a} → {b} ({:+})", b - a));
-        result.append(&row(
-            "Known Spirit before reservation",
-            l.known_spirit,
-            r.known_spirit,
-        ));
-        if let (Some(a), Some(b)) = (l.known_mana, r.known_mana) {
-            result.append(&row("Known Mana", a, b));
-        }
-        if let (Some(a), Some(b)) = (l.known_life, r.known_life) {
-            result.append(&row("Known Life", a, b));
-        }
-        for (i, key) in ["Strength", "Dexterity", "Intelligence"]
-            .into_iter()
-            .enumerate()
-        {
-            if l.attributes[i] != r.attributes[i] {
-                result.append(&row(key, l.attributes[i], r.attributes[i]));
-            }
-        }
-        if l.cast_speed_increased != r.cast_speed_increased {
-            result.append(&text(&format!(
-                "Known cast speed: {:+}% → {:+}% ({:+} pp)",
-                l.cast_speed_increased,
-                r.cast_speed_increased,
-                r.cast_speed_increased - l.cast_speed_increased
-            )));
-        }
-        if l.minion_damage_increased != r.minion_damage_increased {
-            result.append(&text(&format!(
-                "Known minion damage: {:+}% → {:+}% ({:+} pp)",
-                l.minion_damage_increased,
-                r.minion_damage_increased,
-                r.minion_damage_increased - l.minion_damage_increased
-            )));
-        }
-        for (i, key) in ["Fire", "Cold", "Lightning", "Chaos"]
-            .into_iter()
-            .enumerate()
-        {
-            let at = l.resistance_contributions[i];
-            let bt = r.resistance_contributions[i];
-            if at != bt {
-                result.append(&text(&format!(
-                    "Recorded {key} resistance: {at:+}% → {bt:+}% ({:+} pp)",
-                    bt - at
-                )));
-            }
-        }
-        result.append(&text("Includes each set’s active weapon pair and its scoped passive route. This is not a one-slot DPS simulation."));
-        list.append(&result);
-    } else {
-        list.append(&text(
-            "A verified character subtotal is not available for both sets.",
-        ));
-    }
-    for (slot, title) in [("main", "Main hand"), ("off", "Off hand")] {
-        let panel = crate::vertical(8);
-        panel.add_css_class("plan-card");
-        panel.append(&heading(title));
-        let pair = gtk::Box::new(gtk::Orientation::Horizontal, 16);
-        pair.set_homogeneous(true);
-        let empty = Value::Null;
-        let old = a.iter().find(|x| x["slot"] == slot).unwrap_or(&empty);
-        let new = b.iter().find(|x| x["slot"] == slot).unwrap_or(&empty);
-        for (tag, current) in [("Set I", old), ("Set II", new)] {
-            let c = crate::vertical(6);
-            c.append(&heading(tag));
-            if current.is_null() {
-                c.append(&text("Nothing equipped in this saved slot."));
-            } else {
-                if let Some(binding) = current["catalog_art"].as_str()
-                    && let Some(art) = crate::catalog_art::picture(
-                        binding,
-                        current["name"].as_str().unwrap_or(title),
-                        56,
-                    )
-                {
-                    art.set_halign(gtk::Align::Start);
-                    c.append(&art);
-                }
-                c.append(&item_summary(current));
-                for line in lines(current) {
-                    c.append(&text(&crate::clean_game_text(line)));
-                }
-            }
-            pair.append(&c);
-        }
-        panel.append(&pair);
-        let exact = |item: &Value| {
-            let mut rows = BTreeMap::<String, Vec<i64>>::new();
-            for stat in item["craft_stats"].as_array().into_iter().flatten() {
-                if let (Some(k), Some(n)) = (stat[0].as_str(), stat[1].as_i64()) {
-                    rows.entry(k.to_owned()).or_default().push(n);
-                }
-            }
-            rows
-        };
-        let (x, y) = (exact(old), exact(new));
-        for (key, values) in x.iter() {
-            if let [a] = values.as_slice()
-                && let Some([b]) = y.get(key).map(|v| v.as_slice())
-                && a != b
-            {
-                let name = match key.as_str() {
-                    "local_spirit_+%" => "Local Spirit modifier".into(),
-                    "base_cast_speed_+%" => "Cast speed modifier".into(),
-                    _ => crate::friendly(key),
-                };
-                panel.append(&text(&format!("{name}: {a} → {b} ({:+})", b - a)));
-            }
-        }
-        list.append(&panel);
-    }
-    crate::scrolled(&list)
+) -> gtk::Box {
+    let map = |items: &[Value]| {
+        Value::Object(
+            items
+                .iter()
+                .filter_map(|i| Some((i["slot"].as_str()?.into(), i.clone())))
+                .collect(),
+        )
+    };
+    diff_screen(vec![
+        DiffSource {
+            name: "Saved weapon Set I",
+            items: map(a),
+            capture: false,
+            model: None,
+            saved: Some(saved_totals(left)),
+        },
+        DiffSource {
+            name: "Saved weapon Set II",
+            items: map(b),
+            capture: false,
+            model: None,
+            saved: Some(saved_totals(right)),
+        },
+    ])
 }
 
-/// Read-only comparison for native items arrays and legacy character capture slots.
+fn clear_box(b: &gtk::Box) {
+    while let Some(w) = b.first_child() {
+        b.remove(&w);
+    }
+}
+fn styled_diff(s: &str, css: &str) -> gtk::Label {
+    let v = text(s);
+    v.add_css_class(css);
+    v
+}
+fn status_label(status: SlotStatus, chip: bool) -> gtk::Label {
+    let v = styled_diff(status.label(), status.css());
+    if chip {
+        v.add_css_class("diff-status-pill");
+    } else {
+        v.add_css_class("diff-tile-status");
+    }
+    v.set_wrap(false);
+    v.set_ellipsize(gtk::pango::EllipsizeMode::End);
+    v
+}
+fn image_for(item: &Value, size: i32) -> gtk::Widget {
+    if let Some(image) =
+        crate::armory::safe_art(item, 0, (size * 3).max(168)).and_then(|pic| pic.paintable())
+    {
+        crate::catalog_art::contained(image, size)
+    } else {
+        let icon = gtk::Image::from_icon_name("image-missing-symbolic");
+        icon.set_pixel_size(16);
+        icon.set_size_request(size, size);
+        icon.add_css_class("diff-unknown");
+        icon.upcast()
+    }
+}
+
+fn compare_card(source: &DiffSource, key: &str) -> gtk::Box {
+    let i = source.item(key);
+    let b = gtk::Box::new(gtk::Orientation::Horizontal, 10);
+    b.add_css_class("diff-item");
+    b.append(&image_for(i, 52));
+    let meta = crate::vertical(3);
+    meta.set_hexpand(true);
+    meta.set_valign(gtk::Align::Center);
+    meta.append(&styled_diff(source.name, "diff-muted"));
+    let name = i["name"].as_str().unwrap_or(if source.unknown(key) {
+        "Not recorded"
+    } else {
+        "Nothing equipped"
+    });
+    meta.append(&styled_diff(name, "diff-item-name"));
+    let mut hints = Vec::new();
+    if let Some(base) = i["baseName"].as_str().filter(|n| *n != name) {
+        hints.push(base.into());
+    }
+    if let Some(ilvl) = i["ilvl"].as_u64() {
+        hints.push(format!("ilvl {ilvl}"));
+    }
+    if let Some(n) = i["rarity"].as_str() {
+        hints.push(n.into());
+    }
+    if let Some(level) = i["level"].as_u64() {
+        hints.push(format!("Requires level {level}"));
+    }
+    if !hints.is_empty() {
+        meta.append(&styled_diff(&hints.join(" · "), "diff-muted"));
+    }
+    if let Some((spirit, _)) = item_spirit(i) {
+        meta.append(&styled_diff(
+            &format!(
+                "{} Spirit: {spirit}",
+                if source.capture { "Displayed" } else { "Item" }
+            ),
+            "diff-muted",
+        ));
+        if let Some(base) = i["properties"]["spirit"].as_u64() {
+            meta.append(&styled_diff(&format!("Base Spirit: {base}"), "diff-muted"));
+        }
+    }
+    if let Some(marks) = crate::armory::socket_marks(i) {
+        marks.set_halign(gtk::Align::Start);
+        meta.append(&marks);
+    } else if !i.is_null() {
+        meta.append(&styled_diff(
+            if i["sockets"].is_array() {
+                "No recorded sockets"
+            } else {
+                "Socket count not recorded"
+            },
+            "diff-muted",
+        ));
+    }
+    if source.unknown(key) && !i.is_null() {
+        meta.append(&styled_diff("Exact rolls not recorded", "diff-unknown"));
+    }
+    b.append(&meta);
+    b
+}
+fn section_title(s: &str) -> gtk::Label {
+    styled_diff(s, "diff-section-title")
+}
+fn diff_table(rows: &[DisplayRow]) -> gtk::Grid {
+    let grid = gtk::Grid::builder()
+        .column_homogeneous(true)
+        .hexpand(true)
+        .build();
+    grid.add_css_class("diff-table");
+    grid.set_widget_name("diff-affixes");
+    for (row, cells) in std::iter::once(["Modifier", "From", "To", "Change"])
+        .chain(rows.iter().map(|r| {
+            [
+                r.modifier.as_str(),
+                r.from.as_str(),
+                r.to.as_str(),
+                r.change.as_str(),
+            ]
+        }))
+        .enumerate()
+    {
+        for ((x, w), (col, val)) in [(0, 5), (5, 2), (7, 2), (9, 3)]
+            .into_iter()
+            .zip(cells.into_iter().enumerate())
+        {
+            let b = crate::vertical(0);
+            b.add_css_class("diff-cell");
+            if row == 0 {
+                b.add_css_class("diff-cell-head");
+            } else if row % 2 == 1 {
+                b.add_css_class("diff-odd");
+            }
+            let v = text(val);
+            v.set_max_width_chars(if col == 0 { 44 } else { 22 });
+            if row > 0 {
+                if col == 0 {
+                    v.add_css_class("diff-modifier");
+                }
+                if col == 3 {
+                    v.add_css_class("diff-change");
+                    let tone = rows[row - 1].tone;
+                    if !tone.is_empty() {
+                        v.add_css_class(tone);
+                    }
+                }
+            }
+            b.append(&v);
+            grid.attach(&b, x, row as i32, w, 1);
+        }
+    }
+    grid
+}
+fn detail_view(content: &gtk::Box, a: &DiffSource, b: &DiffSource, slot: &str, title: &str) {
+    clear_box(content);
+    let head = gtk::Box::new(gtk::Orientation::Horizontal, 9);
+    head.append(&section_title(title));
+    head.append(&status_label(diff_status(a, b, slot), true));
+    content.append(&head);
+    let pair = gtk::Box::new(gtk::Orientation::Horizontal, 9);
+    pair.set_homogeneous(true);
+    pair.append(&compare_card(a, slot));
+    pair.append(&compare_card(b, slot));
+    content.append(&pair);
+    content.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
+    content.append(&section_title("1 · Item changes"));
+    let rows = rows_for(a.item(slot), b.item(slot), a.unknown(slot), b.unknown(slot));
+    if rows.is_empty() {
+        content.append(&styled_diff(
+            if a.unknown(slot) || b.unknown(slot) {
+                "No verified modifier comparison for this slot."
+            } else {
+                "No modifiers recorded on either side."
+            },
+            "diff-muted",
+        ));
+    } else {
+        content.append(&diff_table(&rows));
+    }
+    content.append(&styled_diff("“Increased” and “more” are separate. pp = percentage points. An item’s displayed Spirit already includes its local roll.","diff-muted"));
+    content.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
+    if let (Some(left), Some(right)) = (&a.saved, &b.saved) {
+        content.append(&section_title("2 · Saved set totals"));
+        if left.is_empty() || right.is_empty() {
+            content.append(&styled_diff(
+                "A verified character subtotal is not available for both sets.",
+                "diff-notice",
+            ));
+        } else {
+            for &(name, x, percent) in left {
+                if let Some((_, y, _)) = right.iter().find(|r| r.0 == name) {
+                    let unit = if percent { "%" } else { "" };
+                    let delta_unit = if percent { " pp" } else { "" };
+                    content.append(&text(&format!(
+                        "{name}: {x}{unit} → {y}{unit} ({:+}{delta_unit})",
+                        y - x
+                    )));
+                }
+            }
+        }
+        content.append(&styled_diff("Each total uses that saved weapon set and its scoped passive route. This is not a one-slot DPS simulation.","diff-muted"));
+        return;
+    }
+    content.append(&section_title("2 · One-slot build impact"));
+    if let (Some(a), Some(b)) = (&a.model, &b.model) {
+        match impact(a, b, slot) {
+            Ok(Some(v)) => append_impact(content, &v),
+            Ok(None) => content.append(&styled_diff(
+                "No supported rolls in this slot differ between these builds.",
+                "diff-muted",
+            )),
+            Err(e) => content.append(&styled_diff(&format!("Not calculated: {e}"), "diff-notice")),
+        }
+    } else {
+        content.append(&styled_diff("Not calculated for this capture. Complete gear, skill links and passives for the same in-game weapon set were not recorded. Compare an edited native copy with the bundled plan for exact supported roll effects.","diff-notice"));
+    }
+}
+fn select_field(label: &str, choices: &[&str], id: &str) -> (gtk::Box, gtk::DropDown) {
+    let b = crate::vertical(3);
+    b.append(&styled_diff(label, "kicker"));
+    let menu = gtk::DropDown::from_strings(choices);
+    menu.set_widget_name(id);
+    menu.set_size_request(218, -1);
+    menu.update_property(&[gtk::accessible::Property::Label(label)]);
+    b.append(&menu);
+    (b, menu)
+}
+fn go_back(page: &gtk::Widget) -> bool {
+    if let Some(main) = page
+        .ancestor(gtk::Stack::static_type())
+        .and_downcast::<gtk::Stack>()
+        && main.child_by_name("overview").is_some()
+        && main.visible_child_name().as_deref() == Some("gear-diff")
+    {
+        main.set_visible_child_name("overview");
+        true
+    } else {
+        false
+    }
+}
+fn diff_screen(sources: Vec<DiffSource>) -> gtk::Box {
+    use std::cell::Cell;
+    let outer = crate::vertical(0);
+    outer.set_vexpand(true);
+    let root = crate::vertical(12);
+    root.add_css_class("diff-page");
+    let scroll = crate::scrolled(&root);
+    scroll.set_hscrollbar_policy(gtk::PolicyType::Never);
+    let center = crate::overview_layout::Layout::center(&scroll, 1472);
+    center.set_vexpand(true);
+    outer.append(&center);
+    let head = gtk::Box::new(gtk::Orientation::Horizontal, 12);
+    let words = crate::vertical(6);
+    words.set_hexpand(true);
+    words.append(&styled_diff("PROJECT DEMON MAGUS  /  LOADOUT", "kicker"));
+    words.append(&crate::heading("Equipment Diff"));
+    head.append(&words);
+    let close = gtk::Button::with_label("Close");
+    close.add_css_class("diff-action");
+    close.set_valign(gtk::Align::Center);
+    let weak = outer.downgrade();
+    close.connect_clicked(move |_| {
+        if let Some(w) = weak.upgrade() {
+            go_back(w.upcast_ref());
+        }
+    });
+    head.append(&close);
+    root.append(&head);
+    let keys = gtk::EventControllerKey::new();
+    let weak = outer.downgrade();
+    keys.connect_key_pressed(move |_, key, _, _| {
+        if key == gtk::gdk::Key::Escape && weak.upgrade().is_some_and(|w| go_back(w.upcast_ref())) {
+            gtk::glib::Propagation::Stop
+        } else {
+            gtk::glib::Propagation::Proceed
+        }
+    });
+    outer.add_controller(keys);
+    root.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
+    let options = sources.iter().map(|s| s.name).collect::<Vec<_>>();
+    let (a_field, from) = select_field("From", &options, "diff-from");
+    let (b_field, to) = select_field("To", &options, "diff-to");
+    to.set_selected(1);
+    let controls = gtk::FlowBox::builder()
+        .selection_mode(gtk::SelectionMode::None)
+        .max_children_per_line(5)
+        .column_spacing(7)
+        .row_spacing(6)
+        .build();
+    controls.set_halign(gtk::Align::Start);
+    let controls_shell = crate::vertical(0);
+    controls_shell.add_css_class("diff-controls");
+    let reverse = gtk::Button::with_label("Reverse");
+    reverse.add_css_class("diff-action");
+    reverse.set_widget_name("diff-reverse");
+    reverse.set_valign(gtk::Align::End);
+    let filter = gtk::ToggleButton::with_label("Only changed slots");
+    filter.set_widget_name("diff-filter");
+    filter.add_css_class("diff-action");
+    filter.set_valign(gtk::Align::End);
+    let flag = styled_diff("READ-ONLY", "diff-status-pill");
+    flag.set_wrap(false);
+    flag.set_halign(gtk::Align::Start);
+    flag.set_valign(gtk::Align::Center);
+    controls.insert(&a_field, -1);
+    controls.insert(&b_field, -1);
+    controls.insert(&reverse, -1);
+    controls.insert(&filter, -1);
+    controls.set_hexpand(true);
+    let controls_line = gtk::Box::new(gtk::Orientation::Horizontal, 5);
+    controls_line.append(&controls);
+    controls_line.append(&flag);
+    controls_shell.append(&controls_line);
+    root.append(&controls_shell);
+    let left = crate::vertical(8);
+    left.add_css_class("diff-panel");
+    left.append(&section_title("Equipment slots"));
+    left.append(&styled_diff(
+        "Select a slot to inspect what changes.",
+        "diff-muted",
+    ));
+    let shortcut = gtk::Button::with_label("View comparison ↓");
+    shortcut.add_css_class("diff-jump");
+    shortcut.set_halign(gtk::Align::Start);
+    left.append(&shortcut);
+    let gallery = gtk::FlowBox::builder()
+        .selection_mode(gtk::SelectionMode::None)
+        .min_children_per_line(2)
+        .max_children_per_line(2)
+        .homogeneous(true)
+        .column_spacing(6)
+        .row_spacing(6)
+        .build();
+    gallery.set_widget_name("diff-slots");
+    left.append(&gallery);
+    let detail = crate::vertical(10);
+    detail.add_css_class("diff-panel");
+    detail.set_widget_name("diff-detail");
+    root.append(&crate::overview_layout::Layout::columns(
+        &left, &detail, 715, 26,
+    ));
+    let scroll_to: Rc<dyn Fn()> = {
+        let (scroll, root, detail) = (scroll.downgrade(), root.downgrade(), detail.downgrade());
+        Rc::new(move || {
+            if let (Some(s), Some(root), Some(d)) =
+                (scroll.upgrade(), root.upgrade(), detail.upgrade())
+                && let Some(bounds) = d.compute_bounds(&root)
+            {
+                s.vadjustment().set_value(f64::from(bounds.y()) - 10.);
+            }
+        })
+    };
+    shortcut.connect_clicked({
+        let f = scroll_to.clone();
+        move |_| f()
+    });
+    // Hide the jump button on the wide, two-panel layout without removing compact access.
+    let weak = shortcut.downgrade();
+    scroll.hadjustment().connect_page_size_notify(move |a| {
+        if let Some(button) = weak.upgrade() {
+            button.set_visible(a.page_size() < 760.);
+        }
+    });
+    shortcut.set_visible(false);
+    let selected = Rc::new(Cell::new(0_usize));
+    let sources = Rc::new(sources);
+    let busy = Rc::new(Cell::new(false));
+    let redraw: Rc<dyn Fn()> = {
+        let (gal, detail, from, to, filter) = (
+            gallery.downgrade(),
+            detail.downgrade(),
+            from.downgrade(),
+            to.downgrade(),
+            filter.downgrade(),
+        );
+        let (sources, selected, busy) = (sources.clone(), selected.clone(), busy.clone());
+        Rc::new(move || {
+            if busy.get() {
+                return;
+            }
+            let (Some(g), Some(detail), Some(from), Some(to), Some(filter)) = (
+                gal.upgrade(),
+                detail.upgrade(),
+                from.upgrade(),
+                to.upgrade(),
+                filter.upgrade(),
+            ) else {
+                return;
+            };
+            let (left, right) = (from.selected() as usize, to.selected() as usize);
+            let (Some(a), Some(b)) = (sources.get(left), sources.get(right)) else {
+                return;
+            };
+            while let Some(w) = g.first_child() {
+                g.remove(&w);
+            }
+            let mut first: Option<gtk::ToggleButton> = None;
+            for (ix, (key, title)) in SLOTS.iter().copied().enumerate() {
+                let status = diff_status(a, b, key);
+                if filter.is_active() && status == SlotStatus::Same && ix != selected.get() {
+                    continue;
+                }
+                let button = gtk::ToggleButton::new();
+                button.set_widget_name(&format!("diff-slot-{key}"));
+                button.add_css_class("diff-slot");
+                let info = crate::vertical(3);
+                let sprite = if a.item(key).is_null() {
+                    b.item(key)
+                } else {
+                    a.item(key)
+                };
+                let art = image_for(
+                    sprite,
+                    if matches!(key, "main" | "off") {
+                        54
+                    } else {
+                        34
+                    },
+                );
+                art.set_halign(gtk::Align::Center);
+                info.append(&art);
+                info.append(&styled_diff(title, "diff-slot-name"));
+                info.append(&status_label(status, false));
+                button.set_child(Some(&info));
+                button.update_property(&[gtk::accessible::Property::Label(&format!(
+                    "{title}: {}",
+                    status.label()
+                ))]);
+                if let Some(first) = &first {
+                    button.set_group(Some(first));
+                } else {
+                    first = Some(button.clone());
+                }
+                if ix == selected.get() {
+                    button.set_active(true);
+                }
+                let detail = detail.downgrade();
+                let (sources, selected) = (sources.clone(), selected.clone());
+                button.connect_toggled(move |button| {
+                    if button.is_active()
+                        && let Some(detail) = detail.upgrade()
+                    {
+                        selected.set(ix);
+                        detail_view(&detail, &sources[left], &sources[right], key, title);
+                    }
+                });
+                g.insert(&button, -1);
+            }
+            let (key, title) = SLOTS[selected.get()];
+            detail_view(&detail, a, b, key, title);
+        })
+    };
+    from.connect_selected_notify({
+        let r = redraw.clone();
+        move |_| r()
+    });
+    to.connect_selected_notify({
+        let r = redraw.clone();
+        move |_| r()
+    });
+    filter.connect_toggled({
+        let r = redraw.clone();
+        move |_| r()
+    });
+    reverse.connect_clicked({
+        let (a, b) = (from.downgrade(), to.downgrade());
+        let (r, busy) = (redraw.clone(), busy.clone());
+        move |_| {
+            if let (Some(a), Some(b)) = (a.upgrade(), b.upgrade()) {
+                let (old, new) = (a.selected(), b.selected());
+                busy.set(true);
+                a.set_selected(new);
+                b.set_selected(old);
+                busy.set(false);
+                r();
+            }
+        }
+    });
+    redraw();
+    outer
+}
+
+/// Read-only comparison for native planned gear and recorded weapon sets.
 pub fn page(before: &Value, after: &Value) -> gtk::Box {
     page_with_source(before, after, None)
 }
 pub fn page_with_source(before: &Value, after: &Value, original: Option<Value>) -> gtk::Box {
-    let root = gtk::Box::new(gtk::Orientation::Vertical, 10);
-    root.set_margin_top(12);
-    root.set_margin_bottom(12);
-    root.set_margin_start(20);
-    root.set_margin_end(20);
-    root.append(&heading("Equipment Diff"));
-    let names = text("");
-    root.append(&names);
-    let a = slots(before);
-    let b = slots(after);
-    let keys: BTreeSet<_> = a.keys().chain(b.keys()).copied().collect();
-    let mut selected: Vec<_> = SLOTS
-        .iter()
-        .filter(|(k, _)| keys.contains(k))
-        .copied()
-        .collect();
-    selected.extend(
-        keys.iter()
-            .copied()
-            .filter(|k| !SLOTS.iter().any(|(s, _)| s == k))
-            .map(|k| (k, k)),
-    );
-    if selected.is_empty() {
-        root.append(&text("Neither source has recorded equipment to compare."));
-        return root;
-    }
-    let labels: Vec<_> = selected.iter().map(|(_, label)| *label).collect();
-    let selector = gtk::DropDown::from_strings(&labels);
-    selector.set_tooltip_text(Some("Select an equipment slot to compare"));
-    root.append(&selector);
-
-    let mut modes = vec!["In-game Set I capture", "In-game Set II archive"];
-    if original.is_some() {
-        modes.push("Bundled plan (unedited)");
-    }
-    let switch = gtk::DropDown::from_strings(&modes);
-    switch.set_tooltip_text(Some("Choose the source equipment"));
-    root.append(&switch);
-    let detail = gtk::Box::new(gtk::Orientation::Vertical, 16);
-    let scroll = gtk::ScrolledWindow::builder()
-        .vexpand(true)
-        .hscrollbar_policy(gtk::PolicyType::Never)
-        .child(&detail)
-        .build();
-    root.append(&scroll);
-    let (before, after) = (before.clone(), after.clone());
-    let keys = selected
-        .into_iter()
-        .map(|(k, _)| k.to_string())
-        .collect::<Vec<_>>();
-    let choose: Rc<dyn Fn(u32, u32)> = Rc::new(move |slot, mode| {
-        let Some(key) = keys.get(slot as usize) else {
-            return;
-        };
-        let native = (mode == 2).then_some(original.as_ref()).flatten();
-        let data = native.unwrap_or(&before);
-        let desc = if native.is_some() {
-            "Bundled plan (unedited)"
-        } else if mode == 1 {
-            "In-game Set II archive"
-        } else {
-            "In-game Set I capture"
-        };
-        let target = after["name"].as_str().unwrap_or("Planned gear");
-        names.set_text(&format!("Source: {desc}  →  Target: {target}"));
-        let a = if mode == 1 {
-            captured_slots(data, "II")
-        } else {
-            slots(data)
-        };
-        let b = slots(&after);
-        layout(
-            &detail,
-            a.get(key.as_str()).copied().unwrap_or(&Value::Null),
-            b.get(key.as_str()).copied().unwrap_or(&Value::Null),
-            native.map(|_| (data, &after, key.as_str())),
-        );
-    });
-    choose(0, 0);
-    {
-        let switch = switch.downgrade();
-        let choose = choose.clone();
-        selector.connect_selected_notify(move |s| {
-            choose(s.selected(), switch.upgrade().map_or(0, |m| m.selected()))
+    let prep = |model: &Value| {
+        let mut v = crate::armory::planned(model);
+        if let Some(n) = model["instill"]["name"].as_str()
+            && let Some(i) = v.get_mut("amulet")
+        {
+            i["grantedPassive"] = Value::from(n);
+        }
+        v
+    };
+    let plan = prep(after);
+    let mut choices = vec![
+        DiffSource {
+            name: "Planned gear",
+            items: plan.clone(),
+            capture: false,
+            model: Some(after.clone()),
+            saved: None,
+        },
+        DiffSource {
+            name: "In-game gear · Set I",
+            items: crate::build_view::captured_overview_gear(before, &plan, "I"),
+            capture: true,
+            model: None,
+            saved: None,
+        },
+        DiffSource {
+            name: "In-game gear · Set II",
+            items: crate::build_view::captured_overview_gear(before, &plan, "II"),
+            capture: true,
+            model: None,
+            saved: None,
+        },
+    ];
+    if let Some(model) = original {
+        choices.push(DiffSource {
+            name: "Bundled plan (unedited)",
+            items: prep(&model),
+            capture: false,
+            model: Some(model),
+            saved: None,
         });
     }
-    {
-        let w = switch;
-        let select = selector.downgrade();
-        w.connect_selected_notify(move |m| {
-            if let Some(s) = select.upgrade() {
-                choose(s.selected(), m.selected());
-            }
-        });
-    }
-    root
+    diff_screen(choices)
 }
 
 #[cfg(test)]
@@ -650,15 +1238,19 @@ mod tests {
             serde_json::from_str(include_str!("../../../assets/preview/planned-input.json"))
                 .unwrap();
         let page = page(&before, &after);
-        let selector = page
-            .first_child()
-            .unwrap()
-            .next_sibling()
-            .unwrap()
-            .next_sibling()
-            .unwrap()
-            .downcast::<gtk::DropDown>()
-            .unwrap();
+        fn find(w: &gtk::Widget, key: &str) -> Option<gtk::Widget> {
+            if w.widget_name() == key {
+                return Some(w.clone());
+            }
+            let mut child = w.first_child();
+            while let Some(w) = child {
+                if let Some(found) = find(&w, key) {
+                    return Some(found);
+                }
+                child = w.next_sibling();
+            }
+            None
+        }
         fn has_label(w: &gtk::Widget, name: &str) -> bool {
             if w.downcast_ref::<gtk::Label>()
                 .is_some_and(|l| l.label() == name)
@@ -674,16 +1266,57 @@ mod tests {
             }
             false
         }
-        assert!(has_label(page.upcast_ref(), "Eagle Cry"));
-        assert!(has_label(page.upcast_ref(), "Bone Wand"));
-        selector.set_selected(1);
-        assert!(has_label(page.upcast_ref(), "Woe Bane"));
-        assert!(has_label(page.upcast_ref(), "Displayed Spirit: 167"));
-        assert!(has_label(page.upcast_ref(), "Base Spirit: 100"));
-        selector.set_selected(6);
-        assert!(has_label(page.upcast_ref(), "Amethyst Ring"));
-        assert!(has_label(page.upcast_ref(), "Not recorded"));
-        assert!(!has_label(page.upcast_ref(), "Glyph Knuckle"));
+        let page: &gtk::Widget = page.upcast_ref();
+        assert!(has_label(page, "Eagle Cry"));
+        assert!(has_label(page, "Bone Wand"));
+        assert!(has_label(page, "−9 pp"));
+        for cell in ["Modifier", "From", "To", "Change"] {
+            assert!(has_label(&find(page, "diff-affixes").unwrap(), cell));
+        }
+        let click = |name| {
+            find(page, name)
+                .unwrap()
+                .downcast::<gtk::ToggleButton>()
+                .unwrap()
+                .set_active(true)
+        };
+        click("diff-slot-off");
+        assert!(has_label(page, "Woe Bane"));
+        assert!(has_label(page, "Displayed Spirit: 167"));
+        assert!(has_label(page, "Base Spirit: 100"));
+        assert!(has_label(page, "+29"));
+        click("diff-slot-ring2");
+        assert!(has_label(page, "Amethyst Ring"));
+        assert!(has_label(page, "Unknown"));
+        assert!(!has_label(page, "Glyph Knuckle"));
+        let target = find(page, "diff-to")
+            .unwrap()
+            .downcast::<gtk::DropDown>()
+            .unwrap();
+        target.set_selected(2);
+        click("diff-slot-off");
+        assert!(has_label(page, "Onslaught Grinder"));
+        click("diff-slot-main");
+        target.set_selected(1);
+        find(page, "diff-reverse")
+            .unwrap()
+            .downcast::<gtk::Button>()
+            .unwrap()
+            .emit_clicked();
+        assert_eq!(
+            find(page, "diff-from")
+                .unwrap()
+                .downcast::<gtk::DropDown>()
+                .unwrap()
+                .selected(),
+            1
+        );
+        assert!(has_label(page, "+9 pp"));
+        click("diff-filter");
+        assert!(
+            find(page, "diff-slot-ring2").is_some(),
+            "unverified gear stays visible"
+        );
     }
 
     #[test]
@@ -729,6 +1362,29 @@ mod tests {
         assert_eq!(b["off"]["name"], "Onslaught Grinder");
         assert_eq!(a["amulet"]["name"], "Horror Beads");
         assert_eq!(b["amulet"]["name"], "Gale Locket");
+    }
+
+    #[test]
+    fn four_column_rows_keep_scopes_totals_and_unknowns() {
+        let a = json!({"lines":["57% more Spell Damage", "Gain 30% of Damage as Extra Cold Damage", "+4 to Level of all Physical Spell Skills"], "properties":{"spirit":100}, "stats":[["local_spirit_+%", 38]],"sockets":[{"state":"unknown"}]});
+        let b = json!({"lines":["57% increased Spell Damage", "Gain 21% of Damage as Extra Cold Damage", "+4 to Level of all Physical Spell Skills"], "properties":{"Spirit":167},"sockets":[{"state":"unknown"}]});
+        let rows = rows_for(&a, &b, false, false);
+        let row = |title| rows.iter().find(|r| r.modifier == title).unwrap();
+        assert_eq!(row("More Spell Damage").change, "Removed");
+        assert_eq!(row("Increased Spell Damage").change, "Added");
+        assert_eq!(row("Damage gained as extra Cold Damage").change, "−9 pp");
+        assert_eq!(
+            row("Level of all Physical Spell Skills").change,
+            "Unchanged"
+        );
+        assert_eq!(row("Spirit on item").from, "138");
+        assert_eq!(row("Spirit on item").change, "+29");
+        assert_eq!(row("Item socket 1").change, "Unknown");
+        assert!(
+            rows_for(&a, &Value::Null, false, true)
+                .iter()
+                .all(|r| r.to == "Unknown" && r.change == "Unknown")
+        );
     }
 
     #[test]

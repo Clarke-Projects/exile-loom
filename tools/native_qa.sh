@@ -26,7 +26,7 @@ run(){
   grep -q '1 passed' "$out/$1.log"
   printf '%s: OK\n' "$1"
 }
-for t in native_diff_swaps_rendered_slot native_navigation_active_and_wrapped native_passive_widgets native_overview_character_sheet_evidence native_overview_one_page_navigation native_workbench_regal_endpoint native_workbench_transmute_annul_and_restore native_editable_draft_gear_skill_and_base_level native_roadmap_socket_evidence native_scoped_attribute_choice_follows_active_weapon native_manual_test_log_keeps_exact_units_and_values native_codex_class_layouts_keep_ascendancies_separate native_codex_keeps_readable_stats_visible_with_item_art; do run "$t"; done
+for t in native_diff_swaps_rendered_slot native_navigation_active_and_wrapped native_passive_widgets native_passive_undo_routes_and_marks_wiring native_overview_character_sheet_evidence native_overview_one_page_navigation native_pob_duplicate_notice_keeps_active_workspace native_options_mcp_switch_and_probe native_options_and_gem_draft_entry native_fork_and_replace_active_skill_and_support native_workbench_regal_endpoint native_workbench_transmute_annul_and_restore native_editable_draft_gear_skill_and_base_level native_roadmap_socket_evidence native_scoped_attribute_choice_follows_active_weapon native_manual_test_log_keeps_exact_units_and_values native_codex_class_layouts_keep_ascendancies_separate native_codex_keeps_readable_stats_visible_with_item_art; do run "$t"; done
 if [[ "${PROFILE_SWITCH_QA:-0}" == 1 ]]; then run native_full_session_profile_switching_isolated; fi
 if [[ -n "${OPENBOX:-}" ]]; then
   cfg=()

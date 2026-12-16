@@ -5,7 +5,9 @@ edition.workspace = true
 rust-version.workspace = true
 
 [dependencies]
+builds = { path = "../builds" }
 calc = { path = "../calc" }
 catalog = { path = "../catalog" }
 serde_json.workspace = true
 rusqlite.workspace = true
+httparse = "1.10.1"

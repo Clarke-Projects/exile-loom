@@ -370,6 +370,25 @@ impl Draft {
         next.validate(r)?;
         Ok(next)
     }
+    /// Atomically replace one link in place. The former link does not
+    /// participate in compatibility or support-family checks.
+    pub fn replace_support(
+        &self,
+        group: usize,
+        slot: usize,
+        id: &str,
+        r: &impl Resolver,
+    ) -> Result<Self, Error> {
+        let mut next = self.clone();
+        let link = next
+            .skills
+            .get_mut(group)
+            .and_then(|g| g.supports.get_mut(slot))
+            .ok_or(Error::BadGroup)?;
+        *link = id.into();
+        next.validate(r)?;
+        Ok(next)
+    }
     pub fn remove_support(&self, index: usize, id: &str, r: &impl Resolver) -> Result<Self, Error> {
         let mut next = self.clone();
         let g = next.skills.get_mut(index).ok_or(Error::BadGroup)?;
@@ -676,6 +695,14 @@ mod tests {
             })
         );
         let d = d.add_support(0, MASTERY, &r).unwrap();
+        assert_eq!(d.replace_support(0, 0, MASTERY, &r).unwrap(), d);
+        assert!(matches!(
+            d.replace_support(0, 0, HEX, &r),
+            Err(Error::IncompatibleSupport { .. })
+        ));
+        assert_eq!(d.replace_support(0, 4, HEX, &r), Err(Error::BadGroup));
+        assert_eq!(d.groups()[0].supports(), &[MASTERY]);
+
         assert_eq!(
             d.validate(&r).unwrap(),
             [LinkDiagnostic {

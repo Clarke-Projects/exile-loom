@@ -39,14 +39,22 @@ prefix=$(dirname -- "$(dirname -- "$launcher")")
 export DEMON_DATA_DIR="$prefix/share/demon-magus/data/@DATASET@"
 export DEMON_ASSET_DIR="$prefix/share/demon-magus/assets/preview"
 export DEMON_CATALOG_ART_DIR="$prefix/share/demon-magus/assets/catalog-art"
+unset DEMON_SOURCE_REVISION
+if [ -r "$prefix/SOURCE-COMMIT" ]; then
+    read -r DEMON_SOURCE_REVISION < "$prefix/SOURCE-COMMIT"
+    export DEMON_SOURCE_REVISION
+fi
 exec "$prefix/libexec/demon-magus" "$@"
 '''.replace("@DATASET@", DATASET)
 MCP_LAUNCHER = """#!/bin/sh
 set -eu
 launcher=$(readlink -f -- "$0")
 prefix=$(dirname -- "$(dirname -- "$launcher")")
+if [ "$#" -eq 1 ] && [ "$1" = "--without-catalog" ]; then
+    exec "$prefix/libexec/demon-planner-mcp"
+fi
 if [ "$#" -ne 0 ]; then
-    printf '%s\\n' 'The packaged MCP uses its verified catalog; no arguments are needed.' >&2
+    printf '%s\\n' 'Usage: demon-planner-mcp [--without-catalog]' >&2
     exit 2
 fi
 exec "$prefix/libexec/demon-planner-mcp" --release "$prefix/share/demon-magus/data/@DATASET@"
@@ -167,7 +175,7 @@ def copy_layouts(source, target):
         copy(source / key, target / key)
     copy(source / "manifest.json", target / "manifest.json")
 
-def stage(binary, release, images, bundle, mcp_binary=None, layouts=None):
+def stage(binary, release, images, bundle, mcp_binary=None, layouts=None, source_revision=None):
     arch = elf_architecture(binary)
     verify_release(release)
     copy(binary, bundle / "libexec/demon-magus", 0o755)
@@ -223,6 +231,8 @@ def stage(binary, release, images, bundle, mcp_binary=None, layouts=None):
         "purpose": "private local QA",
         "schema": 1,
     }, sort_keys=True, indent=2) + "\n")
+    if source_revision is not None:
+        write(bundle / "SOURCE-COMMIT", source_revision + "\n")
     files = sorted(p for p in bundle.rglob("*") if p.is_file())
     write(bundle / "SHA256SUMS", "".join(f"{checksum(p)}  {p.relative_to(bundle).as_posix()}\n" for p in files))
     return arch
@@ -257,7 +267,10 @@ def main():
     parser.add_argument("--layouts", type=Path, help="optionally include validated class and passive projections")
     parser.add_argument("--output-root", type=Path, help="must not exist; default is a fresh private temp directory")
     parser.add_argument("--no-archive", action="store_true", help="stage the directory only")
+    parser.add_argument("--source-revision", help="full Git revision supplied by the clean-checkout release gate")
     args = parser.parse_args()
+    if args.source_revision and not re.fullmatch(r"[a-f0-9]{40}|[a-f0-9]{64}", args.source_revision):
+        parser.error("--source-revision must be a full Git object ID")
     binary = args.binary
     if args.build:
         if args.mcp_binary:
@@ -277,7 +290,7 @@ def package(args, binary):
     else:
         out = Path(tempfile.mkdtemp(prefix="demon-magus-package-"))
     bundle = out / BUNDLE
-    arch = stage(binary, ROOT / "data" / DATASET, ROOT / "assets/preview", bundle, args.mcp_binary, args.layouts)
+    arch = stage(binary, ROOT / "data" / DATASET, ROOT / "assets/preview", bundle, args.mcp_binary, args.layouts, args.source_revision)
     print(f"Staged private bundle: {bundle}")
     if not args.no_archive:
         result = out / f"{BUNDLE}-{arch}.tar.gz"

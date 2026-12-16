@@ -64,6 +64,28 @@ fn backup_import(
         },
     );
 }
+fn report_reference_import(
+    result: builds::ReferenceImport,
+    status: &gtk::Label,
+    refresh: &Refresh,
+) {
+    match result {
+        builds::ReferenceImport::Created(build) => {
+            refresh();
+            status.set_text(&format!(
+                "Imported {} as a read-only reference. Your active build is unchanged.",
+                build.name
+            ));
+        }
+        builds::ReferenceImport::AlreadyImported { name, archived } => {
+            let location = if archived { " (archived)" } else { "" };
+            status.set_text(&format!(
+                "These exact bytes were already imported as {name}{location}. No new reference was created."
+            ));
+        }
+    }
+}
+
 fn reference_import(
     win: &gtk::ApplicationWindow,
     release: &Path,
@@ -80,12 +102,8 @@ fn reference_import(
         move |result| match result {
             Ok(f) => action(&status, || {
                 let path = f.path().ok_or("Select a local .build file.")?;
-                let b = crate::import_reference::import(&release, &path, &s)?;
-                refresh();
-                status.set_text(&format!(
-                    "Imported {} as a read-only reference. Your active build is unchanged.",
-                    b.name
-                ));
+                let result = crate::import_reference::import(&release, &path, &s)?;
+                report_reference_import(result, &status, &refresh);
                 Ok(())
             }),
             Err(e) if e.matches(gtk::DialogError::Dismissed) => {}
@@ -138,12 +156,8 @@ fn pob_import(
         let note = note.clone();
         Rc::new(move |bytes, name| {
             match crate::import_reference::import_pob(&release, &bytes, &name, &store) {
-                Ok(build) => {
-                    refresh();
-                    status.set_text(&format!(
-                        "Imported {} as a read-only reference. Your active build is unchanged.",
-                        build.name
-                    ));
+                Ok(result) => {
+                    report_reference_import(result, &status, &refresh);
                     if let Some(w) = w.upgrade() {
                         w.close();
                     }
@@ -554,7 +568,9 @@ pub fn page(
                     card.add_css_class("active-build");
                 }
                 card.append(&styled(&x.name, "title-2"));
-                let kind = if x.id == 0 {
+                let kind = if x.id == 0 && persistent {
+                    "Demon Magus plan · editable gems"
+                } else if x.id == 0 {
                     "Bundled plan · read-only"
                 } else if x.is_reference() {
                     "Imported guide · read-only"
@@ -666,7 +682,7 @@ pub fn page(
                                 action(&status, || {
                                     s.archive(br.id, !br.archived)?;
                                     if !br.archived && br.id == active {
-                                        on(Build::original(), false);
+                                        on(s.builtin_plan()?, false);
                                     }
                                     rise();
                                     Ok(())
@@ -752,5 +768,86 @@ pub fn page(
         show_archived.connect_toggled(move |_| r());
     }
     refresh();
-    scrolled(&b)
+    let result = scrolled(&b);
+    result.connect_map(move |_| refresh());
+    result
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    #[ignore = "requires an isolated native GTK display"]
+    fn native_pob_duplicate_notice_keeps_active_workspace() {
+        fn find(
+            w: &gtk::Widget,
+            pred: impl Fn(&gtk::Widget) -> bool + Copy,
+        ) -> Option<gtk::Widget> {
+            if pred(w) {
+                return Some(w.clone());
+            }
+            let mut child = w.first_child();
+            while let Some(c) = child {
+                if let Some(found) = find(&c, pred) {
+                    return Some(found);
+                }
+                child = c.next_sibling();
+            }
+            None
+        }
+        gtk::init().unwrap();
+        let host = gtk::ApplicationWindow::builder()
+            .title("Builds test")
+            .build();
+        let store = Rc::new(Store::memory().unwrap());
+        let active = store.create("Current build", "Witch", "", false).unwrap();
+        store.select(active.id).unwrap();
+        let release = catalog::default_release();
+        let status = gtk::Label::new(None);
+        let refreshes = Rc::new(std::cell::Cell::new(0));
+        let refresh: Refresh = {
+            let count = refreshes.clone();
+            Rc::new(move || count.set(count.get() + 1))
+        };
+        for expected in [
+            "Imported PoB 2 reference",
+            "These exact bytes were already imported",
+        ] {
+            pob_import(
+                &host,
+                &release,
+                store.clone(),
+                status.clone(),
+                refresh.clone(),
+            );
+            let dialog = gtk::Window::list_toplevels()
+                .into_iter()
+                .filter_map(|w| w.downcast::<gtk::Window>().ok())
+                .find(|w| {
+                    w.is_visible() && w.title().as_deref() == Some("Import a PoB 2 reference")
+                })
+                .unwrap();
+            let editor = find(dialog.upcast_ref(), |w| w.is::<gtk::TextView>())
+                .unwrap()
+                .downcast::<gtk::TextView>()
+                .unwrap();
+            editor
+                .buffer()
+                .set_text(r#"<PathOfBuilding2><Build className="Witch"/></PathOfBuilding2>"#);
+            let submit = find(dialog.upcast_ref(), |w| {
+                w.downcast_ref::<gtk::Button>()
+                    .is_some_and(|b| b.label().as_deref() == Some("Import pasted code"))
+            })
+            .unwrap()
+            .downcast::<gtk::Button>()
+            .unwrap();
+            submit.emit_clicked();
+            assert!(status.text().contains(expected), "{}", status.text());
+            assert!(!dialog.is_visible());
+            assert_eq!(store.list().unwrap().len(), 3); // bundled, current, reference
+            assert_eq!(store.active().unwrap(), active.id);
+        }
+        assert_eq!(refreshes.get(), 1);
+    }
 }

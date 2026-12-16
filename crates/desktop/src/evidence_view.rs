@@ -173,7 +173,7 @@ pub fn skill_tabs(
 ) -> gtk::Notebook {
     let ui = gtk::Notebook::new();
     ui.set_vexpand(true);
-    ui.append_page(main, Some(&gtk::Label::new(Some("Planned links"))));
+    ui.append_page(main, Some(&gtk::Label::new(Some("Skill workbench"))));
     if include_history {
         ui.append_page(
             &scrolled(&freeze(model)),

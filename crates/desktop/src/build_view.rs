@@ -59,7 +59,7 @@ pub(crate) fn boxed_art_scaled(
 fn text<'a>(v: &'a Value, k: &str) -> &'a str {
     v[k].as_str().unwrap_or("")
 }
-fn number(n: f64) -> String {
+pub(super) fn number(n: f64) -> String {
     let s = format!("{n:.2}");
     let (a, b) = s.split_once('.').unwrap();
     let mut out = String::new();
@@ -72,13 +72,6 @@ fn number(n: f64) -> String {
     out.push('.');
     out.push_str(b);
     out
-}
-fn metric(label_text: &str, value: &str, info: &str) -> gtk::Box {
-    let b = card();
-    b.append(&styled(label_text, "kicker"));
-    b.append(&styled(value, "plan-metric"));
-    b.append(&styled(info, "planner-note"));
-    b
 }
 fn interval(values: [f64; 2], places: usize) -> String {
     let low = format!("{:.*}", places, values[0]);
@@ -748,7 +741,7 @@ fn native_overview_character_sheet_evidence() {
         serde_json::from_str(include_str!("../../../assets/preview/planned-input.json")).unwrap();
     model["workspace_id"] = serde_json::json!(0);
     let nav = gtk::Stack::new();
-    let page = overview_campaign(&model, &nav, None);
+    let page = overview_campaign(&model, &nav, None, None);
     let comparison = find(page.upcast_ref(), "Character-sheet comparison").unwrap();
     comparison.set_expanded(true);
     let body = comparison.child().unwrap();
@@ -758,7 +751,7 @@ fn native_overview_character_sheet_evidence() {
     ghazzy.set_expanded(true);
     assert!(contains_label(&ghazzy.child().unwrap(), "637"));
     model["workspace_id"] = serde_json::json!(42);
-    let independent = overview_campaign(&model, &nav, None);
+    let independent = overview_campaign(&model, &nav, None, None);
     assert!(find(independent.upcast_ref(), "Character-sheet comparison").is_none());
     assert!(find(independent.upcast_ref(), "Ghazzy reference sheet").is_none());
 }
@@ -789,9 +782,8 @@ fn native_overview_one_page_navigation() {
     }
     gtk::init().unwrap();
     let nav = gtk::Stack::new();
-    let mut model = calc::planned();
-    model["workspace_id"] = serde_json::json!(0);
-    let page = overview_campaign(&model, &nav, None);
+    let model = builds::Build::original().model(calc::planned());
+    let page = overview_campaign(&model, &nav, None, None);
     let win = gtk::Window::builder()
         .default_width(1220)
         .default_height(820)
@@ -874,16 +866,95 @@ fn native_overview_one_page_navigation() {
     let second = sets.visible_child().unwrap();
     assert!(named(&second, "overview-inventory").is_some());
     sets.set_visible_child_name("I");
+    let collapse = named(&page, "skill-collapse")
+        .unwrap()
+        .downcast::<gtk::Button>()
+        .unwrap();
+    collapse.emit_clicked();
+    assert_eq!(collapse.label().as_deref(), Some("Expand skills"));
+    let compact = named(&page, "skill-compact-links-0").unwrap();
+    assert!(compact.is_child_visible());
+    collapse.emit_clicked();
+    assert_eq!(collapse.label().as_deref(), Some("Collapse skills"));
     let dd = named(&page, "overview-damage-skill")
         .unwrap()
         .downcast::<gtk::DropDown>()
         .unwrap();
-    dd.set_selected(1);
-    let damage = named(&page, "overview-damage-result")
-        .unwrap()
-        .downcast::<gtk::Stack>()
+    let model = dd.model().unwrap().downcast::<gtk::StringList>().unwrap();
+    let vines = (0..model.n_items())
+        .find(|&i| {
+            model
+                .string(i)
+                .is_some_and(|s| s.starts_with("Thrashing Vines · Player"))
+        })
         .unwrap();
-    assert_eq!(damage.visible_child_name().as_deref(), Some("vines"));
+    dd.set_selected(vines);
+    let components = named(&page, "overview-damage-component")
+        .unwrap()
+        .downcast::<gtk::DropDown>()
+        .unwrap();
+    let parts = components
+        .model()
+        .unwrap()
+        .downcast::<gtk::StringList>()
+        .unwrap();
+    assert!(parts.string(0).is_some_and(|s| s.contains("Vine")));
+    let hound = named(&page, "skill-group-8")
+        .expect("reviewed Hound appears in the original plan")
+        .downcast::<gtk::ToggleButton>()
+        .unwrap();
+    hound.set_active(true);
+    fn mentions(w: &gtk::Widget, value: &str) -> bool {
+        if w.downcast_ref::<gtk::Label>()
+            .is_some_and(|l| l.text().contains(value))
+        {
+            return true;
+        }
+        let mut next = w.first_child();
+        while let Some(c) = next {
+            if mentions(&c, value) {
+                return true;
+            }
+            next = c.next_sibling();
+        }
+        false
+    }
+    for value in ["Meat Shield II", "Last Gasp", "Elemental Army", "1,444.82"] {
+        assert!(mentions(&page, value), "planned Hound displays {value}");
+    }
+    let frost = named(&page, "skill-group-6")
+        .unwrap()
+        .downcast::<gtk::ToggleButton>()
+        .unwrap();
+    frost.set_active(true);
+    let recent = named(&page, "skill-recent-hit")
+        .unwrap()
+        .downcast::<gtk::CheckButton>()
+        .unwrap();
+    recent.set_active(true);
+    let presence = named(&page, "skill-in-presence")
+        .unwrap()
+        .downcast::<gtk::CheckButton>()
+        .unwrap();
+    presence.set_active(true);
+    assert!(recent.is_active() && presence.is_active());
+    let mode = named(&page, "skill-source-captured")
+        .unwrap()
+        .downcast::<gtk::Button>()
+        .unwrap();
+    mode.emit_clicked();
+    assert!(named(&page, "skill-captured-set-II").unwrap().is_visible());
+    let set = named(&page, "skill-captured-set-II")
+        .unwrap()
+        .downcast::<gtk::ToggleButton>()
+        .unwrap();
+    set.set_active(true);
+    let summary = named(&page, "skill-source-summary")
+        .unwrap()
+        .downcast::<gtk::Label>()
+        .unwrap();
+    assert!(summary.text().contains("reference only"));
+    assert!(named(&page, "skill-group-11").is_some());
     if page.width() >= 1100 {
         assert!(rail.is_child_visible());
     }
@@ -905,7 +976,7 @@ fn status_label(state: calc::requirements::State) -> &'static str {
         ItemGranted => "Item-granted",
     }
 }
-fn skill_req(r: &calc::requirements::GemCheck) -> String {
+pub(super) fn skill_req(r: &calc::requirements::GemCheck) -> String {
     let mut parts = Vec::new();
     if let Some(l) = r.character_level_required {
         parts.push(format!("character level {l}"));
@@ -922,42 +993,6 @@ fn skill_req(r: &calc::requirements::GemCheck) -> String {
     } else {
         format!("Requires {} · {}", parts.join(", "), status_label(r.state))
     }
-}
-fn player_spell_report(r: &calc::spell_parts::SpellReport) -> gtk::Box {
-    let b = card();
-    let name = match r.spell {
-        calc::spell_parts::PlayerSpell::ThrashingVines => "Thrashing Vines",
-        calc::spell_parts::PlayerSpell::Thunderstorm => "Thunderstorm",
-    };
-    b.append(&section(name));
-    b.append(&note_line(&format!(
-        "{} · effective level {} · {} mana per use",
-        r.part, r.effective_level, r.mana_per_use
-    )));
-    let line = |tag: &str, h: &calc::spell_parts::Hit| {
-        format!(
-            "{tag}: {:.0}–{:.0} before crit · {} expected average hit",
-            h.total.low,
-            h.total.high,
-            number(h.expected_average)
-        )
-    };
-    b.append(&label(&line("Ordinary", &r.normal)));
-    if let Some(h) = r.overgrown.as_ref() {
-        b.append(&label(&line("Overgrown", h)));
-    }
-    let trace = gtk::Expander::new(Some("Damage and cost sources"));
-    let details = vertical(4);
-    details.append(&label(&format!(
-        "{:.2}% ordinary crit chance · {} base mana",
-        r.crit_chance, r.base_mana_per_use
-    )));
-    for source in &r.sources {
-        details.append(&label(source));
-    }
-    trace.set_child(Some(&details));
-    b.append(&trace);
-    b
 }
 fn note_line(text: &str) -> gtk::Label {
     styled(text, "planner-note")
@@ -1109,94 +1144,13 @@ fn mount_overview_tree(
     });
 }
 
-fn overview_gem_grid(data: &Value, checks: Option<calc::requirements::Report>) -> gtk::Widget {
-    let group = gtk::FlowBox::builder()
-        .selection_mode(gtk::SelectionMode::None)
-        .homogeneous(true)
-        .min_children_per_line(1)
-        .max_children_per_line(4)
-        .column_spacing(7)
-        .row_spacing(7)
-        .build();
-    group.set_valign(gtk::Align::Start);
-    let list = vertical(4);
-    let preview = vertical(5);
-    preview.append(&styled("SELECTED GEM", "kicker"));
-    let selected = vertical(0);
-    preview.append(&selected);
-    let checks = std::rc::Rc::new(checks);
-    let mut group_lead: Option<gtk::ToggleButton> = None;
-    for g in data["gems"].as_array().into_iter().flatten() {
-        let name = text(g, "name");
-        let tile = vertical(5);
-        let b = gtk::ToggleButton::new();
-        b.add_css_class("overview-gem-select");
-        let row = gtk::Box::new(gtk::Orientation::Horizontal, 5);
-        if let Some(pic) = boxed_art(text(g, "art"), name, 25) {
-            row.append(&pic);
-        }
-        let title = vertical(2);
-        title.append(&styled(name, "overview-gem-name"));
-        if let Some(level) = g["lv"].as_u64() {
-            title.append(&note_line(&format!("Base Lv {level}")));
-        }
-        row.append(&title);
-        b.set_child(Some(&row));
-        b.update_property(&[gtk::accessible::Property::Label(name)]);
-        if let Some(lead) = &group_lead {
-            b.set_group(Some(lead));
-        }
-        let (g, selected, report) = (g.clone(), selected.downgrade(), checks.clone());
-        let details = gem_details(&g);
-        if !details.is_empty() {
-            b.set_tooltip_text(Some(&details.join("\n")));
-        }
-        tile.add_css_class("overview-gem-tile");
-        tile.append(&b);
-        for link in g["links"].as_array().into_iter().flatten() {
-            let item = gtk::Box::new(gtk::Orientation::Horizontal, 5);
-            item.add_css_class("overview-support");
-            if let Some(art) = boxed_art(text(link, "art"), text(link, "name"), 18) {
-                item.append(&art);
-            }
-            item.append(&label(text(link, "name")));
-            let effect = gem_details(link);
-            if !effect.is_empty() {
-                item.set_tooltip_text(Some(&effect.join("\n")));
-            }
-            tile.append(&item);
-        }
-        let placement = if name == "Heart of Ice" {
-            "Equipment skill"
-        } else {
-            "Active gem"
-        };
-        b.connect_toggled(move |b| {
-            if b.is_active()
-                && let Some(panel) = selected.upgrade()
-            {
-                while let Some(w) = panel.first_child() {
-                    panel.remove(&w);
-                }
-                panel.append(&gem(&g, 0, placement, None, report.as_ref().as_ref()));
-            }
-        });
-        if group_lead.is_none() {
-            group_lead = Some(b.clone());
-            b.set_active(true);
-        }
-        group.insert(&tile, -1);
-    }
-    list.append(&group);
-    crate::overview_layout::Layout::columns(&list, &preview, 840, 68).upcast()
-}
 fn overview_release() -> std::path::PathBuf {
     std::env::var_os("DEMON_DATA_DIR")
         .map(std::path::PathBuf::from)
         .unwrap_or_else(catalog::default_release)
 }
 
-fn captured_overview_gear(source: &Value, plan: &Value, set: &str) -> Value {
+pub(super) fn captured_overview_gear(source: &Value, plan: &Value, set: &str) -> Value {
     let mut gear = crate::armory::capture_set(source, plan, set);
     let release = overview_release();
     if let Some(items) = gear.as_object_mut() {
@@ -1332,7 +1286,12 @@ fn captured_sheet(source: &Value, set: &str) -> gtk::Box {
     c
 }
 
-pub fn overview_campaign(data: &Value, stack: &gtk::Stack, ledger: Option<&Value>) -> gtk::Widget {
+pub fn overview_campaign(
+    data: &Value,
+    stack: &gtk::Stack,
+    ledger: Option<&Value>,
+    gem_action: Option<crate::skill_browser::GemEdit>,
+) -> gtk::Widget {
     let projected = builds::socket_projection::evaluate(data);
     let fixture = match projected.as_ref() {
         Ok(p) => &p.fixture,
@@ -1460,7 +1419,8 @@ pub fn overview_campaign(data: &Value, stack: &gtk::Stack, ledger: Option<&Value
     let gear = vertical(13);
     gear.add_css_class("overview-chapter");
     gear.add_css_class("overview-equipment");
-    let skills = chapter("03  /  SKILLS AND LINKS", "Skill Gems");
+    let skills = vertical(10);
+    skills.add_css_class("overview-chapter");
     let path = chapter("04  /  PATHING", "Passive Tree");
     for (key, name, target, n) in [
         ("guide", "Build guide", &guide, 1),
@@ -1542,17 +1502,11 @@ pub fn overview_campaign(data: &Value, stack: &gtk::Stack, ledger: Option<&Value
     let gear_title = vertical(4);
     gear_title.append(&styled("PROJECT DEMON MAGUS  /  LOADOUT", "kicker"));
     gear_title.append(&heading("Equipment"));
-    let header_commands = gtk::FlowBox::builder()
-        .selection_mode(gtk::SelectionMode::None)
-        .column_spacing(4)
-        .row_spacing(4)
-        .max_children_per_line(3)
-        .build();
-    header_commands.set_halign(gtk::Align::End);
-    header_commands.insert(&follow(stack, "equipment", "Open Equipment"), -1);
+    let header_commands = crate::skill_layout::Rows::wrap(true);
+    header_commands.add(&follow(stack, "equipment", "Open Equipment"));
     let diff = follow(stack, "gear-diff", "Equipment Diff");
     diff.add_css_class("overview-gear-action");
-    header_commands.insert(&diff, -1);
+    header_commands.add(&diff);
 
     let plan = crate::armory::planned(data);
     let board = vertical(10);
@@ -1629,7 +1583,7 @@ pub fn overview_campaign(data: &Value, stack: &gtk::Stack, ledger: Option<&Value
             ],
             "planned-gear",
         );
-        header_commands.prepend(&mode);
+        mode.insert_before(&header_commands, header_commands.first_child().as_ref());
         let sets = gtk::Stack::new();
         sets.set_widget_name("overview-capture-sets");
         sets.set_hhomogeneous(false);
@@ -1687,106 +1641,12 @@ pub fn overview_campaign(data: &Value, stack: &gtk::Stack, ledger: Option<&Value
         gear.append(&planned_columns);
     }
 
-    skills.append(&button_bar(
-        stack,
-        &[("skills", "Open Skill Gems"), ("minions", "Open Minions")],
+    skills.append(&crate::skill_browser::page(
+        data,
+        verified.ok(),
+        Some(stack),
+        gem_action,
     ));
-    skills.append(&overview_gem_grid(data, verified.ok()));
-    let calc_box = card();
-    calc_box.add_css_class("overview-calculator");
-    calc_box.append(&section("Skill damage calculator"));
-    calc_box.append(&note_line("Uses this build’s planned equipment, gems and passives. Hit damage, tooltip DPS and mana cost are different readings."));
-    let roles = gtk::Stack::new();
-    roles.set_widget_name("overview-damage-result");
-    roles.set_vhomogeneous(false);
-    roles.set_hhomogeneous(false);
-    let selected = gtk::DropDown::from_strings(&[
-        "Entangle · Fissure",
-        "Thrashing Vines · Vine hit",
-        "Thunderstorm · Lightning impact",
-    ]);
-    selected.set_widget_name("overview-damage-skill");
-    selected.update_property(&[gtk::accessible::Property::Label("Damage skill")]);
-    selected.set_halign(gtk::Align::Start);
-    match result {
-        Ok(r) => {
-            let b = vertical(7);
-            let metrics = dashboard_grid();
-            metrics.insert(
-                &metric(
-                    "FISSURE TOOLTIP DPS",
-                    &number(r.dps),
-                    &format!("Effective level {}", r.effective),
-                ),
-                -1,
-            );
-            metrics.insert(
-                &metric(
-                    "MANA PER SECOND",
-                    &format!("{:.2}/s", r.mana_per_second),
-                    &format!("{:.0} mana per cast · before recovery", r.mana_per_cast),
-                ),
-                -1,
-            );
-            b.append(&metrics);
-            let ex = gtk::Expander::new(Some("Entangle calculation sources"));
-            let lines = vertical(3);
-            lines.append(&label(&format!("{:.0}–{:.0} non-critical hit · {:.1}% crit chance · {:.2} actual casts/s before tooltip rounding", r.low, r.high, r.crit, r.cast_rate)));
-            for source in r.sources {
-                lines.append(&label(&source));
-            }
-            ex.set_child(Some(&lines));
-            b.append(&ex);
-            roles.add_named(&b, Some("entangle"));
-        }
-        Err(e) => {
-            roles.add_named(&note_line(e), Some("entangle"));
-        }
-    }
-    for (key, spell) in [
-        ("vines", calc::spell_parts::PlayerSpell::ThrashingVines),
-        ("storm", calc::spell_parts::PlayerSpell::Thunderstorm),
-    ] {
-        match calc::spell_parts::evaluate(data, spell) {
-            Ok(r) => {
-                roles.add_named(&player_spell_report(&r), Some(key));
-            }
-            Err(e) => {
-                roles.add_named(&note_line(e), Some(key));
-            }
-        }
-    }
-    let weak = roles.downgrade();
-    selected.connect_selected_notify(move |s| {
-        if let (Some(roles), Some(name)) = (
-            weak.upgrade(),
-            ["entangle", "vines", "storm"].get(s.selected() as usize),
-        ) {
-            roles.set_visible_child_name(name);
-        }
-    });
-    calc_box.append(&selected);
-    calc_box.append(&roles);
-    skills.append(&calc_box);
-    if let Ok(r) = calc::minions::evaluate(data, calc::minions::MinionOptions::default()) {
-        let roster = card();
-        roster.append(&section("Minion actions"));
-        for a in &r.basic_actions {
-            roster.append(&label(&format!(
-                "{} · {} modeled DPS per minion · {} selected",
-                a.name,
-                number(a.dps_per_minion),
-                a.count
-            )));
-        }
-        if let Some(m) = r.magus {
-            roster.append(&note_line(&format!(
-                "Demon Magus Lv {} · {} socketed spells. No sustained cast rate inferred.",
-                m.effective_level, m.distinct_spells
-            )));
-        }
-        skills.append(&roster);
-    }
     if is_magus && data["workspace_id"].as_i64() == Some(0) {
         let evidence = crate::evidence_view::overview_observations();
         evidence.add_css_class("overview-calculator");
@@ -1812,7 +1672,7 @@ pub fn overview_campaign(data: &Value, stack: &gtk::Stack, ledger: Option<&Value
     frame.upcast()
 }
 
-fn gem_details(v: &Value) -> Vec<String> {
+pub(super) fn gem_details(v: &Value) -> Vec<String> {
     let mut rows = Vec::new();
     if let Some(cost) = v["mult"].as_u64() {
         rows.push(format!("Cost multiplier: {cost}%"));
@@ -1834,7 +1694,7 @@ fn gem_details(v: &Value) -> Vec<String> {
     }
     rows
 }
-fn gem(
+pub(super) fn gem(
     v: &Value,
     depth: usize,
     placement: &str,
@@ -1844,7 +1704,13 @@ fn gem(
     let c = vertical(4);
     c.add_css_class(if depth == 0 { "plan-card" } else { "plan-gem" });
     let row = gtk::Box::new(gtk::Orientation::Horizontal, 8);
-    if let Some(a) = boxed_art(text(v, "art"), text(v, "name"), 34) {
+    let art = text(v, "art");
+    let picture = if art.starts_with("poe2-gems/") {
+        crate::catalog_art::picture_scaled(&format!("assets/{art}"), text(v, "name"), 34, 34)
+    } else {
+        boxed_art(art, text(v, "name"), 34)
+    };
+    if let Some(a) = picture {
         row.append(&a);
     }
     let n = text(v, "name");
@@ -1910,56 +1776,30 @@ fn gem(
     }
     c
 }
-pub fn skills(data: &Value) -> gtk::ScrolledWindow {
-    let projection = builds::socket_projection::evaluate(data);
-    let data = projection.as_ref().map(|p| &p.fixture).unwrap_or(data);
+pub fn skills(
+    data: &Value,
+    gem_editor: Option<crate::skill_browser::GemEdit>,
+) -> gtk::ScrolledWindow {
     let b = content();
-    b.append(&heading("Skill Gems"));
-    if data["gems"].as_array().is_none_or(|x| x.is_empty()) {
-        b.append(&styled(
-            "No skill gems in this build. The native gem editor is not implemented yet.",
-            "planner-note",
-        ));
-        return scrolled(&b);
-    }
-    b.append(&styled(
-        "Planned links in order. Hover over a gem or expand its details to see the recorded effects.",
-        "planner-note",
+    let projection = match builds::socket_projection::evaluate(data) {
+        Ok(p) => p,
+        Err(e) => {
+            b.append(&heading("Skill Gems"));
+            b.append(&note_line(&format!(
+                "Saved effects could not be verified: {e}"
+            )));
+            return scrolled(&b);
+        }
+    };
+    let checks =
+        calc::requirements::evaluate(&projection.fixture, calc::requirements::Options::default())
+            .ok();
+    b.append(&crate::skill_browser::page(
+        &projection.fixture,
+        checks,
+        None,
+        gem_editor,
     ));
-    let checks = calc::requirements::evaluate(data, calc::requirements::Options::default()).ok();
-    if let Some(report) = &checks {
-        let c = &report.support_capacity;
-        b.append(&styled(
-            &format!(
-                "Support capacity · Str {}/{} · Dex {}/{} · Int {}/{} · {}",
-                c.used[0],
-                pair(c.available[0]),
-                c.used[1],
-                pair(c.available[1]),
-                c.used[2],
-                pair(c.available[2]),
-                status_label(c.state)
-            ),
-            "planner-note",
-        ));
-    }
-    let grid = gtk::FlowBox::builder()
-        .selection_mode(gtk::SelectionMode::None)
-        .homogeneous(true)
-        .min_children_per_line(1)
-        .max_children_per_line(3)
-        .column_spacing(10)
-        .row_spacing(10)
-        .build();
-    for g in data["gems"].as_array().into_iter().flatten() {
-        let place = if text(g, "name") == "Heart of Ice" {
-            "Equipment skill · Clasped Sceptre"
-        } else {
-            "Active gem"
-        };
-        grid.insert(&gem(g, 0, place, None, checks.as_ref()), -1);
-    }
-    b.append(&grid);
     scrolled(&b)
 }
 #[cfg(test)]

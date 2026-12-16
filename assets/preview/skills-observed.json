@@ -1,0 +1,2385 @@
+{
+  "schema": 1,
+  "version": "1.0.0.4",
+  "id": "in-game",
+  "label": "In-game skill gems · updated 15:07",
+  "reference": true,
+  "observed": true,
+  "notes": "Set I reads from the latest visible skill rows; Set II preserves the previous captures. Shared support artwork does not identify a tier. Older benchmark values are comparison evidence and do not drive current DPS.",
+  "shots": [
+    {
+      "file": "Bildschirmfoto_20261215_033819.png",
+      "sha256": "5c6795a65c6bb1a2166cc9796269c6c2f9de916dada6c14fa884653e43d75c94"
+    },
+    {
+      "file": "Bildschirmfoto_20261215_033802.png",
+      "sha256": "2a37665f2d9ea3453ce9b6dc59bd037ed68ded5540acd345cf833cdf72595c53"
+    },
+    {
+      "file": "Bildschirmfoto_20261215_051424_83b21d.png",
+      "sha256": "4ba016b5b2a95fb247fcb66118944f819e8324c657c55175373e722494978647",
+      "tooltip": "Accelerated Growth"
+    },
+    {
+      "file": "Bildschirmfoto_20261215_051430_14d7da.png",
+      "sha256": "288b6ce1e88e9c2944116dd79f6aa44ce6f239f40e55210bf437be13d89eb6d6",
+      "tooltip": "Physical Mastery"
+    },
+    {
+      "file": "Bildschirmfoto_20261215_051437_a6e990.png",
+      "sha256": "eebd631bf8ebf8569a2ea09bd4ddbe58543dbdb93ea6e6f748fdab5dcb159210",
+      "tooltip": "Zenith I"
+    },
+    {
+      "file": "Bildschirmfoto_20261215_051452_d6f5e5.png",
+      "sha256": "97f4f85aafa2c6d4f3cb58af62e2db7138f07e0dec73acd0b469a22ea9e02b76",
+      "tooltip": "Cold Attunement"
+    },
+    {
+      "file": "Bildschirmfoto_20261215_051444_ed620b.png",
+      "sha256": "a8336c3c529edc2aadc8f363335bdf43c4c7fbc0182454fbabe7cb27ebcf3ad7",
+      "tooltip": "Cold Attunement (2nd capture)"
+    },
+    {
+      "file": "Bildschirmfoto_20261215_051458_078f5b.png",
+      "sha256": "61681e6ae08f77fdfc002f4265d22c1394ff6cdc88833bb7fc256bf80c60ba4c",
+      "tooltip": "Freeze"
+    },
+    {
+      "file": "Bildschirmfoto_20261215_045401.png",
+      "sha256": "4d3efde3d0d5e88f818add0de93d4e0708ca7ac3dd8c861c1a06d630964d70fc",
+      "tooltip": "Hound and historical Magus support rows"
+    },
+    {
+      "file": "Bildschirmfoto_20261215_045416.png",
+      "sha256": "d8565ae34a6a064cb9ba7a5f42f9fa925640bcb35be3092ece8f5a769b0cccca",
+      "tooltip": "Essence Drain, Plague Harvester"
+    },
+    {
+      "file": "Bildschirmfoto_20261215_045432.png",
+      "sha256": "42848a825b0e7cd3600aeff4d5e63e187ea442cdaef7e894b2af19e6f35dda1a",
+      "tooltip": "Reaver and Frost Mage sockets"
+    },
+    {
+      "file": "Bildschirmfoto_20261215_045438.png",
+      "sha256": "e6a6f49341dd6ee3d5b651510c2c9b46c69f8a128840fc262cf8df5b201336ab",
+      "tooltip": "Frost Mage and Entangle sockets"
+    },
+    {
+      "file": "Bildschirmfoto_20261215_051458.png",
+      "sha256": "61681e6ae08f77fdfc002f4265d22c1394ff6cdc88833bb7fc256bf80c60ba4c",
+      "tooltip": "Unearth sockets and clipped Pain Offering"
+    },
+    {
+      "file": "Bildschirmfoto_20261215_061841.png",
+      "sha256": "65ef0eccc715fa164a876f6d6c746d4e6770f1948940620b3313ac346594a0bb",
+      "tooltip": "Heart of Ice with Potent Exposure"
+    },
+    {
+      "file": "Bildschirmfoto_20261215_075725.png",
+      "sha256": "6346d51f882740662577de8cb80c1d6c3e30de19af7d307b475da2b43887b0c9",
+      "tooltip": "Magus Cold Attunement, Set I Warrior, Power Siphon and Heart of Ice header"
+    },
+    {
+      "file": "Bildschirmfoto_20261215_083959.png",
+      "sha256": "ae3df9de43a0fc76848ef55a4e6e290ad0c063cdae3f40132250b378000392e9",
+      "tooltip": "Combat HUD minion counts and Spirit"
+    },
+    {
+      "file": "dashboard_20261215_093215_58967fd3_Bildschirmfoto_20261215_091659_c920ed.png",
+      "sha256": "3434ef079525e0072abe3952a89ea64ab264fb1436f983bf7cf365ccebd996fe",
+      "tooltip": "Freeze tooltip (Entangle row visible: 5/5 sockets filled)"
+    },
+    {
+      "file": "dashboard_20261215_093215_46b8590e_Bildschirmfoto_20261215_091647_eb2589.png",
+      "sha256": "74f297f8722ca105f91c2da43edd10a6430bb6f8a601b9ed9a575ce613f53f82",
+      "tooltip": "Cold Attunement tooltip"
+    },
+    {
+      "file": "dashboard_20261215_093215_ed83c4bb_Bildschirmfoto_20261215_091638_bdf82e.png",
+      "sha256": "e1a2a4dd62d2fc84d74b7d7fd14a4f7eda5ab4565d520aca315964af15818e1a",
+      "tooltip": "Brittle Armour tooltip"
+    },
+    {
+      "file": "dashboard_20261215_093215_7ec5e229_Bildschirmfoto_20261215_091631_a1c0ab.png",
+      "sha256": "13802f1a20a14e3c6a104b31d86c63431ab1693de0ad2b625caaa4b936b625d4",
+      "tooltip": "Ice Bite II tooltip (1st)"
+    },
+    {
+      "file": "dashboard_20261215_093216_d08750bd_Bildschirmfoto_20261215_091617_955b3c.png",
+      "sha256": "23e6f199aca4a41f12529084d3e90bd4d1255ab23ea6573aae26cba0279f32b0",
+      "tooltip": "Ice Bite II tooltip (2nd)"
+    }
+  ],
+  "groups": [
+    {
+      "id": "Metadata/Items/Gem/SkillGemAscendancySummonInfernalHound",
+      "lv": 17,
+      "cap": 3,
+      "links": [
+        {
+          "unknown": true,
+          "label": "Loyalty / Romira’s Requital · shared artwork",
+          "art": "5e25af34c6852e9eaadb.webp"
+        },
+        {
+          "unknown": true,
+          "label": "Infernal Legion · tier not shown",
+          "art": "034929e110f9c6319119.webp"
+        },
+        {
+          "unknown": true,
+          "label": "Feeding Frenzy · tier not shown",
+          "art": "e6257297066d4d150264.webp"
+        }
+      ],
+      "evidence": "04:54 skill-panel row. Three supports are visible; no more recent skill-panel capture."
+    },
+    {
+      "id": "Metadata/Items/Gems/SkillGemDemonMagus",
+      "lv": 17,
+      "cap": 3,
+      "links": [
+        {
+          "id": "Metadata/Items/Gem/SkillGemThrashingVines",
+          "lv": null,
+          "evidence": "First socket visible again at 07:57."
+        },
+        {
+          "id": "Metadata/Items/Gems/SupportGemColdInfusion",
+          "lv": null,
+          "evidence": "Name is readable in the 07:57 tooltip."
+        },
+        {
+          "id": "Metadata/Items/Gems/SkillGemThunderstorm",
+          "lv": null,
+          "evidence": "Third socket visible again at 07:57."
+        }
+      ],
+      "badge": "II",
+      "evidence": "Latest visible sockets at 07:57. Parent header is obscured; level 17 and Set II are from the earlier clear capture. At 04:54 the middle socket was Enfeeble, not Entangle. Cold Attunement now occupies that slot. Child gem levels not shown.",
+      "recordedSets": {
+        "I": {
+          "lv": 16,
+          "evidence": "15:07 screenshot: current Set I displayed effective level; no extra level bonuses added to the capture."
+        }
+      }
+    },
+    {
+      "id": "Metadata/Items/Gem/SkillGemHeartOfIce",
+      "lv": 13,
+      "cap": 3,
+      "links": [
+        {
+          "id": "Metadata/Items/Gem/SupportGemStripAway",
+          "lv": null,
+          "evidence": "The 06:18 tooltip names it; confirmed by the owner at 08:00."
+        },
+        {
+          "id": "Metadata/Items/Gems/SupportGemClarity",
+          "lv": null,
+          "evidence": "Owner confirmed Clarity; free Spirit went from 16 to 6 at the same 402 total, matching 10-Spirit Clarity I. Exact physical socket order is not re-shown."
+        },
+        null
+      ],
+      "badge": "II",
+      "evidence": "Level 13 / Set II readable at 07:57. Clarity adds 10 reserved Spirit on top of base reservations.",
+      "recordedSets": {
+        "I": {
+          "lv": 15,
+          "evidence": "15:07 screenshot: current Set I displayed effective level; no extra level bonuses added to the capture. Potent Exposure and Clarity persist by artwork; DMG badge 9,128 is not hit DPS.",
+          "cap": 3,
+          "links": [
+            {
+              "id": "Metadata/Items/Gem/SupportGemStripAway",
+              "lv": null,
+              "evidence": "The 06:18 tooltip names it; confirmed by the owner at 08:00."
+            },
+            {
+              "id": "Metadata/Items/Gems/SupportGemClarity",
+              "lv": null,
+              "evidence": "Owner confirmed Clarity; free Spirit went from 16 to 6 at the same 402 total, matching 10-Spirit Clarity I. Exact physical socket order is not re-shown."
+            },
+            null
+          ]
+        }
+      }
+    },
+    {
+      "id": "Metadata/Items/Gems/SkillGemPowerSiphon",
+      "lv": 17,
+      "cap": 4,
+      "links": [
+        null,
+        null,
+        null,
+        null
+      ],
+      "badge": "II",
+      "evidence": "07:57: level 17 / Set II / four open empty sockets. Row badge was 739 DPS, not an isolated calculated result.",
+      "recordedSets": {
+        "I": {
+          "lv": 20,
+          "evidence": "15:07 screenshot: current Set I displayed effective level; no extra level bonuses added to the capture."
+        }
+      }
+    },
+    {
+      "id": "Metadata/Items/Gems/SkillGemSkeletalWarriorWeaponSkill",
+      "lv": 15,
+      "cap": 3,
+      "links": [
+        {
+          "unknown": true,
+          "label": "Meat Shield / Brutus’ Brain · shared artwork (Set I)",
+          "art": "f5f7720e217ff6efe069.webp"
+        },
+        null,
+        null
+      ],
+      "badge": "I",
+      "count": 2,
+      "socketsObscured": false,
+      "evidence": "07:57 Set I shows 2 warriors, level 15, one filled socket. Earlier Set II shows level 17 and 2, but its socket row is cropped; not assumed to be the same support."
+    },
+    {
+      "id": "Metadata/Items/Gems/SkillGemBindSpectre",
+      "lv": 17,
+      "cap": 4,
+      "links": [
+        {
+          "unknown": true,
+          "label": "Minion Splash · tier not shown",
+          "art": "68eafe8d55fd9c3c9266.webp"
+        },
+        {
+          "unknown": true,
+          "label": "Brutality family · variant not shown",
+          "art": "44b5a620a1bbab4f900c.webp"
+        },
+        {
+          "unknown": true,
+          "label": "Rapid Attacks · tier not shown",
+          "art": "201efc45e79c0427669f.webp"
+        },
+        {
+          "id": "Metadata/Items/Gem/SupportGemMuster",
+          "lv": null,
+          "evidence": "The 04:54 socket image matches Muster."
+        }
+      ],
+      "badge": "II",
+      "count": 3,
+      "displayName": "Spectre: Plague Harvester",
+      "evidence": "Support row from 04:54; count ×3 still visible in the 08:39 combat HUD.",
+      "recordedSets": {
+        "I": {
+          "lv": 16,
+          "evidence": "15:07 screenshot: current Set I displayed effective level; no extra level bonuses added to the capture.",
+          "count": 3
+        }
+      }
+    },
+    {
+      "id": "Metadata/Items/Gems/SkillGemSkeletalReaver",
+      "lv": 16,
+      "cap": 3,
+      "links": [
+        {
+          "unknown": true,
+          "label": "Rapid Attacks · tier not shown",
+          "art": "201efc45e79c0427669f.webp"
+        },
+        {
+          "id": "Metadata/Items/Gems/SupportGemColdInfusion",
+          "lv": null,
+          "evidence": "The 04:54 socket matches the separately confirmed Cold Attunement artwork."
+        },
+        null
+      ],
+      "badge": "II",
+      "count": 3,
+      "evidence": "Support row and displayed level 16 are from 04:54. The 08:39 combat HUD shows three Reavers instead of the earlier two. The 09:16 panel confirms its Command: Enrage row (not a separate socketed gem).",
+      "recordedSets": {
+        "I": {
+          "lv": 16,
+          "evidence": "15:07 screenshot: current Set I displayed effective level; no extra level bonuses added to the capture.",
+          "count": 3
+        }
+      }
+    },
+    {
+      "id": "Metadata/Items/Gems/SkillGemSkeletalFrostMage",
+      "lv": 15,
+      "cap": 4,
+      "links": [
+        {
+          "id": "Metadata/Items/Gems/SupportGemGlaciation",
+          "lv": null
+        },
+        {
+          "id": "Metadata/Items/Gems/SupportGemDeepFreeze",
+          "lv": null
+        },
+        {
+          "id": "Metadata/Items/Gems/SupportGemFrostNexus",
+          "lv": null
+        },
+        null
+      ],
+      "badge": "II",
+      "count": 1,
+      "evidence": "09:16 panel: displayed level 15 and Command: Ice Armour row DPS 217 (not basic attack DPS). Set II badge and socket identities are carried from the earlier clear capture; the 09:16 tooltip obscures the badge.",
+      "recordedSets": {
+        "I": {
+          "lv": 16,
+          "evidence": "15:07 screenshot: current Set I displayed effective level; no extra level bonuses added to the capture.",
+          "count": 1
+        }
+      }
+    },
+    {
+      "id": "Metadata/Items/Gem/SkillGemEntangle",
+      "lv": 17,
+      "cap": 5,
+      "links": [
+        {
+          "id": "Metadata/Items/Gems/SupportGemExplosiveGrowth",
+          "lv": null,
+          "evidence": "09:16 panel, socket 1: Accelerated Growth; artwork matched against the captured or previously confirmed tooltip."
+        },
+        {
+          "id": "Metadata/Items/Gems/SupportGemIceBiteTwo",
+          "lv": null,
+          "evidence": "09:16 panel, socket 2: Ice Bite II; artwork matched against the captured or previously confirmed tooltip."
+        },
+        {
+          "id": "Metadata/Items/Gems/SupportGemBrittleArmour",
+          "lv": null,
+          "evidence": "09:16 panel, socket 3: Brittle Armour; artwork matched against the captured or previously confirmed tooltip."
+        },
+        {
+          "id": "Metadata/Items/Gems/SupportGemColdInfusion",
+          "lv": null,
+          "evidence": "09:16 panel, socket 4: Cold Attunement; artwork matched against the captured or previously confirmed tooltip."
+        },
+        {
+          "id": "Metadata/Items/Gems/SupportGemGlaciation",
+          "lv": null,
+          "evidence": "09:16 panel, socket 5: Freeze; artwork matched against the captured or previously confirmed tooltip."
+        }
+      ],
+      "badge": "II",
+      "recordedSets": {
+        "I": {
+          "lv": 21,
+          "evidence": "19:53 owner-confirmed effective level 21 for current Set I, after Horror Beads was confirmed equipped. The support socket order is unchanged from the prior capture.",
+          "levelConfirmedAfterAmulet": true,
+          "levelSource": "Sentinel_edc1175c5f5c81919a4f052bc0f28bf2"
+        }
+      },
+      "evidence": "09:16 player respec: five supports in shown socket order. Level 17 and Set II are carried from the previous readable Entangle capture; the latest support screenshots cover those fields. This calculation is not a new game tooltip reading."
+    },
+    {
+      "id": "Metadata/Items/Gems/SkillGemEssenceDrain",
+      "lv": 12,
+      "badge": "II",
+      "cap": 3,
+      "links": [
+        {
+          "unknown": true,
+          "label": "Chain · tier not shown",
+          "art": "a442ef47eff8a2a7fcc4.webp"
+        },
+        {
+          "id": "Metadata/Items/Gem/SupportGemChaoticFreeze",
+          "lv": null
+        },
+        {
+          "unknown": true,
+          "label": "Efficiency · tier not shown",
+          "art": "de52e64eb1d9ed578f03.webp"
+        }
+      ],
+      "evidence": "04:54 skill-panel row; these were the three unlocked sockets.",
+      "socketsObscured": false,
+      "recordedSets": {
+        "I": {
+          "lv": 16,
+          "evidence": "15:07 screenshot: current Set I displayed effective level; no extra level bonuses added to the capture."
+        }
+      }
+    },
+    {
+      "id": "Metadata/Items/Gem/SkillGemUnearth",
+      "lv": 18,
+      "badge": "I",
+      "cap": 5,
+      "links": [
+        {
+          "unknown": true,
+          "label": "Prolonged Duration · tier not shown",
+          "art": "372f8c2df57f5b5a06ec.webp"
+        },
+        {
+          "unknown": true,
+          "label": "Armour Break family · variant not shown",
+          "art": "4bb6a50380260ebd648d.webp"
+        },
+        {
+          "unknown": true,
+          "label": "Efficiency · tier not shown",
+          "art": "de52e64eb1d9ed578f03.webp"
+        },
+        null,
+        null
+      ],
+      "evidence": "09:16 panel: displayed level 18, Set I, rounded skill-list DPS 578. Earlier displayed level 20 was Set II; these are distinct weapon-set captures, not base gem levels. Socket details below the latest crop are carried from the 05:14 capture.",
+      "socketsObscured": false
+    },
+    {
+      "id": "Metadata/Items/Gems/SkillGemPainOffering",
+      "lv": 13,
+      "badge": "II",
+      "cap": 0,
+      "links": [],
+      "evidence": "05:14 skill name / level / Set II visible; support row off-screen.",
+      "socketsObscured": true
+    }
+  ],
+  "sources": {
+    "skill-editor/equipped-skills.json": "244913a624772fed95928dd4ba6db3729f9fb1d1bc52b4c4fafbaa16054f7c69",
+    "skill-editor/equipped-skills-0514.archive.json": "bd2e5958d66623b5ecbcc375971ae3b54a9cbf6dffa77ba09008b73e7b8bd6c9",
+    "skill-editor/planned-skills.json": "924158532e5566797093b9a6dece5ea7b9550c68981dff7e4659ed412a47ebeb",
+    "skill-editor/damage-benchmarks.json": "e478fb44fb599c509edd23287b7b9ff62dc79d9c8222e36cc31d61ebce908d45",
+    "skill-editor/art_sources.json": "f63b115533ea046a297d8dd71f7ba36fc6bdda86578315e3606a8366dc7584f1"
+  },
+  "views": {
+    "I": {
+      "groups": [
+        {
+          "id": "Metadata/Items/Gem/SkillGemAscendancySummonInfernalHound",
+          "lv": 17,
+          "cap": 3,
+          "links": [
+            {
+              "unknown": true,
+              "label": "Loyalty / Romira’s Requital · shared artwork",
+              "art": "poe2-gems/5e25af34c6852e9eaadb.webp",
+              "kind": "unknown",
+              "name": "Loyalty / Romira’s Requital · shared artwork",
+              "artSource": "https://repoe-fork.github.io/poe2/Art/2DArt/SkillIcons/Support/4k/TrustyCompanionSupport.webp"
+            },
+            {
+              "unknown": true,
+              "label": "Infernal Legion · tier not shown",
+              "art": "poe2-gems/034929e110f9c6319119.webp",
+              "kind": "unknown",
+              "name": "Infernal Legion · tier not shown",
+              "artSource": "https://repoe-fork.github.io/poe2/Art/2DArt/SkillIcons/Support/4k/InfernalLegionSupport.webp"
+            },
+            {
+              "unknown": true,
+              "label": "Feeding Frenzy · tier not shown",
+              "art": "poe2-gems/e6257297066d4d150264.webp",
+              "kind": "unknown",
+              "name": "Feeding Frenzy · tier not shown",
+              "artSource": "https://repoe-fork.github.io/poe2/Art/2DArt/SkillIcons/Support/4k/FeedingFrenzySupport.webp"
+            }
+          ],
+          "evidence": "04:54 skill-panel row. Three supports are visible; no more recent skill-panel capture.",
+          "name": "Summon Infernal Hound",
+          "origin": "ascendancy",
+          "levelKind": "displayed_effective",
+          "capacityKnown": true,
+          "art": "poe2-gems/6f10bbe1f57fc7a447fb.webp",
+          "artSource": "https://repoe-fork.github.io/poe2/Art/2DArt/SkillIcons/4k/WitchSummonInfernalFamiliar.webp",
+          "captureSet": null,
+          "socketCaptureSet": null,
+          "recordedOutsideSet": false
+        },
+        {
+          "id": "Metadata/Items/Gems/SkillGemDemonMagus",
+          "lv": 16,
+          "cap": 3,
+          "links": [
+            {
+              "id": "Metadata/Items/Gem/SkillGemThrashingVines",
+              "lv": null,
+              "evidence": "First socket visible again at 07:57.",
+              "name": "Thrashing Vines",
+              "kind": "socketed_spell",
+              "art": "poe2-gems/219a74964c2405dcc8ff.webp",
+              "artSource": "https://repoe-fork.github.io/poe2/Art/2DArt/SkillIcons/4k/DruidAwakenedForest.webp"
+            },
+            {
+              "id": "Metadata/Items/Gems/SupportGemColdInfusion",
+              "lv": null,
+              "evidence": "Name is readable in the 07:57 tooltip.",
+              "name": "Cold Attunement",
+              "kind": "support",
+              "art": "poe2-gems/811aa85cd5891db01735.webp",
+              "artSource": "https://repoe-fork.github.io/poe2/Art/2DArt/SkillIcons/Support/4k/AddedColdDamageSupport.webp"
+            },
+            {
+              "id": "Metadata/Items/Gems/SkillGemThunderstorm",
+              "lv": null,
+              "evidence": "Third socket visible again at 07:57.",
+              "name": "Thunderstorm",
+              "kind": "socketed_spell",
+              "art": "poe2-gems/714d08f4c2b73a94cb6a.webp",
+              "artSource": "https://repoe-fork.github.io/poe2/Art/2DArt/SkillIcons/4k/LightningStormSkill.webp"
+            }
+          ],
+          "badge": "I",
+          "evidence": "15:07 screenshot: current Set I displayed effective level; no extra level bonuses added to the capture.",
+          "name": "Demon Magus",
+          "origin": "ascendancy",
+          "levelKind": "displayed_effective",
+          "capacityKnown": true,
+          "art": "poe2-gems/7a506dbceadd464b03b8.webp",
+          "artSource": "https://repoe-fork.github.io/poe2/Art/2DArt/SkillIcons/4k/SpellcastingMinionSupport.webp",
+          "captureSet": "I",
+          "socketCaptureSet": "II",
+          "inheritedSockets": true,
+          "socketEvidence": "Latest visible sockets at 07:57. Parent header is obscured; level 17 and Set II are from the earlier clear capture. At 04:54 the middle socket was Enfeeble, not Entangle. Cold Attunement now occupies that slot. Child gem levels not shown."
+        },
+        {
+          "id": "Metadata/Items/Gem/SkillGemHeartOfIce",
+          "lv": 15,
+          "cap": 3,
+          "links": [
+            {
+              "id": "Metadata/Items/Gem/SupportGemStripAway",
+              "lv": null,
+              "evidence": "The 06:18 tooltip names it; confirmed by the owner at 08:00.",
+              "name": "Potent Exposure",
+              "kind": "support",
+              "art": "poe2-gems/24ebb2e8ac6f6dde7fca.webp",
+              "artSource": "https://repoe-fork.github.io/poe2/Art/2DArt/SkillIcons/Support/4k/StripAwaySupport.webp"
+            },
+            {
+              "id": "Metadata/Items/Gems/SupportGemClarity",
+              "lv": null,
+              "evidence": "Owner confirmed Clarity; free Spirit went from 16 to 6 at the same 402 total, matching 10-Spirit Clarity I. Exact physical socket order is not re-shown.",
+              "name": "Clarity I",
+              "kind": "support",
+              "art": "poe2-gems/30e21eeda16c8b05420a.webp",
+              "artSource": "https://repoe-fork.github.io/poe2/Art/2DArt/SkillIcons/Support/4k/ClaritySupport.webp"
+            },
+            null
+          ],
+          "badge": "I",
+          "evidence": "15:07 screenshot: current Set I displayed effective level; no extra level bonuses added to the capture. Potent Exposure and Clarity persist by artwork; DMG badge 9,128 is not hit DPS.",
+          "name": "Heart of Ice",
+          "origin": "item_granted",
+          "levelKind": "displayed_effective",
+          "capacityKnown": true,
+          "art": "poe2-gems/fb7b412e7497122b7512.webp",
+          "artSource": "https://repoe-fork.github.io/poe2/Art/2DArt/SkillIcons/4k/HeartofIce.webp",
+          "captureSet": "I",
+          "socketCaptureSet": "I",
+          "inheritedSockets": false
+        },
+        {
+          "id": "Metadata/Items/Gems/SkillGemPowerSiphon",
+          "lv": 20,
+          "cap": 4,
+          "links": [
+            null,
+            null,
+            null,
+            null
+          ],
+          "badge": "I",
+          "evidence": "15:07 screenshot: current Set I displayed effective level; no extra level bonuses added to the capture.",
+          "name": "Power Siphon",
+          "origin": "item_granted",
+          "levelKind": "displayed_effective",
+          "capacityKnown": true,
+          "art": "poe2-gems/00b13895e4c81fcc150a.webp",
+          "artSource": "https://repoe-fork.github.io/poe2/Art/2DArt/SkillIcons/4k/PowerSiphonWeaponSkill.webp",
+          "captureSet": "I",
+          "socketCaptureSet": "II",
+          "inheritedSockets": true,
+          "socketEvidence": "07:57: level 17 / Set II / four open empty sockets. Row badge was 739 DPS, not an isolated calculated result."
+        },
+        {
+          "id": "Metadata/Items/Gems/SkillGemSkeletalWarriorWeaponSkill",
+          "lv": 15,
+          "cap": 3,
+          "links": [
+            {
+              "unknown": true,
+              "label": "Meat Shield / Brutus’ Brain · shared artwork (Set I)",
+              "art": "poe2-gems/f5f7720e217ff6efe069.webp",
+              "kind": "unknown",
+              "name": "Meat Shield / Brutus’ Brain · shared artwork (Set I)",
+              "artSource": "https://repoe-fork.github.io/poe2/Art/2DArt/SkillIcons/Support/4k/MeatShield.webp"
+            },
+            null,
+            null
+          ],
+          "badge": "I",
+          "count": 2,
+          "socketsObscured": false,
+          "evidence": "07:57 Set I shows 2 warriors, level 15, one filled socket. Earlier Set II shows level 17 and 2, but its socket row is cropped; not assumed to be the same support.",
+          "name": "Skeletal Warrior",
+          "origin": "item_granted",
+          "levelKind": "displayed_effective",
+          "capacityKnown": true,
+          "art": "poe2-gems/1183f76c20c2f3ba4b05.webp",
+          "artSource": "https://repoe-fork.github.io/poe2/Art/2DArt/SkillIcons/4k/WitchWarriorSkeleton.webp",
+          "captureSet": "I",
+          "socketCaptureSet": "I",
+          "recordedOutsideSet": false
+        },
+        {
+          "id": "Metadata/Items/Gems/SkillGemBindSpectre",
+          "lv": 16,
+          "cap": 4,
+          "links": [
+            {
+              "unknown": true,
+              "label": "Minion Splash · tier not shown",
+              "art": "poe2-gems/68eafe8d55fd9c3c9266.webp",
+              "kind": "unknown",
+              "name": "Minion Splash · tier not shown",
+              "artSource": "https://repoe-fork.github.io/poe2/Art/2DArt/SkillIcons/Support/4k/MinionMeleeSplashSupport.webp"
+            },
+            {
+              "unknown": true,
+              "label": "Brutality family · variant not shown",
+              "art": "poe2-gems/44b5a620a1bbab4f900c.webp",
+              "kind": "unknown",
+              "name": "Brutality family · variant not shown",
+              "artSource": "https://repoe-fork.github.io/poe2/Art/2DArt/SkillIcons/Support/4k/BrutalitySupport.webp"
+            },
+            {
+              "unknown": true,
+              "label": "Rapid Attacks · tier not shown",
+              "art": "poe2-gems/201efc45e79c0427669f.webp",
+              "kind": "unknown",
+              "name": "Rapid Attacks · tier not shown",
+              "artSource": "https://repoe-fork.github.io/poe2/Art/2DArt/SkillIcons/Support/4k/FasterAttack.webp"
+            },
+            {
+              "id": "Metadata/Items/Gem/SupportGemMuster",
+              "lv": null,
+              "evidence": "The 04:54 socket image matches Muster.",
+              "name": "Muster",
+              "kind": "support",
+              "art": "poe2-gems/010d5184ae6a9c5311b9.webp",
+              "artSource": "https://repoe-fork.github.io/poe2/Art/2DArt/SkillIcons/Support/4k/VariedTroopsSupport.webp"
+            }
+          ],
+          "badge": "I",
+          "count": 3,
+          "displayName": "Spectre: Plague Harvester",
+          "evidence": "15:07 screenshot: current Set I displayed effective level; no extra level bonuses added to the capture.",
+          "name": "Spectre: Plague Harvester",
+          "origin": "gem",
+          "levelKind": "displayed_effective",
+          "capacityKnown": true,
+          "art": "poe2-gems/aaaf7cd6648400c1437c.webp",
+          "artSource": "https://repoe-fork.github.io/poe2/Art/2DArt/SkillIcons/4k/WitchBindSpectre.webp",
+          "captureSet": "I",
+          "socketCaptureSet": "II",
+          "inheritedSockets": true,
+          "socketEvidence": "Support row from 04:54; count ×3 still visible in the 08:39 combat HUD."
+        },
+        {
+          "id": "Metadata/Items/Gems/SkillGemSkeletalReaver",
+          "lv": 16,
+          "cap": 3,
+          "links": [
+            {
+              "unknown": true,
+              "label": "Rapid Attacks · tier not shown",
+              "art": "poe2-gems/201efc45e79c0427669f.webp",
+              "kind": "unknown",
+              "name": "Rapid Attacks · tier not shown",
+              "artSource": "https://repoe-fork.github.io/poe2/Art/2DArt/SkillIcons/Support/4k/FasterAttack.webp"
+            },
+            {
+              "id": "Metadata/Items/Gems/SupportGemColdInfusion",
+              "lv": null,
+              "evidence": "The 04:54 socket matches the separately confirmed Cold Attunement artwork.",
+              "name": "Cold Attunement",
+              "kind": "support",
+              "art": "poe2-gems/811aa85cd5891db01735.webp",
+              "artSource": "https://repoe-fork.github.io/poe2/Art/2DArt/SkillIcons/Support/4k/AddedColdDamageSupport.webp"
+            },
+            null
+          ],
+          "badge": "I",
+          "count": 3,
+          "evidence": "15:07 screenshot: current Set I displayed effective level; no extra level bonuses added to the capture.",
+          "name": "Skeletal Reaver",
+          "origin": "gem",
+          "levelKind": "displayed_effective",
+          "capacityKnown": true,
+          "art": "poe2-gems/516e94d63ff0fdd7402f.webp",
+          "artSource": "https://repoe-fork.github.io/poe2/Art/2DArt/SkillIcons/4k/WitchReaverSkeleton.webp",
+          "captureSet": "I",
+          "socketCaptureSet": "II",
+          "inheritedSockets": true,
+          "socketEvidence": "Support row and displayed level 16 are from 04:54. The 08:39 combat HUD shows three Reavers instead of the earlier two. The 09:16 panel confirms its Command: Enrage row (not a separate socketed gem)."
+        },
+        {
+          "id": "Metadata/Items/Gems/SkillGemSkeletalFrostMage",
+          "lv": 16,
+          "cap": 4,
+          "links": [
+            {
+              "id": "Metadata/Items/Gems/SupportGemGlaciation",
+              "lv": null,
+              "name": "Freeze",
+              "kind": "support",
+              "art": "poe2-gems/0c5f5269688be60bf022.webp",
+              "artSource": "https://repoe-fork.github.io/poe2/Art/2DArt/SkillIcons/Support/4k/HypothermiaSupport.webp"
+            },
+            {
+              "id": "Metadata/Items/Gems/SupportGemDeepFreeze",
+              "lv": null,
+              "name": "Deep Freeze",
+              "kind": "support",
+              "art": "poe2-gems/f56bd90c6d04e42febf8.webp",
+              "artSource": "https://repoe-fork.github.io/poe2/Art/2DArt/SkillIcons/Support/4k/DeepFreezeSupport.webp"
+            },
+            {
+              "id": "Metadata/Items/Gems/SupportGemFrostNexus",
+              "lv": null,
+              "name": "Frost Nexus",
+              "kind": "support",
+              "art": "poe2-gems/1b278c52ebb97d6db6ea.webp",
+              "artSource": "https://repoe-fork.github.io/poe2/Art/2DArt/SkillIcons/Support/4k/FrozenNexusSupport.webp"
+            },
+            null
+          ],
+          "badge": "I",
+          "count": 1,
+          "evidence": "15:07 screenshot: current Set I displayed effective level; no extra level bonuses added to the capture.",
+          "name": "Skeletal Frost Mage",
+          "origin": "gem",
+          "levelKind": "displayed_effective",
+          "capacityKnown": true,
+          "art": "poe2-gems/53ec65d7faca1d4ab858.webp",
+          "artSource": "https://repoe-fork.github.io/poe2/Art/2DArt/SkillIcons/4k/WitchFrostSkeleton.webp",
+          "captureSet": "I",
+          "socketCaptureSet": "II",
+          "inheritedSockets": true,
+          "socketEvidence": "09:16 panel: displayed level 15 and Command: Ice Armour row DPS 217 (not basic attack DPS). Set II badge and socket identities are carried from the earlier clear capture; the 09:16 tooltip obscures the badge."
+        },
+        {
+          "id": "Metadata/Items/Gem/SkillGemEntangle",
+          "lv": 21,
+          "cap": 5,
+          "links": [
+            {
+              "id": "Metadata/Items/Gems/SupportGemExplosiveGrowth",
+              "lv": null,
+              "evidence": "09:16 panel, socket 1: Accelerated Growth; artwork matched against the captured or previously confirmed tooltip.",
+              "name": "Accelerated Growth",
+              "kind": "support",
+              "art": "poe2-gems/5cf1a570781c78db9a6c.webp",
+              "artSource": "https://repoe-fork.github.io/poe2/Art/2DArt/SkillIcons/Support/4k/ExplosiveGrowth.webp"
+            },
+            {
+              "id": "Metadata/Items/Gems/SupportGemIceBiteTwo",
+              "lv": null,
+              "evidence": "09:16 panel, socket 2: Ice Bite II; artwork matched against the captured or previously confirmed tooltip.",
+              "name": "Ice Bite II",
+              "kind": "support",
+              "art": "poe2-gems/cc37a2f96f2f28945ab7.webp",
+              "artSource": "https://repoe-fork.github.io/poe2/Art/2DArt/SkillIcons/Support/4k/IceBiteSupport.webp"
+            },
+            {
+              "id": "Metadata/Items/Gems/SupportGemBrittleArmour",
+              "lv": null,
+              "evidence": "09:16 panel, socket 3: Brittle Armour; artwork matched against the captured or previously confirmed tooltip.",
+              "name": "Brittle Armour",
+              "kind": "support",
+              "art": "poe2-gems/f29f5ef6f8ccbb5a33f7.webp",
+              "artSource": "https://repoe-fork.github.io/poe2/Art/2DArt/SkillIcons/Support/4k/BrittleArmour.webp"
+            },
+            {
+              "id": "Metadata/Items/Gems/SupportGemColdInfusion",
+              "lv": null,
+              "evidence": "09:16 panel, socket 4: Cold Attunement; artwork matched against the captured or previously confirmed tooltip.",
+              "name": "Cold Attunement",
+              "kind": "support",
+              "art": "poe2-gems/811aa85cd5891db01735.webp",
+              "artSource": "https://repoe-fork.github.io/poe2/Art/2DArt/SkillIcons/Support/4k/AddedColdDamageSupport.webp"
+            },
+            {
+              "id": "Metadata/Items/Gems/SupportGemGlaciation",
+              "lv": null,
+              "evidence": "09:16 panel, socket 5: Freeze; artwork matched against the captured or previously confirmed tooltip.",
+              "name": "Freeze",
+              "kind": "support",
+              "art": "poe2-gems/0c5f5269688be60bf022.webp",
+              "artSource": "https://repoe-fork.github.io/poe2/Art/2DArt/SkillIcons/Support/4k/HypothermiaSupport.webp"
+            }
+          ],
+          "badge": "I",
+          "evidence": "19:53 owner-confirmed effective level 21 for current Set I, after Horror Beads was confirmed equipped. The support socket order is unchanged from the prior capture.",
+          "levelConfirmedAfterAmulet": true,
+          "levelSource": "Sentinel_edc1175c5f5c81919a4f052bc0f28bf2",
+          "name": "Entangle",
+          "origin": "gem",
+          "levelKind": "displayed_effective",
+          "capacityKnown": true,
+          "art": "poe2-gems/ba314d280b505b3eea38.webp",
+          "artSource": "https://repoe-fork.github.io/poe2/Art/2DArt/SkillIcons/4k/DruidEntangle.webp",
+          "captureSet": "I",
+          "socketCaptureSet": "II",
+          "inheritedSockets": true,
+          "socketEvidence": "09:16 player respec: five supports in shown socket order. Level 17 and Set II are carried from the previous readable Entangle capture; the latest support screenshots cover those fields. This calculation is not a new game tooltip reading."
+        },
+        {
+          "id": "Metadata/Items/Gems/SkillGemEssenceDrain",
+          "lv": 16,
+          "badge": "I",
+          "cap": 3,
+          "links": [
+            {
+              "unknown": true,
+              "label": "Chain · tier not shown",
+              "art": "poe2-gems/a442ef47eff8a2a7fcc4.webp",
+              "kind": "unknown",
+              "name": "Chain · tier not shown",
+              "artSource": "https://repoe-fork.github.io/poe2/Art/2DArt/SkillIcons/Support/4k/ChainSupport.webp"
+            },
+            {
+              "id": "Metadata/Items/Gem/SupportGemChaoticFreeze",
+              "lv": null,
+              "name": "Chaotic Freeze",
+              "kind": "support",
+              "art": "poe2-gems/d57d12312edc75210128.webp",
+              "artSource": "https://repoe-fork.github.io/poe2/Art/2DArt/SkillIcons/Support/4k/ChaoticFreezeSupport.webp"
+            },
+            {
+              "unknown": true,
+              "label": "Efficiency · tier not shown",
+              "art": "poe2-gems/de52e64eb1d9ed578f03.webp",
+              "kind": "unknown",
+              "name": "Efficiency · tier not shown",
+              "artSource": "https://repoe-fork.github.io/poe2/Art/2DArt/SkillIcons/Support/4k/Inspiration.webp"
+            }
+          ],
+          "evidence": "15:07 screenshot: current Set I displayed effective level; no extra level bonuses added to the capture.",
+          "socketsObscured": false,
+          "name": "Essence Drain",
+          "origin": "gem",
+          "levelKind": "displayed_effective",
+          "capacityKnown": true,
+          "art": "poe2-gems/f8d09dfd7f85ca4e8efa.webp",
+          "artSource": "https://repoe-fork.github.io/poe2/Art/2DArt/SkillIcons/4k/WitchEssenceDrain.webp",
+          "captureSet": "I",
+          "socketCaptureSet": "II",
+          "inheritedSockets": true,
+          "socketEvidence": "04:54 skill-panel row; these were the three unlocked sockets."
+        },
+        {
+          "id": "Metadata/Items/Gem/SkillGemUnearth",
+          "lv": 18,
+          "badge": "I",
+          "cap": 5,
+          "links": [
+            {
+              "unknown": true,
+              "label": "Prolonged Duration · tier not shown",
+              "art": "poe2-gems/372f8c2df57f5b5a06ec.webp",
+              "kind": "unknown",
+              "name": "Prolonged Duration · tier not shown",
+              "artSource": "https://repoe-fork.github.io/poe2/Art/2DArt/SkillIcons/Support/4k/MoreDurationSupport.webp"
+            },
+            {
+              "unknown": true,
+              "label": "Armour Break family · variant not shown",
+              "art": "poe2-gems/4bb6a50380260ebd648d.webp",
+              "kind": "unknown",
+              "name": "Armour Break family · variant not shown",
+              "artSource": "https://repoe-fork.github.io/poe2/Art/2DArt/SkillIcons/Support/4k/ArmourBreakSupport.webp"
+            },
+            {
+              "unknown": true,
+              "label": "Efficiency · tier not shown",
+              "art": "poe2-gems/de52e64eb1d9ed578f03.webp",
+              "kind": "unknown",
+              "name": "Efficiency · tier not shown",
+              "artSource": "https://repoe-fork.github.io/poe2/Art/2DArt/SkillIcons/Support/4k/Inspiration.webp"
+            },
+            null,
+            null
+          ],
+          "evidence": "09:16 panel: displayed level 18, Set I, rounded skill-list DPS 578. Earlier displayed level 20 was Set II; these are distinct weapon-set captures, not base gem levels. Socket details below the latest crop are carried from the 05:14 capture.",
+          "socketsObscured": false,
+          "name": "Unearth",
+          "origin": "gem",
+          "levelKind": "displayed_effective",
+          "capacityKnown": true,
+          "art": "poe2-gems/bcf056ab75a1f56f1488.webp",
+          "artSource": "https://repoe-fork.github.io/poe2/Art/2DArt/SkillIcons/4k/WitchUnearth.webp",
+          "captureSet": "I",
+          "socketCaptureSet": "I",
+          "recordedOutsideSet": false
+        },
+        {
+          "id": "Metadata/Items/Gems/SkillGemPainOffering",
+          "lv": 13,
+          "badge": "II",
+          "cap": 0,
+          "links": [],
+          "evidence": "05:14 skill name / level / Set II visible; support row off-screen.",
+          "socketsObscured": true,
+          "name": "Pain Offering",
+          "origin": "gem",
+          "levelKind": "displayed_effective",
+          "capacityKnown": false,
+          "art": "poe2-gems/9c9911ea1c4181c0a030.webp",
+          "artSource": "https://repoe-fork.github.io/poe2/Art/2DArt/SkillIcons/4k/WitchPainOffering.webp",
+          "captureSet": "II",
+          "socketCaptureSet": "II",
+          "recordedOutsideSet": true
+        }
+      ]
+    },
+    "II": {
+      "groups": [
+        {
+          "id": "Metadata/Items/Gem/SkillGemAscendancySummonInfernalHound",
+          "lv": 17,
+          "cap": 3,
+          "links": [
+            {
+              "unknown": true,
+              "label": "Loyalty / Romira’s Requital · shared artwork",
+              "art": "poe2-gems/5e25af34c6852e9eaadb.webp",
+              "kind": "unknown",
+              "name": "Loyalty / Romira’s Requital · shared artwork",
+              "artSource": "https://repoe-fork.github.io/poe2/Art/2DArt/SkillIcons/Support/4k/TrustyCompanionSupport.webp"
+            },
+            {
+              "unknown": true,
+              "label": "Infernal Legion · tier not shown",
+              "art": "poe2-gems/034929e110f9c6319119.webp",
+              "kind": "unknown",
+              "name": "Infernal Legion · tier not shown",
+              "artSource": "https://repoe-fork.github.io/poe2/Art/2DArt/SkillIcons/Support/4k/InfernalLegionSupport.webp"
+            },
+            {
+              "unknown": true,
+              "label": "Feeding Frenzy · tier not shown",
+              "art": "poe2-gems/e6257297066d4d150264.webp",
+              "kind": "unknown",
+              "name": "Feeding Frenzy · tier not shown",
+              "artSource": "https://repoe-fork.github.io/poe2/Art/2DArt/SkillIcons/Support/4k/FeedingFrenzySupport.webp"
+            }
+          ],
+          "evidence": "04:54 skill-panel row. Three supports are visible; no more recent skill-panel capture.",
+          "name": "Summon Infernal Hound",
+          "origin": "ascendancy",
+          "levelKind": "displayed_effective",
+          "capacityKnown": true,
+          "art": "poe2-gems/6f10bbe1f57fc7a447fb.webp",
+          "artSource": "https://repoe-fork.github.io/poe2/Art/2DArt/SkillIcons/4k/WitchSummonInfernalFamiliar.webp",
+          "captureSet": null,
+          "socketCaptureSet": null,
+          "recordedOutsideSet": false
+        },
+        {
+          "id": "Metadata/Items/Gems/SkillGemDemonMagus",
+          "lv": 17,
+          "cap": 3,
+          "links": [
+            {
+              "id": "Metadata/Items/Gem/SkillGemThrashingVines",
+              "lv": null,
+              "evidence": "First socket visible again at 07:57.",
+              "name": "Thrashing Vines",
+              "kind": "socketed_spell",
+              "art": "poe2-gems/219a74964c2405dcc8ff.webp",
+              "artSource": "https://repoe-fork.github.io/poe2/Art/2DArt/SkillIcons/4k/DruidAwakenedForest.webp"
+            },
+            {
+              "id": "Metadata/Items/Gems/SupportGemColdInfusion",
+              "lv": null,
+              "evidence": "Name is readable in the 07:57 tooltip.",
+              "name": "Cold Attunement",
+              "kind": "support",
+              "art": "poe2-gems/811aa85cd5891db01735.webp",
+              "artSource": "https://repoe-fork.github.io/poe2/Art/2DArt/SkillIcons/Support/4k/AddedColdDamageSupport.webp"
+            },
+            {
+              "id": "Metadata/Items/Gems/SkillGemThunderstorm",
+              "lv": null,
+              "evidence": "Third socket visible again at 07:57.",
+              "name": "Thunderstorm",
+              "kind": "socketed_spell",
+              "art": "poe2-gems/714d08f4c2b73a94cb6a.webp",
+              "artSource": "https://repoe-fork.github.io/poe2/Art/2DArt/SkillIcons/4k/LightningStormSkill.webp"
+            }
+          ],
+          "badge": "II",
+          "evidence": "Latest visible sockets at 07:57. Parent header is obscured; level 17 and Set II are from the earlier clear capture. At 04:54 the middle socket was Enfeeble, not Entangle. Cold Attunement now occupies that slot. Child gem levels not shown.",
+          "name": "Demon Magus",
+          "origin": "ascendancy",
+          "levelKind": "displayed_effective",
+          "capacityKnown": true,
+          "art": "poe2-gems/7a506dbceadd464b03b8.webp",
+          "artSource": "https://repoe-fork.github.io/poe2/Art/2DArt/SkillIcons/4k/SpellcastingMinionSupport.webp",
+          "captureSet": "II",
+          "socketCaptureSet": "II",
+          "recordedOutsideSet": false
+        },
+        {
+          "id": "Metadata/Items/Gem/SkillGemHeartOfIce",
+          "lv": 13,
+          "cap": 3,
+          "links": [
+            {
+              "id": "Metadata/Items/Gem/SupportGemStripAway",
+              "lv": null,
+              "evidence": "The 06:18 tooltip names it; confirmed by the owner at 08:00.",
+              "name": "Potent Exposure",
+              "kind": "support",
+              "art": "poe2-gems/24ebb2e8ac6f6dde7fca.webp",
+              "artSource": "https://repoe-fork.github.io/poe2/Art/2DArt/SkillIcons/Support/4k/StripAwaySupport.webp"
+            },
+            {
+              "id": "Metadata/Items/Gems/SupportGemClarity",
+              "lv": null,
+              "evidence": "Owner confirmed Clarity; free Spirit went from 16 to 6 at the same 402 total, matching 10-Spirit Clarity I. Exact physical socket order is not re-shown.",
+              "name": "Clarity I",
+              "kind": "support",
+              "art": "poe2-gems/30e21eeda16c8b05420a.webp",
+              "artSource": "https://repoe-fork.github.io/poe2/Art/2DArt/SkillIcons/Support/4k/ClaritySupport.webp"
+            },
+            null
+          ],
+          "badge": "II",
+          "evidence": "Level 13 / Set II readable at 07:57. Clarity adds 10 reserved Spirit on top of base reservations.",
+          "name": "Heart of Ice",
+          "origin": "item_granted",
+          "levelKind": "displayed_effective",
+          "capacityKnown": true,
+          "art": "poe2-gems/fb7b412e7497122b7512.webp",
+          "artSource": "https://repoe-fork.github.io/poe2/Art/2DArt/SkillIcons/4k/HeartofIce.webp",
+          "captureSet": "II",
+          "socketCaptureSet": "II",
+          "recordedOutsideSet": false
+        },
+        {
+          "id": "Metadata/Items/Gems/SkillGemPowerSiphon",
+          "lv": 17,
+          "cap": 4,
+          "links": [
+            null,
+            null,
+            null,
+            null
+          ],
+          "badge": "II",
+          "evidence": "07:57: level 17 / Set II / four open empty sockets. Row badge was 739 DPS, not an isolated calculated result.",
+          "name": "Power Siphon",
+          "origin": "item_granted",
+          "levelKind": "displayed_effective",
+          "capacityKnown": true,
+          "art": "poe2-gems/00b13895e4c81fcc150a.webp",
+          "artSource": "https://repoe-fork.github.io/poe2/Art/2DArt/SkillIcons/4k/PowerSiphonWeaponSkill.webp",
+          "captureSet": "II",
+          "socketCaptureSet": "II",
+          "recordedOutsideSet": false
+        },
+        {
+          "id": "Metadata/Items/Gems/SkillGemSkeletalWarriorWeaponSkill",
+          "lv": 17,
+          "cap": 0,
+          "links": [],
+          "badge": "II",
+          "count": 2,
+          "socketsObscured": true,
+          "evidence": "07:57 Set I shows 2 warriors, level 15, one filled socket. Earlier Set II shows level 17 and 2, but its socket row is cropped; not assumed to be the same support.",
+          "name": "Skeletal Warrior",
+          "origin": "item_granted",
+          "levelKind": "displayed_effective",
+          "capacityKnown": false,
+          "art": "poe2-gems/1183f76c20c2f3ba4b05.webp",
+          "artSource": "https://repoe-fork.github.io/poe2/Art/2DArt/SkillIcons/4k/WitchWarriorSkeleton.webp",
+          "captureSet": "II",
+          "socketCaptureSet": null,
+          "captureSource": "skill-editor/equipped-skills-0514.archive.json"
+        },
+        {
+          "id": "Metadata/Items/Gems/SkillGemBindSpectre",
+          "lv": 17,
+          "cap": 4,
+          "links": [
+            {
+              "unknown": true,
+              "label": "Minion Splash · tier not shown",
+              "art": "poe2-gems/68eafe8d55fd9c3c9266.webp",
+              "kind": "unknown",
+              "name": "Minion Splash · tier not shown",
+              "artSource": "https://repoe-fork.github.io/poe2/Art/2DArt/SkillIcons/Support/4k/MinionMeleeSplashSupport.webp"
+            },
+            {
+              "unknown": true,
+              "label": "Brutality family · variant not shown",
+              "art": "poe2-gems/44b5a620a1bbab4f900c.webp",
+              "kind": "unknown",
+              "name": "Brutality family · variant not shown",
+              "artSource": "https://repoe-fork.github.io/poe2/Art/2DArt/SkillIcons/Support/4k/BrutalitySupport.webp"
+            },
+            {
+              "unknown": true,
+              "label": "Rapid Attacks · tier not shown",
+              "art": "poe2-gems/201efc45e79c0427669f.webp",
+              "kind": "unknown",
+              "name": "Rapid Attacks · tier not shown",
+              "artSource": "https://repoe-fork.github.io/poe2/Art/2DArt/SkillIcons/Support/4k/FasterAttack.webp"
+            },
+            {
+              "id": "Metadata/Items/Gem/SupportGemMuster",
+              "lv": null,
+              "evidence": "The 04:54 socket image matches Muster.",
+              "name": "Muster",
+              "kind": "support",
+              "art": "poe2-gems/010d5184ae6a9c5311b9.webp",
+              "artSource": "https://repoe-fork.github.io/poe2/Art/2DArt/SkillIcons/Support/4k/VariedTroopsSupport.webp"
+            }
+          ],
+          "badge": "II",
+          "count": 3,
+          "displayName": "Spectre: Plague Harvester",
+          "evidence": "Support row from 04:54; count ×3 still visible in the 08:39 combat HUD.",
+          "name": "Spectre: Plague Harvester",
+          "origin": "gem",
+          "levelKind": "displayed_effective",
+          "capacityKnown": true,
+          "art": "poe2-gems/aaaf7cd6648400c1437c.webp",
+          "artSource": "https://repoe-fork.github.io/poe2/Art/2DArt/SkillIcons/4k/WitchBindSpectre.webp",
+          "captureSet": "II",
+          "socketCaptureSet": "II",
+          "recordedOutsideSet": false
+        },
+        {
+          "id": "Metadata/Items/Gems/SkillGemSkeletalReaver",
+          "lv": 16,
+          "cap": 3,
+          "links": [
+            {
+              "unknown": true,
+              "label": "Rapid Attacks · tier not shown",
+              "art": "poe2-gems/201efc45e79c0427669f.webp",
+              "kind": "unknown",
+              "name": "Rapid Attacks · tier not shown",
+              "artSource": "https://repoe-fork.github.io/poe2/Art/2DArt/SkillIcons/Support/4k/FasterAttack.webp"
+            },
+            {
+              "id": "Metadata/Items/Gems/SupportGemColdInfusion",
+              "lv": null,
+              "evidence": "The 04:54 socket matches the separately confirmed Cold Attunement artwork.",
+              "name": "Cold Attunement",
+              "kind": "support",
+              "art": "poe2-gems/811aa85cd5891db01735.webp",
+              "artSource": "https://repoe-fork.github.io/poe2/Art/2DArt/SkillIcons/Support/4k/AddedColdDamageSupport.webp"
+            },
+            null
+          ],
+          "badge": "II",
+          "count": 3,
+          "evidence": "Support row and displayed level 16 are from 04:54. The 08:39 combat HUD shows three Reavers instead of the earlier two. The 09:16 panel confirms its Command: Enrage row (not a separate socketed gem).",
+          "name": "Skeletal Reaver",
+          "origin": "gem",
+          "levelKind": "displayed_effective",
+          "capacityKnown": true,
+          "art": "poe2-gems/516e94d63ff0fdd7402f.webp",
+          "artSource": "https://repoe-fork.github.io/poe2/Art/2DArt/SkillIcons/4k/WitchReaverSkeleton.webp",
+          "captureSet": "II",
+          "socketCaptureSet": "II",
+          "recordedOutsideSet": false
+        },
+        {
+          "id": "Metadata/Items/Gems/SkillGemSkeletalFrostMage",
+          "lv": 15,
+          "cap": 4,
+          "links": [
+            {
+              "id": "Metadata/Items/Gems/SupportGemGlaciation",
+              "lv": null,
+              "name": "Freeze",
+              "kind": "support",
+              "art": "poe2-gems/0c5f5269688be60bf022.webp",
+              "artSource": "https://repoe-fork.github.io/poe2/Art/2DArt/SkillIcons/Support/4k/HypothermiaSupport.webp"
+            },
+            {
+              "id": "Metadata/Items/Gems/SupportGemDeepFreeze",
+              "lv": null,
+              "name": "Deep Freeze",
+              "kind": "support",
+              "art": "poe2-gems/f56bd90c6d04e42febf8.webp",
+              "artSource": "https://repoe-fork.github.io/poe2/Art/2DArt/SkillIcons/Support/4k/DeepFreezeSupport.webp"
+            },
+            {
+              "id": "Metadata/Items/Gems/SupportGemFrostNexus",
+              "lv": null,
+              "name": "Frost Nexus",
+              "kind": "support",
+              "art": "poe2-gems/1b278c52ebb97d6db6ea.webp",
+              "artSource": "https://repoe-fork.github.io/poe2/Art/2DArt/SkillIcons/Support/4k/FrozenNexusSupport.webp"
+            },
+            null
+          ],
+          "badge": "II",
+          "count": 1,
+          "evidence": "09:16 panel: displayed level 15 and Command: Ice Armour row DPS 217 (not basic attack DPS). Set II badge and socket identities are carried from the earlier clear capture; the 09:16 tooltip obscures the badge.",
+          "name": "Skeletal Frost Mage",
+          "origin": "gem",
+          "levelKind": "displayed_effective",
+          "capacityKnown": true,
+          "art": "poe2-gems/53ec65d7faca1d4ab858.webp",
+          "artSource": "https://repoe-fork.github.io/poe2/Art/2DArt/SkillIcons/4k/WitchFrostSkeleton.webp",
+          "captureSet": "II",
+          "socketCaptureSet": "II",
+          "recordedOutsideSet": false
+        },
+        {
+          "id": "Metadata/Items/Gem/SkillGemEntangle",
+          "lv": 17,
+          "cap": 5,
+          "links": [
+            {
+              "id": "Metadata/Items/Gems/SupportGemExplosiveGrowth",
+              "lv": null,
+              "evidence": "09:16 panel, socket 1: Accelerated Growth; artwork matched against the captured or previously confirmed tooltip.",
+              "name": "Accelerated Growth",
+              "kind": "support",
+              "art": "poe2-gems/5cf1a570781c78db9a6c.webp",
+              "artSource": "https://repoe-fork.github.io/poe2/Art/2DArt/SkillIcons/Support/4k/ExplosiveGrowth.webp"
+            },
+            {
+              "id": "Metadata/Items/Gems/SupportGemIceBiteTwo",
+              "lv": null,
+              "evidence": "09:16 panel, socket 2: Ice Bite II; artwork matched against the captured or previously confirmed tooltip.",
+              "name": "Ice Bite II",
+              "kind": "support",
+              "art": "poe2-gems/cc37a2f96f2f28945ab7.webp",
+              "artSource": "https://repoe-fork.github.io/poe2/Art/2DArt/SkillIcons/Support/4k/IceBiteSupport.webp"
+            },
+            {
+              "id": "Metadata/Items/Gems/SupportGemBrittleArmour",
+              "lv": null,
+              "evidence": "09:16 panel, socket 3: Brittle Armour; artwork matched against the captured or previously confirmed tooltip.",
+              "name": "Brittle Armour",
+              "kind": "support",
+              "art": "poe2-gems/f29f5ef6f8ccbb5a33f7.webp",
+              "artSource": "https://repoe-fork.github.io/poe2/Art/2DArt/SkillIcons/Support/4k/BrittleArmour.webp"
+            },
+            {
+              "id": "Metadata/Items/Gems/SupportGemColdInfusion",
+              "lv": null,
+              "evidence": "09:16 panel, socket 4: Cold Attunement; artwork matched against the captured or previously confirmed tooltip.",
+              "name": "Cold Attunement",
+              "kind": "support",
+              "art": "poe2-gems/811aa85cd5891db01735.webp",
+              "artSource": "https://repoe-fork.github.io/poe2/Art/2DArt/SkillIcons/Support/4k/AddedColdDamageSupport.webp"
+            },
+            {
+              "id": "Metadata/Items/Gems/SupportGemGlaciation",
+              "lv": null,
+              "evidence": "09:16 panel, socket 5: Freeze; artwork matched against the captured or previously confirmed tooltip.",
+              "name": "Freeze",
+              "kind": "support",
+              "art": "poe2-gems/0c5f5269688be60bf022.webp",
+              "artSource": "https://repoe-fork.github.io/poe2/Art/2DArt/SkillIcons/Support/4k/HypothermiaSupport.webp"
+            }
+          ],
+          "badge": "II",
+          "evidence": "09:16 player respec: five supports in shown socket order. Level 17 and Set II are carried from the previous readable Entangle capture; the latest support screenshots cover those fields. This calculation is not a new game tooltip reading.",
+          "name": "Entangle",
+          "origin": "gem",
+          "levelKind": "displayed_effective",
+          "capacityKnown": true,
+          "art": "poe2-gems/ba314d280b505b3eea38.webp",
+          "artSource": "https://repoe-fork.github.io/poe2/Art/2DArt/SkillIcons/4k/DruidEntangle.webp",
+          "captureSet": "II",
+          "socketCaptureSet": "II",
+          "recordedOutsideSet": false
+        },
+        {
+          "id": "Metadata/Items/Gems/SkillGemEssenceDrain",
+          "lv": 12,
+          "badge": "II",
+          "cap": 3,
+          "links": [
+            {
+              "unknown": true,
+              "label": "Chain · tier not shown",
+              "art": "poe2-gems/a442ef47eff8a2a7fcc4.webp",
+              "kind": "unknown",
+              "name": "Chain · tier not shown",
+              "artSource": "https://repoe-fork.github.io/poe2/Art/2DArt/SkillIcons/Support/4k/ChainSupport.webp"
+            },
+            {
+              "id": "Metadata/Items/Gem/SupportGemChaoticFreeze",
+              "lv": null,
+              "name": "Chaotic Freeze",
+              "kind": "support",
+              "art": "poe2-gems/d57d12312edc75210128.webp",
+              "artSource": "https://repoe-fork.github.io/poe2/Art/2DArt/SkillIcons/Support/4k/ChaoticFreezeSupport.webp"
+            },
+            {
+              "unknown": true,
+              "label": "Efficiency · tier not shown",
+              "art": "poe2-gems/de52e64eb1d9ed578f03.webp",
+              "kind": "unknown",
+              "name": "Efficiency · tier not shown",
+              "artSource": "https://repoe-fork.github.io/poe2/Art/2DArt/SkillIcons/Support/4k/Inspiration.webp"
+            }
+          ],
+          "evidence": "04:54 skill-panel row; these were the three unlocked sockets.",
+          "socketsObscured": false,
+          "name": "Essence Drain",
+          "origin": "gem",
+          "levelKind": "displayed_effective",
+          "capacityKnown": true,
+          "art": "poe2-gems/f8d09dfd7f85ca4e8efa.webp",
+          "artSource": "https://repoe-fork.github.io/poe2/Art/2DArt/SkillIcons/4k/WitchEssenceDrain.webp",
+          "captureSet": "II",
+          "socketCaptureSet": "II",
+          "recordedOutsideSet": false
+        },
+        {
+          "id": "Metadata/Items/Gem/SkillGemUnearth",
+          "lv": 18,
+          "badge": "I",
+          "cap": 5,
+          "links": [
+            {
+              "unknown": true,
+              "label": "Prolonged Duration · tier not shown",
+              "art": "poe2-gems/372f8c2df57f5b5a06ec.webp",
+              "kind": "unknown",
+              "name": "Prolonged Duration · tier not shown",
+              "artSource": "https://repoe-fork.github.io/poe2/Art/2DArt/SkillIcons/Support/4k/MoreDurationSupport.webp"
+            },
+            {
+              "unknown": true,
+              "label": "Armour Break family · variant not shown",
+              "art": "poe2-gems/4bb6a50380260ebd648d.webp",
+              "kind": "unknown",
+              "name": "Armour Break family · variant not shown",
+              "artSource": "https://repoe-fork.github.io/poe2/Art/2DArt/SkillIcons/Support/4k/ArmourBreakSupport.webp"
+            },
+            {
+              "unknown": true,
+              "label": "Efficiency · tier not shown",
+              "art": "poe2-gems/de52e64eb1d9ed578f03.webp",
+              "kind": "unknown",
+              "name": "Efficiency · tier not shown",
+              "artSource": "https://repoe-fork.github.io/poe2/Art/2DArt/SkillIcons/Support/4k/Inspiration.webp"
+            },
+            null,
+            null
+          ],
+          "evidence": "09:16 panel: displayed level 18, Set I, rounded skill-list DPS 578. Earlier displayed level 20 was Set II; these are distinct weapon-set captures, not base gem levels. Socket details below the latest crop are carried from the 05:14 capture.",
+          "socketsObscured": false,
+          "name": "Unearth",
+          "origin": "gem",
+          "levelKind": "displayed_effective",
+          "capacityKnown": true,
+          "art": "poe2-gems/bcf056ab75a1f56f1488.webp",
+          "artSource": "https://repoe-fork.github.io/poe2/Art/2DArt/SkillIcons/4k/WitchUnearth.webp",
+          "captureSet": "I",
+          "socketCaptureSet": "I",
+          "recordedOutsideSet": true
+        },
+        {
+          "id": "Metadata/Items/Gems/SkillGemPainOffering",
+          "lv": 13,
+          "badge": "II",
+          "cap": 0,
+          "links": [],
+          "evidence": "05:14 skill name / level / Set II visible; support row off-screen.",
+          "socketsObscured": true,
+          "name": "Pain Offering",
+          "origin": "gem",
+          "levelKind": "displayed_effective",
+          "capacityKnown": false,
+          "art": "poe2-gems/9c9911ea1c4181c0a030.webp",
+          "artSource": "https://repoe-fork.github.io/poe2/Art/2DArt/SkillIcons/4k/WitchPainOffering.webp",
+          "captureSet": "II",
+          "socketCaptureSet": "II",
+          "recordedOutsideSet": false
+        }
+      ]
+    }
+  },
+  "references": [
+    {
+      "id": "raxx-shot",
+      "label": "Raxx · Endgame screenshot",
+      "reference": true,
+      "spirit": 130,
+      "url": "https://mobalytics.gg/poe-2/builds/plant-druid-oracle-endgame-guide",
+      "notes": "Screenshot reference, not our Witch setup. Keep the plant scaling ideas; do not copy Brutality with our extra-cold wand or assume Oracle’s Cast on Critical loop.",
+      "groups": [
+        {
+          "id": "Metadata/Items/Gem/SkillGemEntangle",
+          "lv": 20,
+          "cap": 5,
+          "links": [
+            {
+              "id": "Metadata/Items/Gems/SupportGemCorrosion",
+              "lv": null,
+              "name": "Corrosion",
+              "kind": "support",
+              "art": "poe2-gems/3e0af6abf37885ee0f15.webp",
+              "artSource": "https://repoe-fork.github.io/poe2/Art/2DArt/SkillIcons/Support/4k/CorrosionSupport.webp"
+            },
+            {
+              "id": "Metadata/Items/Gems/SupportGemExplosiveGrowth",
+              "lv": null,
+              "name": "Accelerated Growth",
+              "kind": "support",
+              "art": "poe2-gems/5cf1a570781c78db9a6c.webp",
+              "artSource": "https://repoe-fork.github.io/poe2/Art/2DArt/SkillIcons/Support/4k/ExplosiveGrowth.webp"
+            },
+            {
+              "id": "Metadata/Items/Gem/SupportGemHeft",
+              "lv": null,
+              "name": "Heft",
+              "kind": "support",
+              "art": "poe2-gems/fd441bb79cc40e74857b.webp",
+              "artSource": "https://repoe-fork.github.io/poe2/Art/2DArt/SkillIcons/Support/4k/HeftSupport.webp"
+            },
+            {
+              "id": "Metadata/Items/Gems/SupportGemPhysicalMastery",
+              "lv": null,
+              "name": "Physical Mastery",
+              "kind": "support",
+              "art": "poe2-gems/6558de0b0b5de29d8c93.webp",
+              "artSource": "https://repoe-fork.github.io/poe2/Art/2DArt/SkillIcons/Support/4k/PhysicalMasterySupport.webp"
+            },
+            {
+              "id": "Metadata/Items/Gems/SupportGemBrutalityTwo",
+              "lv": null,
+              "name": "Brutality II",
+              "kind": "support",
+              "art": "poe2-gems/44b5a620a1bbab4f900c.webp",
+              "artSource": "https://repoe-fork.github.io/poe2/Art/2DArt/SkillIcons/Support/4k/BrutalitySupport.webp"
+            }
+          ],
+          "displayName": null,
+          "name": "Entangle",
+          "origin": "gem",
+          "levelKind": "reference",
+          "capacityKnown": true,
+          "art": "poe2-gems/ba314d280b505b3eea38.webp",
+          "artSource": "https://repoe-fork.github.io/poe2/Art/2DArt/SkillIcons/4k/DruidEntangle.webp"
+        },
+        {
+          "id": "Metadata/Items/Gem/SkillGemThrashingVines",
+          "lv": 20,
+          "cap": 5,
+          "links": [
+            {
+              "id": "Metadata/Items/Gems/SupportGemArcaneTempoTwo",
+              "lv": null,
+              "name": "Rapid Casting II",
+              "kind": "support",
+              "art": "poe2-gems/c293ef8e2320a328b987.webp",
+              "artSource": "https://repoe-fork.github.io/poe2/Art/2DArt/SkillIcons/Support/4k/FasterCastSupport.webp"
+            },
+            {
+              "id": "Metadata/Items/Gems/SupportGemPhysicalMastery",
+              "lv": null,
+              "name": "Physical Mastery",
+              "kind": "support",
+              "art": "poe2-gems/6558de0b0b5de29d8c93.webp",
+              "artSource": "https://repoe-fork.github.io/poe2/Art/2DArt/SkillIcons/Support/4k/PhysicalMasterySupport.webp"
+            },
+            {
+              "id": "Metadata/Items/Gems/SupportGemConcentratedEffect",
+              "lv": null,
+              "name": "Concentrated Area",
+              "kind": "support",
+              "art": "poe2-gems/35b778d1b489d59f4986.webp",
+              "artSource": "https://repoe-fork.github.io/poe2/Art/2DArt/SkillIcons/Support/4k/ConcentratedEffectSupport.webp"
+            },
+            {
+              "id": "Metadata/Items/Gem/SupportGemHeft",
+              "lv": null,
+              "name": "Heft",
+              "kind": "support",
+              "art": "poe2-gems/fd441bb79cc40e74857b.webp",
+              "artSource": "https://repoe-fork.github.io/poe2/Art/2DArt/SkillIcons/Support/4k/HeftSupport.webp"
+            },
+            {
+              "id": "Metadata/Items/Gems/SupportGemBrutalityTwo",
+              "lv": null,
+              "name": "Brutality II",
+              "kind": "support",
+              "art": "poe2-gems/44b5a620a1bbab4f900c.webp",
+              "artSource": "https://repoe-fork.github.io/poe2/Art/2DArt/SkillIcons/Support/4k/BrutalitySupport.webp"
+            }
+          ],
+          "displayName": null,
+          "name": "Thrashing Vines",
+          "origin": "gem",
+          "levelKind": "reference",
+          "capacityKnown": true,
+          "art": "poe2-gems/219a74964c2405dcc8ff.webp",
+          "artSource": "https://repoe-fork.github.io/poe2/Art/2DArt/SkillIcons/4k/DruidAwakenedForest.webp"
+        },
+        {
+          "id": "Metadata/Items/Gems/SkillGemCastOnCritical",
+          "lv": 20,
+          "cap": 5,
+          "links": [
+            {
+              "id": "Metadata/Items/Gems/SkillGemThunderstorm",
+              "lv": null,
+              "name": "Thunderstorm",
+              "kind": "socketed_spell",
+              "art": "poe2-gems/714d08f4c2b73a94cb6a.webp",
+              "artSource": "https://repoe-fork.github.io/poe2/Art/2DArt/SkillIcons/4k/LightningStormSkill.webp"
+            },
+            {
+              "id": "Metadata/Items/Gems/SupportGemConduction",
+              "lv": null,
+              "name": "Shock",
+              "kind": "support",
+              "art": "poe2-gems/0371ab2906ac94f40c88.webp",
+              "artSource": "https://repoe-fork.github.io/poe2/Art/2DArt/SkillIcons/Support/4k/ConductionSupport.webp"
+            },
+            {
+              "id": "Metadata/Items/Gems/SupportGemInspirationTwo",
+              "lv": null,
+              "name": "Efficiency II",
+              "kind": "support",
+              "art": "poe2-gems/de52e64eb1d9ed578f03.webp",
+              "artSource": "https://repoe-fork.github.io/poe2/Art/2DArt/SkillIcons/Support/4k/Inspiration.webp"
+            },
+            {
+              "id": "Metadata/Items/Gem/SupportGemImpetusTwo",
+              "lv": null,
+              "name": "Boundless Energy II",
+              "kind": "support",
+              "art": "poe2-gems/9eae7c41822aa30f1b8f.webp",
+              "artSource": "https://repoe-fork.github.io/poe2/Art/2DArt/SkillIcons/Support/4k/ImpetusSupport.webp"
+            },
+            {
+              "id": "Metadata/Items/Gem/SupportGemZenithTwo",
+              "lv": null,
+              "name": "Zenith II",
+              "kind": "support",
+              "art": "poe2-gems/56166d57a1c620d10e29.webp",
+              "artSource": "https://repoe-fork.github.io/poe2/Art/2DArt/SkillIcons/Support/4k/ManatenanceSupport.webp"
+            }
+          ],
+          "displayName": null,
+          "name": "Cast on Critical",
+          "origin": "gem",
+          "levelKind": "reference",
+          "capacityKnown": true,
+          "art": "poe2-gems/2a779be7ac511093425b.webp",
+          "artSource": "https://repoe-fork.github.io/poe2/Art/2DArt/SkillIcons/4k/CastOnCritSkill.webp"
+        },
+        {
+          "id": "Metadata/Items/Gem/SkillGemRavenousSwarm",
+          "lv": 20,
+          "cap": 3,
+          "links": [
+            {
+              "id": "Metadata/Items/Gems/SupportGemExcision",
+              "lv": null,
+              "name": "Excision",
+              "kind": "support",
+              "art": "poe2-gems/0634b83f9ed6ebd3c77d.webp",
+              "artSource": "https://repoe-fork.github.io/poe2/Art/2DArt/SkillIcons/Support/4k/ExcisionSupport.webp"
+            },
+            {
+              "id": "Metadata/Items/Gems/SupportGemMartialTempoTwo",
+              "lv": null,
+              "name": "Rapid Attacks II",
+              "kind": "support",
+              "art": "poe2-gems/201efc45e79c0427669f.webp",
+              "artSource": "https://repoe-fork.github.io/poe2/Art/2DArt/SkillIcons/Support/4k/FasterAttack.webp"
+            },
+            {
+              "id": "Metadata/Items/Gems/SupportGemDemolisherTwo",
+              "lv": null,
+              "name": "Armour Demolisher II",
+              "kind": "support",
+              "art": "poe2-gems/3beb0a985576ed2d309c.webp",
+              "artSource": "https://repoe-fork.github.io/poe2/Art/2DArt/SkillIcons/Support/4k/IncreasedArmourBreakSupport.webp"
+            }
+          ],
+          "displayName": null,
+          "name": "Ravenous Swarm",
+          "origin": "gem",
+          "levelKind": "reference",
+          "capacityKnown": true,
+          "art": "poe2-gems/f5fddbfddb517d76e86f.webp",
+          "artSource": "https://repoe-fork.github.io/poe2/Art/2DArt/SkillIcons/4k/WitchRavenousSwarm.webp"
+        },
+        {
+          "id": "Metadata/Items/Gems/SkillGemVulnerability",
+          "lv": null,
+          "cap": 3,
+          "links": [
+            {
+              "id": "Metadata/Items/Gems/SupportGemHeightenedCurse",
+              "lv": null,
+              "name": "Heightened Curse",
+              "kind": "support",
+              "art": "poe2-gems/1f4596b581d366248700.webp",
+              "artSource": "https://repoe-fork.github.io/poe2/Art/2DArt/SkillIcons/Support/4k/CurseEffectSupport.webp"
+            },
+            {
+              "id": "Metadata/Items/Gems/SupportGemPersistenceThree",
+              "lv": null,
+              "name": "Prolonged Duration III",
+              "kind": "support",
+              "art": "poe2-gems/372f8c2df57f5b5a06ec.webp",
+              "artSource": "https://repoe-fork.github.io/poe2/Art/2DArt/SkillIcons/Support/4k/MoreDurationSupport.webp"
+            },
+            {
+              "id": "Metadata/Items/Gems/SupportGemInspirationTwo",
+              "lv": null,
+              "name": "Efficiency II",
+              "kind": "support",
+              "art": "poe2-gems/de52e64eb1d9ed578f03.webp",
+              "artSource": "https://repoe-fork.github.io/poe2/Art/2DArt/SkillIcons/Support/4k/Inspiration.webp"
+            }
+          ],
+          "displayName": null,
+          "name": "Vulnerability",
+          "origin": "gem",
+          "levelKind": "reference",
+          "capacityKnown": true,
+          "art": "poe2-gems/075aac824163fe1c2afe.webp",
+          "artSource": "https://repoe-fork.github.io/poe2/Art/2DArt/SkillIcons/4k/vulnerability.webp"
+        },
+        {
+          "id": "Metadata/Items/Gems/SkillGemEternalScreams",
+          "lv": null,
+          "cap": 4,
+          "links": [
+            {
+              "id": "Metadata/Items/Gem/SupportGemHeft",
+              "lv": null,
+              "name": "Heft",
+              "kind": "support",
+              "art": "poe2-gems/fd441bb79cc40e74857b.webp",
+              "artSource": "https://repoe-fork.github.io/poe2/Art/2DArt/SkillIcons/Support/4k/HeftSupport.webp"
+            },
+            {
+              "id": "Metadata/Items/Gems/SupportGemBrutalityTwo",
+              "lv": null,
+              "name": "Brutality II",
+              "kind": "support",
+              "art": "poe2-gems/44b5a620a1bbab4f900c.webp",
+              "artSource": "https://repoe-fork.github.io/poe2/Art/2DArt/SkillIcons/Support/4k/BrutalitySupport.webp"
+            },
+            {
+              "id": "Metadata/Items/Gems/SupportGemPhysicalMastery",
+              "lv": null,
+              "name": "Physical Mastery",
+              "kind": "support",
+              "art": "poe2-gems/6558de0b0b5de29d8c93.webp",
+              "artSource": "https://repoe-fork.github.io/poe2/Art/2DArt/SkillIcons/Support/4k/PhysicalMasterySupport.webp"
+            },
+            {
+              "id": "Metadata/Items/Gem/SupportGemBoneShrapnel",
+              "lv": null,
+              "name": "Bone Shrapnel",
+              "kind": "support",
+              "art": "poe2-gems/fe3ec2b1922822338b4e.webp",
+              "artSource": "https://repoe-fork.github.io/poe2/Art/2DArt/SkillIcons/Support/4k/BoneShrapnelSupport.webp"
+            }
+          ],
+          "displayName": null,
+          "name": "Eternal Screams",
+          "origin": "gem",
+          "levelKind": "reference",
+          "capacityKnown": true,
+          "art": "poe2-gems/e6551cf1b0c68b18386f.webp",
+          "artSource": "https://repoe-fork.github.io/poe2/Art/2DArt/SkillIcons/4k/Screamcatcher.webp"
+        },
+        {
+          "id": "Metadata/Items/Gem/SkillGemAscendancyAlignFate",
+          "lv": null,
+          "cap": 0,
+          "links": [],
+          "displayName": null,
+          "name": "Align Fate",
+          "origin": "ascendancy",
+          "levelKind": "reference",
+          "capacityKnown": true,
+          "art": "poe2-gems/ee475d2b4d8b5569abe9.webp",
+          "artSource": "https://repoe-fork.github.io/poe2/Art/2DArt/SkillIcons/4k/DruidOracleSpellfluxSkill.webp"
+        }
+      ]
+    },
+    {
+      "id": "ghazzy-shot",
+      "label": "Ghazzy & Lollash · Spectre reference",
+      "reference": true,
+      "url": "https://www.poe-vault.com/poe2/witch/infernalist/spectre-build-guide",
+      "notes": "Visible groups plus named supports from the guide notes. A support not identified in the collapsed screenshot is marked unknown. Spectre count and total Spirit are not assumed.",
+      "groups": [
+        {
+          "id": "Metadata/Items/Gem/SkillGemUnearth",
+          "lv": 20,
+          "cap": 5,
+          "links": [
+            {
+              "id": "Metadata/Items/Gems/SupportGemBrutalityTwo",
+              "lv": null,
+              "name": "Brutality II",
+              "kind": "support",
+              "art": "poe2-gems/44b5a620a1bbab4f900c.webp",
+              "artSource": "https://repoe-fork.github.io/poe2/Art/2DArt/SkillIcons/Support/4k/BrutalitySupport.webp"
+            },
+            {
+              "id": "Metadata/Items/Gems/SupportGemFeedingFrenzyTwo",
+              "lv": null,
+              "name": "Feeding Frenzy II",
+              "kind": "support",
+              "art": "poe2-gems/e6257297066d4d150264.webp",
+              "artSource": "https://repoe-fork.github.io/poe2/Art/2DArt/SkillIcons/Support/4k/FeedingFrenzySupport.webp"
+            },
+            {
+              "id": "Metadata/Items/Gems/SupportGemRageThree",
+              "lv": null,
+              "name": "Rage III",
+              "kind": "support",
+              "art": "poe2-gems/d08647fc7b1fd0c58d7a.webp",
+              "artSource": "https://repoe-fork.github.io/poe2/Art/2DArt/SkillIcons/Support/4k/RageSupport.webp"
+            },
+            {
+              "id": "Metadata/Items/Gems/SupportGemMartialTempoTwo",
+              "lv": null,
+              "name": "Rapid Attacks II",
+              "kind": "support",
+              "art": "poe2-gems/201efc45e79c0427669f.webp",
+              "artSource": "https://repoe-fork.github.io/poe2/Art/2DArt/SkillIcons/Support/4k/FasterAttack.webp"
+            }
+          ],
+          "displayName": null,
+          "name": "Unearth",
+          "origin": "gem",
+          "levelKind": "reference",
+          "capacityKnown": true,
+          "art": "poe2-gems/bcf056ab75a1f56f1488.webp",
+          "artSource": "https://repoe-fork.github.io/poe2/Art/2DArt/SkillIcons/4k/WitchUnearth.webp"
+        },
+        {
+          "id": "Metadata/Items/Gem/SkillGemLivingBombPlayer",
+          "lv": 3,
+          "cap": 5,
+          "links": [
+            {
+              "id": "Metadata/Items/Gems/SupportGemMobility",
+              "lv": null,
+              "name": "Mobility",
+              "kind": "support",
+              "art": "poe2-gems/dd1f4ff32d6644034eed.webp",
+              "artSource": "https://repoe-fork.github.io/poe2/Art/2DArt/SkillIcons/Support/4k/MobilitySupport.webp"
+            },
+            {
+              "id": "Metadata/Items/Gems/SupportGemMagnifiedEffectTwo",
+              "lv": null,
+              "name": "Magnified Area II",
+              "kind": "support",
+              "art": "poe2-gems/32c158ac9f5767658a1a.webp",
+              "artSource": "https://repoe-fork.github.io/poe2/Art/2DArt/SkillIcons/Support/4k/IncreasedAreaOfEffectSupport.webp"
+            },
+            {
+              "id": "Metadata/Items/Gems/SupportGemArcaneTempoTwo",
+              "lv": null,
+              "name": "Rapid Casting II",
+              "kind": "support",
+              "art": "poe2-gems/c293ef8e2320a328b987.webp",
+              "artSource": "https://repoe-fork.github.io/poe2/Art/2DArt/SkillIcons/Support/4k/FasterCastSupport.webp"
+            }
+          ],
+          "displayName": null,
+          "name": "Living Bomb",
+          "origin": "gem",
+          "levelKind": "reference",
+          "capacityKnown": true,
+          "art": "poe2-gems/838b0b870b0ecb112f04.webp",
+          "artSource": "https://repoe-fork.github.io/poe2/Art/2DArt/SkillIcons/4k/LivingBombWeaponSkill.webp"
+        },
+        {
+          "id": "Metadata/Items/Gems/SkillGemVulnerability",
+          "lv": 20,
+          "cap": 5,
+          "links": [
+            {
+              "id": "Metadata/Items/Gem/SupportGemRitualisticCurse",
+              "lv": null,
+              "name": "Ritualistic Curse",
+              "kind": "support",
+              "art": "poe2-gems/079d9d45d932fcf84ce0.webp",
+              "artSource": "https://repoe-fork.github.io/poe2/Art/2DArt/SkillIcons/Support/4k/RitualisticCurseSupport.webp"
+            },
+            {
+              "id": "Metadata/Items/Gems/SupportGemHeightenedCurse",
+              "lv": null,
+              "name": "Heightened Curse",
+              "kind": "support",
+              "art": "poe2-gems/1f4596b581d366248700.webp",
+              "artSource": "https://repoe-fork.github.io/poe2/Art/2DArt/SkillIcons/Support/4k/CurseEffectSupport.webp"
+            },
+            {
+              "id": "Metadata/Items/Gem/SupportGemCursedGround",
+              "lv": null,
+              "name": "Cursed Ground",
+              "kind": "support",
+              "art": "poe2-gems/b3b8fe1c2c2dcdc13dc4.webp",
+              "artSource": "https://repoe-fork.github.io/poe2/Art/2DArt/SkillIcons/Support/4k/CursedGroundSupport.webp"
+            }
+          ],
+          "displayName": null,
+          "name": "Vulnerability",
+          "origin": "gem",
+          "levelKind": "reference",
+          "capacityKnown": true,
+          "art": "poe2-gems/075aac824163fe1c2afe.webp",
+          "artSource": "https://repoe-fork.github.io/poe2/Art/2DArt/SkillIcons/4k/vulnerability.webp"
+        },
+        {
+          "id": "Metadata/Items/Gems/SkillGemPainOffering",
+          "lv": 20,
+          "cap": 5,
+          "links": [
+            {
+              "id": "Metadata/Items/Gems/SupportGemMeatShieldTwo",
+              "lv": null,
+              "name": "Meat Shield II",
+              "kind": "support",
+              "art": "poe2-gems/f5f7720e217ff6efe069.webp",
+              "artSource": "https://repoe-fork.github.io/poe2/Art/2DArt/SkillIcons/Support/4k/MeatShield.webp"
+            },
+            {
+              "id": "Metadata/Items/Gem/SupportGemDanseMacabre",
+              "lv": null,
+              "name": "Danse Macabre",
+              "kind": "support",
+              "art": "poe2-gems/549076f3b1da16621a01.webp",
+              "artSource": "https://repoe-fork.github.io/poe2/Art/2DArt/SkillIcons/Support/4k/DanseMacabreSupport.webp"
+            },
+            {
+              "id": "Metadata/Items/Gems/SupportGemPersistenceTwo",
+              "lv": null,
+              "name": "Prolonged Duration II",
+              "kind": "support",
+              "art": "poe2-gems/372f8c2df57f5b5a06ec.webp",
+              "artSource": "https://repoe-fork.github.io/poe2/Art/2DArt/SkillIcons/Support/4k/MoreDurationSupport.webp"
+            },
+            {
+              "unknown": true,
+              "kind": "unknown",
+              "name": "Unidentified socket contents"
+            }
+          ],
+          "displayName": null,
+          "name": "Pain Offering",
+          "origin": "gem",
+          "levelKind": "reference",
+          "capacityKnown": true,
+          "art": "poe2-gems/9c9911ea1c4181c0a030.webp",
+          "artSource": "https://repoe-fork.github.io/poe2/Art/2DArt/SkillIcons/4k/WitchPainOffering.webp"
+        },
+        {
+          "id": "Metadata/Items/Gems/SkillGemBindSpectre",
+          "lv": null,
+          "cap": 5,
+          "links": [
+            {
+              "id": "Metadata/Items/Gems/SupportGemRageThree",
+              "lv": null,
+              "name": "Rage III",
+              "kind": "support",
+              "art": "poe2-gems/d08647fc7b1fd0c58d7a.webp",
+              "artSource": "https://repoe-fork.github.io/poe2/Art/2DArt/SkillIcons/Support/4k/RageSupport.webp"
+            },
+            {
+              "unknown": true,
+              "kind": "unknown",
+              "name": "Unidentified socket contents"
+            },
+            {
+              "id": "Metadata/Items/Gem/SupportGemImpale",
+              "lv": null,
+              "name": "Impale",
+              "kind": "support",
+              "art": "poe2-gems/c74fb8c82ab31fc9dab5.webp",
+              "artSource": "https://repoe-fork.github.io/poe2/Art/2DArt/SkillIcons/Support/4k/ImpaleSupport.webp"
+            },
+            {
+              "id": "Metadata/Items/Gems/SupportGemFeedingFrenzyTwo",
+              "lv": null,
+              "name": "Feeding Frenzy II",
+              "kind": "support",
+              "art": "poe2-gems/e6257297066d4d150264.webp",
+              "artSource": "https://repoe-fork.github.io/poe2/Art/2DArt/SkillIcons/Support/4k/FeedingFrenzySupport.webp"
+            },
+            {
+              "id": "Metadata/Items/Gem/SupportGemHeft",
+              "lv": null,
+              "name": "Heft",
+              "kind": "support",
+              "art": "poe2-gems/fd441bb79cc40e74857b.webp",
+              "artSource": "https://repoe-fork.github.io/poe2/Art/2DArt/SkillIcons/Support/4k/HeftSupport.webp"
+            }
+          ],
+          "displayName": "Spectre: Forgotten Cloven",
+          "name": "Spectre: Forgotten Cloven",
+          "origin": "gem",
+          "levelKind": "reference",
+          "capacityKnown": true,
+          "art": "poe2-gems/aaaf7cd6648400c1437c.webp",
+          "artSource": "https://repoe-fork.github.io/poe2/Art/2DArt/SkillIcons/4k/WitchBindSpectre.webp"
+        },
+        {
+          "id": "Metadata/Items/Gem/SkillGemRavenousSwarm",
+          "lv": null,
+          "cap": 5,
+          "links": [
+            {
+              "id": "Metadata/Items/Gems/SupportGemUruksSmelting",
+              "lv": null,
+              "name": "Uruk's Smelting",
+              "kind": "support",
+              "art": "poe2-gems/3beb0a985576ed2d309c.webp",
+              "artSource": "https://repoe-fork.github.io/poe2/Art/2DArt/SkillIcons/Support/4k/IncreasedArmourBreakSupport.webp"
+            },
+            {
+              "id": "Metadata/Items/Gems/SupportGemRageThree",
+              "lv": null,
+              "name": "Rage III",
+              "kind": "support",
+              "art": "poe2-gems/d08647fc7b1fd0c58d7a.webp",
+              "artSource": "https://repoe-fork.github.io/poe2/Art/2DArt/SkillIcons/Support/4k/RageSupport.webp"
+            },
+            {
+              "id": "Metadata/Items/Gems/SupportGemFeedingFrenzyTwo",
+              "lv": null,
+              "name": "Feeding Frenzy II",
+              "kind": "support",
+              "art": "poe2-gems/e6257297066d4d150264.webp",
+              "artSource": "https://repoe-fork.github.io/poe2/Art/2DArt/SkillIcons/Support/4k/FeedingFrenzySupport.webp"
+            },
+            {
+              "id": "Metadata/Items/Gem/SupportGemHeft",
+              "lv": null,
+              "name": "Heft",
+              "kind": "support",
+              "art": "poe2-gems/fd441bb79cc40e74857b.webp",
+              "artSource": "https://repoe-fork.github.io/poe2/Art/2DArt/SkillIcons/Support/4k/HeftSupport.webp"
+            }
+          ],
+          "displayName": null,
+          "name": "Ravenous Swarm",
+          "origin": "gem",
+          "levelKind": "reference",
+          "capacityKnown": true,
+          "art": "poe2-gems/f5fddbfddb517d76e86f.webp",
+          "artSource": "https://repoe-fork.github.io/poe2/Art/2DArt/SkillIcons/4k/WitchRavenousSwarm.webp"
+        },
+        {
+          "id": "Metadata/Items/Gem/SkillGemRagingSpirits",
+          "lv": null,
+          "cap": 5,
+          "links": [
+            {
+              "id": "Metadata/Items/Gems/SupportGemFireInfusion",
+              "lv": null,
+              "name": "Fire Attunement",
+              "kind": "support",
+              "art": "poe2-gems/23d38acb21cfbec4df72.webp",
+              "artSource": "https://repoe-fork.github.io/poe2/Art/2DArt/SkillIcons/Support/4k/AddedFireDamageSupport.webp"
+            },
+            {
+              "id": "Metadata/Items/Gems/SupportGemPrimalArmamentTwo",
+              "lv": null,
+              "name": "Elemental Armament II",
+              "kind": "support",
+              "art": "poe2-gems/9a62117a7cc47748454a.webp",
+              "artSource": "https://repoe-fork.github.io/poe2/Art/2DArt/SkillIcons/Support/4k/WeaponElementalDamageSupport.webp"
+            },
+            {
+              "id": "Metadata/Items/Gems/SupportGemFeedingFrenzyTwo",
+              "lv": null,
+              "name": "Feeding Frenzy II",
+              "kind": "support",
+              "art": "poe2-gems/e6257297066d4d150264.webp",
+              "artSource": "https://repoe-fork.github.io/poe2/Art/2DArt/SkillIcons/Support/4k/FeedingFrenzySupport.webp"
+            },
+            {
+              "id": "Metadata/Items/Gems/SupportGemMartialTempoTwo",
+              "lv": null,
+              "name": "Rapid Attacks II",
+              "kind": "support",
+              "art": "poe2-gems/201efc45e79c0427669f.webp",
+              "artSource": "https://repoe-fork.github.io/poe2/Art/2DArt/SkillIcons/Support/4k/FasterAttack.webp"
+            },
+            {
+              "unknown": true,
+              "kind": "unknown",
+              "name": "Unidentified socket contents"
+            }
+          ],
+          "displayName": null,
+          "name": "Raging Spirits",
+          "origin": "gem",
+          "levelKind": "reference",
+          "capacityKnown": true,
+          "art": "poe2-gems/0f7d925ab798ac666788.webp",
+          "artSource": "https://repoe-fork.github.io/poe2/Art/2DArt/SkillIcons/4k/WitchReservationRaginSpirits.webp"
+        },
+        {
+          "id": "Metadata/Items/Gem/SkillGemConvalescence",
+          "lv": null,
+          "cap": 5,
+          "links": [
+            {
+              "id": "Metadata/Items/Gems/SupportGemSecondWindThree",
+              "lv": null,
+              "name": "Second Wind III",
+              "kind": "support",
+              "art": "poe2-gems/387e750bf625e434756d.webp",
+              "artSource": "https://repoe-fork.github.io/poe2/Art/2DArt/SkillIcons/Support/4k/SecondWindSupport.webp"
+            },
+            {
+              "id": "Metadata/Items/Gems/SupportGemIngenuityTwo",
+              "lv": null,
+              "name": "Cooldown Recovery II",
+              "kind": "support",
+              "art": "poe2-gems/62652b5c7f4e4798b3e4.webp",
+              "artSource": "https://repoe-fork.github.io/poe2/Art/2DArt/SkillIcons/Support/4k/CooldownReductionSupport.webp"
+            },
+            {
+              "id": "Metadata/Items/Gems/SupportGemArcaneTempoTwo",
+              "lv": null,
+              "name": "Rapid Casting II",
+              "kind": "support",
+              "art": "poe2-gems/c293ef8e2320a328b987.webp",
+              "artSource": "https://repoe-fork.github.io/poe2/Art/2DArt/SkillIcons/Support/4k/FasterCastSupport.webp"
+            }
+          ],
+          "displayName": null,
+          "name": "Convalescence",
+          "origin": "gem",
+          "levelKind": "reference",
+          "capacityKnown": true,
+          "art": "poe2-gems/d168a1e93b055a6c4cea.webp",
+          "artSource": "https://repoe-fork.github.io/poe2/Art/2DArt/SkillIcons/4k/ConvalescenceSkillIcon.webp"
+        },
+        {
+          "id": "Metadata/Items/Gems/SkillGemDemonMagus",
+          "lv": null,
+          "cap": 5,
+          "links": [
+            {
+              "id": "Metadata/Items/Gem/SupportGemRomirasRequital",
+              "lv": null,
+              "name": "Romira's Requital",
+              "kind": "support",
+              "art": "poe2-gems/5e25af34c6852e9eaadb.webp",
+              "artSource": "https://repoe-fork.github.io/poe2/Art/2DArt/SkillIcons/Support/4k/TrustyCompanionSupport.webp"
+            },
+            {
+              "id": "Metadata/Items/Gems/SkillGemLightningWarp",
+              "lv": null,
+              "name": "Lightning Warp",
+              "kind": "socketed_spell",
+              "art": "poe2-gems/8401805c692f33b279ef.webp",
+              "artSource": "https://repoe-fork.github.io/poe2/Art/2DArt/SkillIcons/4k/SorceressLightningWarp.webp"
+            },
+            {
+              "id": "Metadata/Items/Gems/SkillGemBallLightning",
+              "lv": 11,
+              "name": "Ball Lightning",
+              "kind": "socketed_spell",
+              "art": "poe2-gems/0ff0c8fd2461b2480b98.webp",
+              "artSource": "https://repoe-fork.github.io/poe2/Art/2DArt/SkillIcons/4k/SorceressBallLightning.webp"
+            },
+            {
+              "id": "Metadata/Items/Gems/SupportGemInspirationTwo",
+              "lv": null,
+              "name": "Efficiency II",
+              "kind": "support",
+              "art": "poe2-gems/de52e64eb1d9ed578f03.webp",
+              "artSource": "https://repoe-fork.github.io/poe2/Art/2DArt/SkillIcons/Support/4k/Inspiration.webp"
+            },
+            {
+              "id": "Metadata/Items/Gems/SupportGemMagnifiedEffectTwo",
+              "lv": null,
+              "name": "Magnified Area II",
+              "kind": "support",
+              "art": "poe2-gems/32c158ac9f5767658a1a.webp",
+              "artSource": "https://repoe-fork.github.io/poe2/Art/2DArt/SkillIcons/Support/4k/IncreasedAreaOfEffectSupport.webp"
+            }
+          ],
+          "displayName": null,
+          "name": "Demon Magus",
+          "origin": "ascendancy",
+          "levelKind": "reference",
+          "capacityKnown": true,
+          "art": "poe2-gems/7a506dbceadd464b03b8.webp",
+          "artSource": "https://repoe-fork.github.io/poe2/Art/2DArt/SkillIcons/4k/SpellcastingMinionSupport.webp"
+        },
+        {
+          "id": "Metadata/Items/Gems/SkillGemSkeletalWarriorWeaponSkill",
+          "lv": null,
+          "cap": 5,
+          "links": [
+            {
+              "unknown": true,
+              "kind": "unknown",
+              "name": "Unidentified socket contents"
+            },
+            {
+              "id": "Metadata/Items/Gem/SupportGemSacrificialLambTwo",
+              "lv": null,
+              "name": "Sacrificial Lamb II",
+              "kind": "support",
+              "art": "poe2-gems/750c34b45d739a006ea3.webp",
+              "artSource": "https://repoe-fork.github.io/poe2/Art/2DArt/SkillIcons/Support/4k/SacrificalLambSupport.webp"
+            },
+            {
+              "id": "Metadata/Items/Gems/SupportGemMeatShieldTwo",
+              "lv": null,
+              "name": "Meat Shield II",
+              "kind": "support",
+              "art": "poe2-gems/f5f7720e217ff6efe069.webp",
+              "artSource": "https://repoe-fork.github.io/poe2/Art/2DArt/SkillIcons/Support/4k/MeatShield.webp"
+            }
+          ],
+          "displayName": "Skeletal Warrior Minion",
+          "name": "Skeletal Warrior Minion",
+          "origin": "item_granted",
+          "levelKind": "reference",
+          "capacityKnown": true,
+          "art": "poe2-gems/1183f76c20c2f3ba4b05.webp",
+          "artSource": "https://repoe-fork.github.io/poe2/Art/2DArt/SkillIcons/4k/WitchWarriorSkeleton.webp"
+        }
+      ]
+    }
+  ],
+  "readings": [
+    {
+      "skill": "Entangle",
+      "component": "Fissure",
+      "level": 17,
+      "caster": "Player",
+      "weaponSet": "II",
+      "total": [
+        709,
+        1069
+      ],
+      "physical": [
+        486,
+        732
+      ],
+      "cold": [
+        223,
+        337
+      ],
+      "critChance": 10,
+      "critBonus": 100,
+      "averageHit": 977.9,
+      "tooltipDps": 1085.47,
+      "castsPerSecond": 1.11,
+      "source": {
+        "file": "Bildschirmfoto_20261215_045432.png",
+        "sha256": "42848a825b0e7cd3600aeff4d5e63e187ea442cdaef7e894b2af19e6f35dda1a"
+      }
+    },
+    {
+      "skill": "Entangle",
+      "component": "Vine",
+      "level": 17,
+      "caster": "Player",
+      "weaponSet": "II",
+      "total": [
+        180,
+        264
+      ],
+      "physical": [
+        123,
+        181
+      ],
+      "cold": [
+        57,
+        83
+      ],
+      "critChance": 10,
+      "critBonus": 100,
+      "averageHit": 244.2,
+      "tooltipDps": null,
+      "castsPerSecond": null,
+      "source": {
+        "file": "Bildschirmfoto_20261215_045438.png",
+        "sha256": "e6a6f49341dd6ee3d5b651510c2c9b46c69f8a128840fc262cf8df5b201336ab"
+      }
+    },
+    {
+      "skill": "Spectre: Plague Harvester",
+      "component": "Basic Attack (selected tab)",
+      "caster": "Spectre",
+      "level": 17,
+      "weaponSet": "II",
+      "count": 3,
+      "total": [
+        1366,
+        2272
+      ],
+      "physical": [
+        1328,
+        2066
+      ],
+      "cold": [
+        34,
+        50
+      ],
+      "lightning": [
+        4,
+        156
+      ],
+      "critChance": 6,
+      "critBonus": 100,
+      "averageHit": 1928.14,
+      "tooltipDps": 1388.26,
+      "castsPerSecond": 0.72,
+      "rateUnit": "attacks",
+      "chanceToHit": 100,
+      "source": {
+        "file": "Bildschirmfoto_20261215_045416.png",
+        "sha256": "d8565ae34a6a064cb9ba7a5f42f9fa925640bcb35be3092ece8f5a769b0cccca"
+      }
+    },
+    {
+      "skill": "Skeletal Warrior",
+      "component": "Basic Attack",
+      "caster": "Warrior",
+      "level": 17,
+      "weaponSet": "II",
+      "count": 2,
+      "total": [
+        130,
+        240
+      ],
+      "physical": [
+        130,
+        240
+      ],
+      "critChance": 5,
+      "critBonus": 100,
+      "averageHit": 194.25,
+      "tooltipDps": 219.5,
+      "castsPerSecond": 1.13,
+      "rateUnit": "attacks",
+      "chanceToHit": 100,
+      "source": {
+        "file": "Bildschirmfoto_20261215_045401.png",
+        "sha256": "4d3efde3d0d5e88f818add0de93d4e0708ca7ac3dd8c861c1a06d630964d70fc"
+      }
+    },
+    {
+      "skill": "Spectre: Plague Harvester",
+      "component": "Basic Attack · 15:07",
+      "level": 16,
+      "weaponSet": "I",
+      "total": [
+        1117,
+        1664
+      ],
+      "physical": [
+        1117,
+        1664
+      ],
+      "critChance": 5,
+      "critBonus": 118,
+      "averageHit": 1472.54,
+      "tooltipDps": 1060.23,
+      "castsPerSecond": 0.72,
+      "rateUnit": "attacks",
+      "count": 3
+    },
+    {
+      "skill": "Entangle",
+      "component": "Skill-list badge",
+      "level": 20,
+      "weaponSet": "I",
+      "metric": "rounded_tooltip_dps",
+      "value": 1835,
+      "source": {
+        "messageId": "Sentinel_3b3cff92fa8c8191b8f4e31543554aa5"
+      }
+    },
+    {
+      "skill": "Power Siphon",
+      "component": "Skill-list badge",
+      "level": 20,
+      "weaponSet": "I",
+      "metric": "rounded_tooltip_dps",
+      "value": 1537,
+      "source": {
+        "messageId": "Sentinel_3b3cff92fa8c8191b8f4e31543554aa5"
+      }
+    },
+    {
+      "skill": "Heart of Ice",
+      "component": "Skill-list DMG badge",
+      "level": 15,
+      "weaponSet": "I",
+      "metric": "damage_badge_not_dps",
+      "value": 9128,
+      "source": {
+        "messageId": "Sentinel_3b3cff92fa8c8191b8f4e31543554aa5"
+      }
+    },
+    {
+      "skill": "Skeletal Frost Mage",
+      "component": "Command: Ice Armour row",
+      "level": 16,
+      "weaponSet": "I",
+      "metric": "rounded_tooltip_dps",
+      "value": 246,
+      "source": {
+        "messageId": "Sentinel_3b3cff92fa8c8191b8f4e31543554aa5"
+      }
+    },
+    {
+      "skill": "Essence Drain",
+      "component": "Skill-list badge",
+      "level": 16,
+      "weaponSet": "I",
+      "metric": "rounded_tooltip_dps",
+      "value": 889,
+      "source": {
+        "messageId": "Sentinel_3b3cff92fa8c8191b8f4e31543554aa5"
+      }
+    },
+    {
+      "skill": "Entangle",
+      "component": "Owner-reported damage (tooltip field not confirmed)",
+      "weaponSet": "I",
+      "metric": "unspecified_damage",
+      "value": 2879,
+      "source": {
+        "messageId": "Sentinel_5a7b753edd0c8191aa17f64a5ccce830"
+      }
+    }
+  ]
+}

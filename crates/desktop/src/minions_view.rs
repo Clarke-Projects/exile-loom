@@ -69,6 +69,10 @@ pub fn page(model: &Value) -> gtk::ScrolledWindow {
         c.append(&source_list(&a.sources));
         b.append(&c);
     }
+    if let Some(reason) = result.magus_unavailable {
+        b.append(&section("Demon Magus"));
+        b.append(&note(reason));
+    }
     if let Some(m) = &result.magus {
         b.append(&section("Demon Magus"));
         b.append(&note(&format!("Level {} · {} distinct spells · {:.0}% more damage from socketed spell types. No repeat cadence or sustained DPS is inferred.",m.effective_level,m.distinct_spells,m.more_per_roster_percent)));

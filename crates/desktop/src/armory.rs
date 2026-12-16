@@ -155,7 +155,7 @@ fn mini(s: &str) -> gtk::Label {
     l.set_width_chars(8);
     l
 }
-fn safe_art(i: &Value, sz: i32, texture: i32) -> Option<gtk::Picture> {
+pub(super) fn safe_art(i: &Value, sz: i32, texture: i32) -> Option<gtk::Picture> {
     i["art"]
         .as_str()
         .and_then(|a| boxed_art_scaled(a, text(i, "name"), sz, texture))
@@ -304,7 +304,7 @@ fn fill(p: &gtk::Box, slot: &Slot, i: &Value, sockets: Option<&SocketPanel>) {
         p.append(&contents);
     }
 }
-fn socket_marks(item: &Value) -> Option<gtk::Box> {
+pub(super) fn socket_marks(item: &Value) -> Option<gtk::Box> {
     let sockets = if let Some(id) = item["applied_socket"].as_str() {
         vec![sockets::Socket::Filled(id.into())]
     } else {

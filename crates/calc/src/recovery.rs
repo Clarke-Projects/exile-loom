@@ -621,45 +621,60 @@ pub fn evaluate_with_campaign(
     let mut base_total = 0.;
     let mut spent = 0.;
     let items = b["items"].as_array().ok_or("Missing equipment")?;
-    for g in b["gems"].as_array().ok_or("Missing skills")? {
+    for (index, g) in b["gems"]
+        .as_array()
+        .ok_or("Missing skills")?
+        .iter()
+        .enumerate()
+    {
         if !tag(g, "HasReservation") {
             continue;
         }
+        if tag(g, "Minion") && crate::new_gem_without_roster_count(b, index, g) {
+            return Err("Spirit reservation is unknown until the new minion count is selected.");
+        }
         let key = gem_id(text(g, "id"));
         let row = &tables["skills"][&key];
-        if row["model"].is_null() {
+        let hound = crate::minions::is_infernal_hound(g);
+        if row["model"].is_null() && !hound {
             return Err("Unmodeled reservation skill");
         }
-        let lv = lvgem(g)?;
         let name = text(g, "name");
-        let mut level = lv;
-        let mut base = match row["model"].as_str() {
-            Some("item_granted") => {
-                if !items.iter().any(|i| {
-                    i["granted"]
-                        .as_array()
-                        .is_some_and(|a| a.iter().any(|x| x == name))
-                }) {
-                    return Err("Item-granted reservation skill has no equipped source");
-                }
-                0.
-            }
-            Some("base") | Some("effective") => {
-                if row["model"] == "effective" {
-                    let mastery = usize::from(g["links"].as_array().is_some_and(|a| {
-                        a.iter()
-                            .any(|l| text(l, "id").ends_with("/SupportGemMinionMastery"))
-                    }));
-                    level = (lv as i64 + lo.minion_levels as i64 + mastery as i64)
-                        .try_into()
-                        .map_err(|_| "Invalid effective minion level")?;
-                }
-                row["by_level"][&level.to_string()]
-                    .as_f64()
-                    .ok_or("No pinned reservation at this gem level")?
-            }
-            _ => return Err("Unmodeled reservation skill"),
+        let (mut level, mut base) = if hound {
+            crate::minions::infernal_hound_base(b, g)?
+        } else {
+            (lvgem(g)?, 0.)
         };
+        let lv = level;
+        if !hound {
+            base = match row["model"].as_str() {
+                Some("item_granted") => {
+                    if !items.iter().any(|i| {
+                        i["granted"]
+                            .as_array()
+                            .is_some_and(|a| a.iter().any(|x| x == name))
+                    }) {
+                        return Err("Item-granted reservation skill has no equipped source");
+                    }
+                    0.
+                }
+                Some("base") | Some("effective") => {
+                    if row["model"] == "effective" {
+                        let mastery = usize::from(g["links"].as_array().is_some_and(|a| {
+                            a.iter()
+                                .any(|l| text(l, "id").ends_with("/SupportGemMinionMastery"))
+                        }));
+                        level = (lv as i64 + lo.minion_levels as i64 + mastery as i64)
+                            .try_into()
+                            .map_err(|_| "Invalid effective minion level")?;
+                    }
+                    row["by_level"][&level.to_string()]
+                        .as_f64()
+                        .ok_or("No pinned reservation at this gem level")?
+                }
+                _ => return Err("Unmodeled reservation skill"),
+            };
+        }
         for l in g["links"].as_array().into_iter().flatten() {
             let id = gem_id(text(l, "id"));
             if id.contains("/SupportGem") {
@@ -667,6 +682,11 @@ pub fn evaluate_with_campaign(
                 base += v
                     .as_f64()
                     .or_else(|| v["spirit"].as_f64())
+                    .or_else(|| {
+                        hound
+                            .then(|| crate::minions::infernal_hound_support_reservation(&id))
+                            .flatten()
+                    })
                     .ok_or("Unknown Spirit reservation on a linked support")?;
             }
         }
@@ -725,6 +745,21 @@ pub fn evaluate_with_campaign(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn newly_replaced_minion_with_no_count_never_infers_reservation_or_roster() {
+        let mut b = crate::planned();
+        b["gem_editor_base"] = b["gems"].clone();
+        b["gems"][6] = b["gems"][7].clone();
+        assert_eq!(
+            evaluate(&b, RecoveryOptions::default()).unwrap_err(),
+            "Spirit reservation is unknown until the new minion count is selected."
+        );
+        assert_eq!(
+            crate::minions::evaluate(&b, Default::default()).unwrap_err(),
+            "The new minion gem has no selected roster count."
+        );
+    }
+
     #[test]
     fn exact_90_browser_oracle() {
         let r = evaluate(&crate::planned(), RecoveryOptions::default()).unwrap();

@@ -5,14 +5,25 @@ set -euo pipefail
 cd "$(dirname -- "$0")/.."
 root=$PWD
 out="$root/releases"
+revision="\${1:?run tools/release_check.sh; a verified source commit is required}"
+[[ "$#" == 2 ]] || { echo 'Missing initial current pointer; use the release gate.' >&2; exit 1; }
+initial_current="$2"
+clean_revision() {
+    [[ "$(git rev-parse --verify HEAD)" == "$revision" &&
+       -z "$(git status --porcelain --untracked-files=normal)" ]] ||
+        { echo 'Checkout changed during QA; rerun the gates.' >&2; exit 1; }
+}
 mkdir -p "$out"
+exec 9>"$out/.promotion.lock"
+flock -n 9 || { echo 'Another release is staging; leave the active release alone.' >&2; exit 1; }
+clean_revision
 stamp="$(date -u +%Y%m%dT%H%M%SZ)-$$"
 incoming="$out/$stamp"
 cargo build --locked --offline --release -p desktop -p demon-planner-mcp
 layouts="$root/data/layouts-73854d1d-v1"
 if [[ ! -d "$layouts" ]]; then cargo xtask stage-layouts "$layouts"; fi
 cargo xtask verify-layouts "$layouts"
-python3 tools/stage_linux_bundle.py --binary target/release/desktop --mcp-binary target/release/demon-planner-mcp --layouts "$layouts" --output-root "$incoming" --no-archive
+python3 tools/stage_linux_bundle.py --binary target/release/desktop --mcp-binary target/release/demon-planner-mcp --layouts "$layouts" --output-root "$incoming" --no-archive --source-revision "$revision"
 tmp="$(mktemp -d)"
 "${XVFB:-Xvfb}" -displayfd 3 -screen 0 1280x900x24 -nolisten tcp 3>"$tmp/display" >"$tmp/xvfb.log" 2>&1 & xv=$!
 trap 'kill "$xv" 2>/dev/null || true' EXIT
@@ -27,6 +38,9 @@ cd "$tmp"
 env -u GSK_RENDERER -u GDK_DISABLE XDG_CONFIG_HOME="$tmp/fresh/config" XDG_DATA_HOME="$tmp/fresh/data" G_DEBUG=fatal-warnings timeout 40 "$incoming/demon-magus-linux/bin/demon-magus" --smoke
 ) > "$incoming/default-renderer.log" 2>&1 || { cat "$incoming/default-renderer.log"; exit 1; }
 grep -q 'all ten pages' "$incoming/default-renderer.log"
+clean_revision
+[[ "$(readlink "$out/current" || true)" == "$initial_current" ]] ||
+    { echo 'Another promotion changed the launcher during QA; no overwrite.' >&2; exit 1; }
 ln -s -- "$stamp/demon-magus-linux" "$out/.current-$stamp"
 mv -Tf -- "$out/.current-$stamp" "$out/current"
 printf '%s\n' "Verified local preview: $root/Run Demon Magus ($stamp)"

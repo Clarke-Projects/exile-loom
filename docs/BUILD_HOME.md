@@ -26,3 +26,19 @@ Native backups preserve the supported workspace and per-build test log. Exact
 GGG-compatible files and PoB 2 exports are imported as reference profiles, not
 promoted to the active build. Unknown or invalid content is not guessed.
 The archive is reversible; archive/restore does not touch the live game or HTML.
+
+## Gem edits in the current plan
+
+**Skill Gems → Planned gems** saves to the current build, including the built-in
+Demon Magus plan. The shipped seed stays untouched; its editable local links
+are saved under the same plan and included in its explicit exports. Creating a
+separate build still requires **Duplicate** or **New**. Captured builds and
+imported references are not edited through the planned picker.
+
+Demon Magus's five planned sockets accept eligible socketed spells and supports.
+Pick the gem type for a socket or use **Clear socket**, then fill the empty
+position. For ordinary planned groups without a recorded cap, empty planned
+positions are shown up to five; this is not a readout of in-game unlocks.
+The support picker includes released game/catalog rules, individual effect and
+minion-action tags, compatible linked spells, and actual support-family
+exclusions. A valid socket does not imply a verified damage formula.

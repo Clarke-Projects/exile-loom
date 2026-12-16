@@ -1,9 +1,12 @@
 //! Native build directory. Built-in content is protected. User workspaces currently
 //! hold a blank model or a copy of the pinned source; they don't change legacy files.
 use rusqlite::{Connection, OptionalExtension, params};
+pub mod gem_picker;
+mod planned_hound;
 pub mod readings;
 pub mod rolls;
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
@@ -54,8 +57,18 @@ impl Build {
         v["character_class"] = json!(self.class);
         v["ascendancy"] = json!(self.ascendancy);
         v["workspace_id"] = json!(self.id);
+        if self.id == 0 && self.snapshot {
+            // This changes the protected active plan, not previously saved copies.
+            let _ = planned_hound::add(&mut v);
+        }
+        gem_picker::project(&mut v);
         v
     }
+}
+fn current_plan_payload() -> Result<Value> {
+    let mut v = pinned_payload(BUNDLED)?;
+    planned_hound::add(&mut v)?;
+    Ok(v)
 }
 fn pinned_payload(text: &str) -> Result<Value> {
     if text.len() > 2_000_000 {
@@ -86,6 +99,13 @@ pub fn path() -> Option<PathBuf> {
     })
     .map(|p| p.join("demon-magus/builds-v1.sqlite"))
 }
+/// Local guide import result. A repeated file does not create or select a workspace.
+#[derive(Debug)]
+pub enum ReferenceImport {
+    Created(Build),
+    AlreadyImported { name: String, archived: bool },
+}
+
 fn validate_reference(v: &Value) -> Result<()> {
     if v["schema"] != 1
         || v["kind"] != "external-reference"
@@ -98,6 +118,15 @@ fn validate_reference(v: &Value) -> Result<()> {
         || !v["reference"].is_object()
     {
         return Err("Invalid read-only reference payload.".into());
+    }
+    if let Some(hash) = v.get("source_sha256")
+        && !hash.as_str().is_some_and(|s| {
+            s.len() == 64
+                && s.bytes()
+                    .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+        })
+    {
+        return Err("Invalid reference source checksum.".into());
     }
     let nodes = v["tree"]
         .as_array()
@@ -203,7 +232,7 @@ impl Store {
                 tx.execute_batch("ALTER TABLE builds ADD COLUMN payload TEXT;")?;
                 tx.execute("UPDATE builds SET payload=?1 WHERE snapshot=1", [BUNDLED])?;
             }
-            2..=8 => {}
+            2..=9 => {}
             _ => {
                 return Err(
                     "Unsupported builds database schema; it has been left untouched.".into(),
@@ -233,14 +262,49 @@ impl Store {
                               CREATE INDEX observations_by_build ON observations(build_id,id);
                               PRAGMA user_version=8;")?;
         }
+        if version < 9 {
+            tx.execute_batch(
+                "CREATE TABLE builtin_gem_edits(
+                singleton INTEGER PRIMARY KEY CHECK(singleton=0), payload TEXT NOT NULL);
+                PRAGMA user_version=9;",
+            )?;
+        }
         tx.commit()?;
         let result = Self { db };
         result.list()?;
         result.active()?;
         Ok(result)
     }
+    fn read_builtin_gem_edits(db: &Connection) -> Result<Option<Value>> {
+        let raw: Option<String> = db
+            .query_row(
+                "SELECT payload FROM builtin_gem_edits WHERE singleton=0",
+                [],
+                |r| r.get(0),
+            )
+            .optional()?;
+        raw.map(|s| {
+            if s.len() > 64_000 {
+                return Err("Saved built-in gem edits are too large.".into());
+            }
+            Ok(serde_json::from_str(&s)?)
+        })
+        .transpose()
+    }
+    /// The displayed Demon Magus plan is ID 0, with only its saved local
+    /// gem edits layered onto the immutable shipped seed.
+    pub fn builtin_plan(&self) -> Result<Build> {
+        let mut b = Build::original();
+        if let Some(edits) = Self::read_builtin_gem_edits(&self.db)? {
+            let mut payload = current_plan_payload()?;
+            payload[gem_picker::KEY] = edits;
+            rolls::validate(&payload)?;
+            b.payload = Some(payload);
+        }
+        Ok(b)
+    }
     pub fn list(&self) -> Result<Vec<Build>> {
-        let mut b = vec![Build::original()];
+        let mut b = vec![self.builtin_plan()?];
         let mut q=self.db.prepare("SELECT id,name,class,ascendancy,snapshot,archived,dataset,tree,payload FROM builds ORDER BY class,name COLLATE NOCASE,id")?;
         for entry in q.query_map([], |r| {
             Ok((
@@ -317,11 +381,60 @@ impl Store {
     }
     pub fn create(&self, name: &str, class: &str, asc: &str, copy: bool) -> Result<Build> {
         let payload = if copy {
-            Some(pinned_payload(BUNDLED)?)
+            Some(current_plan_payload()?)
         } else {
             None
         };
         self.insert(name, class, asc, payload)
+    }
+    /// Start an editable native lineup from the socketable rows of a pinned
+    /// plan. Not a complete plan copy: granted skills and gear are not inferred.
+    pub fn fork_gems(&self, id: i64, release: &Path) -> Result<Build> {
+        use loadout::{Compatibility, GemKind, Resolver};
+        let tx = rusqlite::Transaction::new_unchecked(
+            &self.db,
+            rusqlite::TransactionBehavior::Immediate,
+        )?;
+        let source = self
+            .list()?
+            .into_iter()
+            .find(|f| f.id == id && f.snapshot && !f.archived && !f.is_reference())
+            .ok_or("Only an available pinned plan can seed a gem draft.")?;
+        let plan = source.model(calc::planned());
+        let mut w = drafts::Workspace::default();
+        w.level = plan["level"].as_u64().and_then(|n| u8::try_from(n).ok());
+        let cat = drafts::Catalog::new(release);
+        for row in plan["gems"].as_array().into_iter().flatten() {
+            let Some(skill) = row["id"].as_str().and_then(|id| cat.socketable_skill(id)) else {
+                continue;
+            };
+            let index = w.loadout.groups().len();
+            w.loadout = w.loadout.set_skill_group(index, &skill.id, &cat)?;
+            let level = row["lv"].as_u64().and_then(|n| u8::try_from(n).ok());
+            w.loadout = w.loadout.set_gem_level(index, level, &cat)?;
+            for link in row["links"].as_array().into_iter().flatten() {
+                let Some(support) = link["id"].as_str().and_then(|id| cat.gem(id)).filter(|s| {
+                    s.kind == GemKind::Support
+                        && cat.compatibility(&skill, s) == Compatibility::Verified
+                }) else {
+                    continue;
+                };
+                w.loadout = w.loadout.add_support(index, &support.id, &cat)?;
+            }
+        }
+        if w.loadout.groups().is_empty() {
+            return Err("The pinned catalog did not resolve any socketable skill gems.".into());
+        }
+        drafts::Workspace::from_json(&w.to_json(), release)?;
+        let name = format!(
+            "{} · gem draft",
+            source.name.chars().take(47).collect::<String>()
+        );
+        let new = Self::insert_on(&tx, &name, &source.class, &source.ascendancy, None)?;
+        Self::insert_workspace(&tx, new.id, Some(&w))?;
+        tx.execute("UPDATE preferences SET active=?1 WHERE id=1", [new.id])?;
+        tx.commit()?;
+        Ok(new)
     }
     pub fn duplicate(&self, source: &Build, name: &str) -> Result<Build> {
         self.duplicate_at(source, name, &catalog::default_release())
@@ -350,8 +463,8 @@ impl Store {
             name,
             &current.class,
             &current.ascendancy,
-            if current.id == 0 {
-                Some(pinned_payload(BUNDLED)?)
+            if current.id == 0 && current.payload.is_none() {
+                Some(current_plan_payload()?)
             } else {
                 current.payload
             },
@@ -634,13 +747,48 @@ impl Store {
         name: &str,
         class: &str,
         asc: &str,
-        payload: Value,
-    ) -> Result<Build> {
+        mut payload: Value,
+        source_bytes: &[u8],
+    ) -> Result<ReferenceImport> {
+        validate_reference(&payload)?;
+        // Hash the original file/code bytes, never the projected model or filename.
+        let digest = format!("{:x}", Sha256::digest(source_bytes));
+        payload["source_sha256"] = json!(digest);
         if payload.to_string().len() > MAX_BACKUP {
             return Err("Reference snapshot is too large.".into());
         }
-        validate_reference(&payload)?;
-        self.insert(name, class, asc, Some(payload))
+
+        // Lock the writer before checking; two app windows must not insert the
+        // same file after both observe it missing. Native backup and Duplicate
+        // remain deliberate copies. Hashless old references cannot be matched.
+        let tx = rusqlite::Transaction::new_unchecked(
+            &self.db,
+            rusqlite::TransactionBehavior::Immediate,
+        )?;
+        let existing = tx
+            .query_row(
+                "SELECT name,archived FROM builds WHERE
+                 json_extract(payload,'$.kind')='external-reference'
+                 AND json_extract(payload,'$.source_format')=?1
+                 AND json_extract(payload,'$.source_sha256')=?2
+                 ORDER BY archived,id LIMIT 1",
+                params![payload["source_format"].as_str(), digest],
+                |r| {
+                    Ok(ReferenceImport::AlreadyImported {
+                        name: r.get(0)?,
+                        archived: r.get(1)?,
+                    })
+                },
+            )
+            .optional()?;
+        let result = match existing {
+            Some(existing) => existing,
+            None => {
+                ReferenceImport::Created(Self::insert_on(&tx, name, class, asc, Some(payload))?)
+            }
+        };
+        tx.commit()?;
+        Ok(result)
     }
     /// Native portable backup. IDs and Undo history remain local. The pinned
     /// source, verified tree draft and validated worksheet are portable.
@@ -651,8 +799,8 @@ impl Store {
             .into_iter()
             .find(|f| f.id == id)
             .ok_or("Build not found.")?;
-        let source = if b.id == 0 {
-            Some(pinned_payload(BUNDLED)?)
+        let source = if b.id == 0 && b.payload.is_none() {
+            Some(current_plan_payload()?)
         } else {
             b.payload
         };
@@ -961,6 +1109,95 @@ impl Store {
         b.payload = Some(next);
         Ok(b)
     }
+    /// Edit the selected planned slot in place. The built-in profile uses a
+    /// separate singleton overlay, preserving the shipped seed and build ID.
+    pub fn edit_gem(
+        &self,
+        source: &Build,
+        target: gem_picker::Target,
+        id: Option<&str>,
+        level: u8,
+    ) -> Result<Build> {
+        if !source.snapshot || source.archived || source.is_reference() {
+            return Err("This skill record is read-only.".into());
+        }
+        let mut next = if source.id == 0 && source.payload.is_none() {
+            current_plan_payload()?
+        } else {
+            source
+                .payload
+                .clone()
+                .ok_or("Build has no skill snapshot.")?
+        };
+        rolls::validate(&next)?;
+        gem_picker::apply(&mut next, target, id, level)?;
+        rolls::validate(&next)?;
+        let tx = rusqlite::Transaction::new_unchecked(
+            &self.db,
+            rusqlite::TransactionBehavior::Immediate,
+        )?;
+        let changed = if source.id == 0 {
+            let stored = Self::read_builtin_gem_edits(&tx)?;
+            let previous = source.payload.as_ref().and_then(|v| v.get(gem_picker::KEY));
+            if stored.as_ref() != previous {
+                return Err("This plan changed in another window. Reopen before editing.".into());
+            }
+            if let Some(edits) = next.get(gem_picker::KEY) {
+                tx.execute(
+                    "INSERT INTO builtin_gem_edits(singleton,payload) VALUES(0,?1)
+                    ON CONFLICT(singleton) DO UPDATE SET payload=excluded.payload",
+                    [edits.to_string()],
+                )?;
+            } else {
+                tx.execute("DELETE FROM builtin_gem_edits WHERE singleton=0", [])?;
+            }
+            let mut changed = Build::original();
+            if next.get(gem_picker::KEY).is_some() {
+                changed.payload = Some(next);
+            }
+            changed
+        } else {
+            let old = source
+                .payload
+                .as_ref()
+                .ok_or("Build has no skill snapshot.")?;
+            if tx.execute(
+                "UPDATE builds SET payload=?1 WHERE id=?2 AND payload=?3 AND archived=0",
+                params![next.to_string(), source.id, old.to_string()],
+            )? != 1
+            {
+                return Err("This plan changed in another window. Reopen before editing.".into());
+            }
+            tx.execute(
+                "INSERT INTO skill_history(build_id,payload) VALUES(?1,?2)",
+                params![source.id, old.to_string()],
+            )?;
+            let mut changed = source.clone();
+            changed.payload = Some(next);
+            changed
+        };
+        tx.commit()?;
+        Ok(changed)
+    }
+    /// Revert only local ID-0 gem edits; campaign, gear and any other
+    /// saved build remain untouched.
+    pub fn reset_builtin_gems(&self, source: &Build) -> Result<Build> {
+        if source.id != 0 {
+            return Err("Only the Demon Magus seed plan can reset its local gem edits.".into());
+        }
+        let tx = rusqlite::Transaction::new_unchecked(
+            &self.db,
+            rusqlite::TransactionBehavior::Immediate,
+        )?;
+        let stored = Self::read_builtin_gem_edits(&tx)?;
+        let previous = source.payload.as_ref().and_then(|v| v.get(gem_picker::KEY));
+        if stored.as_ref() != previous {
+            return Err("This plan changed in another window. Reopen before resetting.".into());
+        }
+        tx.execute("DELETE FROM builtin_gem_edits WHERE singleton=0", [])?;
+        tx.commit()?;
+        Ok(Build::original())
+    }
     pub fn entangle_settings(&self, b: &Build) -> Result<skill_edits::Settings> {
         if b.id == 0 || b.archived || b.is_reference() {
             return Err("Use an editable copy of the bundled plan.".into());
@@ -1014,6 +1251,11 @@ impl Store {
         let old = pinned_payload(&prior)?;
         let mut next = current.clone();
         next["gems"] = old["gems"].clone();
+        if let Some(edits) = old.get(gem_picker::KEY) {
+            next[gem_picker::KEY] = edits.clone();
+        } else {
+            next.as_object_mut().unwrap().remove(gem_picker::KEY);
+        }
         rolls::validate(&next)?;
         if tx.execute(
             "UPDATE builds SET payload=?1 WHERE id=?2 AND payload=?3 AND archived=0",
@@ -1101,6 +1343,119 @@ pub fn write_backup_file(path: &Path, bytes: &[u8]) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    fn sample_reference() -> Value {
+        json!({
+            "schema": 1, "kind": "external-reference", "source_format": "ggg-json",
+            "catalog": DATASET, "tree_revision": TREE, "level": null,
+            "items": [], "gems": [], "tree": [], "reference": {}
+        })
+    }
+
+    #[test]
+    fn exact_reference_bytes_deduplicate_across_windows_and_preserve_backups() {
+        let folder = std::env::temp_dir().join(format!(
+            "demon-ref-import-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir(&folder).unwrap();
+        let db_path = folder.join("guide.sqlite");
+        let store = Store::open(&db_path).unwrap();
+        // A v5 backup without the original bytes remains supported, but no
+        // fingerprint is invented from the transformed reference payload.
+        let legacy = json!({
+            "schema": 5, "kind": BACKUP_KIND, "catalog": DATASET, "tree_revision": TREE,
+            "profile": {
+                "name": "Legacy guide", "class": "Witch", "ascendancy": "Infernalist",
+                "snapshot": sample_reference(), "route_draft": null, "socket_worksheet": null,
+                "workspace": null, "campaign": null
+            }
+        });
+        let legacy = store
+            .import_backup(&serde_json::to_vec(&legacy).unwrap())
+            .unwrap();
+        assert!(legacy.model(Value::Null)["source_sha256"].is_null());
+        store.select(legacy.id).unwrap();
+
+        let barrier = std::sync::Arc::new(std::sync::Barrier::new(2));
+        let join = (0..2)
+            .map(|i| {
+                let path = db_path.clone();
+                let barrier = barrier.clone();
+                std::thread::spawn(move || {
+                    let other = Store::open(&path).unwrap();
+                    barrier.wait();
+                    other
+                        .create_reference(
+                            &format!("Guide {i}"),
+                            "Witch",
+                            "Infernalist",
+                            sample_reference(),
+                            b"abc",
+                        )
+                        .unwrap()
+                })
+            })
+            .collect::<Vec<_>>();
+        let results = join
+            .into_iter()
+            .map(|j| j.join().unwrap())
+            .collect::<Vec<_>>();
+        let [one, two] = &results[..] else {
+            panic!("expected two imports")
+        };
+        let (created, duplicate) = match (one, two) {
+            (
+                ReferenceImport::Created(b),
+                ReferenceImport::AlreadyImported {
+                    name,
+                    archived: false,
+                },
+            )
+            | (
+                ReferenceImport::AlreadyImported {
+                    name,
+                    archived: false,
+                },
+                ReferenceImport::Created(b),
+            ) => (b, name),
+            other => panic!("expected one import and one duplicate: {other:?}"),
+        };
+        assert_eq!(&created.name, duplicate);
+        assert_eq!(
+            created.model(Value::Null)["source_sha256"],
+            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+        );
+        assert_eq!(store.active().unwrap(), legacy.id);
+        assert_eq!(store.list().unwrap().len(), 3); // original, legacy, newly imported
+        assert!(matches!(
+            store
+                .create_reference(
+                    "Different bytes",
+                    "Witch",
+                    "Infernalist",
+                    sample_reference(),
+                    b"abc "
+                )
+                .unwrap(),
+            ReferenceImport::Created(_)
+        ));
+
+        // Explicit copying/export/import still works, independent of guide dedup.
+        let backup = store.export_backup(created.id).unwrap();
+        let copy = store.import_backup(&backup).unwrap();
+        assert_ne!(copy.id, created.id);
+        assert_eq!(
+            copy.model(Value::Null)["source_sha256"],
+            created.model(Value::Null)["source_sha256"]
+        );
+        assert_eq!(store.active().unwrap(), legacy.id);
+        drop(store);
+        std::fs::remove_dir_all(folder).unwrap();
+    }
     #[test]
     fn concurrent_legacy_open_migrates_once() {
         let folder = std::env::temp_dir().join(format!("demon-migrate-{}", std::process::id()));
@@ -1135,9 +1490,83 @@ mod tests {
         assert_eq!(
             s.db.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0))
                 .unwrap(),
-            8
+            9
         );
         drop(s);
+        std::fs::remove_dir_all(folder).unwrap();
+    }
+    #[test]
+    fn builtin_gem_edits_migrate_persist_in_place_and_reset_without_new_builds() {
+        let folder =
+            std::env::temp_dir().join(format!("magus-builtin-gem-v9-{}", std::process::id()));
+        std::fs::create_dir(&folder).unwrap();
+        let db_path = folder.join("v8.sqlite");
+        let seed = Build::original().model(calc::planned());
+        {
+            let store = Store::open(&db_path).unwrap();
+            let copy = store
+                .duplicate(&Build::original(), "Existing copy")
+                .unwrap();
+            assert_ne!(copy.id, 0);
+            store
+                .db
+                .execute_batch("DROP TABLE builtin_gem_edits; PRAGMA user_version=8;")
+                .unwrap();
+        }
+        let status = gem_picker::Target {
+            group: 0,
+            socket: Some(4),
+        };
+        let efficiency = "Metadata/Items/Gems/SupportGemInspirationTwo";
+        {
+            let store = Store::open(&db_path).unwrap();
+            let source = store.builtin_plan().unwrap();
+            let changed = store
+                .edit_gem(&source, status, Some(efficiency), 20)
+                .unwrap();
+            assert_eq!(changed.id, 0);
+            assert_eq!(store.active().unwrap(), 0);
+            assert_eq!(store.list().unwrap().len(), 2);
+            assert!(
+                store
+                    .edit_gem(&source, status, Some(efficiency), 20)
+                    .is_err()
+            );
+            assert!(store.reset_builtin_gems(&source).is_err());
+        }
+        {
+            let store = Store::open(&db_path).unwrap();
+            let current = store.builtin_plan().unwrap();
+            let v = current.model(calc::planned());
+            assert_eq!(v["gems"][0]["links"][4]["id"], efficiency);
+            assert_eq!(v["items"], seed["items"]);
+            assert_eq!(v["tree"], seed["tree"]);
+            assert_eq!(v["gems"][1], seed["gems"][1]);
+            assert_eq!(Build::original().model(calc::planned()), seed);
+            let existing = store
+                .list()
+                .unwrap()
+                .into_iter()
+                .find(|b| b.name == "Existing copy")
+                .unwrap()
+                .model(calc::planned());
+            assert_eq!(existing["gems"], seed["gems"]);
+            let exported = store.export_backup(0).unwrap();
+            let imported = Store::memory()
+                .unwrap()
+                .import_backup(&exported)
+                .unwrap()
+                .model(calc::planned());
+            assert_eq!(imported["gems"], v["gems"]);
+            let copy = store
+                .duplicate(&current, "Deliberate copy")
+                .unwrap()
+                .model(calc::planned());
+            assert_eq!(copy["gems"], v["gems"]);
+            store.reset_builtin_gems(&current).unwrap();
+            assert_eq!(store.builtin_plan().unwrap().model(calc::planned()), seed);
+            assert_eq!(store.active().unwrap(), 0);
+        }
         std::fs::remove_dir_all(folder).unwrap();
     }
     #[test]

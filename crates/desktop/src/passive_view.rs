@@ -718,16 +718,29 @@ fn page_inner(release: &Path, build: &Value, edit: Option<PassiveEdit>, inline: 
     marked_toggle.set_sensitive(edit.is_some());
     fit_plan.set_sensitive(known != 0);
     center.set_sensitive(class_root.is_some());
-    toolbar.append(&query);
-    toolbar.append(&mode);
-    toolbar.append(&zoom_in);
-    toolbar.append(&zoom_out);
-    toolbar.append(&reset);
-    toolbar.append(&fit_plan);
-    toolbar.append(&center);
-    toolbar.append(&marked_toggle);
-    toolbar.append(&marked_count);
-    shell.append(&toolbar);
+    let controls: [&gtk::Widget; 9] = [
+        query.upcast_ref(),
+        mode.upcast_ref(),
+        zoom_in.upcast_ref(),
+        zoom_out.upcast_ref(),
+        reset.upcast_ref(),
+        fit_plan.upcast_ref(),
+        center.upcast_ref(),
+        marked_toggle.upcast_ref(),
+        marked_count.upcast_ref(),
+    ];
+    if inline {
+        let wrapped = crate::skill_layout::Rows::wrap(false);
+        for w in controls {
+            wrapped.add(w);
+        }
+        shell.append(&wrapped);
+    } else {
+        for w in controls {
+            toolbar.append(w);
+        }
+        shell.append(&toolbar);
+    }
     let area = TreeCanvas::new();
     if inline {
         area.set_size_request(250, 435);
@@ -1103,10 +1116,17 @@ fn page_inner(release: &Path, build: &Value, edit: Option<PassiveEdit>, inline: 
                     }
                     camera.zoom = scale / base;
                     view.set(camera);
-                    if let Some(zl) = zl.upgrade() {
-                        let z = ((w.min(h) as f64) / (2.15 * extent) * camera.zoom).max(1e-8);
-                        zl.set_text(&format!("{}%", (z * 1000.).round() as i64));
-                    }
+                    // A snapshot must not invalidate allocation of a sibling
+                    // in the same frame. Update the HUD once GTK has painted.
+                    let zl = zl.clone();
+                    let view = view.clone();
+                    gtk::glib::idle_add_local_once(move || {
+                        if let Some(zl) = zl.upgrade() {
+                            let z =
+                                ((w.min(h) as f64) / (2.15 * extent) * view.get().zoom).max(1e-8);
+                            zl.set_text(&format!("{}%", (z * 1000.).round() as i64));
+                        }
+                    });
                 }
             }
             perf_draw(|| {
@@ -2306,7 +2326,10 @@ mod tests {
             .unwrap();
         assert!(!fresh.snapshot, "New build must open an editable tree");
         let dup = db.duplicate(&fresh, "Duplicate check").unwrap();
-        assert!(!dup.snapshot, "duplicating an editable build stays editable");
+        assert!(
+            !dup.snapshot,
+            "duplicating an editable build stays editable"
+        );
         let copied = db
             .create("Magus copy", "Witch", "Infernalist", true)
             .unwrap();

@@ -97,7 +97,11 @@ pub(crate) fn validate(v: &Value) -> Result<()> {
             write(&mut baseline, r, &wanted)?;
         }
     }
+    if super::planned_hound::contains(v) {
+        super::planned_hound::add(&mut baseline)?;
+    }
     super::skill_edits::rebuild_into(v, &mut baseline)?;
+    super::gem_picker::rebuild_into(v, &mut baseline)?;
     super::socket_projection::rebuild_into(v, &mut baseline)?;
     if baseline != *v {
         return Err(
@@ -116,6 +120,7 @@ pub fn verify_model(v: &Value) -> Result<()> {
         .ok_or("Malformed native build model")?;
     obj.remove("workspace_id");
     normalized["name"] = baseline["name"].take();
+    super::gem_picker::unproject(&mut normalized)?;
     validate(&normalized)
 }
 pub fn options(v: &Value) -> Result<Vec<Choice>> {

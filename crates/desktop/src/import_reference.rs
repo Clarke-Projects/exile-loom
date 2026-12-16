@@ -87,7 +87,7 @@ pub fn import(
     path: &Path,
     file: &Path,
     store: &builds::Store,
-) -> Result<builds::Build, Box<dyn std::error::Error>> {
+) -> Result<builds::ReferenceImport, Box<dyn std::error::Error>> {
     let bytes = builds::read_backup_file(file)?;
     let lookup = Lookup::new(path)?;
     let data = imports::parse_ggg(&bytes, &lookup)?;
@@ -116,14 +116,14 @@ pub fn import(
       "import_record":data.to_json(),
       "reference":{"title":data.name,"source":"Imported GGG .build file","author":data.author,"description":data.description,
       "equipment":notes,"skills":skills,"passives":passives}});
-    store.create_reference(&name, class, asc, model)
+    store.create_reference(&name, class, asc, model, &bytes)
 }
 pub fn import_pob(
     release: &Path,
     bytes: &[u8],
     fallback_name: &str,
     store: &builds::Store,
-) -> Result<builds::Build, Box<dyn std::error::Error>> {
+) -> Result<builds::ReferenceImport, Box<dyn std::error::Error>> {
     let lookup = Lookup::new(release)?;
     let data = imports::parse_pob(bytes, &lookup)?;
     let class = data
@@ -197,7 +197,7 @@ pub fn import_pob(
       "reference":{"title":name,"source":"Imported Path of Building 2 reference","description":raw["notes"],
         "planning_level":data.level,"passives":passives},
       "import_record":raw});
-    store.create_reference(&name, class, asc, model)
+    store.create_reference(&name, class, asc, model, bytes)
 }
 pub fn read_pob_file(p: &Path) -> Result<Vec<u8>, Box<dyn std::error::Error>> {
     use std::io::Read;
@@ -466,6 +466,29 @@ pub fn skills(data: &Value) -> gtk::ScrolledWindow {
 mod tests {
     use super::*;
     #[test]
+    fn ggg_file_import_detects_same_bytes_under_a_new_path() {
+        let release = catalog::default_release();
+        let store = builds::Store::memory().unwrap();
+        let dir = std::env::temp_dir().join(format!("demon-ggg-ref-{}", std::process::id()));
+        std::fs::create_dir(&dir).unwrap();
+        let bytes = br#"{"name":"Public Witch fixture","ascendancy":"Witch1"}"#;
+        let first = dir.join("first.build");
+        let second = dir.join("second.build");
+        std::fs::write(&first, bytes).unwrap();
+        std::fs::write(&second, bytes).unwrap();
+        assert!(matches!(
+            import(&release, &first, &store).unwrap(),
+            builds::ReferenceImport::Created(_)
+        ));
+        assert!(matches!(
+            import(&release, &second, &store).unwrap(),
+            builds::ReferenceImport::AlreadyImported { name, archived: false } if name == "Public Witch fixture"
+        ));
+        assert_eq!(store.list().unwrap().len(), 2);
+        assert_eq!(store.active().unwrap(), 0);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+    #[test]
     fn exact_pob_ui_model_is_reference_only_and_round_trips() {
         let release = catalog::default_release();
         let store = builds::Store::memory().unwrap();
@@ -476,7 +499,26 @@ mod tests {
         <Skills activeSkillSet="1"><SkillSet id="1"><Skill label="Plants"><Gem gemId="Metadata/Items/Gem/SkillGemEntangle" level="20"/></Skill></SkillSet></Skills>
         <Tree activeSpec="2"><Spec nodes=""/><Spec nodes="49363,90001"/></Tree>
         </PathOfBuilding2>"#;
-        let b = import_pob(&release, xml, "Reference", &store).unwrap();
+        let builds::ReferenceImport::Created(b) =
+            import_pob(&release, xml, "Reference", &store).unwrap()
+        else {
+            panic!("first import must create a reference")
+        };
+        let other = store.create("Other build", "Witch", "", false).unwrap();
+        store.select(other.id).unwrap();
+        let old_count = store.list().unwrap().len();
+        assert!(matches!(
+            import_pob(&release, xml, "Different filename", &store).unwrap(),
+            builds::ReferenceImport::AlreadyImported { name, archived: false } if name == "Reference"
+        ));
+        assert_eq!(store.list().unwrap().len(), old_count);
+        assert_eq!(store.active().unwrap(), other.id);
+        store.archive(b.id, true).unwrap();
+        assert!(matches!(
+            import_pob(&release, xml, "Different filename", &store).unwrap(),
+            builds::ReferenceImport::AlreadyImported { archived: true, .. }
+        ));
+        store.select(0).unwrap();
         let m = b.model(calc::planned());
         assert_eq!(m["tree"][0]["id"], "49363");
         assert_eq!(m["reference"]["planning_level"], 90);
@@ -494,5 +536,10 @@ mod tests {
             m["import_record"]
         );
         assert_eq!(store.active().unwrap(), 0);
+        assert_eq!(
+            next.model(calc::planned())["source_sha256"],
+            m["source_sha256"]
+        );
+        assert_eq!(m["source_sha256"].as_str().unwrap().len(), 64);
     }
 }

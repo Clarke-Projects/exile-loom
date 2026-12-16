@@ -1,0 +1,85 @@
+{
+  "schema": 1,
+  "catalog": "1.0.0.4",
+  "character_level": 90,
+  "tree_revision": "73854d1d3484e99dac5a4f82f3b6e0ab9ee45c18",
+  "grant_node": "17754",
+  "skill": {
+    "id": "Metadata/Items/Gem/SkillGemAscendancySummonInfernalHound",
+    "name": "Summon Infernal Hound",
+    "lv": 20,
+    "art": "poe2-gems/6f10bbe1f57fc7a447fb.webp",
+    "mult": null,
+    "stat": [
+      "Minions Ignite Enemies within a radius of 2.5 metres as though dealt Base Fire Damage equal to 20% of Minion's Maximum Life"
+    ],
+    "links": [
+      {
+        "id": "Metadata/Items/Gems/SupportGemMeatShieldTwo",
+        "name": "Meat Shield II",
+        "lv": null,
+        "art": "poe2-gems/f5f7720e217ff6efe069.webp",
+        "mult": 100,
+        "stat": [
+          "Minions from Supported Skills deal 40% less Damage",
+          "Minions from Supported Skills take 40% less Damage"
+        ],
+        "links": [],
+        "tags": [
+          "support",
+          "minion"
+        ]
+      },
+      {
+        "id": "Metadata/Items/Gem/SupportGemLastGasp",
+        "name": "Last Gasp",
+        "lv": null,
+        "art": "poe2-gems/fc3ffc9af4cfa219cac4.webp",
+        "mult": 100,
+        "stat": [
+          "Minions from Supported Skills die 4 seconds after their Life is reduced to 0"
+        ],
+        "links": [],
+        "tags": [
+          "support",
+          "minion",
+          "persistent",
+          "duration"
+        ]
+      },
+      {
+        "id": "Metadata/Items/Gems/SupportGemElementalArmy",
+        "name": "Elemental Army",
+        "lv": null,
+        "art": "poe2-gems/769e499dcec90d1ab9e9.webp",
+        "mult": 100,
+        "stat": [
+          "Minions from Supported Skills have +30% to all Elemental Resistances"
+        ],
+        "links": [],
+        "tags": [
+          "support",
+          "minion"
+        ]
+      }
+    ],
+    "tags": [
+      "Minion",
+      "CreatesMinion",
+      "Persistent",
+      "Fire",
+      "CreatesDemonMinion",
+      "MinionsCanExplode",
+      "HasReservation",
+      "AttackInPlace"
+    ],
+    "cap": 3,
+    "count": 1,
+    "origin": "ascendancy"
+  },
+  "source_sha256": {
+    "skill-editor/skills.base64": "d3aec29b3ee7c9f22068c152e53c8f3b76f338ccf033e43c59453ff43709e9d1",
+    "passive-tree/Demon-Magus-Endgame-Plant-Magus.json": "73a1ad3f8ddd201182880b29634fea0e0296323f8f3a42cdaec4b5300fb8ab2a",
+    "passive-tree/tree.base64": "962f9ec953c1c734e215a2208243b97d7267fbb7d96f234006982cc23b6b624e"
+  }
+}

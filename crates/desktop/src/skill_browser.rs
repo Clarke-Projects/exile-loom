@@ -1,0 +1,1442 @@
+//! Native gem browser: presentation and source selection only. Damage models
+//! live in calc; archived readings are never passed to that module as inputs.
+use crate::{label, vertical};
+use calc::damage::{Actor, Basis, PartReport, SkillReport};
+use calc::minions::MinionOptions;
+use gtk::prelude::*;
+use gtk4 as gtk;
+use serde_json::Value;
+use std::{
+    cell::{Cell, RefCell},
+    rc::Rc,
+};
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Source {
+    Planned,
+    Captured,
+    Reference,
+}
+struct ViewData {
+    title: String,
+    note: String,
+    groups: Vec<Value>,
+    kind: Source,
+    set: String,
+}
+fn t<'a>(v: &'a Value, k: &str) -> &'a str {
+    v[k].as_str().unwrap_or("")
+}
+fn array(v: &Value) -> &[Value] {
+    v.as_array().map_or(&[], Vec::as_slice)
+}
+fn clean(l: &str) -> String {
+    crate::clean_game_text(l)
+}
+fn minor(s: &str) -> gtk::Label {
+    style(s, "planner-note")
+}
+fn style(s: &str, class: &str) -> gtk::Label {
+    let w = label(s);
+    w.set_wrap_mode(gtk::pango::WrapMode::WordChar);
+    w.add_css_class(class);
+    w
+}
+fn title(s: &str) -> gtk::Label {
+    style(s, "title-2")
+}
+fn card(c: &str) -> gtk::Box {
+    let b = vertical(6);
+    b.add_css_class(c);
+    b
+}
+fn clear(b: &gtk::Box) {
+    while let Some(w) = b.first_child() {
+        b.remove(&w);
+    }
+}
+fn group_name(g: &Value) -> &str {
+    ["displayName", "name", "label", "id"]
+        .into_iter()
+        .map(|k| t(g, k))
+        .find(|x| !x.is_empty())
+        .unwrap_or("Unidentified gem")
+}
+fn pict(g: &Value, edge: i32) -> gtk::Widget {
+    let source = t(g, "art");
+    let alt = group_name(g);
+    let pic = if source.starts_with("assets/") {
+        crate::catalog_art::picture_scaled(source, alt, edge, edge * 2)
+    } else if source.starts_with("poe2-gems/") {
+        crate::catalog_art::picture_scaled(&format!("assets/{source}"), alt, edge, edge * 2)
+    } else {
+        crate::build_view::boxed_art_scaled(source, alt, edge, edge * 2)
+    };
+    if let Some(image) = pic.and_then(|p| p.paintable()) {
+        let w = crate::catalog_art::contained(image, edge);
+        w.update_property(&[gtk::accessible::Property::Label(alt)]);
+        w
+    } else {
+        let w = style(
+            if g.is_null() { "+" } else { "?" },
+            "skill-browser-unknown-icon",
+        );
+        w.set_size_request(edge, edge);
+        w.set_xalign(0.5);
+        w.set_yalign(0.5);
+        w.upcast()
+    }
+}
+fn kind(g: &Value) -> &'static str {
+    match t(g, "origin") {
+        "item_granted" => "Item-granted skill",
+        "ascendancy" => "Ascendancy skill",
+        _ if group_name(g) == "Heart of Ice" => "Item-granted skill",
+        _ if group_name(g) == "Demon Magus" => "Ascendancy · socketed spells",
+        _ => "",
+    }
+}
+fn socket_count(g: &Value) -> usize {
+    g["cap"]
+        .as_u64()
+        .unwrap_or(array(&g["links"]).len() as u64)
+        .min(18) as usize
+}
+fn low_high(a: f64, b: f64) -> String {
+    if (b - a).abs() < 0.0001 {
+        format!("{a:.0}")
+    } else {
+        format!("{a:.0}–{b:.0}")
+    }
+}
+fn actor(r: &Actor) -> &'static str {
+    match r {
+        Actor::Player => "Player",
+        Actor::Minion => "Minion",
+        Actor::DemonMagus => "Demon Magus",
+    }
+}
+fn sources(out: &gtk::Box, rows: &[String], caption: &str) {
+    if rows.is_empty() {
+        return;
+    }
+    let ex = gtk::Expander::new(Some(caption));
+    let list = vertical(4);
+    for s in rows {
+        list.append(&minor(&clean(s)));
+    }
+    ex.set_child(Some(&list));
+    out.append(&ex);
+}
+fn render_part(out: &gtk::Box, p: &PartReport, _r: &SkillReport) {
+    let b = card("skill-browser-part");
+    let value = match p.dps {
+        Some(n) if p.dps_kind == Some(calc::damage::DpsKind::PerMinionAction) => {
+            format!("{} modeled DPS / minion", crate::build_view::number(n))
+        }
+        Some(n) => format!("{} tooltip DPS", crate::build_view::number(n)),
+        None => format!("{} damage / hit", low_high(p.minimum, p.maximum)),
+    };
+    b.append(&style(
+        &format!("{} · {value}", p.name),
+        "skill-browser-result",
+    ));
+    let mut nums = vec![format!("{} hit range", low_high(p.minimum, p.maximum))];
+    if let Some(n) = p.average {
+        nums.push(format!("{n:.2} average hit"));
+    }
+    if let Some(n) = p.rate {
+        let unit = if p.rate_kind == Some(calc::damage::RateKind::CastsPerSecond) {
+            "casts/s"
+        } else {
+            "actions/s"
+        };
+        nums.push(format!("{n:.2} {unit}"));
+    }
+    if let Some(n) = p.crit_chance {
+        nums.push(format!("{n:.1}% crit"));
+    }
+    if let Some(n) = p.mana_per_use {
+        nums.push(format!("{n:.2} mana/use"));
+    }
+    b.append(&label(&nums.join(" · ")));
+    if matches!(p.kind, Basis::BaseReference) {
+        b.append(&minor(
+            "Base reference only. Gear, supports and passives are not included.",
+        ));
+    }
+    if let Some(note) = &p.note {
+        b.append(&minor(note));
+    }
+    out.append(&b);
+}
+fn for_group<'a>(reports: &'a [SkillReport], g: &Value) -> Vec<&'a SkillReport> {
+    let name = group_name(g);
+    reports
+        .iter()
+        .filter(|r| {
+            if name == "Demon Magus" {
+                matches!(r.actor, Actor::DemonMagus)
+            } else {
+                !matches!(r.actor, Actor::DemonMagus) && r.name == name
+            }
+        })
+        .collect()
+}
+fn headline(reports: &[SkillReport], g: &Value, mode: Source) -> Option<String> {
+    if mode != Source::Planned {
+        return None;
+    }
+    let rs = for_group(reports, g);
+    if group_name(g) == "Demon Magus" && !rs.is_empty() {
+        return Some(format!("{} socketed spell hits", rs.len()));
+    }
+    let r = rs.first()?;
+    let p = r
+        .parts
+        .iter()
+        .find(|p| matches!(p.kind, Basis::Modeled))
+        .or_else(|| r.parts.first())?;
+    Some(if let Some(n) = p.dps {
+        if matches!(r.actor, Actor::Minion) {
+            format!("{} modeled DPS / minion", crate::build_view::number(n))
+        } else {
+            format!("{} tooltip DPS", crate::build_view::number(n))
+        }
+    } else if matches!(p.kind, Basis::BaseReference) {
+        format!("{} base hit range", low_high(p.minimum, p.maximum))
+    } else {
+        format!("{} damage / hit", low_high(p.minimum, p.maximum))
+    })
+}
+fn report_panel(out: &gtk::Box, reports: &[SkillReport], g: &Value) {
+    let list = for_group(reports, g);
+    if list.is_empty() {
+        out.append(&minor("No supported damage model for this skill in this build. Gem data and requirements are still available below."));
+        return;
+    }
+    for r in list {
+        out.append(&style(
+            &format!(
+                "{} · {} · effective level {}{}",
+                r.name,
+                actor(&r.actor),
+                r.effective_level,
+                r.count
+                    .map(|n| format!(" · {n} selected"))
+                    .unwrap_or_default()
+            ),
+            "skill-browser-caption",
+        ));
+        for p in &r.parts {
+            render_part(out, p, r);
+        }
+        sources(out, &r.sources, "Calculation sources");
+    }
+}
+fn chosen_inspector(
+    out: &gtk::Box,
+    model: &Rc<Value>,
+    reports: &Rc<Vec<SkillReport>>,
+    source: &ViewData,
+    group: &Value,
+    slot: Option<usize>,
+    req: Option<&calc::requirements::Report>,
+    recorded: &Value,
+) {
+    clear(out);
+    let panel = card("skill-browser-inspector");
+    panel.append(&style("SELECTED GEM", "kicker"));
+    let row = gtk::Box::new(gtk::Orientation::Horizontal, 9);
+    row.append(&pict(group, 38));
+    let words = vertical(4);
+    words.append(&title(group_name(group)));
+    let lv = group["lv"]
+        .as_u64()
+        .map(|n| {
+            format!(
+                "{} level {n}",
+                if source.kind == Source::Planned {
+                    "Base"
+                } else {
+                    "Displayed"
+                }
+            )
+        })
+        .unwrap_or_else(|| "Level not recorded".into());
+    let mut info = lv;
+    if !kind(group).is_empty() {
+        info.push_str(&format!(" · {}", kind(group)));
+    }
+    if let Some(s) = group["captureSet"]
+        .as_str()
+        .or_else(|| group["badge"].as_str())
+    {
+        info.push_str(&format!(" · Set {s}"));
+    }
+    if let Some(n) = group["count"].as_u64() {
+        info.push_str(&format!(" · ×{n}"));
+    }
+    words.append(&minor(&info));
+    if let Some(c) = req
+        .and_then(|r| {
+            r.gems
+                .iter()
+                .find(|c| c.name == group_name(group) && c.parent.is_none())
+        })
+        .filter(|_| source.kind == Source::Planned)
+    {
+        words.append(&minor(&crate::build_view::skill_req(c)));
+    }
+    row.append(&words);
+    panel.append(&row);
+    if let Some(e) = group["evidence"].as_str() {
+        panel.append(&minor(e));
+    }
+    if group["recordedOutsideSet"].as_bool().unwrap_or_default() {
+        panel.append(&minor(
+            "Last recorded on another set. Do not treat it as a new reading for this set.",
+        ));
+    }
+    if group["inheritedSockets"].as_bool().unwrap_or_default() {
+        panel.append(&minor("The slot layout carries forward earlier recorded sockets; this view did not confirm them again."));
+    }
+    if source.kind == Source::Planned {
+        let calc = card("skill-browser-calc");
+        let matches = for_group(reports, group);
+        let nonplayer = matches.iter().any(|r| !matches!(r.actor, Actor::Player));
+        calc.append(&title(if nonplayer {
+            "Calculated minion damage"
+        } else {
+            "Skill damage"
+        }));
+        if nonplayer {
+            if group_name(group) == "Demon Magus" {
+                calc.append(&minor("Per-hit and per-cast values only. Magus cadence and sustained DPS are not inferred."));
+            }
+            let recent = gtk::CheckButton::with_label("You hit recently");
+            recent.set_widget_name("skill-recent-hit");
+            let presence = gtk::CheckButton::with_label("Minions in your Presence");
+            presence.set_widget_name("skill-in-presence");
+            let conditions = gtk::Box::new(gtk::Orientation::Horizontal, 10);
+            let condition_row =
+                crate::overview_layout::Layout::columns(&recent, &presence, 390, 48);
+            conditions.append(&condition_row);
+            calc.append(&conditions);
+            calc.append(&minor(
+                "Conditions change this breakdown only. Gem cards keep their baseline values.",
+            ));
+            let results = vertical(6);
+            report_panel(&results, reports, group);
+            let (r, p, h) = (
+                recent.downgrade(),
+                presence.downgrade(),
+                results.downgrade(),
+            );
+            let (m, g) = (model.clone(), group.clone());
+            let draw: Rc<dyn Fn()> = Rc::new(move || {
+                if let (Some(r), Some(p), Some(h)) = (r.upgrade(), p.upgrade(), h.upgrade()) {
+                    let opts = MinionOptions {
+                        recent_player_hit: r.is_active(),
+                        minions_in_presence: p.is_active(),
+                    };
+                    clear(&h);
+                    let fresh = calc::damage::evaluate(&m, opts);
+                    report_panel(&h, &fresh, &g);
+                }
+            });
+            recent.connect_toggled({
+                let f = draw.clone();
+                move |_| f()
+            });
+            presence.connect_toggled(move |_| draw());
+            calc.append(&results);
+        } else {
+            report_panel(&calc, reports, group);
+        }
+        panel.append(&calc);
+    } else {
+        inert_damage(&panel, group, source, recorded);
+    }
+    if let Some(i) = slot {
+        let detail = card("skill-browser-part");
+        let sockets = array(&group["links"]);
+        detail.append(&title(&format!("Socket {}", i + 1)));
+        if let Some(g) = sockets.get(i) {
+            if g.is_null() {
+                detail.append(&minor("Recorded empty socket."));
+            } else {
+                detail.append(&label(group_name(g)));
+                if g["unknown"] == true {
+                    detail.append(&minor(
+                        "The artwork does not identify an exact support or tier.",
+                    ));
+                }
+                for l in crate::build_view::gem_details(g) {
+                    detail.append(&minor(&l));
+                }
+            }
+        } else {
+            detail.append(&minor("This socket was not visible in the capture."));
+        }
+        panel.append(&detail);
+    }
+    let details = gtk::Expander::new(Some("Gem and support details"));
+    if source.kind == Source::Planned {
+        details.set_child(Some(&crate::build_view::gem(
+            group,
+            0,
+            "Active planned group",
+            None,
+            req,
+        )));
+    } else {
+        let b = vertical(5);
+        for l in crate::build_view::gem_details(group) {
+            b.append(&minor(&l));
+        }
+        for g in array(&group["links"]) {
+            if g.is_object() {
+                b.append(&style(group_name(g), "skill-browser-caption"));
+                for l in crate::build_view::gem_details(g) {
+                    b.append(&minor(&l));
+                }
+            }
+        }
+        details.set_child(Some(&b));
+    }
+    panel.append(&details);
+    out.append(&panel);
+}
+fn matching_readings<'a>(
+    recorded: &'a Value,
+    g: &'a Value,
+    source: &'a ViewData,
+) -> impl Iterator<Item = &'a Value> {
+    array(&recorded["readings"]).iter().filter(move |r| {
+        t(r, "skill") == group_name(g)
+            && t(r, "weaponSet") == source.set
+            && r["level"].as_u64().is_some()
+            && r["level"].as_u64() == g["lv"].as_u64()
+            && g["recordedOutsideSet"] != true
+    })
+}
+fn recorded_badge(recorded: &Value, g: &Value, source: &ViewData) -> Option<String> {
+    matching_readings(recorded, g, source).find_map(|r| {
+        if let Some(n) = r["tooltipDps"].as_f64() {
+            return Some(format!(
+                "{} recorded tooltip DPS",
+                crate::build_view::number(n)
+            ));
+        }
+        let n = r["value"].as_f64()?;
+        match t(r, "metric") {
+            "rounded_tooltip_dps" => Some(format!("{n:.0} recorded DPS")),
+            "damage_badge_not_dps" => Some(format!("{n:.0} recorded damage")),
+            _ => None,
+        }
+    })
+}
+fn inert_damage(out: &gtk::Box, g: &Value, source: &ViewData, recorded: &Value) {
+    let box_ = card("skill-browser-calc");
+    let mut available = false;
+    if source.kind == Source::Captured {
+        box_.append(&title("Recorded damage"));
+        for r in matching_readings(recorded, g, source) {
+            let mut values = Vec::new();
+            if let Some(n) = r["tooltipDps"].as_f64() {
+                values.push(format!("{} tooltip DPS", crate::build_view::number(n)));
+            }
+            if let Some(n) = r["averageHit"].as_f64() {
+                values.push(format!("{n:.2} average damage / hit"));
+            }
+            if let Some(n) = r["value"].as_f64() {
+                let key = t(r, "metric");
+                let legend = if key == "rounded_tooltip_dps" {
+                    "displayed DPS (rounded)"
+                } else {
+                    "displayed damage, not verified as DPS"
+                };
+                values.push(format!("{n:.0} {legend}"));
+            }
+            if values.is_empty() {
+                continue;
+            }
+            available = true;
+            box_.append(&style(
+                &format!("{} · {}", t(r, "component"), values.join(" · ")),
+                "skill-browser-result",
+            ));
+        }
+        if !available {
+            box_.append(&minor(
+                "No matching damage reading for this skill, level and set.",
+            ));
+        }
+        box_.append(&minor(
+            "Earlier screenshot readings; not a linked-build calculation.",
+        ));
+    } else {
+        box_.append(&title("Reference skill data"));
+        box_.append(&minor("Creator links and levels are reference only. They are not substituted into your build."));
+    }
+    if let Some(r) = g["lv"].as_u64().and_then(|n| {
+        calc::damage::base_reference(t(g, "id"), n)
+            .or_else(|| calc::damage::base_reference(group_name(g), n))
+    }) {
+        let ex = gtk::Expander::new(Some("Pinned base damage at this level"));
+        let b = vertical(6);
+        for p in &r.parts {
+            render_part(&b, p, &r);
+        }
+        sources(&b, &r.sources, "Data sources");
+        ex.set_child(Some(&b));
+        box_.append(&ex);
+    }
+    out.append(&box_);
+}
+
+fn load_views(data: &Value, fixture: &Value) -> Vec<ViewData> {
+    let mut views=vec![ViewData {
+        title:"Planned gems".into(), note:"The grid uses this build’s planned gems. Linked results use the same gear, skills and passive setup; no boss uptime is assumed.".into(),
+        groups:array(&data["gems"]).to_vec(), kind:Source::Planned, set:String::new()
+    }];
+    if data["workspace_id"].as_i64() != Some(0) {
+        return views;
+    }
+    for (set, label) in [
+        ("I", "In-game gems · Set I"),
+        ("II", "In-game gems · Set II"),
+    ] {
+        let groups = array(&fixture["views"][set]["groups"]);
+        if groups.is_empty() {
+            continue;
+        }
+        views.push(ViewData {
+            title: label.into(),
+            note: t(fixture, "notes").into(),
+            groups: groups.to_vec(),
+            kind: Source::Captured,
+            set: set.into(),
+        });
+    }
+    for r in array(&fixture["references"]) {
+        views.push(ViewData {
+            title: t(r, "label").into(),
+            note: t(r, "notes").into(),
+            groups: array(&r["groups"]).to_vec(),
+            kind: Source::Reference,
+            set: String::new(),
+        });
+    }
+    views
+}
+fn socket_label(s: Option<&Value>) -> String {
+    match s {
+        None => "Socket not observed".into(),
+        Some(g) if g.is_null() => "Empty socket".into(),
+        Some(g) if t(g, "kind") == "socketed_spell" => {
+            format!("{} · socketed spell", group_name(g))
+        }
+        Some(g) => group_name(g).into(),
+    }
+}
+fn socket_button(s: Option<&Value>, title: &str, compact: bool) -> gtk::Button {
+    let b = gtk::Button::new();
+    b.add_css_class("skill-browser-socket");
+    let row = gtk::Box::new(gtk::Orientation::Horizontal, 5);
+    let unknown = serde_json::json!({"name":"Unobserved socket"});
+    row.append(&pict(s.unwrap_or(&unknown), if compact { 19 } else { 22 }));
+    if !compact {
+        row.append(&label(title));
+    }
+    b.set_child(Some(&row));
+    b.update_property(&[gtk::accessible::Property::Label(title)]);
+    let tooltip = s.map(crate::build_view::gem_details).unwrap_or_default();
+    b.set_tooltip_text(Some(
+        if tooltip.is_empty() {
+            title.into()
+        } else {
+            format!("{title}\n{}", tooltip.join("\n"))
+        }
+        .as_str(),
+    ));
+    b
+}
+
+fn mode_choice(labels: &[&str], help: &str) -> gtk::DropDown {
+    let d = gtk::DropDown::from_strings(labels);
+    d.set_tooltip_text(Some(help));
+    d.update_property(&[gtk::accessible::Property::Label(help)]);
+    d
+}
+struct CalcChoice {
+    label: String,
+    key: String,
+    estimated: u64,
+    index: Option<usize>,
+}
+fn damage_calculator(model: &Value, reports: &Rc<Vec<SkillReport>>) -> gtk::Box {
+    let out = card("skill-browser-calc");
+    out.append(&title("Skill damage calculator"));
+    out.append(&minor("Follows the active planned build, not the captured/reference tabs. To inspect another effective level, turn off Follow build level; those values are base data only."));
+    let mut choices = reports
+        .iter()
+        .enumerate()
+        .map(|(i, r)| CalcChoice {
+            label: format!("{} · {}", r.name, actor(&r.actor)),
+            key: r.name.clone(),
+            estimated: r.effective_level,
+            index: Some(i),
+        })
+        .collect::<Vec<_>>();
+    for g in array(&model["gems"]) {
+        let n = group_name(g);
+        if !choices.iter().any(|c| c.key == n) {
+            choices.push(CalcChoice {
+                label: n.into(),
+                key: t(g, "id").into(),
+                estimated: g["lv"].as_u64().unwrap_or(1),
+                index: None,
+            });
+        }
+    }
+    if choices.is_empty() {
+        out.append(&minor("No skill groups are present in this build."));
+        return out;
+    }
+    let names = choices.iter().map(|r| r.label.as_str()).collect::<Vec<_>>();
+    let skill = mode_choice(&names, "Damage skill and actor");
+    skill.set_widget_name("overview-damage-skill");
+    let part = mode_choice(&[], "Hit component");
+    part.set_widget_name("overview-damage-component");
+    let level = gtk::SpinButton::with_range(1., 40., 1.);
+    level.set_widget_name("overview-damage-level");
+    level.set_numeric(true);
+    level.update_property(&[gtk::accessible::Property::Label(
+        "Reference effective gem level",
+    )]);
+    let follow = gtk::CheckButton::with_label("Follow build level");
+    follow.set_widget_name("overview-damage-follow");
+    follow.set_active(true);
+    let toolbar = crate::skill_layout::Rows::wrap(false);
+    let decorated = |caption: &str, w: &gtk::Widget| -> gtk::Box {
+        let b = vertical(3);
+        b.append(&style(caption, "kicker"));
+        b.append(w);
+        b
+    };
+    toolbar.add(&decorated("DAMAGE SKILL", skill.upcast_ref()));
+    toolbar.add(&decorated("HIT COMPONENT", part.upcast_ref()));
+    toolbar.add(&decorated("EFFECTIVE LEVEL", level.upcast_ref()));
+    toolbar.add(&follow);
+    out.append(&toolbar);
+    let result = vertical(6);
+    result.set_widget_name("overview-damage-result");
+    out.append(&result);
+    let (a, b, c, d, e) = (
+        skill.downgrade(),
+        part.downgrade(),
+        level.downgrade(),
+        follow.downgrade(),
+        result.downgrade(),
+    );
+    let busy = Cell::new(false);
+    let reports = reports.clone();
+    let refresh: Rc<dyn Fn(bool)> = Rc::new(move |reset| {
+        if busy.get() {
+            return;
+        }
+        let (Some(a), Some(b), Some(c), Some(d), Some(e)) = (
+            a.upgrade(),
+            b.upgrade(),
+            c.upgrade(),
+            d.upgrade(),
+            e.upgrade(),
+        ) else {
+            return;
+        };
+        let Some(choice) = choices.get(a.selected() as usize) else {
+            return;
+        };
+        busy.set(true);
+        if d.is_active() {
+            c.set_value(choice.estimated.clamp(1, 40) as f64);
+        }
+        c.set_sensitive(!d.is_active());
+        let reference;
+        let result = if d.is_active() {
+            choice.index.and_then(|i| reports.get(i))
+        } else {
+            reference = calc::damage::base_reference(&choice.key, c.value_as_int() as u64);
+            reference.as_ref()
+        };
+        let result = result.filter(|r| !r.parts.is_empty());
+        if reset {
+            let part_names = result
+                .map(|r| r.parts.iter().map(|p| p.name.as_str()).collect::<Vec<_>>())
+                .unwrap_or_default();
+            let list = gtk::StringList::new(&part_names);
+            b.set_model(Some(&list));
+            if !part_names.is_empty() {
+                b.set_selected(0);
+            }
+        }
+        b.set_sensitive(result.is_some());
+        clear(&e);
+        if let Some(r) = result {
+            if let Some(p) = r.parts.get(b.selected() as usize) {
+                render_part(&e, p, r);
+                sources(&e, &r.sources, "Calculation sources");
+            }
+        } else {
+            e.append(&minor(if d.is_active() {"Linked damage is not modeled for this skill. Uncheck Follow build level to look for pinned base damage."}
+                else {"No pinned base damage for this skill at the selected effective level."}));
+        }
+        busy.set(false);
+    });
+    skill.connect_selected_notify({
+        let r = refresh.clone();
+        move |_| r(true)
+    });
+    part.connect_selected_notify({
+        let r = refresh.clone();
+        move |_| r(false)
+    });
+    level.connect_value_changed({
+        let r = refresh.clone();
+        move |_| r(true)
+    });
+    follow.connect_toggled({
+        let r = refresh.clone();
+        move |_| r(true)
+    });
+    refresh(true);
+    out
+}
+type SaveGem = dyn Fn(builds::gem_picker::Target, Option<&str>, u8) -> Result<(), String>;
+#[derive(Clone)]
+pub(super) struct GemEdit {
+    pub(super) save: Rc<SaveGem>,
+}
+fn open_gem_picker(
+    widget: &gtk::Widget,
+    model: &Value,
+    target: builds::gem_picker::Target,
+    edit: &GemEdit,
+) {
+    use builds::gem_picker;
+    let Some(parent) = widget.root().and_downcast::<gtk::Window>() else {
+        return;
+    };
+    let slot = &model["gems"][target.group];
+    let Some(kind) = gem_picker::kind(model, target) else {
+        return;
+    };
+    let mixed = gem_picker::mixed_socket(model, target);
+    let name = group_name(slot);
+    let title = match (kind, target.socket) {
+        (gem_picker::SlotKind::SocketedSpell, Some(i)) => {
+            format!("{name} · socketed spell {}", i + 1)
+        }
+        (_, Some(i)) if mixed && slot["links"][i].is_null() => {
+            format!("{name} · empty socket {}", i + 1)
+        }
+        (_, Some(i)) => format!("{name} · support {}", i + 1),
+        _ => format!("Edit {name}"),
+    };
+    let dialog = gtk::Window::builder()
+        .transient_for(&parent)
+        .modal(true)
+        .title(&title)
+        .default_width(510)
+        .build();
+    dialog.set_widget_name("gem-slot-picker");
+    dialog.add_css_class("planner-app");
+    let body = crate::content();
+    body.append(&crate::heading(&title));
+    body.append(&minor(
+        "Changes save to this build. Other skills, gear and passives are kept.",
+    ));
+    if mixed {
+        body.append(&minor("Each Demon Magus socket can hold an eligible spell or support. Choose the type below, or clear the socket."));
+    } else if kind == gem_picker::SlotKind::Active {
+        body.append(&minor("Replacing the skill keeps only compatible supports. The shown base level is the one you save."));
+    }
+    let modes = gtk::DropDown::from_strings(&["Support gems", "Socketed spells"]);
+    modes.set_widget_name("gem-picker-slot-mode");
+    modes.update_property(&[gtk::accessible::Property::Label("Gem type for this socket")]);
+    modes.set_selected(u32::from(kind == gem_picker::SlotKind::SocketedSpell));
+    if mixed {
+        body.append(&modes);
+    }
+    let search = gtk::SearchEntry::builder()
+        .placeholder_text("Search compatible gems")
+        .build();
+    search.set_widget_name("gem-picker-query");
+    let existing = target.socket.map_or(slot, |i| &slot["links"][i]);
+    let existing_id = existing["id"].as_str().map(str::to_owned);
+    body.append(&search);
+    let list = gtk::DropDown::from_strings(&[]);
+    list.set_widget_name("gem-picker-results");
+    list.update_property(&[gtk::accessible::Property::Label("Matching compatible gems")]);
+    body.append(&list);
+    let level = gtk::SpinButton::with_range(1., 20., 1.);
+    level.set_value(existing["lv"].as_f64().unwrap_or(1.).clamp(1., 20.));
+    level.set_numeric(true);
+    level.set_widget_name("gem-picker-level");
+    let level_row = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+    level_row.append(&label("Base gem level"));
+    level_row.append(&level);
+    body.append(&level_row);
+    let result = minor("");
+    result.set_widget_name("gem-picker-status");
+    body.append(&result);
+    let row = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+    let apply = gtk::Button::with_label("Save gem change");
+    apply.set_widget_name("gem-picker-apply");
+    apply.add_css_class("suggested-action");
+    let cancel = gtk::Button::with_label("Cancel");
+    row.append(&apply);
+    row.append(&cancel);
+    if target.socket.is_some() && !existing.is_null() {
+        let remove = gtk::Button::with_label("Clear socket");
+        remove.set_widget_name("gem-picker-clear");
+        let (save, result, dialog) = (edit.save.clone(), result.clone(), dialog.downgrade());
+        remove.connect_clicked(move |_| match save(target, None, 1) {
+            Ok(()) => {
+                if let Some(d) = dialog.upgrade() {
+                    d.close();
+                }
+            }
+            Err(e) => result.set_text(&e),
+        });
+        row.append(&remove);
+    }
+    body.append(&row);
+    let save = edit.save.clone();
+    let choices = Rc::new(RefCell::new(Vec::<gem_picker::Candidate>::new()));
+    {
+        let (m, show, choices, apply, status, level_row) = (
+            model.clone(),
+            list.clone(),
+            choices.clone(),
+            apply.clone(),
+            result.clone(),
+            level_row.clone(),
+        );
+        let search_ref = search.downgrade();
+        let mode_ref = modes.downgrade();
+        let apply_ref = apply.downgrade();
+        let change = Rc::new(move || {
+            let Some(search) = search_ref.upgrade() else {
+                return;
+            };
+            let mode = if mixed {
+                if mode_ref.upgrade().is_some_and(|x| x.selected() == 1) {
+                    gem_picker::SlotKind::SocketedSpell
+                } else {
+                    gem_picker::SlotKind::Support
+                }
+            } else {
+                kind
+            };
+            level_row.set_visible(mode != gem_picker::SlotKind::Support);
+            let query = search.text();
+            let hits = gem_picker::candidates_in(&m, target, mode, &query);
+            let names = hits.iter().map(|c| c.name.as_str()).collect::<Vec<_>>();
+            show.set_model(Some(&gtk::StringList::new(&names)));
+            let selected = if query.trim().is_empty() {
+                existing_id
+                    .as_ref()
+                    .and_then(|id| hits.iter().position(|c| &c.id == id))
+                    .map(|i| i as u32)
+            } else if hits.is_empty() {
+                None
+            } else {
+                Some(0)
+            };
+            show.set_selected(selected.unwrap_or(gtk::INVALID_LIST_POSITION));
+            apply.set_sensitive(selected.is_some());
+            status.set_text(&format!(
+                "{} compatible {}",
+                hits.len(),
+                if hits.len() == 1 { "gem" } else { "gems" }
+            ));
+            choices.replace(hits);
+        });
+        change();
+        search.connect_changed({
+            let change = change.clone();
+            move |_| change()
+        });
+        modes.connect_selected_notify(move |_| change());
+        list.connect_selected_notify(move |s| {
+            if let Some(a) = apply_ref.upgrade() {
+                a.set_sensitive(s.selected() != gtk::INVALID_LIST_POSITION);
+            }
+        });
+    }
+    let weak = dialog.downgrade();
+    cancel.connect_clicked(move |_| {
+        if let Some(d) = weak.upgrade() {
+            d.close();
+        }
+    });
+    let weak = dialog.downgrade();
+    apply.connect_clicked(move |_| {
+        let Some(chosen) = choices
+            .borrow()
+            .get(list.selected() as usize)
+            .map(|c| c.id.clone())
+        else {
+            return;
+        };
+        level.update();
+        match save(target, Some(&chosen), level.value_as_int() as u8) {
+            Ok(()) => {
+                if let Some(d) = weak.upgrade() {
+                    d.close();
+                }
+            }
+            Err(e) => result.set_text(&e),
+        }
+    });
+    dialog.set_child(Some(&body));
+    dialog.present();
+    search.grab_focus();
+}
+
+pub(super) fn page(
+    data: &Value,
+    req: Option<calc::requirements::Report>,
+    nav: Option<&gtk::Stack>,
+    gem_editor: Option<GemEdit>,
+) -> gtk::Box {
+    let box_ = vertical(10);
+    box_.add_css_class("skill-browser");
+    let header = vertical(3);
+    header.append(&style("PROJECT DEMON MAGUS  /  LOADOUT", "kicker"));
+    header.append(&crate::heading("Skill Gems"));
+    if gem_editor.is_some() {
+        header.append(&minor("Click a planned gem or empty socket to edit this build. In-game captures stay read-only."));
+    }
+    let fixture: Rc<Value> = Rc::new(
+        serde_json::from_str(include_str!("../../../assets/preview/skills-observed.json"))
+            .expect("pinned skill evidence fixture"),
+    );
+    let views = Rc::new(load_views(data, &fixture));
+    let model = Rc::new(data.clone());
+    let reports = Rc::new(calc::damage::evaluate(data, MinionOptions::default()));
+    let req = Rc::new(req);
+    let controls = crate::skill_layout::Rows::wrap(true);
+    if let Some(nav) = nav {
+        let open = gtk::Button::with_label("Open Skill Gems");
+        open.add_css_class("skill-browser-action");
+        let nav = nav.downgrade();
+        open.connect_clicked(move |_| {
+            if let Some(nav) = nav.upgrade() {
+                nav.set_visible_child_name("skills")
+            }
+        });
+        controls.add(&open);
+    }
+    let captures = views
+        .iter()
+        .enumerate()
+        .filter(|(_, v)| v.kind == Source::Captured)
+        .map(|(i, _)| i)
+        .collect::<Vec<_>>();
+    let refs = views
+        .iter()
+        .enumerate()
+        .filter(|(_, v)| v.kind == Source::Reference)
+        .map(|(i, _)| i)
+        .collect::<Vec<_>>();
+    let plan = gtk::Button::with_label("Planned gems");
+    plan.set_widget_name("skill-source-planned");
+    plan.add_css_class("skill-browser-action");
+    controls.add(&plan);
+    let game = gtk::Button::with_label("In-game gems");
+    game.set_widget_name("skill-source-captured");
+    game.add_css_class("skill-browser-action");
+    if !captures.is_empty() {
+        controls.add(&game);
+    }
+    let ref_names = std::iter::once("Creator references")
+        .chain(refs.iter().map(|i| views[*i].title.as_str()))
+        .collect::<Vec<_>>();
+    let references = mode_choice(&ref_names, "Creator skill references");
+    references.set_widget_name("skill-source-references");
+    if !refs.is_empty() {
+        controls.add(&references);
+    }
+    let collapse = gtk::Button::with_label("Collapse skills");
+    collapse.set_widget_name("skill-collapse");
+    collapse.add_css_class("skill-browser-action");
+    controls.add(&collapse);
+    box_.append(&crate::overview_layout::Layout::columns(
+        &header, &controls, 850, 33,
+    ));
+    box_.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
+    let summary = minor("");
+    summary.set_widget_name("skill-source-summary");
+    box_.append(&summary);
+    let note_box = card("skill-browser-notice");
+    let source_note = label("");
+    note_box.append(&source_note);
+    let cap_controls = gtk::Box::new(gtk::Orientation::Horizontal, 5);
+    let set_buttons = captures
+        .iter()
+        .map(|i| {
+            let b = gtk::ToggleButton::with_label(&format!("Set {}", views[*i].set));
+            b.set_widget_name(&format!("skill-captured-set-{}", views[*i].set));
+            b.add_css_class("skill-browser-action");
+            cap_controls.append(&b);
+            b
+        })
+        .collect::<Vec<_>>();
+    if let Some(first) = set_buttons.first() {
+        for b in set_buttons.iter().skip(1) {
+            b.set_group(Some(first));
+        }
+    }
+    note_box.append(&cap_controls);
+    if !captures.is_empty() {
+        let evidence = gtk::Button::with_label("Open test evidence");
+        evidence.set_halign(gtk::Align::Start);
+        if let Some(nav) = nav {
+            let weak = nav.downgrade();
+            evidence.connect_clicked(move |_| {
+                if let Some(nav) = weak.upgrade() {
+                    nav.set_visible_child_name("skills");
+                    if let Some(w) = nav.visible_child().and_downcast::<gtk::Box>()
+                        && let Some(n) = w.first_child().and_downcast::<gtk::Notebook>()
+                    {
+                        for i in 0..n.n_pages() {
+                            if let Some(p) = n.nth_page(Some(i))
+                                && n.tab_label_text(&p).as_deref() == Some("In-game evidence")
+                            {
+                                n.set_current_page(Some(i));
+                                break;
+                            }
+                        }
+                    }
+                }
+            });
+            cap_controls.append(&evidence);
+        }
+    }
+    box_.append(&note_box);
+    let list = crate::skill_layout::Rows::grid(4);
+    list.set_widget_name("skill-groups");
+    let selection = vertical(0);
+    selection.set_widget_name("skill-inspector");
+    let left = vertical(8);
+    left.append(&list);
+    let order = crate::skill_layout::Rows::wrap(false);
+    let order_box = vertical(4);
+    order_box.append(&style("GEM ORDER", "kicker"));
+    order_box.append(&order);
+    left.append(&order_box);
+    box_.append(&crate::overview_layout::Layout::columns(
+        &left, &selection, 785, 64,
+    ));
+    let state = Rc::new(Cell::new((0usize, 0usize)));
+    let chosen_slot = Rc::new(Cell::new(None::<usize>));
+    let compact = Rc::new(Cell::new(false));
+    let socket_decks: Rc<RefCell<Vec<gtk::glib::WeakRef<gtk::Stack>>>> =
+        Rc::new(RefCell::new(Vec::new()));
+    collapse.connect_clicked({
+        let compact = compact.clone();
+        let stack = socket_decks.clone();
+        move |b| {
+            let c = !compact.get();
+            compact.set(c);
+            b.set_label(if c {
+                "Expand skills"
+            } else {
+                "Collapse skills"
+            });
+            for w in stack.borrow().iter().filter_map(|s| s.upgrade()) {
+                w.set_visible_child_name(if c { "compact" } else { "expanded" });
+            }
+        }
+    });
+    let update_inspector: Rc<dyn Fn()> = {
+        let (selection, state, chosen_slot) =
+            (selection.downgrade(), state.clone(), chosen_slot.clone());
+        let (views, model, reports, fixture, req) = (
+            views.clone(),
+            model.clone(),
+            reports.clone(),
+            fixture.clone(),
+            req.clone(),
+        );
+        Rc::new(move || {
+            let Some(host) = selection.upgrade() else {
+                return;
+            };
+            let (idx, i) = state.get();
+            let Some(view) = views.get(idx) else { return };
+            if let Some(g) = view.groups.get(i) {
+                chosen_inspector(
+                    &host,
+                    &model,
+                    &reports,
+                    view,
+                    g,
+                    chosen_slot.get(),
+                    req.as_ref().as_ref(),
+                    &fixture,
+                );
+            } else {
+                clear(&host);
+                host.append(&minor("No skill groups in this view."));
+            }
+        })
+    };
+    let reload: Rc<dyn Fn(usize)> = {
+        let (list, order, summary, source_note, cap_controls, plan, game, references) = (
+            list.downgrade(),
+            order.downgrade(),
+            summary.downgrade(),
+            source_note.downgrade(),
+            cap_controls.downgrade(),
+            plan.downgrade(),
+            game.downgrade(),
+            references.downgrade(),
+        );
+        let (views, state, chosen_slot, compact, socket_decks, reports, update_inspector) = (
+            views.clone(),
+            state.clone(),
+            chosen_slot.clone(),
+            compact.clone(),
+            socket_decks.clone(),
+            reports.clone(),
+            update_inspector.clone(),
+        );
+        let recorded = fixture.clone();
+        let edit_model = model.clone();
+        let gem_editor = gem_editor.clone();
+        let busy = Rc::new(Cell::new(false));
+        // Prevent re-entering the source switch when reflecting an active weapon set or reference.
+        let buttons = set_buttons
+            .iter()
+            .map(|b| b.downgrade())
+            .collect::<Vec<_>>();
+        let cap_indices = captures.clone();
+        Rc::new(move |index| {
+            if busy.replace(true) {
+                return;
+            }
+            let Some(v) = views.get(index) else {
+                busy.set(false);
+                return;
+            };
+            let (Some(list), Some(order), Some(summary), Some(note), Some(cap), Some(planned)) = (
+                list.upgrade(),
+                order.upgrade(),
+                summary.upgrade(),
+                source_note.upgrade(),
+                cap_controls.upgrade(),
+                plan.upgrade(),
+            ) else {
+                busy.set(false);
+                return;
+            };
+            state.set((index, 0));
+            chosen_slot.set(None);
+            if v.kind == Source::Planned {
+                planned.add_css_class("active-build");
+            } else {
+                planned.remove_css_class("active-build");
+            }
+            if let Some(b) = game.upgrade() {
+                if v.kind == Source::Captured {
+                    b.add_css_class("active-build");
+                } else {
+                    b.remove_css_class("active-build");
+                }
+            }
+            if v.kind != Source::Reference
+                && let Some(r) = references.upgrade()
+            {
+                r.set_selected(0);
+            }
+            cap.set_visible(v.kind == Source::Captured);
+            if let Some(ix) = cap_indices.iter().position(|&x| x == index)
+                && let Some(b) = buttons.get(ix).and_then(|w| w.upgrade())
+            {
+                b.set_active(true);
+            }
+            list.clear();
+            order.clear();
+            socket_decks.borrow_mut().clear();
+            let mut first: Option<gtk::ToggleButton> = None;
+            let mut filled = 0;
+            let mut known = 0;
+            for (i, g) in v.groups.iter().enumerate() {
+                filled += array(&g["links"]).iter().filter(|s| !s.is_null()).count();
+                known += socket_count(g);
+                let name = group_name(g);
+                let tile = card("skill-browser-tile");
+                let button = gtk::ToggleButton::new();
+                button.set_widget_name(&format!("skill-group-{i}"));
+                button.add_css_class("skill-browser-gem-button");
+                let body = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+                body.append(&pict(g, 29));
+                let meta = vertical(2);
+                meta.append(&style(name, "skill-browser-gem-name"));
+                let lv = g["lv"]
+                    .as_u64()
+                    .map(|n| {
+                        format!(
+                            "{}Lv {n}",
+                            if v.kind == Source::Planned {
+                                "Base "
+                            } else {
+                                ""
+                            }
+                        )
+                    })
+                    .unwrap_or_else(|| "Level not recorded".into());
+                let mut facts = lv;
+                if let Some(s) = g["captureSet"].as_str().or_else(|| g["badge"].as_str()) {
+                    facts.push_str(&format!(" · Set {s}"));
+                }
+                if let Some(n) = g["count"].as_u64() {
+                    facts.push_str(&format!(" · ×{n}"));
+                }
+                meta.append(&minor(&facts));
+                let damage = headline(&reports, g, v.kind).or_else(|| {
+                    (v.kind == Source::Captured)
+                        .then(|| recorded_badge(&recorded, g, v))
+                        .flatten()
+                });
+                if let Some(h) = damage {
+                    meta.append(&style(&h, "skill-browser-result"));
+                }
+                body.append(&meta);
+                button.set_child(Some(&body));
+                button.update_property(&[gtk::accessible::Property::Label(name)]);
+                if let Some(lead) = &first {
+                    button.set_group(Some(lead));
+                } else {
+                    first = Some(button.clone());
+                    button.set_active(true);
+                }
+                button.connect_toggled({
+                    let (state, slot, draw) =
+                        (state.clone(), chosen_slot.clone(), update_inspector.clone());
+                    move |b| {
+                        if b.is_active() {
+                            state.set((index, i));
+                            slot.set(None);
+                            draw();
+                        }
+                    }
+                });
+                button.connect_clicked({
+                    let (state, slot, draw) =
+                        (state.clone(), chosen_slot.clone(), update_inspector.clone());
+                    move |b| {
+                        if !b.is_active() {
+                            b.set_active(true);
+                        }
+                        state.set((index, i));
+                        slot.set(None);
+                        draw();
+                    }
+                });
+                if v.kind == Source::Planned
+                    && let Some(edit) = gem_editor.as_ref().filter(|_| {
+                        builds::gem_picker::editable(
+                            &edit_model,
+                            builds::gem_picker::Target {
+                                group: i,
+                                socket: None,
+                            },
+                        )
+                    })
+                {
+                    let edit = edit.clone();
+                    let model = edit_model.clone();
+                    button.connect_clicked(move |b| {
+                        open_gem_picker(
+                            b.upcast_ref(),
+                            &model,
+                            builds::gem_picker::Target {
+                                group: i,
+                                socket: None,
+                            },
+                            &edit,
+                        )
+                    });
+                    button.set_tooltip_text(Some("Edit this planned skill slot"));
+                }
+                tile.append(&button);
+                if !kind(g).is_empty() {
+                    let caption = if group_name(g) == "Demon Magus"
+                        && v.kind == Source::Planned
+                        && gem_editor.is_some()
+                    {
+                        "Ascendancy · click a socket to edit"
+                    } else {
+                        kind(g)
+                    };
+                    tile.append(&style(caption, "skill-browser-kind"));
+                }
+                if g["socketsObscured"] == true || g["capacityKnown"] == false {
+                    tile.append(&minor("Socket row not fully visible"));
+                }
+                let sockets = gtk::Stack::new();
+                sockets.set_hhomogeneous(false);
+                sockets.set_vhomogeneous(false);
+                let expanded = vertical(3);
+                expanded.set_widget_name(&format!("skill-expanded-links-{i}"));
+                let icons = crate::skill_layout::Rows::wrap(false);
+                icons.set_widget_name(&format!("skill-compact-links-{i}"));
+                let count = if v.kind == Source::Planned && gem_editor.is_some() {
+                    builds::gem_picker::planned_capacity(g)
+                } else {
+                    socket_count(g)
+                };
+                for j in 0..count {
+                    let gem = array(&g["links"]).get(j);
+                    let name = if v.kind == Source::Planned && gem.is_none_or(Value::is_null) {
+                        "Empty planned socket".to_owned()
+                    } else {
+                        socket_label(gem)
+                    };
+                    for is_compact in [false, true] {
+                        let socket = socket_button(gem, &name, is_compact);
+                        if !is_compact {
+                            socket.set_widget_name(&format!("skill-support-{i}-{j}"));
+                        }
+                        let target = builds::gem_picker::Target {
+                            group: i,
+                            socket: Some(j),
+                        };
+                        if v.kind == Source::Planned
+                            && let Some(edit) = gem_editor.as_ref()
+                            && let Some(kind) = builds::gem_picker::kind(&edit_model, target)
+                        {
+                            let edit = edit.clone();
+                            let model = edit_model.clone();
+                            let verb = if kind == builds::gem_picker::SlotKind::SocketedSpell {
+                                "Edit socketed spell"
+                            } else {
+                                "Edit support"
+                            };
+                            let accessible = format!("{verb}: {name}");
+                            socket.set_tooltip_text(Some(&accessible));
+                            socket
+                                .update_property(&[gtk::accessible::Property::Label(&accessible)]);
+                            socket.connect_clicked(move |b| {
+                                open_gem_picker(b.upcast_ref(), &model, target, &edit);
+                            });
+                        }
+
+                        let (card, state, slot, draw) = (
+                            button.downgrade(),
+                            state.clone(),
+                            chosen_slot.clone(),
+                            update_inspector.clone(),
+                        );
+                        socket.connect_clicked(move |_| {
+                            if let Some(card) = card.upgrade() {
+                                card.set_active(true);
+                            }
+                            state.set((index, i));
+                            slot.set(Some(j));
+                            draw();
+                        });
+                        if is_compact {
+                            icons.add(&socket);
+                        } else {
+                            expanded.append(&socket);
+                        }
+                    }
+                }
+                sockets.add_named(&expanded, Some("expanded"));
+                sockets.add_named(&icons, Some("compact"));
+                if compact.get() {
+                    sockets.set_visible_child_name("compact");
+                }
+                socket_decks.borrow_mut().push(sockets.downgrade());
+                tile.append(&sockets);
+                list.add(&tile);
+                let jump = gtk::Button::new();
+                jump.add_css_class("skill-browser-socket");
+                jump.set_child(Some(&pict(g, 23)));
+                jump.set_tooltip_text(Some(name));
+                jump.update_property(&[gtk::accessible::Property::Label(name)]);
+                let weak = button.downgrade();
+                jump.connect_clicked(move |_| {
+                    if let Some(b) = weak.upgrade() {
+                        b.emit_clicked();
+                    }
+                });
+                order.add(&jump);
+            }
+            let count = if v.kind == Source::Planned {
+                format!("{filled} linked sockets")
+            } else {
+                format!("{filled}/{known} recorded sockets filled")
+            };
+            summary.set_text(&format!(
+                "{} groups · {count} · {}",
+                v.groups.len(),
+                if v.kind == Source::Planned {
+                    "active planned build"
+                } else {
+                    "reference only"
+                }
+            ));
+            note.set_text(if v.note.is_empty() {
+                "Read-only reference. Missing rows, rolls and socket details are not inferred."
+            } else {
+                &v.note
+            });
+            update_inspector();
+            busy.set(false);
+        })
+    };
+    plan.connect_clicked({
+        let reload = reload.clone();
+        move |_| reload(0)
+    });
+    game.connect_clicked({
+        let (reload, idx) = (reload.clone(), captures.first().copied());
+        move |_| {
+            if let Some(i) = idx {
+                reload(i)
+            }
+        }
+    });
+    for (&i, b) in captures.iter().zip(&set_buttons) {
+        b.connect_toggled({
+            let f = reload.clone();
+            move |b| {
+                if b.is_active() {
+                    f(i)
+                }
+            }
+        });
+    }
+    references.connect_selected_notify({
+        let f = reload.clone();
+        move |r| {
+            if let Some(i) = (r.selected() as usize)
+                .checked_sub(1)
+                .and_then(|i| refs.get(i))
+            {
+                f(*i)
+            }
+        }
+    });
+    reload(0);
+    box_.append(&damage_calculator(data, &reports));
+    box_
+}

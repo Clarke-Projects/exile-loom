@@ -363,11 +363,7 @@ fn known_sheet(build: &Build, ctrl: &Controller) -> gtk::Box {
 /// Show both existing weapon pairs. Does not select a set, create a
 /// hypothetical substitution or re-use the protected build's DPS model.
 pub fn gear_diff(build: Build, ctrl: Controller) -> gtk::Box {
-    let b = content();
-    b.append(&heading("Equipment Diff"));
-    b.append(&note(
-        "Compare the two saved weapon sets in this build. No item or set is changed.",
-    ));
+    let b = vertical(0);
     let body = vertical(0);
     body.set_vexpand(true);
     b.append(&body);
@@ -408,6 +404,39 @@ pub fn gear_diff(build: Build, ctrl: Controller) -> gtk::Box {
     });
     b
 }
+/// Entry point from the read-only planned build. Edits go to a new native
+/// lineup; the measured/evidence profile and original plan stay untouched.
+#[cfg(test)]
+pub fn gem_draft_action(
+    build: &Build,
+    release: &Path,
+    store: Rc<Store>,
+    on_open: Rc<dyn Fn(Build)>,
+) -> gtk::Box {
+    let line = content();
+    let action = gtk::Button::with_label("Create editable gem draft");
+    action.set_halign(gtk::Align::Start);
+    action.set_widget_name("fork-editable-gems");
+    action.add_css_class("suggested-action");
+    line.append(&action);
+    line.append(&note("This plan stays read-only. The new draft starts with the plan’s socketable skill gems, base levels and verified support links. Gear, passives, and item- or ascendancy-granted skills stay in this plan."));
+    let message = note("");
+    line.append(&message);
+    let id = build.id;
+    let release = release.to_owned();
+    action.connect_clicked(move |b| {
+        b.set_sensitive(false);
+        match store.fork_gems(id, &release) {
+            Ok(build) => on_open(build),
+            Err(error) => {
+                b.set_sensitive(true);
+                message.set_text(&error.to_string());
+            }
+        }
+    });
+    line
+}
+
 pub fn overview(build: &Build, ctrl: Controller, links: [gtk::Button; 3]) -> gtk::ScrolledWindow {
     let b = content();
     let hero = vertical(7);
@@ -810,7 +839,7 @@ fn gem_rows(ctrl: &Controller) -> gtk::Box {
 pub fn skills(ctrl: Controller) -> gtk::Box {
     let b = content();
     b.append(&heading("Skill gem draft"));
-    b.append(&note("Pick exact gem entries, then add supports. Known type and support-category restrictions are applied. A legal link does not prove which skill parts the support changes."));
+    b.append(&note("Select a skill group and search for a new skill or support. Replacing a skill clears its old level and links; replacing a support keeps the other links and their order. Only verified support links are offered."));
     let groups = gtk::DropDown::from_strings(&[]);
     let support = gtk::CheckButton::with_label("Search support gems");
     let search = gtk::SearchEntry::builder()
@@ -828,14 +857,21 @@ pub fn skills(ctrl: Controller) -> gtk::Box {
     }
     let apply = gtk::Button::with_label("Add to draft");
     apply.set_sensitive(false);
+    let replace_gem = gtk::Button::with_label("Replace selected skill");
+    replace_gem.set_sensitive(false);
     let remove_group = gtk::Button::with_label("Remove selected group");
     let links = gtk::DropDown::from_strings(&[]);
+    links.update_property(&[gtk::accessible::Property::Label("Support socket to edit")]);
+    groups.set_widget_name("draft-gem-group");
+    links.set_widget_name("draft-gem-link");
+    results.set_widget_name("draft-gem-results");
     let remove_link = gtk::Button::with_label("Remove selected support");
     let row = gtk::Box::new(gtk::Orientation::Horizontal, 7);
     for w in [
         search.upcast_ref::<gtk::Widget>(),
         support.upcast_ref(),
         apply.upcast_ref(),
+        replace_gem.upcast_ref(),
     ] {
         row.append(w);
     }
@@ -862,6 +898,8 @@ pub fn skills(ctrl: Controller) -> gtk::Box {
     lr.append(&level);
     lr.append(&set_level);
     b.append(&lr);
+    let matches_status = note("Search by gem name.");
+    b.append(&matches_status);
     let status = note("");
     b.append(&status);
     let deck = vertical(0);
@@ -899,13 +937,16 @@ pub fn skills(ctrl: Controller) -> gtk::Box {
                         .map(|id| cat.gem_label(id, true).unwrap_or_else(|| id.to_owned()))
                         .collect()
                 });
+            let previous = w.selected();
             w.set_model(Some(&gtk::StringList::new(
                 &names.iter().map(String::as_str).collect::<Vec<_>>(),
             )));
             w.set_selected(if names.is_empty() {
                 gtk::INVALID_LIST_POSITION
-            } else {
+            } else if previous == gtk::INVALID_LIST_POSITION {
                 0
+            } else {
+                previous.min((names.len() - 1) as u32)
             });
             a.set_sensitive(!names.is_empty());
         })
@@ -944,6 +985,8 @@ pub fn skills(ctrl: Controller) -> gtk::Box {
             )));
             g.set_selected(if tags.is_empty() {
                 gtk::INVALID_LIST_POSITION
+            } else if index == gtk::INVALID_LIST_POSITION as usize {
+                0
             } else {
                 index.min(tags.len() - 1) as u32
             });
@@ -957,17 +1000,38 @@ pub fn skills(ctrl: Controller) -> gtk::Box {
         groups.connect_selected_notify(move |_| a());
     }
     let search_gems: Rc<dyn Fn()> = {
-        let (q, s, a, r, e, c) = (
+        let (q, s, a, replace, r, e, c, groups, links, msg) = (
             search.downgrade(),
             support.downgrade(),
             apply.downgrade(),
+            replace_gem.downgrade(),
             results.downgrade(),
             entries.clone(),
             ctrl.clone(),
+            groups.downgrade(),
+            links.downgrade(),
+            matches_status.downgrade(),
         );
         Rc::new(move || {
-            let (Some(q), Some(s), Some(a), Some(r)) =
-                (q.upgrade(), s.upgrade(), a.upgrade(), r.upgrade())
+            let (
+                Some(q),
+                Some(s),
+                Some(a),
+                Some(replace),
+                Some(r),
+                Some(groups),
+                Some(links),
+                Some(msg),
+            ) = (
+                q.upgrade(),
+                s.upgrade(),
+                a.upgrade(),
+                replace.upgrade(),
+                r.upgrade(),
+                groups.upgrade(),
+                links.upgrade(),
+                msg.upgrade(),
+            )
             else {
                 return;
             };
@@ -978,19 +1042,32 @@ pub fn skills(ctrl: Controller) -> gtk::Box {
             } else {
                 Module::Skills
             };
-            let kind = if as_support {
-                GemKind::Support
-            } else {
-                GemKind::Skill
-            };
             let db = Catalog::new(&c.release);
+            let draft = c.snapshot();
+            let group = draft.loadout.groups().get(groups.selected() as usize);
+            let linked_skill = group.and_then(|g| db.gem(g.gem()));
+            let preferred = e
+                .borrow()
+                .get(r.selected() as usize)
+                .map(|row| row.id.clone());
             let mut matches = if t.trim().is_empty() {
                 vec![]
             } else {
                 catalog::search(&c.release, m, &t)
                     .unwrap_or_default()
                     .into_iter()
-                    .filter(|e| db.gem(&e.id).is_some_and(|g| g.kind == kind))
+                    .filter(|e| {
+                        if as_support {
+                            linked_skill.as_ref().is_some_and(|skill| {
+                                db.gem(&e.id).is_some_and(|gem| {
+                                    gem.kind == GemKind::Support
+                                        && db.compatibility(skill, &gem) == Compatibility::Verified
+                                })
+                            })
+                        } else {
+                            db.socketable_skill(&e.id).is_some()
+                        }
+                    })
                     .collect::<Vec<_>>()
             };
             matches.sort_by_key(|e| {
@@ -1005,9 +1082,43 @@ pub fn skills(ctrl: Controller) -> gtk::Box {
             r.set_selected(if matches.is_empty() {
                 gtk::INVALID_LIST_POSITION
             } else {
-                0
+                matches
+                    .iter()
+                    .position(|row| preferred.as_deref() == Some(row.id.as_str()))
+                    .unwrap_or(0) as u32
+            });
+            a.set_label(if as_support {
+                "Add support"
+            } else {
+                "Add to draft"
+            });
+            replace.set_label(if as_support {
+                "Replace selected support"
+            } else {
+                "Replace selected skill"
             });
             a.set_sensitive(!matches.is_empty());
+            replace.set_sensitive(
+                !matches.is_empty()
+                    && if as_support {
+                        links.selected() != gtk::INVALID_LIST_POSITION
+                    } else {
+                        group.is_some()
+                    },
+            );
+            msg.set_text(if as_support && linked_skill.is_none() {
+                "Select a skill group before searching for supports."
+            } else if t.trim().is_empty() {
+                "Search by gem name."
+            } else if matches.is_empty() {
+                if as_support {
+                    "No verified compatible supports match."
+                } else {
+                    "No socketable skills match."
+                }
+            } else {
+                ""
+            });
             e.replace(matches);
         })
     };
@@ -1017,41 +1128,67 @@ pub fn skills(ctrl: Controller) -> gtk::Box {
         let refresh = search_gems.clone();
         search.connect_activate(move |_| refresh());
         let b = apply.downgrade();
+        let other = replace_gem.downgrade();
         search.connect_changed(move |_| {
-            if let Some(b) = b.upgrade() {
-                b.set_sensitive(false);
+            for button in [b.upgrade(), other.upgrade()].into_iter().flatten() {
+                button.set_sensitive(false);
             }
         });
     }
-    support.connect_toggled(move |_| search_gems());
+    for field in [&groups, &links] {
+        let refresh = search_gems.clone();
+        field.connect_selected_notify(move |_| refresh());
+    }
     {
-        let (g, c, s, support, rf) = (
-            groups.clone(),
-            ctrl.clone(),
-            status.clone(),
-            support.clone(),
-            repaint.clone(),
-        );
-        apply.connect_clicked(move |_| {
-            let Some(id) = entries
-                .borrow()
-                .get(results.selected() as usize)
-                .map(|x| x.id.clone())
-            else {
-                return;
-            };
-            let group = g.selected() as usize;
-            let result = c.edit(|w, r| {
-                w.loadout = if support.is_active() {
-                    w.loadout.add_support(group, &id, r)?
-                } else {
-                    w.loadout
-                        .set_skill_group(w.loadout.groups().len(), &id, r)?
+        let refresh = search_gems.clone();
+        support.connect_toggled(move |_| refresh());
+    }
+    {
+        for (button, replace) in [(&apply, false), (&replace_gem, true)] {
+            let (g, l, c, s, support, rf, results, entries, refresh) = (
+                groups.clone(),
+                links.clone(),
+                ctrl.clone(),
+                status.clone(),
+                support.clone(),
+                repaint.clone(),
+                results.clone(),
+                entries.clone(),
+                search_gems.clone(),
+            );
+            button.connect_clicked(move |_| {
+                let Some(id) = entries
+                    .borrow()
+                    .get(results.selected() as usize)
+                    .map(|x| x.id.clone())
+                else {
+                    return;
                 };
-                Ok(())
+                let group = g.selected() as usize;
+                let result = c.edit(|w, r| {
+                    w.loadout = match (support.is_active(), replace) {
+                        (true, false) => w.loadout.add_support(group, &id, r)?,
+                        (true, true) => {
+                            w.loadout
+                                .replace_support(group, l.selected() as usize, &id, r)?
+                        }
+                        (false, true) => w.loadout.set_skill_group(group, &id, r)?,
+                        (false, false) => {
+                            w.loadout
+                                .set_skill_group(w.loadout.groups().len(), &id, r)?
+                        }
+                    };
+                    Ok(())
+                });
+                success(&s, result, || {
+                    rf();
+                    if !replace && !support.is_active() {
+                        g.set_selected((c.snapshot().loadout.groups().len() - 1) as u32);
+                    }
+                    refresh();
+                });
             });
-            success(&s, result, || rf());
-        });
+        }
     }
     {
         let (g, c, s, rf) = (
@@ -1251,6 +1388,117 @@ mod gtk_tests {
         win.close();
     }
 
+    #[test]
+    #[ignore = "requires a local GTK display"]
+    fn native_fork_and_replace_active_skill_and_support() {
+        gtk::init().unwrap();
+        let data = catalog::default_release();
+        let options = Rc::new(RefCell::new(None));
+        let path = std::env::temp_dir().join(format!("magus-gem-fork-test-{}", std::process::id()));
+        std::fs::create_dir(&path).unwrap();
+        let file = path.join("builds.sqlite");
+        {
+            let store = Rc::new(Store::open(&file).unwrap());
+            let original = Build::original();
+            let saved = original.model(calc::planned());
+            let entry = gem_draft_action(&original, &data, store.clone(), {
+                let options = options.clone();
+                Rc::new(move |build| {
+                    options.replace(Some(build));
+                })
+            });
+            let window = gtk::Window::builder()
+                .default_width(1180)
+                .default_height(800)
+                .child(&entry)
+                .build();
+            window.present();
+            find::<gtk::Button>(entry.upcast_ref(), |b| {
+                b.widget_name() == "fork-editable-gems"
+            })
+            .unwrap()
+            .emit_clicked();
+            let draft = options.borrow_mut().take().expect("native gem draft");
+            assert!(!draft.snapshot);
+            assert_eq!(store.active().unwrap(), draft.id);
+            let ctrl = Controller::open(&draft, &data, store.clone(), Rc::new(|_| {})).unwrap();
+            let first = ctrl.snapshot();
+            assert_eq!(first.loadout.groups().len(), 6);
+            assert_eq!(first.loadout.groups()[0].level(), Some(20));
+            assert_eq!(first.loadout.groups()[0].supports().len(), 5);
+            assert!(first.loadout.groups().iter().all(
+                |g| !g.gem().ends_with("SkillGemDemonMagus")
+                    && !g.gem().ends_with("SkillGemHeartOfIce")
+                    && !g.gem().ends_with("SummonInfernalHound")
+            ));
+            let editor = skills(ctrl.clone());
+            window.set_child(Some(&editor));
+            let search = find::<gtk::SearchEntry>(editor.upcast_ref(), |f| {
+                f.widget_name() == "draft-gem-search"
+            })
+            .unwrap();
+            let groups = find::<gtk::DropDown>(editor.upcast_ref(), |f| {
+                f.widget_name() == "draft-gem-group"
+            })
+            .unwrap();
+            let links =
+                find::<gtk::DropDown>(editor.upcast_ref(), |f| f.widget_name() == "draft-gem-link")
+                    .unwrap();
+            let support = find::<gtk::CheckButton>(editor.upcast_ref(), |c| {
+                c.label().as_deref() == Some("Search support gems")
+            })
+            .unwrap();
+            support.set_active(true);
+            search.set_text("Efficiency II");
+            search.emit_by_name::<()>("activate", &[]);
+            links.set_selected(4);
+            let replace_support = find::<gtk::Button>(editor.upcast_ref(), |b| {
+                b.label().as_deref() == Some("Replace selected support")
+            })
+            .unwrap();
+            assert!(replace_support.is_sensitive());
+            replace_support.emit_clicked();
+            let read = ctrl.snapshot();
+            assert_eq!(
+                &read.loadout.groups()[0].supports()[..4],
+                &first.loadout.groups()[0].supports()[..4]
+            );
+            assert!(read.loadout.groups()[0].supports()[4].ends_with("SupportGemInspirationTwo"));
+            assert_eq!(read.loadout.groups()[0].level(), Some(20));
+            support.set_active(false);
+            groups.set_selected(1);
+            search.set_text("Thunderstorm");
+            search.emit_by_name::<()>("activate", &[]);
+            let replace = find::<gtk::Button>(editor.upcast_ref(), |b| {
+                b.label().as_deref() == Some("Replace selected skill")
+            })
+            .unwrap();
+            assert!(replace.is_sensitive());
+            replace.emit_clicked();
+            let changed = ctrl.snapshot();
+            assert_eq!(changed.loadout.groups().len(), first.loadout.groups().len());
+            assert!(
+                changed.loadout.groups()[1]
+                    .gem()
+                    .ends_with("SkillGemThunderstorm")
+            );
+            assert!(changed.loadout.groups()[1].level().is_none());
+            assert!(changed.loadout.groups()[1].supports().is_empty());
+            assert_eq!(original.model(calc::planned()), saved);
+            assert!(store.load_workspace(original.id, &data).unwrap().is_none());
+            assert_eq!(
+                Store::open(&file)
+                    .unwrap()
+                    .load_workspace(draft.id, &data)
+                    .unwrap()
+                    .unwrap()
+                    .1,
+                changed
+            );
+            window.close();
+        }
+        std::fs::remove_dir_all(path).unwrap();
+    }
     #[test]
     #[ignore = "requires a local GTK display"]
     fn native_editable_draft_gear_skill_and_base_level() {

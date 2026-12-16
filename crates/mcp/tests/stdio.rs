@@ -131,6 +131,75 @@ fn verified_skill_parts_not_exposed_as_sustained_dps() {
     assert_eq!(r["error"]["code"], -32602);
 }
 #[test]
+fn shared_skill_damage_matches_native_plan_and_keeps_actor_scopes() {
+    let mut c = Client::launch(false);
+    assert!(c.initialize("2025-11-25")["result"].is_object());
+    c.ready();
+    let r = c.call(2, "planned_profile", json!({}));
+    let v = &r["result"]["structuredContent"];
+    let h = v["skills"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|g| g["name"] == "Summon Infernal Hound")
+        .unwrap();
+    assert_eq!(
+        h["links"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|link| link["name"].as_str().unwrap())
+            .collect::<Vec<_>>(),
+        ["Meat Shield II", "Last Gasp", "Elemental Army"]
+    );
+    let r = c.call(3, "planned_calculations", json!({"section":"skill_damage"}));
+    let v = &r["result"]["structuredContent"]["values"];
+    let skills = v["skills"].as_array().unwrap();
+    let h = skills
+        .iter()
+        .find(|r| r["skill"] == "Summon Infernal Hound")
+        .unwrap();
+    assert_eq!(h["actor"], "minion");
+    assert_eq!(h["effectiveLevel"], 26);
+    assert_eq!(h["count"], 1);
+    let bite = &h["parts"][0];
+    assert_eq!(bite["hitRange"], json!([646.0, 1201.0]));
+    assert_eq!(bite["dpsKind"], "perMinionAction");
+    assert_eq!(bite["rateKind"], "actionsPerSecond");
+    assert!((bite["dps"].as_f64().unwrap() - 1444.82).abs() < 0.01);
+    let self_cast = skills
+        .iter()
+        .find(|r| r["skill"] == "Entangle" && r["actor"] == "player")
+        .unwrap();
+    assert_eq!(self_cast["parts"][0]["dpsKind"], "tooltip");
+    assert!((self_cast["parts"][0]["dps"].as_f64().unwrap() - 25195.15).abs() < 0.01);
+    assert!(self_cast["parts"][1]["dps"].is_null());
+    let magus = skills
+        .iter()
+        .filter(|r| r["actor"] == "demonMagus")
+        .collect::<Vec<_>>();
+    assert_eq!(magus.len(), 3);
+    assert!(magus.iter().all(|r| {
+        r["parts"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|p| p["dps"].is_null() && p["rate"].is_null())
+    }));
+    assert!(
+        v["withoutModeledDamage"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("Vulnerability"))
+    );
+    let r = c.call(4, "planned_calculations", json!({"section":"recovery"}));
+    assert_eq!(
+        r["result"]["structuredContent"]["values"]["spiritReserved"],
+        json!(147.0)
+    );
+}
+
+#[test]
 fn malformed_and_oversize_frames_are_bounded() {
     let mut c = Client::launch(false);
     c.raw(b"{\n");

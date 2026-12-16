@@ -1,7 +1,78 @@
 //! Checked minion basic-action model and Magus per-hit/per-cast model.
 //! No AI behavior, enemy mitigation, secondary multi-hit rate, or Magus cadence.
 use serde_json::Value;
-use std::collections::{BTreeMap, BTreeSet};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    sync::LazyLock,
+};
+
+static TABLES: LazyLock<Value> = LazyLock::new(|| {
+    serde_json::from_str(include_str!("../../../assets/preview/minion-inputs.json"))
+        .expect("bundled minion inputs")
+});
+
+pub(crate) fn is_infernal_hound(g: &Value) -> bool {
+    let id = text(g, "id");
+    !id.is_empty() && normalize_gem_id(id) == normalize_gem_id(text(&TABLES["hound"], "id"))
+}
+
+fn normalize_gem_id(id: &str) -> String {
+    id.replace("/Items/Gems/", "/Items/Gem/")
+}
+
+/// Derive the free tree skill's base from the pinned character-level track;
+/// +minion item levels remain separate and don't modify the grant requirement.
+pub(crate) fn infernal_hound_base(b: &Value, g: &Value) -> Result<(u64, f64), &'static str> {
+    let row = &TABLES["hound"];
+    if !is_infernal_hound(g)
+        || !b["tree"].as_array().is_some_and(|tree| {
+            tree.iter()
+                .any(|n| n["allocation"] == "asc" && n["id"] == row["grant_node"])
+        })
+    {
+        return Err("Loyal Hellhound must be allocated to grant Summon Infernal Hound");
+    }
+    if b["gems"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|g| is_infernal_hound(g))
+        .count()
+        != 1
+    {
+        return Err("Duplicate Infernal Hound group");
+    }
+    let count = g["count"].as_u64().unwrap_or(1);
+    if count != row["count"].as_u64().ok_or("Missing pinned Hound count")? {
+        return Err("Loyal Hellhound grants one Infernal Hound");
+    }
+    let character_level = b["level"]
+        .as_u64()
+        .ok_or("Missing character level for the Infernal Hound grant")?;
+    let level = row["required_levels"]
+        .as_object()
+        .ok_or("Missing pinned Infernal Hound level curve")?
+        .iter()
+        .filter_map(|(lv, required)| {
+            (required.as_u64()? <= character_level)
+                .then(|| lv.parse::<u64>().ok())
+                .flatten()
+        })
+        .max()
+        .ok_or("Missing supported Infernal Hound base level")?;
+    let cost = row["base_reservation"]
+        .as_f64()
+        .ok_or("Missing Infernal Hound base Spirit reservation")?;
+    Ok((level, cost))
+}
+
+pub(crate) fn infernal_hound_support_reservation(id: &str) -> Option<f64> {
+    let costs = &TABLES["hound"]["approved_support_reservations"];
+    costs[id]
+        .as_f64()
+        .or_else(|| costs[normalize_gem_id(id)].as_f64())
+        .or_else(|| costs[id.replace("/Items/Gem/", "/Items/Gems/")].as_f64())
+}
 
 #[derive(Clone, Copy, Debug, Default)]
 pub struct MinionOptions {
@@ -54,6 +125,7 @@ pub struct MagusReport {
 pub struct MinionReport {
     pub basic_actions: Vec<BasicAction>,
     pub magus: Option<MagusReport>,
+    pub magus_unavailable: Option<&'static str>,
 }
 const TYPES: [&str; 5] = ["physical", "cold", "fire", "lightning", "chaos"];
 #[derive(Clone, Debug)]
@@ -320,7 +392,7 @@ fn apply_support(
         }
         "Meat Shield II" => {
             m.more *= 0.60;
-            "40% less minion damage"
+            "40% less minion damage dealt; 40% less damage taken (not a hit modifier)"
         }
         "Rapid Attacks I" if is_attack => {
             m.attack += 15.;
@@ -370,8 +442,11 @@ fn apply_support(
             m.no_crit = true;
             "30% more spell damage; cannot crit"
         }
-        "Freeze" | "Elemental Army" | "Efficiency I" | "Efficiency II" | "Zenith II"
-        | "Concentrated Area" => return Ok(()),
+        "Last Gasp" => "delays death by 4 seconds after reaching zero Life; no basic-hit modifier",
+        "Elemental Army" => "+30% to minion elemental resistances; no basic-hit modifier",
+        "Freeze" | "Efficiency I" | "Efficiency II" | "Zenith II" | "Concentrated Area" => {
+            return Ok(());
+        }
         _ => return Err("Unmodeled minion support; no complete minion result inferred"),
     };
     m.sources.push(format!("{n}: {effect}"));
@@ -622,8 +697,7 @@ pub fn evaluate(b: &Value, o: MinionOptions) -> Result<MinionReport, &'static st
     {
         return Err("Minions require the checked Witch/Infernalist input schema");
     }
-    let t: Value = serde_json::from_str(include_str!("../../../assets/preview/minion-inputs.json"))
-        .expect("bundled minion inputs");
+    let t = &*TABLES;
     if b["tree_revision"] != t["tree_revision"] {
         return Err("Minion table tree revision mismatch");
     }
@@ -631,20 +705,58 @@ pub fn evaluate(b: &Value, o: MinionOptions) -> Result<MinionReport, &'static st
     let mut out = MinionReport {
         basic_actions: Vec::new(),
         magus: None,
+        magus_unavailable: None,
     };
-    for g in b["gems"]
+    for (index, g) in b["gems"]
         .as_array()
         .ok_or("Missing minion roster")?
         .iter()
-        .filter(|g| tag(g, "Minion"))
+        .enumerate()
+        .filter(|(_, g)| tag(g, "Minion"))
     {
+        if crate::new_gem_without_roster_count(b, index, g) {
+            return Err("The new minion gem has no selected roster count.");
+        }
         let id = text(g, "id");
         let row = native_lookup(&t["basic"], id);
         if id == text(&t["magus"], "id") {
-            if out.magus.is_some() {
+            if out.magus.is_some() || out.magus_unavailable.is_some() {
                 return Err("Duplicate Demon Magus group");
             }
-            out.magus = Some(magus(&t, g, &base, o)?);
+            let mut custom_supports = false;
+            if let Some(original) = b["gem_editor_base"]
+                .get(index)
+                .filter(|r| r["id"] == g["id"])
+            {
+                let supports = |row: &Value| {
+                    list(row, "links")
+                        .filter(|l| l["mult"].is_u64())
+                        .map(|l| text(l, "id").to_owned())
+                        .collect::<Vec<_>>()
+                };
+                custom_supports = supports(original) != supports(g);
+            }
+            let result = if custom_supports {
+                Err("Damage for the new Demon Magus support combination is not verified.")
+            } else {
+                magus(t, g, &base, o)
+            };
+            match result {
+                Ok(report) => out.magus = Some(report),
+                Err(message) if b["gem_editor_base"].is_array() => {
+                    out.magus_unavailable = Some(message)
+                }
+                Err(message) => return Err(message),
+            }
+        } else if is_infernal_hound(g) {
+            let (lv, _) = infernal_hound_base(b, g)?;
+            let mut effective_group = g.clone();
+            effective_group["lv"] = Value::from(lv);
+            let mut report = basic(row, &effective_group, &base, o)?;
+            report.sources.insert(0, format!(
+                "Loyal Hellhound: base level {lv} from character level; basic attack only, excluding innate Ignite, command explosion and uptime"
+            ));
+            out.basic_actions.push(report);
         } else if !row.is_null() {
             out.basic_actions.push(basic(row, g, &base, o)?);
         } else {
@@ -664,8 +776,9 @@ mod tests {
     #[test]
     fn exact_canonical_browser_basic_and_magus() {
         let r = evaluate(&crate::planned(), MinionOptions::default()).unwrap();
-        let f = &r.basic_actions[0];
-        let b = &r.basic_actions[1];
+        let find = |name| r.basic_actions.iter().find(|a| a.name == name).unwrap();
+        let f = find("Skeletal Frost Mage");
+        let b = find("Skeletal Brute");
         assert_eq!((f.effective_level, b.effective_level), (27, 27));
         assert_hit(&f.hit, 843., 1263., Some(1168.83));
         assert_hit(&b.hit, 3007., 5585., Some(4510.8));
@@ -703,6 +816,7 @@ mod tests {
         assert_eq!(
             r.basic_actions
                 .iter()
+                .filter(|a| a.name != "Summon Infernal Hound")
                 .map(|a| decimal(a.dps_per_minion, 2))
                 .collect::<Vec<_>>(),
             vec![1936.68, 4513.15]
@@ -742,5 +856,69 @@ mod tests {
         let mag = evaluate(&b, o).unwrap().magus.unwrap();
         assert_eq!((mag.distinct_spells, mag.more_per_roster_percent), (2, 30.));
         assert!(mag.spells[0].parts[0].hit.minimum < m.spells[0].parts[0].hit.minimum);
+    }
+    #[test]
+    fn hound_uses_grant_level_and_keeps_magus_damage_and_spirit() {
+        use crate::recovery::{RecoveryOptions, evaluate as recovery};
+        use serde_json::json;
+        let mut b = crate::planned();
+        b["gems"]
+            .as_array_mut()
+            .unwrap()
+            .retain(|g| !is_infernal_hound(g));
+        let base_spirit = recovery(&b, RecoveryOptions::default())
+            .unwrap()
+            .spirit_reserved;
+        let old_magus = evaluate(&b, MinionOptions::default())
+            .unwrap()
+            .magus
+            .unwrap();
+        b["gems"].as_array_mut().unwrap().push(json!({
+            "id": "Metadata/Items/Gem/SkillGemAscendancySummonInfernalHound",
+            "name": "Summon Infernal Hound", "lv": 1, "count": 1,
+            "tags": ["Minion","CreatesMinion","Persistent","Fire","CreatesDemonMinion",
+                     "MinionsCanExplode","HasReservation","AttackInPlace"],
+            "links": [
+                {"id": "Metadata/Items/Gem/SupportGemLastGasp", "name": "Last Gasp"},
+                {"id": "Metadata/Items/Gems/SupportGemMeatShieldTwo", "name": "Meat Shield II"},
+                {"id": "Metadata/Items/Gems/SupportGemElementalArmy", "name": "Elemental Army"}
+            ]
+        }));
+        let g = b["gems"].as_array().unwrap().last().unwrap();
+        assert_eq!(infernal_hound_base(&b, g), Ok((20, 0.)));
+        let r = evaluate(&b, MinionOptions::default()).unwrap();
+        let hound = r
+            .basic_actions
+            .iter()
+            .find(|a| a.name == "Summon Infernal Hound")
+            .unwrap();
+        assert_eq!(hound.effective_level, 26);
+        assert_eq!(hound.count, 1);
+        assert_hit(&hound.hit, 646., 1201., Some(969.68));
+        assert_eq!(hound.action_rate, 1.49);
+        assert_eq!(decimal(hound.dps_per_minion, 2), 1444.82);
+        let new_magus = r.magus.unwrap();
+        assert_eq!(
+            old_magus.spells[0].parts[0].hit.minimum,
+            new_magus.spells[0].parts[0].hit.minimum
+        );
+        let resources = recovery(&b, RecoveryOptions::default()).unwrap();
+        assert_eq!(resources.spirit_reserved, base_spirit);
+        let line = resources
+            .reservations
+            .iter()
+            .find(|v| v.name == hound.name)
+            .unwrap();
+        assert_eq!((line.base_each, line.reserved_each), (0., 0.));
+        b["level"] = json!(84);
+        assert_eq!(
+            infernal_hound_base(&b, b["gems"].as_array().unwrap().last().unwrap()),
+            Ok((19, 0.))
+        );
+        b["tree"]
+            .as_array_mut()
+            .unwrap()
+            .retain(|n| n["id"] != "17754");
+        assert!(evaluate(&b, MinionOptions::default()).is_err());
     }
 }
