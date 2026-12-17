@@ -1114,62 +1114,50 @@ fn new_view(release: &Path) -> (gtk::Box, Rc<View>) {
     picker.append(&base_choices);
     picker.append(&load_button);
     root.append(&picker);
-    let scratch_files = gtk::Box::new(gtk::Orientation::Horizontal, 7);
-    let load_saved = gtk::Button::with_label("Open saved scratch…");
-    let save_scratch = gtk::Button::with_label("Save exact scratch…");
-    load_saved.set_tooltip_text(Some(
-        "Replaces only the current scratch workbench after validation. Does not equip the item.",
-    ));
-    save_scratch.set_tooltip_text(Some(
-        "Exports exact ordinary rolls. Does not overwrite an existing file.",
-    ));
-    scratch_files.append(&load_saved);
-    scratch_files.append(&save_scratch);
-    // Item card: the drop target. Art, rarity color and state come from the
-    // pinned catalog only; nothing here asserts game mechanics.
+    // Item card: the drop target and the centrepiece of the currency ring.
+    // Art, rarity color and state come from the pinned catalog only; nothing
+    // here asserts game mechanics.
     let card = gtk::Box::new(gtk::Orientation::Horizontal, 14);
     card.set_widget_name("craft-item-card");
     card.add_css_class("boxed-list");
-    card.set_margin_top(4);
-    card.set_margin_bottom(2);
+    card.set_hexpand(true);
     let card_art = vertical(0);
     card_art.set_valign(gtk::Align::Center);
-    card.append(&card_art);
     let card_text = vertical(5);
-    card_text.set_hexpand(true);
     card_text.set_valign(gtk::Align::Center);
+    // Bounded text column: keeps the centered art+text group compact inside
+    // the wide ring centre; the hint wraps to two lines instead of stretching
+    // the body to its natural one-line width.
+    card_text.set_width_request(280);
     let card_title = label("");
     card_title.add_css_class("title-2");
     card_title.set_wrap(true);
-    card_title.set_xalign(0.0);
+    card_title.set_xalign(0.5);
+    card_title.set_max_width_chars(24);
     let card_meta = label("");
     card_meta.add_css_class("dim-label");
     card_meta.set_wrap(true);
-    card_meta.set_xalign(0.0);
+    card_meta.set_xalign(0.5);
+    card_meta.set_max_width_chars(34);
     let card_hint = label("");
     card_hint.add_css_class("dim-label");
     card_hint.set_wrap(true);
-    card_hint.set_xalign(0.0);
+    card_hint.set_xalign(0.5);
+    card_hint.set_max_width_chars(40);
     card_text.append(&card_title);
     card_text.append(&card_meta);
     card_text.append(&card_hint);
-    card.append(&card_text);
-    // Scratch file actions ride on the card row: they are item operations,
-    // and the expanding text column keeps the row's minimum width small.
-    card.append(&scratch_files);
-    root.append(&card);
-    // Currency shelf: one tile per planner currency, in dropdown order.
-    // Rule-backed orbs are draggable; hazard orbs are click-to-inspect.
-    let tiles = gtk::FlowBox::new();
-    tiles.set_widget_name("craft-currency-tiles");
-    tiles.set_selection_mode(gtk::SelectionMode::None);
-    tiles.set_homogeneous(true);
-    tiles.set_min_children_per_line(3);
-    tiles.set_max_children_per_line(9);
-    tiles.set_column_spacing(10);
-    tiles.set_row_spacing(10);
-    tiles.set_margin_top(2);
-    root.append(&tiles);
+    // CenterBox keeps the art+text group centered inside the wide ring
+    // centre (a plain Box would allocate the group its natural width and
+    // place it at the start, no matter the halign).
+    let card_center = gtk::CenterBox::new();
+    card_center.set_hexpand(true);
+    let card_body = gtk::Box::new(gtk::Orientation::Horizontal, 14);
+    card_body.set_valign(gtk::Align::Center);
+    card_body.append(&card_art);
+    card_body.append(&card_text);
+    card_center.set_center_widget(Some(&card_body));
+    card.append(&card_center);
     let item_level = gtk::SpinButton::with_range(1., 100., 1.);
     item_level.set_value(80.);
     let rarity =
@@ -1191,16 +1179,59 @@ fn new_view(release: &Path) -> (gtk::Box, Rc<View>) {
     let corrupt = gtk::CheckButton::with_label("Corrupted");
     let mirror = gtk::CheckButton::with_label("Mirrored");
     let special = gtk::CheckButton::with_label("Special / unverified state");
-    let item_controls = gtk::Box::new(gtk::Orientation::Horizontal, 8);
-    item_controls.add_css_class("craft-controls-strip");
-    item_controls.append(&label("Item level"));
-    item_controls.append(&item_level);
-    item_controls.append(&label("Rarity"));
-    item_controls.append(&rarity);
-    item_controls.append(&corrupt);
-    item_controls.append(&mirror);
-    item_controls.append(&special);
-    root.append(&item_controls);
+    // Currency ring around the item card, stash-screen style: Regal centers
+    // above the card, working orbs down the left, the rules-only hazard
+    // column down the right. Rule-backed orbs are draggable; hazard orbs
+    // stay click-to-inspect.
+    let ring = gtk::Grid::new();
+    ring.set_widget_name("craft-currency-tiles");
+    ring.set_column_spacing(10);
+    ring.set_row_spacing(10);
+    ring.set_margin_top(2);
+    ring.set_hexpand(true);
+    ring.attach(&card, 1, 1, 3, 3);
+    // Item state panel, vertical on the right: level, rarity, state flags
+    // and the scratch-file actions stack top-to-bottom instead of crowding
+    // a horizontal strip under the shelves.
+    let stats_panel = vertical(8);
+    stats_panel.set_widget_name("craft-stats-panel");
+    stats_panel.add_css_class("craft-stats-panel");
+    stats_panel.set_width_request(200);
+    stats_panel.set_valign(gtk::Align::Start);
+    let stats_heading = label("Item state");
+    stats_heading.add_css_class("title-4");
+    stats_panel.append(&stats_heading);
+    let level_label = label("Item level");
+    level_label.add_css_class("dim-label");
+    stats_panel.append(&level_label);
+    item_level.set_hexpand(true);
+    stats_panel.append(&item_level);
+    let rarity_label = label("Rarity");
+    rarity_label.add_css_class("dim-label");
+    stats_panel.append(&rarity_label);
+    rarity.set_hexpand(true);
+    stats_panel.append(&rarity);
+    stats_panel.append(&corrupt);
+    stats_panel.append(&mirror);
+    stats_panel.append(&special);
+    stats_panel.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
+    let load_saved = gtk::Button::with_label("Open saved scratch…");
+    let save_scratch = gtk::Button::with_label("Save exact scratch…");
+    load_saved.set_tooltip_text(Some(
+        "Replaces only the current scratch workbench after validation. Does not equip the item.",
+    ));
+    save_scratch.set_tooltip_text(Some(
+        "Exports exact ordinary rolls. Does not overwrite an existing file.",
+    ));
+    load_saved.set_hexpand(true);
+    save_scratch.set_hexpand(true);
+    stats_panel.append(&load_saved);
+    stats_panel.append(&save_scratch);
+    let workbench_top = gtk::Box::new(gtk::Orientation::Horizontal, 12);
+    workbench_top.set_widget_name("craft-workbench-top");
+    workbench_top.append(&ring);
+    workbench_top.append(&stats_panel);
+    root.append(&workbench_top);
     let selection = label("");
     selection.add_css_class("title-3");
     // The item card above already shows base, ilvl, rarity and explicit
@@ -1484,7 +1515,7 @@ fn new_view(release: &Path) -> (gtk::Box, Rc<View>) {
         });
     }
     bind!(v.redo, connect_clicked, |v: &Rc<View>, _| v.redo());
-    build_tiles(&v, &tiles);
+    build_tiles(&v, &ring);
     {
         // Drop target on the item card. The drag originates from our own
         // tiles, so the tile index travels in a Cell set at drag-begin; the
@@ -1579,8 +1610,7 @@ fn new_view(release: &Path) -> (gtk::Box, Rc<View>) {
             ".craft-drop-ok { outline: 3px solid #57e389; outline-offset: 2px; }\n\
              .craft-drop-bad { outline: 3px solid #ff7b72; outline-offset: 2px; }\n\
              #craft-item-card { background: rgba(255,255,255,0.045); border: 1px solid rgba(255,255,255,0.13); border-radius: 14px; padding: 14px 16px; }\n\
-             #craft-item-card button { background: rgba(255,255,255,0.06); border-radius: 9px; }\n\
-             .craft-controls-strip { background: rgba(255,255,255,0.03); border: 1px solid rgba(255,255,255,0.08); border-radius: 10px; padding: 8px 12px; }\n\
+             .craft-stats-panel { background: rgba(255,255,255,0.03); border: 1px solid rgba(255,255,255,0.08); border-radius: 10px; padding: 10px 12px; }\n\
              #craft-currency-tiles button { min-width: 104px; min-height: 98px; padding: 10px 6px; border-radius: 12px; }\n\
              #craft-currency-tiles button.suggested-action { outline: 2px solid #57e389; outline-offset: -2px; }\n\
              #craft-status-detail { font-size: smaller; }\n\
@@ -1604,9 +1634,24 @@ fn new_view(release: &Path) -> (gtk::Box, Rc<View>) {
     v.refresh();
     (root, v)
 }
-/// Builds one shelf tile per planner currency. Art, names and descriptions
-/// come from the pinned catalog; hazard orbs stay click-to-inspect only.
-fn build_tiles(v: &Rc<View>, grid: &gtk::FlowBox) {
+/// Builds one shelf tile per planner currency and attaches it to its ring
+/// slot: top row (0-2), left column (3-5), right hazard column (6-8). Art,
+/// names and descriptions come from the pinned catalog; hazard orbs stay
+/// click-to-inspect only.
+fn build_tiles(v: &Rc<View>, ring: &gtk::Grid) {
+    // Ring slot per TILES idx: symmetric 4+1+4 — Regal (idx 1) centers
+    // above the card, left column 0/2/3/4, right hazard-side column 5-8.
+    const RING_POS: [(i32, i32); 9] = [
+        (0, 0),
+        (2, 0),
+        (0, 1),
+        (0, 2),
+        (0, 3),
+        (4, 0),
+        (4, 1),
+        (4, 2),
+        (4, 3),
+    ];
     for spec in TILES {
         let detail = catalog::search(&v.release, Module::Bases, spec.full)
             .unwrap_or_default()
@@ -1641,7 +1686,9 @@ fn build_tiles(v: &Rc<View>, grid: &gtk::FlowBox) {
         let tile = gtk::Button::new();
         tile.set_widget_name(&format!("craft-tile-{}", spec.idx));
         tile.set_tooltip_text(Some(&tip));
-        tile.set_hexpand(true);
+        tile.set_hexpand(false);
+        tile.set_halign(gtk::Align::Center);
+        tile.set_valign(gtk::Align::Center);
         let col = vertical(5);
         match art
             .as_deref()
@@ -1655,7 +1702,6 @@ fn build_tiles(v: &Rc<View>, grid: &gtk::FlowBox) {
             }
         }
         let name = label(spec.label);
-        name.add_css_class("dim-label");
         col.append(&name);
         tile.set_child(Some(&col));
         {
@@ -1700,7 +1746,8 @@ fn build_tiles(v: &Rc<View>, grid: &gtk::FlowBox) {
             tile.add_controller(ds);
         }
         v.tile_buttons.borrow_mut().push(tile.clone());
-        grid.insert(&tile, -1);
+        let (col, row) = RING_POS[spec.idx as usize];
+        ring.attach(&tile, col, row, 1, 1);
     }
 }
 
