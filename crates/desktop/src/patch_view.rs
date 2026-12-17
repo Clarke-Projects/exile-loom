@@ -420,7 +420,6 @@ impl PatchUpdate {
                 }
             }
         }
-        root.append(&receipt);
         if active {
             let count = crate::patch_artwork::cached_count(data);
             root.append(&note_label(&format!(
@@ -456,6 +455,7 @@ impl PatchUpdate {
                 root.append(&artwork);
             }
         }
+        root.append(&receipt);
         let details = gtk::Expander::new(Some("Pull options and details"));
         let inner = vertical(8);
         let full = gtk::CheckButton::with_label("Include full Early Access history");
