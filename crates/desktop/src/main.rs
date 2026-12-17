@@ -241,6 +241,12 @@ impl SnapshotCampaignUi {
         );
         // Retain the mounted canvas (zoom, pan and hover state) while replacing
         // the summary and sheet. Its hub already reads the same live ledger.
+        let offset = host
+            .first_child()
+            .filter(|_| preserve_position)
+            .and_then(|old| find_overview_widget(&old, "overview-scroll"))
+            .and_downcast::<gtk::ScrolledWindow>()
+            .map(|scroller| scroller.vadjustment().value());
         let canvas = if preserve_position {
             host.first_child().and_then(|old| {
                 let graph = find_overview_widget(&old, "overview-embedded-tree")?
@@ -260,36 +266,27 @@ impl SnapshotCampaignUi {
         {
             replace_page(&graph, &canvas);
         }
-        let offset = host
-            .first_child()
-            .filter(|_| preserve_position)
-            .and_then(|old| find_overview_widget(&old, "overview-scroll"))
-            .and_downcast::<gtk::ScrolledWindow>()
-            .map(|scroller| scroller.vadjustment().value());
         replace_page(&host, &page);
         if let Some(offset) = offset.filter(|offset| *offset > 0.0)
             && let Some(scroller) =
                 find_overview_widget(&page, "overview-scroll").and_downcast::<gtk::ScrolledWindow>()
         {
-            let adj = scroller.vadjustment();
-            let restore = move |a: &gtk::Adjustment| {
-                if a.upper() > a.page_size() {
-                    a.set_value(offset.min(a.upper() - a.page_size()));
+            let frames = Cell::new(0);
+            scroller.add_tick_callback(move |scroller, _| {
+                let frame = frames.get() + 1;
+                frames.set(frame);
+                let adj = scroller.vadjustment();
+                let max = (adj.upper() - adj.page_size()).max(0.0);
+                // Reparenting the canvas can trigger intermediate layouts
+                // with a much smaller adjustment. Wait for the new size
+                // to accommodate the old offset (or clamp after 12 frames).
+                if adj.page_size() > 0.0 && (max >= offset - 3.0 || frame >= 12) {
+                    adj.set_value(offset.min(max));
+                    gtk::glib::ControlFlow::Break
+                } else {
+                    gtk::glib::ControlFlow::Continue
                 }
-            };
-            // Restore after the new page has been measured, not while its
-            // adjustment is still empty. Disconnect after the first layout.
-            let signal = Rc::new(Cell::new(None));
-            let handle = signal.clone();
-            signal.set(Some(adj.connect_changed(move |a| {
-                if a.page_size() > 0.0 && a.upper() > a.page_size() {
-                    if let Some(id) = handle.take() {
-                        a.disconnect(id);
-                    }
-                    restore(a);
-                }
-            })));
-            restore(&adj);
+            });
         }
     }
 }
@@ -2801,6 +2798,18 @@ mod session_tests {
                 (13, "ngamahu", &["str", "res"]),
             ];
             let dialog = open("initial");
+            let overview_offset = || {
+                find(&root, |w| {
+                    w.is_mapped() && w.widget_name() == "overview-scroll"
+                })
+                .unwrap()
+                .downcast::<gtk::ScrolledWindow>()
+                .unwrap()
+                .vadjustment()
+                .value()
+            };
+            let original_offset = overview_offset();
+            assert!(original_offset > 300.0);
             let form = dialog.child().unwrap();
             for reward in campaign::verified_hub_rewards() {
                 choose_slot(&form, reward.slot as u32);
@@ -2847,6 +2856,13 @@ mod session_tests {
             for _ in 0..10 {
                 settle();
             }
+            assert!(
+                (overview_offset() - original_offset).abs() <= 40.0,
+                "build {} jumped after save: {} → {}",
+                build.id,
+                original_offset,
+                overview_offset()
+            );
             let reopened = open("after save");
             let form = reopened.child().unwrap();
             for (slot, _, choices) in all {
