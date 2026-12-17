@@ -1473,6 +1473,73 @@ mod session_tests {
                 .iter()
                 .any(|e| e.name.contains("Vision Rune"))
         );
+        let old_catalog = builds::drafts::Catalog::new(&pin);
+        let patched_catalog = builds::drafts::Catalog::new(&active);
+        let mut build = builds::drafts::Workspace::default();
+        let robe = "Metadata/Items/Armours/BodyArmours/FourBodyInt8Endgame";
+        build
+            .equip_base(loadout::Slot::Body, Some(robe), &old_catalog)
+            .unwrap();
+        let vision = sockets::Socket::Filled("RuneAccuracy".into());
+        build
+            .set_item_sockets(
+                loadout::Slot::Body,
+                Some(vec![vision.clone(), sockets::Socket::Empty]),
+                &old_catalog,
+            )
+            .unwrap();
+        let mut restored = builds::drafts::Workspace::from_json(&build.to_json(), &active).unwrap();
+        assert_eq!(restored.to_json(), build.to_json());
+        assert_eq!(
+            restored.items(&active)[0]["socket_details"][0]["name"],
+            "Vision Rune"
+        );
+        let body = restored
+            .socket_plan(loadout::Slot::Body, &patched_catalog)
+            .unwrap()
+            .unwrap();
+        assert!(
+            body.choices
+                .iter()
+                .any(|c| c.id == "RuneAccuracy" && c.existing_only)
+        );
+        assert!(
+            restored
+                .set_item_sockets(
+                    loadout::Slot::Body,
+                    Some(vec![sockets::Socket::Empty, vision.clone()]),
+                    &patched_catalog
+                )
+                .is_err()
+        );
+        restored
+            .set_item_sockets(
+                loadout::Slot::Body,
+                Some(vec![vision.clone()]),
+                &patched_catalog,
+            )
+            .unwrap();
+        restored
+            .set_item_sockets(
+                loadout::Slot::Body,
+                Some(vec![sockets::Socket::Empty]),
+                &patched_catalog,
+            )
+            .unwrap();
+        assert!(
+            !restored
+                .socket_plan(loadout::Slot::Body, &patched_catalog)
+                .unwrap()
+                .unwrap()
+                .choices
+                .iter()
+                .any(|c| c.id == "RuneAccuracy")
+        );
+        assert!(
+            restored
+                .set_item_sockets(loadout::Slot::Body, Some(vec![vision]), &patched_catalog)
+                .is_err()
+        );
         let prepared =
             crate::patch_recipe::prepare_official(&crate::patch_recipe::tests::pulled_fixture())
                 .unwrap();

@@ -50,26 +50,41 @@ pub fn inline(ctrl: Controller, slot: Slot, after: Rc<dyn Fn()>) -> gtk::Box {
             .unwrap_or(0),
     );
     body.append(&counts);
-    let choices = Rc::new(plan.choices);
-    let mut names = vec![
-        "Empty socket".to_owned(),
-        "Occupied · augment unknown".to_owned(),
-    ];
-    names.extend(choices.iter().map(|c| {
-        format!(
-            "{}{}",
-            c.name,
-            c.required_level
-                .map(|level| format!(" · requires level {level}"))
-                .unwrap_or_default()
-        )
-    }));
-    let names = names.iter().map(String::as_str).collect::<Vec<_>>();
     let mut controls = Vec::new();
     for i in 0..plan.limit {
         let row = vertical(4);
         row.set_visible(counts.selected() > i as u32 + 1);
         row.append(&label(&format!("Socket {}", i + 1)));
+        let current = plan.sockets.as_ref().and_then(|v| v.get(i));
+        let choices = Rc::new(
+            plan.choices
+                .iter()
+                .filter(|choice| {
+                    !choice.existing_only
+                        || current.and_then(Socket::id) == Some(choice.id.as_str())
+                })
+                .cloned()
+                .collect::<Vec<_>>(),
+        );
+        let mut names = vec![
+            "Empty socket".to_owned(),
+            "Occupied · augment unknown".to_owned(),
+        ];
+        names.extend(choices.iter().map(|c| {
+            format!(
+                "{}{}{}",
+                c.name,
+                if c.existing_only {
+                    " · existing only"
+                } else {
+                    ""
+                },
+                c.required_level
+                    .map(|level| format!(" · requires level {level}"))
+                    .unwrap_or_default()
+            )
+        }));
+        let names = names.iter().map(String::as_str).collect::<Vec<_>>();
         let combo = gtk::DropDown::from_strings(&names);
         combo.set_enable_search(true);
         combo.set_expression(Some(gtk::PropertyExpression::new(
@@ -137,7 +152,7 @@ pub fn inline(ctrl: Controller, slot: Slot, after: Rc<dyn Fn()>) -> gtk::Box {
         };
         repaint(&combo);
         combo.connect_selected_notify(repaint);
-        controls.push((row.downgrade(), combo));
+        controls.push((row.downgrade(), combo, choices));
     }
     let status = note("");
     {
@@ -145,7 +160,7 @@ pub fn inline(ctrl: Controller, slot: Slot, after: Rc<dyn Fn()>) -> gtk::Box {
         let updating = Cell::new(false);
         let rows = controls
             .iter()
-            .map(|(row, combo)| (row.clone(), combo.downgrade()))
+            .map(|(row, combo, _)| (row.clone(), combo.downgrade()))
             .collect::<Vec<_>>();
         let msg = status.downgrade();
         counts.connect_selected_notify(move |n| {
@@ -198,7 +213,7 @@ pub fn inline(ctrl: Controller, slot: Slot, after: Rc<dyn Fn()>) -> gtk::Box {
             controls
                 .iter()
                 .take(count)
-                .map(|(_, choice)| match choice.selected() {
+                .map(|(_, choice, choices)| match choice.selected() {
                     0 => Socket::Empty,
                     1 => Socket::Unknown,
                     n => choices

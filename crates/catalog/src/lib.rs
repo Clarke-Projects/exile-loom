@@ -717,9 +717,21 @@ pub fn named(release: &Path, module: Module, name: &str) -> Result<Vec<Entry>> {
 }
 /// Complete released augment records for exact item compatibility filtering.
 pub fn released_augments(release: &Path) -> Result<Vec<Entry>> {
+    socket_augments(release, false)
+}
+/// Valid augment records used for opening and displaying old saves. Only
+/// explicitly preserved retired rows are included; not every datamined row.
+pub fn recorded_augments(release: &Path) -> Result<Vec<Entry>> {
+    socket_augments(release, true)
+}
+fn socket_augments(release: &Path, include_retired: bool) -> Result<Vec<Entry>> {
     let c = read_only(&release.join(Module::Augments.file()))?;
-    let mut q = c.prepare("SELECT id,name,category,detail_json FROM entries WHERE json_extract(detail_json,'$.state')='released' ORDER BY name COLLATE NOCASE,id")?;
-    Ok(q.query_map([], |r| {
+    let mut q = c.prepare("SELECT id,name,category,detail_json FROM entries
+        WHERE json_extract(detail_json,'$.state')='released'
+           OR (?1 AND json_extract(detail_json,'$.state') IN ('no_longer_obtainable','disabled_for_new')
+                  AND json_extract(detail_json,'$.patchAvailability.existingItemRecordPreserved')=1)
+        ORDER BY name COLLATE NOCASE,id")?;
+    Ok(q.query_map([include_retired], |r| {
         Ok(Entry {
             id: r.get(0)?,
             name: r.get(1)?,

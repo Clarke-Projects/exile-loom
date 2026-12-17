@@ -39,6 +39,7 @@ pub struct Choice {
     pub art: Option<String>,
     pub required_level: Option<u64>,
     pub kind: Option<String>,
+    pub existing_only: bool,
     limit: Option<String>,
 }
 #[derive(Clone)]
@@ -227,15 +228,22 @@ fn compatible(item: &Item, entry: &catalog::Entry) -> Option<Choice> {
         art: record["art"].as_str().map(str::to_owned),
         required_level: augment["required_level"].as_u64(),
         kind: augment["type_id"].as_str().map(str::to_owned),
+        existing_only: record["state"] != "released",
         limit,
     })
+}
+
+fn augment_is_retired(entry: Option<&catalog::Entry>) -> bool {
+    entry
+        .and_then(|entry| serde_json::from_str::<Value>(&entry.detail).ok())
+        .is_some_and(|record| record["state"] != "released")
 }
 
 impl Catalog<'_> {
     fn socket_catalog(&self) -> Result<&Augments> {
         self.socket_catalog
             .get_or_init(|| {
-                catalog::released_augments(self.root)
+                catalog::recorded_augments(self.root)
                     .map(|rows| {
                         rows.into_iter()
                             .filter_map(|row| {
@@ -269,9 +277,21 @@ impl Workspace {
             return Ok(None);
         };
         let augments = c.socket_catalog()?;
+        let sockets = self
+            .item_sockets
+            .iter()
+            .find(|r| r.slot == slot && r.set == set)
+            .map(|r| r.sockets.clone());
         let mut choices = augments
             .values()
             .filter_map(|augment| compatible(&item, augment))
+            .filter(|choice| {
+                !choice.existing_only
+                    || sockets
+                        .iter()
+                        .flatten()
+                        .any(|socket| socket.id() == Some(choice.id.as_str()))
+            })
             .collect::<Vec<_>>();
         choices.sort_by(|a, b| {
             a.name
@@ -279,11 +299,6 @@ impl Workspace {
                 .cmp(&b.name.to_lowercase())
                 .then_with(|| a.id.cmp(&b.id))
         });
-        let sockets = self
-            .item_sockets
-            .iter()
-            .find(|r| r.slot == slot && r.set == set)
-            .map(|r| r.sockets.clone());
         Ok(Some(SocketPlan {
             name: item.name,
             item_id: id.into(),
@@ -306,6 +321,23 @@ impl Workspace {
         let mut next = self.item_sockets.clone();
         next.retain(|r| r.slot != slot || r.set != set);
         if let Some(sockets) = states {
+            let previous = self
+                .item_sockets
+                .iter()
+                .find(|r| r.slot == slot && r.set == set && r.item == id);
+            let augments = c.socket_catalog()?;
+            for (i, socket) in sockets.iter().enumerate() {
+                let Some(augment_id) = socket.id() else {
+                    continue;
+                };
+                if augment_is_retired(augments.get(augment_id))
+                    && previous.and_then(|r| r.sockets.get(i)) != Some(socket)
+                {
+                    return Err(
+                        "This retired augment can only remain in its original saved socket.".into(),
+                    );
+                }
+            }
             next.push(Record {
                 slot,
                 set,
