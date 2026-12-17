@@ -144,7 +144,13 @@ fn summary(
         let is_bind = group.gem() == builds::drafts::BIND_SPECTRE;
         let bound = is_bind.then(|| draft.bound_spectre()).flatten();
         let monster = bound.and_then(|id| catalog::spectres::load().ok()?.lookup(id));
-        let main = socket_button(ctrl, Socket::Main(i), Some((group.gem(), &name)), None);
+        let main = socket_button(
+            ctrl,
+            Socket::Main(i),
+            Some((group.gem(), &name)),
+            None,
+            false,
+        );
         if i == selected_index {
             main.add_css_class("active-build");
             *selected.borrow_mut() = main.downgrade();
@@ -226,19 +232,13 @@ fn summary(
                 .zip(name.as_ref())
                 .map(|(id, name)| (id.as_str(), name.as_str()));
             for compact in [false, true] {
-                let b = socket_button(ctrl, Socket::Support(i, j), gem, why);
+                let b = socket_button(ctrl, Socket::Support(i, j), gem, why, compact);
                 b.set_sensitive(
                     id.is_some() || (j == count && slots.rows[i] == SlotState::Equipped),
                 );
                 on_select(&b, &selection, &selected, &main, &target);
                 if compact {
                     b.set_widget_name("");
-                    b.add_css_class("skill-browser-socket-compact");
-                    b.set_child(Some(&badge(
-                        gem.map(|(id, _)| id),
-                        name.as_deref().unwrap_or("Empty socket"),
-                        21,
-                    )));
                     icons.add(&b);
                 } else {
                     expanded.append(&b);
@@ -383,7 +383,7 @@ fn summary(
     }
     for i in 0..slots.capacity.saturating_sub(slots.used) {
         let card = ui::card("skill-browser-tile");
-        let b = socket_button(ctrl, Socket::Main(groups.len()), None, None);
+        let b = socket_button(ctrl, Socket::Main(groups.len()), None, None, false);
         b.set_widget_name(&format!("draft-empty-main-{i}"));
         card.append(&b);
         flow.add(&card);
@@ -745,6 +745,7 @@ fn socket_button(
     socket: Socket,
     gem: Option<(&str, &str)>,
     why: Option<&str>,
+    compact: bool,
 ) -> gtk::Button {
     let b = gtk::Button::new();
     let is_main = matches!(socket, Socket::Main(_));
@@ -753,18 +754,32 @@ fn socket_button(
         Socket::Support(_, slot) if slot >= 2 => "Plan a support socket",
         Socket::Support(_, _) => "Empty support socket",
     });
-    b.add_css_class(if is_main {
-        "skill-browser-gem-button"
-    } else {
-        "skill-browser-socket"
-    });
+    if is_main {
+        b.add_css_class("skill-browser-gem-button");
+    }
     match socket {
         Socket::Main(i) => b.set_widget_name(&format!("draft-main-gem-{i}")),
         Socket::Support(i, j) => b.set_widget_name(&format!("draft-gem-socket-{i}-{j}")),
     }
     b.update_property(&[gtk::accessible::Property::Label(name)]);
-    let art = badge(gem.map(|(id, _)| id), name, if is_main { 28 } else { 21 });
-    b.set_child(Some(&ui::socket_row(&art, Some(name))));
+    let edge = if is_main {
+        28
+    } else if compact {
+        22
+    } else {
+        24
+    };
+    if is_main {
+        let art = badge(gem.map(|(id, _)| id), name, edge);
+        b.set_child(Some(&ui::socket_row(&art, Some(name))));
+    } else {
+        let face = match gem {
+            Some((id, _)) => ui::filled_socket(&badge(Some(id), name, edge - 5), name, edge),
+            None => ui::empty_socket(true, name, edge),
+        };
+        face.set_widget_name("skill-socket-badge");
+        ui::install_socket_control(&b, &face, name, compact);
+    }
     b.set_tooltip_text(why.or(Some(name)));
     let ctrl = ctrl.clone();
     b.connect_clicked(move |b| {

@@ -81,22 +81,64 @@ fn pict(g: &Value, edge: i32) -> gtk::Widget {
         empty_socket(g.is_null(), alt, edge)
     }
 }
-/// CSS rounds a square; center both axes so wrapped labels cannot stretch
-/// the badge to the height of the text beside it.
-pub(super) fn empty_socket(empty: bool, label: &str, edge: i32) -> gtk::Widget {
-    let w = gtk::Overlay::new();
-    w.add_css_class("skill-browser-unknown-icon");
-    w.set_size_request(edge, edge);
-    w.set_halign(gtk::Align::Center);
-    w.set_valign(gtk::Align::Center);
-    let mark = gtk::Label::new(Some(if empty { "+" } else { "?" }));
-    mark.set_halign(gtk::Align::Center);
-    mark.set_valign(gtk::Align::Center);
-    mark.set_can_target(false);
-    w.add_overlay(&mark);
-    w.update_property(&[gtk::accessible::Property::Label(label)]);
-    w.upcast()
+/// Draw the socket from one radius. A longer label, GTK theme padding,
+/// window scaling, or an overallocated box cannot change it into an oval.
+fn paint_socket(ctx: &gtk::cairo::Context, width: f64, height: f64, edge: f64, muted: bool) {
+    let radius = (width.min(height).min(edge) / 2. - 0.75).max(0.);
+    if radius == 0. {
+        return;
+    }
+    ctx.arc(width / 2., height / 2., radius, 0., std::f64::consts::TAU);
+    ctx.set_source_rgb(0.13, 0.16, 0.13);
+    if ctx.fill_preserve().is_ok() {
+        let opacity = if muted { 0.64 } else { 1. };
+        ctx.set_source_rgba(0.63, 0.55, 0.35, opacity);
+        ctx.set_line_width(1.25);
+        if let Err(error) = ctx.stroke() {
+            eprintln!("Could not render a skill socket: {error}");
+        }
+    }
 }
+
+fn socket_face(inside: &impl IsA<gtk::Widget>, title: &str, edge: i32, muted: bool) -> gtk::Widget {
+    let face = gtk::Overlay::new();
+    face.add_css_class("skill-socket-face");
+    face.set_halign(gtk::Align::Center);
+    face.set_valign(gtk::Align::Center);
+    let background = gtk::DrawingArea::new();
+    background.set_content_width(edge);
+    background.set_content_height(edge);
+    background.set_can_target(false);
+    background.set_draw_func(move |_, ctx, width, height| {
+        paint_socket(
+            ctx,
+            f64::from(width),
+            f64::from(height),
+            f64::from(edge),
+            muted,
+        );
+    });
+    face.set_child(Some(&background));
+    inside.set_halign(gtk::Align::Center);
+    inside.set_valign(gtk::Align::Center);
+    inside.set_can_target(false);
+    face.add_overlay(inside);
+    face.update_property(&[gtk::accessible::Property::Label(title)]);
+    face.upcast()
+}
+
+pub(super) fn empty_socket(empty: bool, label: &str, edge: i32) -> gtk::Widget {
+    let glyph = gtk::Label::new(Some(if empty { "+" } else { "?" }));
+    socket_face(&glyph, label, edge, !empty)
+}
+pub(super) fn filled_socket(art: &impl IsA<gtk::Widget>, label: &str, edge: i32) -> gtk::Widget {
+    if art.has_css_class("skill-socket-face") {
+        // Missing/unobserved artwork already has its own marked circle.
+        return art.clone().upcast();
+    }
+    socket_face(art, label, edge, false)
+}
+
 fn kind(g: &Value) -> &'static str {
     match t(g, "origin") {
         "item_granted" => "Item-granted skill",
@@ -637,19 +679,14 @@ fn socket_label(s: Option<&Value>) -> String {
 }
 fn socket_button(s: Option<&Value>, title: &str, compact: bool) -> gtk::Button {
     let b = gtk::Button::new();
-    b.add_css_class("skill-browser-socket");
-    if compact {
-        b.add_css_class("skill-browser-socket-compact");
-        b.set_halign(gtk::Align::Center);
-        b.set_valign(gtk::Align::Center);
-    }
-    let edge = if compact { 20 } else { 22 };
-    let art = s.map_or_else(
-        || empty_socket(false, "Unobserved socket", edge),
-        |gem| pict(gem, edge),
-    );
+    let edge = if compact { 22 } else { 24 };
+    let art = match s {
+        Some(gem) if !gem.is_null() => filled_socket(&pict(gem, edge - 5), title, edge),
+        Some(_) => empty_socket(true, title, edge),
+        None => empty_socket(false, "Unobserved socket", edge),
+    };
     art.set_widget_name("skill-socket-badge");
-    b.set_child(Some(&socket_row(&art, (!compact).then_some(title))));
+    install_socket_control(&b, &art, title, compact);
     b.update_property(&[gtk::accessible::Property::Label(title)]);
     let tooltip = s.map(crate::build_view::gem_details).unwrap_or_default();
     b.set_tooltip_text(Some(
@@ -663,6 +700,22 @@ fn socket_button(s: Option<&Value>, title: &str, compact: bool) -> gtk::Button {
     b
 }
 
+pub(super) fn install_socket_control(
+    button: &gtk::Button,
+    face: &impl IsA<gtk::Widget>,
+    title: &str,
+    compact: bool,
+) {
+    // The accessible click target may be wider than its circular emblem.
+    // It must not paint an extra border/background that reads as a socket.
+    button.add_css_class("skill-browser-socket");
+    button.add_css_class("skill-browser-socket-control");
+    if compact {
+        button.set_halign(gtk::Align::Center);
+        button.set_valign(gtk::Align::Center);
+    }
+    button.set_child(Some(&socket_row(face, (!compact).then_some(title))));
+}
 pub(super) fn socket_row(art: &impl IsA<gtk::Widget>, title: Option<&str>) -> gtk::Box {
     let row = gtk::Box::new(gtk::Orientation::Horizontal, 6);
     art.set_halign(gtk::Align::Center);
@@ -1822,6 +1875,46 @@ mod socket_geometry_tests {
     use super::*;
 
     #[test]
+    fn socket_paint_is_circular_in_rectangular_allocations_at_multiple_scales() {
+        use gtk::cairo::{Context, Format, ImageSurface};
+        for (width, height) in [(23, 49), (49, 23), (38, 38), (11, 40)] {
+            for scale in [1, 2, 3] {
+                let mut surface =
+                    ImageSurface::create(Format::ARgb32, width * scale, height * scale).unwrap();
+                let ctx = Context::new(&surface).unwrap();
+                ctx.scale(f64::from(scale), f64::from(scale));
+                paint_socket(&ctx, f64::from(width), f64::from(height), 23., false);
+                drop(ctx);
+                surface.flush();
+                let stride = surface.stride() as usize;
+                let data = surface.data().unwrap();
+                let (mut x0, mut x1, mut y0, mut y1) = (i32::MAX, -1, i32::MAX, -1);
+                for y in 0..height * scale {
+                    for x in 0..width * scale {
+                        let offset = y as usize * stride + x as usize * 4;
+                        if u32::from_ne_bytes(data[offset..offset + 4].try_into().unwrap()) >> 24
+                            > 80
+                        {
+                            (x0, x1, y0, y1) = (x0.min(x), x1.max(x), y0.min(y), y1.max(y));
+                        }
+                    }
+                }
+                assert!(x1 > x0 && y1 > y0);
+                assert!(
+                    ((x1 - x0) - (y1 - y0)).abs() <= 1,
+                    "{width}×{height} at {scale}×: {x0},{x1},{y0},{y1}"
+                );
+                if height > width {
+                    assert!(y0 > 0 && y1 < height * scale - 1);
+                }
+                if width > height {
+                    assert!(x0 > 0 && x1 < width * scale - 1);
+                }
+            }
+        }
+    }
+
+    #[test]
     #[ignore = "requires a GTK display"]
     fn native_skill_socket_badges_stay_round() {
         gtk::init().unwrap();
@@ -1847,13 +1940,12 @@ mod socket_geometry_tests {
             for compact in [false, true] {
                 let b = socket_button(gem, "A long support name\nwrapped onto line two", compact);
                 body.append(&b);
-                cases.push((b, compact, if compact { 20 } else { 22 }));
+                cases.push((b, compact, if compact { 22 } else { 24 }));
             }
         }
         let draft_button = gtk::Button::new();
         let badge = empty_socket(true, "Empty support socket", 21);
-        draft_button.add_css_class("skill-browser-socket");
-        draft_button.set_child(Some(&socket_row(&badge, Some("Empty support\nsocket"))));
+        install_socket_control(&draft_button, &badge, "Empty support\nsocket", false);
         cases.push((draft_button.clone(), false, 21));
         body.append(&draft_button);
         w.set_child(Some(&body));

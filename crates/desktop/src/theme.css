@@ -226,8 +226,7 @@
 .skill-browser-caption { color: #d3ddc8; font-weight: bold; }
 .skill-browser-kind { color: #b6cabc; font-size: 11px; }
 .skill-browser-gem-name { color: #f0dfb8; font-weight: bold; }
-.skill-browser-unknown-icon { color: #d1bb87; border: 1px solid #716e4b; border-radius: 50%; }
-.skill-browser-unknown-icon label { font-size: 11px; }
+.skill-socket-face label { color: #d1bb87; font-size: 11px; }
 .planner-app .skill-browser-action, .planner-app .skill-browser-gem-button { border-color: #5b654e; background: #20352a; }
 .planner-app .skill-browser-action.active-build,
 .planner-app .skill-browser-action:checked,
@@ -235,7 +234,15 @@
 .planner-app .skill-browser-gem-button:checked { background: #393124; border-color: #b19560; color: #f4d396; }
 .planner-app .skill-browser-gem-button { padding: 4px; }
 .planner-app .skill-browser-socket { padding: 2px 4px; background: #1c2a22; border-color: #465e51; min-width: 0; min-height: 0; }
-.planner-app .skill-browser-socket-compact { padding: 3px; border-radius: 50%; }
+/* Only the fixed circle is a socket. A wrapped name is not socket chrome. */
+.planner-app .skill-browser-socket-control,
+.planner-app .skill-browser-socket-control:disabled {
+    padding: 2px 3px; border-color: transparent; background: transparent;
+    background-image: none; box-shadow: none;
+}
+.planner-app .skill-browser-socket-control:hover:not(:disabled) label {
+    color: #f0dfb8;
+}
 
 /* Item hover card. GTK's transient tooltip lives outside the app window,
    so scope these rules by the card itself, not the planner-app ancestor. */

@@ -37,7 +37,7 @@ PY
 }
 python_compile() {
     PYTHONPYCACHEPREFIX="$out/pycache" PYTHONDONTWRITEBYTECODE=0 \
-        python3 -m compileall -q tools tests/python
+        python3 -m compileall -q tools tests/python || return $?
     printf '%s\n' 'Python compilation finished.'
 }
 rust_ast_review() {

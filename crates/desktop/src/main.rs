@@ -3705,6 +3705,9 @@ mod session_tests {
                 .visible_child_name()
         };
         let button = |name: &str| active(name).downcast::<gtk::Button>().unwrap();
+        let socket = active("draft-gem-socket-0-0");
+        assert!(socket.has_css_class("skill-browser-socket-control"));
+        assert!(find(&socket, |w| w.has_css_class("skill-socket-face")).is_some());
         assert_eq!(chosen().as_deref(), Some("0"));
         button("draft-gem-order-2").emit_clicked();
         assert_eq!(chosen().as_deref(), Some("2"));
@@ -3714,6 +3717,20 @@ mod session_tests {
         assert_eq!(
             button("skill-collapse").label().as_deref(),
             Some("Expand skills")
+        );
+        let editor = active("active-skill-editor");
+        let visible_faces = |w: &gtk::Widget| w.is_mapped() && w.has_css_class("skill-socket-face");
+        let compact_slot = find(&editor, |w| {
+            w.is_mapped() && w.has_css_class("skill-browser-socket-control")
+        })
+        .unwrap();
+        assert!(find(&compact_slot, visible_faces).is_some());
+        assert!(
+            find(&compact_slot, |w| w.is_mapped()
+                && w.is::<gtk::Label>()
+                && w.downcast_ref::<gtk::Label>()
+                    .is_some_and(|l| l.text() == "Empty support socket"))
+            .is_none()
         );
         button("choose-bound-spectre").emit_clicked();
         settle();
