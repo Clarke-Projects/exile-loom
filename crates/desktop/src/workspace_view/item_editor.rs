@@ -617,6 +617,15 @@ mod tests {
             serde_json::json!([27])
         );
         assert!(s.equipped_craft(Slot::MainHand, 2).is_none());
+        // A later affix save must not overwrite this same equipped item's socket plan.
+        ctrl.edit(|w, r| {
+            w.set_item_sockets(
+                Slot::MainHand,
+                Some(vec![sockets::Socket::Filled("RuneEnhance".into())]),
+                r,
+            )
+        })
+        .unwrap();
         let edit = find::<gtk::Button>(gear.upcast_ref(), "edit-equipped-rolls");
         assert!(edit.is_sensitive());
         edit.emit_clicked();
@@ -640,6 +649,14 @@ mod tests {
         assert_eq!(
             saved["item"]["explicits"][1]["rolls"],
             serde_json::json!([27])
+        );
+        assert_eq!(
+            fresh
+                .socket_plan(Slot::MainHand, &super::super::Catalog::new(&release))
+                .unwrap()
+                .unwrap()
+                .sockets,
+            Some(vec![sockets::Socket::Filled("RuneEnhance".into())]),
         );
         assert!(db.load_workspace(other.id, &release).unwrap().is_none());
         win.close();
