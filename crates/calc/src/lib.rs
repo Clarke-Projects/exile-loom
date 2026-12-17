@@ -3,6 +3,7 @@ use serde_json::Value;
 pub mod campaign;
 pub mod catalog_skill;
 pub mod damage;
+pub mod gem_requirements;
 pub mod defences;
 pub mod minions;
 pub mod recovery;
