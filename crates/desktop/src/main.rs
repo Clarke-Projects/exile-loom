@@ -2752,28 +2752,21 @@ mod session_tests {
             .unwrap()
             .set_selected(4);
         settle();
-        let drop = find(&form, |w| w.widget_name() == "campaign-hub-reward")
-            .unwrap()
-            .downcast::<gtk::DropDown>()
-            .unwrap();
-        drop.set_selected(1);
-        button(&form, "Save socket match").emit_clicked();
-        settle();
-        let (rev, doc) = db.load_campaign(build.id).unwrap().unwrap();
-        let report = campaign::evaluate(&doc).unwrap();
-        let links = campaign::marker_links(&doc).unwrap();
-        let id = *links.get(&4).unwrap();
-        assert_eq!(id, "crowbell");
-        assert!(report.rows.iter().all(|r| r.state == State::Unknown));
-        assert_eq!(report.totals, campaign::Totals::default());
+        assert!(
+            find(&form, |w| w
+                .downcast_ref::<gtk::Label>()
+                .is_some_and(|l| l.text() == "Sisters of Garukhan"))
+            .is_some()
+        );
+        assert!(db.load_campaign(build.id).unwrap().is_none());
         assert!(db.load_route(build.id).unwrap().is_none());
         dialog.close();
-        db.save_campaign(
-            &build,
-            rev,
-            &campaign::set(&doc, id, State::Unclaimed).unwrap(),
-        )
-        .unwrap();
+        // Pre-audit custom links remain serialized but cannot supersede the
+        // now-verified game socket or imply that a reward was claimed.
+        let mut legacy = campaign::empty(&builds::Store::campaign_id(build.id)).unwrap();
+        legacy["hub_markers"] = serde_json::json!({"4":"crowbell"});
+        let doc = campaign::set(&legacy, "garukhan", State::Unclaimed).unwrap();
+        db.save_campaign(&build, 0, &doc).unwrap();
         button(&root, "Reward sockets").emit_clicked();
         settle();
         let reopened = gtk::Window::list_toplevels()

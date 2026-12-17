@@ -62,6 +62,19 @@
       ]
     },
     {
+      "slot": 4,
+      "id": "garukhan",
+      "title": "Sisters of Garukhan",
+      "options": [
+        {
+          "id": "claim",
+          "lines": [
+            "+10% to Lightning Resistance"
+          ]
+        }
+      ]
+    },
+    {
       "slot": 5,
       "id": "draught",
       "title": "Venom Draught",

@@ -91,6 +91,8 @@ Verify: `node tools/export_campaign_inputs.mjs --check`;
 - Native numeric inputs distinguish flat Life, increased Life/Mana, and
   increased Mana regeneration. Unsupported exact effect fields are kept
   as record-only data and are not passed off as calculated values.
-- No reward identity is inferred for the unnamed question-mark socket, or substitute
-  artwork for the environmental Eye of Hinekora and Goddess of Justice
-  markers. Current mappings do not change saved claims or passive points.
+- The current extracted passive tree places Sisters of Garukhan (49308)
+  between Clan Relics and Venom Draught at the former question-mark socket.
+  This changes the displayed identity only, not saved claims or passive points.
+  Existing raw manual associations remain available in saved data.
+  [Extracted game tree](https://repoe-fork.github.io/poe2/passive_skill_trees/Default.min.json).

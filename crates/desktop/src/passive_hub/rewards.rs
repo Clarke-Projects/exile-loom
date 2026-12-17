@@ -101,7 +101,7 @@ mod tests {
             );
         }
         assert_eq!(campaign::hub_reward(15).unwrap().id, "gemcrust");
-        assert!(campaign::hub_reward(4).is_none());
+        assert_eq!(campaign::hub_reward(4).unwrap().id, "garukhan");
         assert!(key("navali").is_none());
         assert!(key("justice").is_none());
         assert!(catalog_binding(&release, "Act3/NOT_A_QUEST").is_none());

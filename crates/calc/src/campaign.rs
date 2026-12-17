@@ -437,13 +437,13 @@ mod tests {
         let mut document = empty("example").unwrap();
         document["hub_markers"] = json!({"4":"gemrot","7":"una","15":"crowbell"});
         let effective = effective_hub_links(&document).unwrap();
-        assert_eq!(verified_hub_rewards().len(), 15);
+        assert_eq!(verified_hub_rewards().len(), HUB_SLOTS);
         assert_eq!(effective.get(&7), Some(&"gemrot"));
         assert_eq!(effective.get(&13), Some(&"ngamahu"));
         assert_eq!(effective.get(&15), Some(&"gemcrust"));
         assert_eq!(marker_links(&document).unwrap().get(&15), Some(&"crowbell"));
         assert_eq!(hub_reward(15).unwrap().options[0].lines, ["+40 to Spirit"]);
-        assert!(!effective.contains_key(&4));
+        assert_eq!(effective.get(&4), Some(&"garukhan"));
         assert_eq!(effective.get(&0), Some(&"beira"));
         assert_eq!(effective.get(&3), Some(&"clans"));
         assert_eq!(effective.get(&6), Some(&"flame"));
@@ -505,14 +505,20 @@ mod tests {
     fn hub_links_validate_and_never_grant_stats_or_points() {
         let original = empty("build-12").unwrap();
         let reward = "crowbell";
-        let linked = link_marker(&original, 4, Some(reward)).unwrap();
+        let mut linked = original.clone();
+        linked["hub_markers"] = json!({"4":reward});
         assert_eq!(marker_links(&linked).unwrap().get(&4), Some(&reward));
         assert_eq!(evaluate(&linked).unwrap().totals, Totals::default());
         assert_eq!(linked["claims"], original["claims"]);
         assert!(link_marker(&linked, 14, Some(reward)).is_err());
         assert!(link_marker(&linked, HUB_SLOTS, Some(reward)).is_err());
         assert!(link_marker(&linked, 14, Some("not-in-catalog")).is_err());
-        assert_eq!(link_marker(&linked, 4, None).unwrap(), original);
+        assert!(link_marker(&linked, 4, None).is_err());
+        assert_eq!(
+            effective_hub_links(&linked).unwrap().get(&4),
+            Some(&"garukhan")
+        );
+        assert_eq!(marker_links(&linked).unwrap().get(&4), Some(&reward));
     }
     #[test]
     fn unknown_never_inferred_and_scope_roundtrips() {
