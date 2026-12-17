@@ -66,8 +66,10 @@ env GDK_DISABLE=vulkan cargo test --locked --offline -p desktop native_titlebar_
 grep -q "1 passed" "$1/titlebar.log" || exit 5
 cargo test --locked --offline -p desktop native_passive_canvas_clips_every_layer_to_its_allocation -- --ignored > "$1/passive-viewport.log" 2>&1 || exit 6
 grep -q "1 passed" "$1/passive-viewport.log" || exit 6
+cargo test --locked --offline -p desktop native_draft_skill_levels_refresh_combat_subtotals_on_both_boards -- --ignored > "$1/skill-gems.log" 2>&1 || exit 7
+grep -q "1 passed" "$1/skill-gems.log" || exit 7
 ' _ "$out" > "$out/wayland.log" 2>&1; then
-    cat "$out/default.log" "$out/controller-opt-in.log" "$out/titlebar.log" "$out/passive-viewport.log" "$out/wayland.log" 2>/dev/null || true
+    cat "$out/default.log" "$out/controller-opt-in.log" "$out/titlebar.log" "$out/passive-viewport.log" "$out/skill-gems.log" "$out/wayland.log" 2>/dev/null || true
     exit 1
 fi
 echo 'Wayland: all ten pages launched on default settings; optional controller startup and native window actions passed.'

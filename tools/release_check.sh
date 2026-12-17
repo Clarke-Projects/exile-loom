@@ -25,6 +25,9 @@ if [[ "${EXILE_RUN_CANVAS_QA:-0}" == 1 ]]; then
 fi
 if [[ -n "${OPENBOX:-}" ]]; then
     export EXILE_HUB_QA_OUT="${EXILE_HUB_QA_OUT:-$out/hub}"
+    if command -v tesseract >/dev/null; then
+        export EXILE_SKILL_QA_OUT="${EXILE_SKILL_QA_OUT:-$out/skills}"
+    fi
 fi
 tools/promote_local_preview.sh "$revision" "$initial_current" | tee "$out/promotion.log"
 

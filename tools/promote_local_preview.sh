@@ -50,6 +50,9 @@ fi
 if [[ -n "${EXILE_HUB_QA_OUT:-}" ]]; then
     timeout 45 tools/passive_hub_qa.sh "$EXILE_HUB_QA_OUT" "$incoming/demon-magus-linux/bin/exile-loom"
 fi
+if [[ -n "${EXILE_SKILL_QA_OUT:-}" ]]; then
+    timeout 70 tools/skill_gems_qa.sh "$EXILE_SKILL_QA_OUT" "$incoming/demon-magus-linux/bin/exile-loom"
+fi
 clean_revision
 [[ "$(readlink "$out/current" || true)" == "$initial_current" ]] ||
     { echo 'Another promotion changed the launcher during QA; no overwrite.' >&2; exit 1; }
