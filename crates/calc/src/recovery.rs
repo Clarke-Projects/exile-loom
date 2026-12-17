@@ -346,6 +346,22 @@ fn flask_recovery(m: &Mods, item: &Value, high: bool) -> Option<f64> {
         1,
     ))
 }
+pub(crate) fn campaign_resource_sources(campaign: super::campaign::Totals) -> Vec<String> {
+    [
+        (campaign.maximum_life_flat, " to maximum Life"),
+        (campaign.maximum_life_increased, "% increased maximum Life"),
+        (campaign.maximum_mana_increased, "% increased maximum Mana"),
+        (
+            campaign.mana_regeneration_increased,
+            "% increased Mana regeneration rate",
+        ),
+    ]
+    .into_iter()
+    .filter(|(value, _)| *value != 0)
+    .map(|(value, stat)| format!("Recorded campaign reward: {value:+}{stat}"))
+    .collect()
+}
+
 fn rates(
     b: &Value,
     tables: &Value,
@@ -363,13 +379,16 @@ fn rates(
         str_: 7.,
         int: 15.,
         mana: 30. + 4. * lv,
-        life: 16. + 12. * lv,
+        life: 16. + 12. * lv + campaign.maximum_life_flat as f64,
+        life_inc: campaign.maximum_life_increased as f64,
+        mana_inc: campaign.maximum_mana_increased as f64,
+        mana_regen_inc: campaign.mana_regeneration_increased as f64,
         ..Mods::default()
     };
     m.str_ += campaign.attributes[0] as f64;
     m.int += campaign.attributes[2] as f64;
     m.spirit += campaign.spirit as f64;
-    let mut sources = Vec::new();
+    let mut sources = campaign_resource_sources(campaign);
     if campaign.spirit != 0 || campaign.attributes != [0; 3] {
         sources.push(format!(
             "Recorded campaign claims: {:+} Spirit, {:+} Str, {:+} Int",
@@ -807,6 +826,69 @@ mod tests {
         assert_eq!(with.spirit_total - seed.spirit_total, 30.);
         assert_eq!(with.spirit_reserved, seed.spirit_reserved);
     }
+    #[test]
+    fn claimed_campaign_pools_and_regeneration_apply_in_the_right_order() {
+        let mut b = crate::planned();
+        b["level"] = serde_json::json!(60);
+        for key in ["tree", "items", "gems"] {
+            b[key] = serde_json::json!([]);
+        }
+        let base = evaluate(&b, RecoveryOptions::default()).unwrap();
+        assert_eq!(
+            (base.maximum_life, base.maximum_mana, base.mana_regen),
+            (750., 300., [12., 12.])
+        );
+        assert!(
+            base.sources
+                .iter()
+                .all(|s| !s.starts_with("Recorded campaign reward:"))
+        );
+        let partial = evaluate_with_campaign(
+            &b,
+            RecoveryOptions::default(),
+            crate::campaign::Totals {
+                maximum_life_flat: 20,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            (
+                partial.maximum_life,
+                partial.maximum_mana,
+                partial.mana_regen
+            ),
+            (770., 300., [12., 12.])
+        );
+        let all = evaluate_with_campaign(
+            &b,
+            RecoveryOptions::default(),
+            crate::campaign::Totals {
+                maximum_life_flat: 20,
+                maximum_life_increased: 5,
+                maximum_mana_increased: 5,
+                mana_regeneration_increased: 25,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            (all.maximum_life, all.maximum_mana, all.mana_regen),
+            (808., 315., [15.8, 15.8])
+        );
+        for expected in [
+            "+20 to maximum Life",
+            "+5% increased maximum Life",
+            "+5% increased maximum Mana",
+            "+25% increased Mana regeneration rate",
+        ] {
+            assert_eq!(
+                all.sources.iter().filter(|s| s.ends_with(expected)).count(),
+                1
+            );
+        }
+    }
+
     #[test]
     fn changes_follow_real_inputs() {
         let mut b = crate::planned();

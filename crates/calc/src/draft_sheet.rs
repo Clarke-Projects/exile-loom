@@ -251,11 +251,17 @@ pub fn evaluate(i: Input<'_>) -> Result<Sheet, &'static str> {
     let mut mods = Mods {
         flat: std::array::from_fn(|j| i.class[j] + i.chosen[j] as i64 + i.campaign.attributes[j]),
         resist: i.campaign.resistances,
+        pool: [i.campaign.maximum_life_flat, 0, i.campaign.spirit],
+        pool_inc: [
+            i.campaign.maximum_life_increased,
+            i.campaign.maximum_mana_increased,
+            0,
+        ],
         ..Default::default()
     };
-    mods.pool[2] = i.campaign.spirit;
     let [a, b, c] = i.class;
     let mut sources = vec![format!("Pinned class base: {a} Str / {b} Dex / {c} Int")];
+    sources.extend(super::recovery::campaign_resource_sources(i.campaign));
     let mut omitted = Vec::new();
     if i.unassigned != 0 {
         omitted.push(format!(
@@ -494,6 +500,49 @@ pub fn evaluate(i: Input<'_>) -> Result<Sheet, &'static str> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn campaign_flat_rewards_scale_before_additive_increases() {
+        let passive = [("Growth".into(), vec!["10% increased maximum Life".into()])];
+        let calculate = |campaign, level| {
+            super::evaluate(super::Input {
+                class: [7, 7, 15],
+                level,
+                chosen: [0; 3],
+                unassigned: 0,
+                ordinary: &passive,
+                campaign,
+                gear: &[],
+            })
+            .unwrap()
+        };
+        let base = calculate(Default::default(), Some(60));
+        assert_eq!((base.known_life, base.known_mana), (Some(825), Some(300)));
+        assert!(
+            base.sources
+                .iter()
+                .all(|s| !s.starts_with("Recorded campaign reward:"))
+        );
+        let campaign = crate::campaign::Totals {
+            maximum_life_flat: 20,
+            maximum_life_increased: 5,
+            maximum_mana_increased: 5,
+            mana_regeneration_increased: 25,
+            ..Default::default()
+        };
+        let report = calculate(campaign, Some(60));
+        assert_eq!(
+            (report.known_life, report.known_mana),
+            (Some(885), Some(315))
+        );
+        assert_eq!(calculate(campaign, None).known_life, None);
+        assert!(
+            report
+                .sources
+                .iter()
+                .any(|s| s == "Recorded campaign reward: +25% increased Mana regeneration rate")
+        );
+    }
+
     #[test]
     fn igniferis_is_periodic_and_only_considers_reviewed_equipped_catalog_rule() {
         use super::{IGNIFERIS_ID, IGNIFERIS_SUPPRESSION, PeriodicLifeRecovery};

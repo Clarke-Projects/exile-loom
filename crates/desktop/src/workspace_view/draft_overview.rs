@@ -169,10 +169,11 @@ pub(super) fn known_sheet(build: &Build, ctrl: &Controller) -> gtk::Box {
     ];
     let placeholder = |name, key| stat(name, "—", "", Vec::new(), key);
     let recovery = [
-        placeholder(
-            "Mana regen",
-            "Mana regeneration is not modeled for this workspace.",
-        ),
+        {
+            let mut sources = stat_lines(evidence, &["mana regeneration", "mana_regeneration"]);
+            sources.push("Full Mana regeneration is not modeled for this workspace.".into());
+            stat("Mana regen", "—", "", sources, "")
+        },
         placeholder(
             "ES recharge",
             "Energy Shield recharge is not modeled for this workspace.",
@@ -190,6 +191,9 @@ pub(super) fn known_sheet(build: &Build, ctrl: &Controller) -> gtk::Box {
     let details = stats_detail_card();
     details.append(&label("Recovery rates and Spirit reservation are not modeled for this workspace. The dashes do not mean zero."));
     if let Some(r) = r {
+        for source in stat_lines(&r.sources, &["mana regeneration", "mana_regeneration"]) {
+            details.append(&label(&source));
+        }
         if let Some(rule) = r.periodic_life_recovery {
             let item = note(&format!(
                 "Igniferis · periodic Life recovery: {}. {}. The amount depends on your Life regeneration and is not included in continuous recovery.",
