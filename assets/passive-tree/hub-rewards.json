@@ -221,6 +221,19 @@
           ]
         }
       ]
+    },
+    {
+      "slot": 15,
+      "id": "gemcrust",
+      "title": "Gemcrust Skull",
+      "options": [
+        {
+          "id": "claim",
+          "lines": [
+            "+40 to Spirit"
+          ]
+        }
+      ]
     }
   ]
 }

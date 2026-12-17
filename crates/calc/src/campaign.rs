@@ -425,10 +425,12 @@ mod tests {
         let mut document = empty("example").unwrap();
         document["hub_markers"] = json!({"4":"gemrot","7":"una","15":"crowbell"});
         let effective = effective_hub_links(&document).unwrap();
-        assert_eq!(verified_hub_rewards().len(), 13);
+        assert_eq!(verified_hub_rewards().len(), 14);
         assert_eq!(effective.get(&7), Some(&"gemrot"));
         assert_eq!(effective.get(&13), Some(&"ngamahu"));
-        assert_eq!(effective.get(&15), Some(&"crowbell"));
+        assert_eq!(effective.get(&15), Some(&"gemcrust"));
+        assert_eq!(marker_links(&document).unwrap().get(&15), Some(&"crowbell"));
+        assert_eq!(hub_reward(15).unwrap().options[0].lines, ["+40 to Spirit"]);
         assert!(!effective.contains_key(&4));
         assert_eq!(effective.get(&0), Some(&"beira"));
         assert_eq!(effective.get(&3), Some(&"clans"));

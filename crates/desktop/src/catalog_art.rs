@@ -72,6 +72,11 @@ pub fn picture_scaled(binding: &str, alt: &str, request: i32, size: i32) -> Opti
     )
 }
 
+/// Native pixels from the same verified binding used by Codex and gear art.
+pub(super) fn bound_texture(binding: &str) -> Option<gtk::gdk::Texture> {
+    texture(asset_root().join(relative_path(binding)?), None)
+}
+
 fn native_pixels(path: PathBuf, alt: &str, size: i32) -> Option<gtk::Widget> {
     let image = contained_inner(texture(path, None)?.upcast(), size, true);
     image.update_property(&[gtk::accessible::Property::Label(alt)]);
@@ -107,8 +112,9 @@ pub(super) fn codex_picture(
             return Some((image, Some(art.source)));
         }
     }
-    let path = asset_root().join(relative_path(binding?)?);
-    Some((native_pixels(path, alt, size)?, None))
+    let image = contained_inner(bound_texture(binding?)?.upcast(), size, true);
+    image.update_property(&[gtk::accessible::Property::Label(alt)]);
+    Some((image, None))
 }
 
 fn crisp_display_width(layout_width: f64, source_width: i32, scale: i32) -> f64 {

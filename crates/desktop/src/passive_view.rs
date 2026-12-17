@@ -602,7 +602,7 @@ fn page_inner(
         &mut centers,
     ));
     let art = PINNED_ART.with(Clone::clone);
-    let hub = passive_hub::Hub::new(&art, class, active_ascendancy.as_deref(), access);
+    let hub = passive_hub::Hub::new(&art, release, class, active_ascendancy.as_deref(), access);
     let hub_hover = Rc::new(Cell::new(None));
 
     let index: Rc<Vec<_>> = Rc::new(

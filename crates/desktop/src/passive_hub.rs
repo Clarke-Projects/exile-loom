@@ -11,6 +11,8 @@ use std::rc::Rc;
 
 #[path = "passive_hub/portraits.rs"]
 mod portraits;
+#[path = "passive_hub/rewards.rs"]
+mod rewards;
 
 pub(crate) fn profile_portrait(
     release: &std::path::Path,
@@ -90,6 +92,7 @@ pub(super) struct Hub {
     portrait: Texture,
     socket: Option<Texture>,
     lit_socket: Option<Texture>,
+    quest_icons: [rewards::Icons; campaign::HUB_SLOTS],
     access: Option<HubAccess>,
     states: Rc<Cell<[Marker; campaign::HUB_SLOTS]>>,
     choices: Rc<Cell<[u8; campaign::HUB_SLOTS]>>,
@@ -97,6 +100,7 @@ pub(super) struct Hub {
 impl Hub {
     pub fn new(
         art: &Art,
+        release: &std::path::Path,
         class: &str,
         ascendancy: Option<&str>,
         access: Option<HubAccess>,
@@ -114,6 +118,7 @@ impl Hub {
             portrait,
             socket: socket("frame:AscendancyFrameNotableUnallocated"),
             lit_socket: socket("frame:AscendancyFrameNotableAllocated"),
+            quest_icons: std::array::from_fn(|slot| rewards::Icons::load(release, slot)),
             access,
             states: Rc::new(Cell::new([Marker::Unmatched; campaign::HUB_SLOTS])),
             choices: Default::default(),
@@ -325,6 +330,21 @@ impl Hub {
             } {
                 t.append_texture(socket, &rect);
             }
+            let selected = self.choices.get()[i];
+            let icon = self.quest_icons[i].choose(selected);
+            if let Some(icon) = icon {
+                let edge = (r * 1.48).min(f64::from(icon.width().max(icon.height())));
+                let scale = edge / f64::from(icon.width().max(icon.height()));
+                let width = f64::from(icon.width()) * scale;
+                let height = f64::from(icon.height()) * scale;
+                let bounds = gtk::graphene::Rect::new(
+                    (x - width / 2.) as f32,
+                    (y - height / 2.) as f32,
+                    width as f32,
+                    height as f32,
+                );
+                t.append_texture(icon, &bounds);
+            }
             t.pop();
             let c = t.append_cairo(&Self::rect(x, y, r + 3.));
             if highlight {
@@ -333,7 +353,6 @@ impl Hub {
                 c.arc(x, y, r + 1.4, 0., TAU);
                 let _ = c.stroke();
             }
-            let selected = self.choices.get()[i];
             let choice_number = selected.to_string();
             let glyph = if campaign::hub_reward(i).is_some() {
                 if selected == 0 {
@@ -344,7 +363,7 @@ impl Hub {
             } else {
                 SLOTS[i].2
             };
-            if glyph.is_empty() {
+            if glyph.is_empty() && icon.is_none() {
                 let tone = match states[i] {
                     Marker::Unmatched => (0.53, 0.46, 0.34),
                     Marker::Unclaimed => (0.46, 0.42, 0.34),
@@ -352,12 +371,30 @@ impl Hub {
                     Marker::Claimed => (0.99, 0.84, 0.47),
                 };
                 gem(&c, x, y, r, tone);
-            } else {
+            } else if !glyph.is_empty() {
+                // A recorded choice remains legible without covering the art.
+                let (gx, gy) = if icon.is_some() {
+                    let bx = x + r * 0.49;
+                    let by = y + r * 0.49;
+                    c.arc(bx, by, (r * 0.34).max(4.), 0., TAU);
+                    c.set_source_rgb(0.09, 0.07, 0.04);
+                    let _ = c.fill_preserve();
+                    c.set_source_rgb(0.74, 0.58, 0.30);
+                    c.set_line_width(0.8);
+                    let _ = c.stroke();
+                    (bx, by)
+                } else {
+                    (x, y)
+                };
                 c.select_font_face("Serif", FontSlant::Normal, FontWeight::Bold);
-                c.set_font_size(r * 1.12);
+                c.set_font_size(if icon.is_some() {
+                    (r * 0.52).max(7.)
+                } else {
+                    r * 1.12
+                });
                 if let Ok(e) = c.text_extents(glyph) {
-                    let gx = x - e.width() / 2. - e.x_bearing();
-                    let gy = y - e.height() / 2. - e.y_bearing();
+                    let gx = gx - e.width() / 2. - e.x_bearing();
+                    let gy = gy - e.height() / 2. - e.y_bearing();
                     c.move_to(gx + 0.6, gy + 0.8);
                     c.set_source_rgb(0.08, 0.06, 0.035);
                     let _ = c.show_text(glyph);
