@@ -1,0 +1,335 @@
+//! Conservative, exact-level projection of the native pinned skill catalog.
+//!
+//! These are intrinsic tooltip values, not build totals. Never fold alternative
+//! stat sets together, assume how many projectiles land, or turn the advertised
+//! cast time, cooldown, or duration into combat DPS. Unrecognized or qualified
+//! lines remain attributable game text, with no numerical value inferred.
+use serde_json::Value;
+use std::collections::BTreeMap;
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum DamageType {
+    Physical,
+    Fire,
+    Cold,
+    Lightning,
+    Chaos,
+}
+impl DamageType {
+    fn parse(token: &str) -> Option<Self> {
+        Some(match token {
+            "Physical" => Self::Physical,
+            "Fire" => Self::Fire,
+            "Cold" => Self::Cold,
+            "Lightning" => Self::Lightning,
+            "Chaos" => Self::Chaos,
+            _ => return None,
+        })
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum IntrinsicDamage {
+    /// An exact "Deals ... Damage" range within this one stat set.
+    Hit {
+        element: DamageType,
+        low: f64,
+        high: f64,
+    },
+    /// A named base damage contribution, not a complete hit.
+    BaseContribution {
+        element: DamageType,
+        low: f64,
+        high: f64,
+    },
+    /// The listed skill effect's explicit damage rate, not total combat DPS.
+    DamageOverTime {
+        element: DamageType,
+        per_second: f64,
+    },
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Activity {
+    MinionCommand,
+    MinionCreation,
+    ProxyUse,
+    ProxyCreation,
+    Triggered,
+    Attack,
+    Spell,
+    Other,
+}
+
+#[derive(Debug, PartialEq)]
+pub struct Component {
+    /// Keep RePoE's exact stat-set label, which may represent an alternate or a
+    /// conditional effect (e.g. Base vs ColdInfused), not simultaneous hits.
+    pub label: String,
+    pub damage: Vec<IntrinsicDamage>,
+    /// Original lines, including any unsupported conditions and mechanics.
+    pub lines: Vec<String>,
+}
+
+#[derive(Debug, PartialEq)]
+pub struct Action {
+    pub id: String,
+    pub name: String,
+    pub types: Vec<String>,
+    pub activity: Activity,
+    /// Catalog cast time, not measured cadence (may be trap/command/placement).
+    pub listed_cast_ms: Option<f64>,
+    pub has_exact_level: bool,
+    pub costs: BTreeMap<String, f64>,
+    pub reservations: BTreeMap<String, f64>,
+    pub always: Vec<String>,
+    pub components: Vec<Component>,
+}
+
+#[derive(Debug, PartialEq)]
+pub struct CatalogSkill {
+    pub exact_level: u64,
+    pub actions: Vec<Action>,
+}
+
+fn finite_nonnegative(value: f64) -> Option<f64> {
+    (value.is_finite() && value >= 0.).then_some(value)
+}
+
+fn number(text: &str) -> Option<f64> {
+    if text.is_empty() || !text.bytes().all(|c| c.is_ascii_digit() || c == b'.') {
+        return None;
+    }
+    finite_nonnegative(text.parse().ok()?)
+}
+
+fn intrinsic(line: &str) -> Option<IntrinsicDamage> {
+    // Match the entire, unqualified sentence; no fuzzy keyword matching.
+    let words = line.split(' ').collect::<Vec<_>>();
+    match words.as_slice() {
+        ["Deals", low, "to", high, element, "Damage"] => {
+            let (low, high) = (number(low)?, number(high)?);
+            (low <= high).then_some(IntrinsicDamage::Hit {
+                element: DamageType::parse(element)?,
+                low,
+                high,
+            })
+        }
+        [low, "to", high, "base" | "Base", element, "Damage"] => {
+            let (low, high) = (number(low)?, number(high)?);
+            (low <= high).then_some(IntrinsicDamage::BaseContribution {
+                element: DamageType::parse(element)?,
+                low,
+                high,
+            })
+        }
+        [
+            "Deals",
+            amount,
+            element,
+            "damage" | "Damage",
+            "per",
+            "second",
+        ] => Some(IntrinsicDamage::DamageOverTime {
+            element: DamageType::parse(element)?,
+            per_second: number(amount)?,
+        }),
+        _ => None,
+    }
+}
+
+fn strings(v: &Value) -> Vec<String> {
+    v.as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned)
+        .collect()
+}
+
+fn amounts(v: &Value) -> BTreeMap<String, f64> {
+    v.as_object()
+        .into_iter()
+        .flatten()
+        .filter_map(|(name, amount)| Some((name.clone(), finite_nonnegative(amount.as_f64()?)?)))
+        .collect()
+}
+
+fn activity(types: &[String]) -> Activity {
+    let has = |kind| types.iter().any(|t| t == kind);
+    if has("CommandsMinions") {
+        Activity::MinionCommand
+    } else if has("CreatesMinion") {
+        Activity::MinionCreation
+    } else if has("UsedByProxy") || has("UsedByTotem") || has("TriggeredByTrap") {
+        Activity::ProxyUse
+    } else if has("SummonsTotem") || has("ThrowsTrap") {
+        Activity::ProxyCreation
+    } else if has("Triggered") || has("InbuiltTrigger") {
+        Activity::Triggered
+    } else if has("Attack") {
+        Activity::Attack
+    } else if has("Spell") {
+        Activity::Spell
+    } else {
+        Activity::Other
+    }
+}
+
+/// Read the exact level from a single pinned Catalog Skill record's parsed
+/// `detail_json`. Missing levels never use neighbours, and static or tag-only
+/// actions are returned without implying that their damage is zero.
+pub fn evaluate(detail: &Value, exact_level: u64) -> Result<CatalogSkill, &'static str> {
+    if exact_level == 0 {
+        return Err("Skill level must be positive");
+    }
+    let effects = detail["effects"]
+        .as_array()
+        .filter(|effects| !effects.is_empty())
+        .ok_or("No effects recorded for this skill")?;
+    let key = exact_level.to_string();
+    let mut actions = Vec::with_capacity(effects.len());
+    for effect in effects {
+        let id = effect["id"]
+            .as_str()
+            .filter(|s| !s.is_empty())
+            .ok_or("Missing skill action ID")?;
+        let types = strings(&effect["types"]);
+        let exact = effect
+            .get("levels")
+            .and_then(|levels| levels.get(&key))
+            .filter(|v| v.is_object());
+        let components = exact
+            .and_then(|level| level["effects"].as_array())
+            .into_iter()
+            .flatten()
+            .filter_map(|effect| {
+                let label = effect["set"].as_str()?.to_owned();
+                let lines = strings(&effect["lines"]);
+                let damage = lines.iter().filter_map(|line| intrinsic(line)).collect();
+                Some(Component {
+                    label,
+                    damage,
+                    lines,
+                })
+            })
+            .collect();
+        actions.push(Action {
+            id: id.into(),
+            name: effect["name"].as_str().unwrap_or(id).into(),
+            activity: activity(&types),
+            types,
+            listed_cast_ms: effect["castMs"].as_f64().and_then(finite_nonnegative),
+            has_exact_level: exact.is_some(),
+            costs: exact.map_or_else(BTreeMap::new, |level| amounts(&level["costs"])),
+            reservations: exact.map_or_else(BTreeMap::new, |level| amounts(&level["reservations"])),
+            always: strings(&effect["always"]),
+            components,
+        });
+    }
+    Ok(CatalogSkill {
+        exact_level,
+        actions,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn exact_intrinsic_dot_and_hit_do_not_mix_or_infer_decay() {
+        // Native pinned Essence Drain, level 20 (separate projectile and debuff).
+        let row = json!({"effects": [{
+            "id": "EssenceDrainPlayer", "name": "Essence Drain", "types": ["Spell"],
+            "castMs": 800, "always": ["Debuff duration is 4 seconds"],
+            "levels": {"20": {"costs": {"Mana": 57}, "effects": [
+                {"set":"Projectile", "lines":["Deals 138 to 257 Chaos Damage"]},
+                {"set":"DamageOverTime", "lines":["Deals 454.8 Chaos damage per second","Inflicts 227.4 Decay per second"]}
+            ]}}
+        }]});
+        let report = evaluate(&row, 20).unwrap();
+        let a = &report.actions[0];
+        assert_eq!(a.activity, Activity::Spell);
+        assert_eq!(a.costs["Mana"], 57.);
+        assert_eq!(
+            a.components[0].damage,
+            [IntrinsicDamage::Hit {
+                element: DamageType::Chaos,
+                low: 138.,
+                high: 257.
+            }]
+        );
+        assert_eq!(
+            a.components[1].damage,
+            [IntrinsicDamage::DamageOverTime {
+                element: DamageType::Chaos,
+                per_second: 454.8
+            }]
+        );
+        assert_eq!(a.components[1].lines[1], "Inflicts 227.4 Decay per second");
+        let missing = &evaluate(&row, 19).unwrap().actions[0];
+        assert!(!missing.has_exact_level);
+        assert!(missing.components.is_empty() && missing.costs.is_empty());
+    }
+
+    #[test]
+    fn alternate_spark_sets_and_proxy_roles_stay_separate() {
+        let report = evaluate(&json!({"effects": [{
+            "id":"SparkPlayer","types":["Spell"],
+            "levels":{"20":{"effects":[
+                {"set":"Base","lines":["Deals 11 to 216 Lightning Damage","Fires 9 Projectiles"]},
+                {"set":"ColdInfused","lines":["Deals 207 to 310 Cold Damage","Deals 13 to 245 Lightning Damage"]}
+            ]}}
+        }, {"id":"trap","types":["Attack","Triggered","TriggeredByTrap"]},
+           {"id":"summon","types":["Minion","CreatesMinion"]},
+           {"id":"command","types":["CommandsMinions","Spell"]},
+           {"id":"totem","types":["SummonsTotem","Spell"]},
+           {"id":"trigger","types":["InbuiltTrigger","Spell"]}]}),20).unwrap();
+        let activities = report
+            .actions
+            .iter()
+            .map(|a| a.activity)
+            .collect::<Vec<_>>();
+        assert_eq!(
+            activities,
+            [
+                Activity::Spell,
+                Activity::ProxyUse,
+                Activity::MinionCreation,
+                Activity::MinionCommand,
+                Activity::ProxyCreation,
+                Activity::Triggered
+            ]
+        );
+        assert_eq!(report.actions[0].components[0].damage.len(), 1);
+        assert_eq!(report.actions[0].components[1].damage.len(), 2);
+    }
+
+    #[test]
+    fn ambiguous_and_invalid_values_stay_raw() {
+        for line in [
+            "Deals +10 Chaos damage per second if target has Decay",
+            "Ignites as though dealing 4 to 7 Fire damage",
+            "Deals 10 to 3 Fire Damage",
+            "Deals 1e2 to 200 Fire Damage",
+            "Inflicts 10 Decay per second",
+            "42% of Physical Damage",
+            "Deals 10 to 30 Unknown Damage",
+        ] {
+            assert_eq!(intrinsic(line), None, "{line}");
+        }
+        assert_eq!(
+            intrinsic("2 to 5 base Physical Damage"),
+            Some(IntrinsicDamage::BaseContribution {
+                element: DamageType::Physical,
+                low: 2.,
+                high: 5.
+            })
+        );
+        assert!(evaluate(&json!({"effects":[]}), 20).is_err());
+        assert!(evaluate(&json!({}), 0).is_err());
+    }
+}
