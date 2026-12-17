@@ -1731,6 +1731,8 @@ mod tests {
             .default_height(720)
             .build();
         let board = gem_board(ctrl.clone());
+        win.add_css_class("planner-app");
+        crate::build_view::install_theme(&win);
         win.set_child(Some(&scrolled(&board)));
         win.present();
         let node =
@@ -1762,6 +1764,13 @@ mod tests {
             assert!(save.is_sensitive(), "{query} must resolve to a legal gem");
             save.emit_clicked();
             assert!(!d.is_visible(), "{query} should save");
+            let context = gtk::glib::MainContext::default();
+            for _ in 0..50 {
+                if !context.pending() {
+                    break;
+                }
+                context.iteration(false);
+            }
         };
         assert!(find(board.upcast_ref(), "draft-empty-main-8").is_some());
         assert!(find(board.upcast_ref(), "draft-empty-main-9").is_none());
@@ -1782,8 +1791,13 @@ mod tests {
         let ring = builds::drafts::skill_slots::UNSET_RING;
         ctrl.edit(|w, r| w.equip_base(Slot::RingLeft, Some(ring), r))
             .unwrap();
-        win.set_child(gtk::Widget::NONE);
-        win.set_child(Some(&board));
+        let context = gtk::glib::MainContext::default();
+        for _ in 0..50 {
+            if !context.pending() {
+                break;
+            }
+            context.iteration(false);
+        }
         assert_eq!(
             node("draft-gem-capacity")
                 .downcast::<gtk::Label>()

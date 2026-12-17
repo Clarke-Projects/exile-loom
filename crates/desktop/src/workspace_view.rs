@@ -1742,6 +1742,14 @@ mod gtk_tests {
             add.emit_clicked();
         };
         let meter = || {
+            // Both surfaces subscribe to the same idle redraw after a save.
+            let context = glib::MainContext::default();
+            for _ in 0..50 {
+                if !context.pending() {
+                    break;
+                }
+                context.iteration(false);
+            }
             find::<gtk::Label>(panel.upcast_ref(), |w| {
                 w.widget_name() == "draft-gem-capacity"
             })
