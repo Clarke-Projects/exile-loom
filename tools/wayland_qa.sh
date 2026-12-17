@@ -22,6 +22,14 @@ cleanup() {
             exit 1
         fi
     fi
+    # Portal helpers shutting down with the private bus can finish a config
+    # write after the compositor exits. Reap only this test directory.
+    for _ in {1..20}; do
+        if rm -rf --one-file-system -- "$T" 2>/dev/null; then
+            exit "$rc"
+        fi
+        sleep .1
+    done
     rm -rf --one-file-system -- "$T" || rc=1
     exit "$rc"
 }
@@ -38,7 +46,11 @@ if ! dbus-run-session -- bash -c '
 kwin_wayland --virtual --width 1280 --height 800 --socket plannerqa \
     --no-lockscreen --no-global-shortcuts >"$1/compositor.log" 2>&1 &
 K=$!
-trap "kill $K 2>/dev/null || true" EXIT
+stop_compositor() {
+    kill "$K" 2>/dev/null || true
+    wait "$K" 2>/dev/null || true
+}
+trap stop_compositor EXIT
 for i in {1..100}; do test -S "$XDG_RUNTIME_DIR/plannerqa" && break; sleep .1; done
 test -S "$XDG_RUNTIME_DIR/plannerqa" || exit 2
 export WAYLAND_DISPLAY=plannerqa GDK_BACKEND=wayland QT_QPA_PLATFORM=wayland
