@@ -5,6 +5,7 @@ use std::sync::OnceLock;
 
 pub const RULESET: &str = "1.0.0.4";
 pub const MAX_DOCUMENT: usize = 16 * 1024;
+pub const HUB_SLOTS: usize = 16;
 type R<T> = Result<T, &'static str>;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -134,9 +135,17 @@ pub fn evaluate(v: &Value) -> R<Report> {
     let map = v
         .as_object()
         .ok_or("Campaign ledger must be a JSON object.")?;
-    if map.len() != 4 || v["schema"] != 1 || v["ruleset"] != RULESET {
+    if !map.keys().all(|k| {
+        matches!(
+            k.as_str(),
+            "schema" | "ruleset" | "character_id" | "claims" | "hub_markers"
+        )
+    }) || v["schema"] != 1
+        || v["ruleset"] != RULESET
+    {
         return Err("Unknown campaign ledger schema or ruleset.");
     }
+    marker_links(v)?;
     let id = v["character_id"]
         .as_str()
         .filter(|s| id_ok(s))
@@ -220,6 +229,49 @@ pub fn evaluate(v: &Value) -> R<Report> {
         unknown_weapon_set_points,
     })
 }
+/// Marker identity is optional visual metadata, never evidence of a claim.
+pub fn marker_links(v: &Value) -> R<BTreeMap<usize, &str>> {
+    let Some(value) = v.get("hub_markers") else {
+        return Ok(BTreeMap::new());
+    };
+    let markers = value.as_object().ok_or("Hub markers must be an object.")?;
+    let mut links = BTreeMap::new();
+    for (key, value) in markers {
+        let slot: usize = key.parse().map_err(|_| "Invalid campaign marker number.")?;
+        if slot >= HUB_SLOTS || slot.to_string() != *key {
+            return Err("Invalid campaign marker number.");
+        }
+        let reward = value.as_str().ok_or("Invalid campaign marker reward.")?;
+        if defs().all(|d| txt(d, "id") != reward) || links.values().any(|&v| v == reward) {
+            return Err("A marker needs a known reward not linked elsewhere.");
+        }
+        links.insert(slot, reward);
+    }
+    Ok(links)
+}
+pub fn link_marker(v: &Value, slot: usize, reward: Option<&str>) -> R<Value> {
+    evaluate(v)?;
+    if slot >= HUB_SLOTS {
+        return Err("Invalid campaign marker number.");
+    }
+    let mut links = marker_links(v)?;
+    if let Some(reward) = reward {
+        links.insert(slot, reward);
+    } else {
+        links.remove(&slot);
+    }
+    let mut out = v.clone();
+    if links.is_empty() {
+        out.as_object_mut()
+            .expect("validated ledger")
+            .remove("hub_markers");
+    } else {
+        out["hub_markers"] = json!(links);
+    }
+    evaluate(&out)?;
+    Ok(out)
+}
+
 /// Return a new validated ledger; existing state remains intact if the edit fails.
 pub fn set(v: &Value, reward: &str, state: State<'_>) -> R<Value> {
     evaluate(v)?;
@@ -270,6 +322,19 @@ pub fn import_web_v1(character_id: &str, legacy: &Value) -> R<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn hub_links_validate_and_never_grant_stats_or_points() {
+        let original = empty("build-12").unwrap();
+        let reward = evaluate(&original).unwrap().rows[0].id;
+        let linked = link_marker(&original, 0, Some(reward)).unwrap();
+        assert_eq!(marker_links(&linked).unwrap().get(&0), Some(&reward));
+        assert_eq!(evaluate(&linked).unwrap().totals, Totals::default());
+        assert_eq!(linked["claims"], original["claims"]);
+        assert!(link_marker(&linked, 1, Some(reward)).is_err());
+        assert!(link_marker(&linked, HUB_SLOTS, Some(reward)).is_err());
+        assert!(link_marker(&linked, 1, Some("not-in-catalog")).is_err());
+        assert_eq!(link_marker(&linked, 0, None).unwrap(), original);
+    }
     #[test]
     fn unknown_never_inferred_and_scope_roundtrips() {
         let a = empty("aldur").unwrap();

@@ -1,3 +1,6 @@
+#[path = "passive_hub.rs"]
+mod passive_hub;
+pub(super) use passive_hub::HubAccess;
 #[path = "passive_scene_cache.rs"]
 mod passive_scene_cache;
 use passive_scene_cache::{
@@ -297,45 +300,6 @@ fn node_radius(kind: &str, attribute: bool, start: bool, z: f64) -> f64 {
     };
     r * (z / 0.11).sqrt().clamp(0.63, 1.7)
 }
-fn paint_panel(
-    target: &gtk::Snapshot,
-    p: Projection,
-    texture: Option<&gtk::gdk::Texture>,
-    center: [f64; 2],
-    width: f64,
-) {
-    let (x, y) = p.to_screen(center[0], center[1]);
-    let size = p.z * width;
-    if size < 1.
-        || x + size / 2. < 0.
-        || y + size / 2. < 0.
-        || x - size / 2. > p.w
-        || y - size / 2. > p.h
-    {
-        return;
-    }
-    let rect = gtk::graphene::Rect::new(
-        (x - size / 2.) as f32,
-        (y - size / 2.) as f32,
-        size as f32,
-        size as f32,
-    );
-    let clip = gtk::gsk::RoundedRect::from_rect(rect, (size / 2.) as f32);
-    target.push_rounded_clip(&clip);
-    target.append_color(&gtk::gdk::RGBA::new(0.093, 0.133, 0.106, 1.), &rect);
-    if let Some(texture) = texture {
-        target.append_texture(texture, &rect);
-    }
-    target.pop();
-    let line = target.append_cairo(&gtk::graphene::Rect::new(0., 0., p.w as f32, p.h as f32));
-    for (width, offset, color) in [(2.4, 0., (0.58, 0.49, 0.33)), (1., 3., (0.78, 0.69, 0.49))] {
-        line.set_source_rgb(color.0, color.1, color.2);
-        line.set_line_width(width);
-        line.arc(x, y, size / 2. + offset, 0., TAU);
-        let _ = line.stroke();
-    }
-}
-
 fn dot_color(c: &gtk::cairo::Context, category: usize) {
     let (a, b, d) = [
         (0.98, 0.76, 0.42),
@@ -509,14 +473,29 @@ fn project_layout(data: Tree, active: Option<&str>, centers: &mut BTreeMap<u64, 
     Tree { nodes, edges }
 }
 pub fn page_editable(release: &Path, build: &Value, edit: Option<PassiveEdit>) -> gtk::Box {
-    page_inner(release, build, edit, false)
+    page_inner(release, build, edit, false, None)
 }
 
 pub(super) fn overview_preview(release: &Path, build: &Value) -> gtk::Box {
-    page_inner(release, build, None, true)
+    page_inner(release, build, None, true, None)
 }
 
-fn page_inner(release: &Path, build: &Value, edit: Option<PassiveEdit>, inline: bool) -> gtk::Box {
+pub(super) fn with_hub(
+    release: &Path,
+    build: &Value,
+    edit: Option<PassiveEdit>,
+    access: Option<HubAccess>,
+) -> gtk::Box {
+    page_inner(release, build, edit, false, access)
+}
+
+fn page_inner(
+    release: &Path,
+    build: &Value,
+    edit: Option<PassiveEdit>,
+    inline: bool,
+    access: Option<HubAccess>,
+) -> gtk::Box {
     let shell = if inline { vertical(8) } else { content() };
     if !inline {
         shell.append(&heading("Passive Tree"));
@@ -545,6 +524,21 @@ fn page_inner(release: &Path, build: &Value, edit: Option<PassiveEdit>, inline: 
         &mut centers,
     ));
     let art = PINNED_ART.with(Clone::clone);
+    let hub = active_ascendancy.as_deref().and_then(|key| {
+        let placement: Value = serde_json::from_str(include_str!(
+            "../../../assets/passive-tree/portrait-placements.json"
+        ))
+        .expect("pinned portrait coordinates");
+        let row = placement.as_array()?.iter().find(|row| row["id"] == key)?;
+        Some(passive_hub::Hub::new(
+            &art,
+            key,
+            row["atlasDiameter"].as_f64()?,
+            access,
+        ))
+    });
+    let hub_hover = Rc::new(Cell::new(None));
+
     let index: Rc<Vec<_>> = Rc::new(
         data.nodes
             .iter()
@@ -1039,113 +1033,10 @@ fn page_inner(release: &Path, build: &Value, edit: Option<PassiveEdit>, inline: 
         let edges = RefCell::new(WorldTileCache::default());
         let overview = RefCell::new(OverviewCache::default());
         let all_bounds = bounds(&data, |_| true).unwrap_or(map_bounds);
-        let placement: Value = serde_json::from_str(include_str!(
-            "../../../assets/passive-tree/portrait-placements.json"
-        ))
-        .expect("pinned HTML portrait coordinates");
-        let visible_specialization = active_ascendancy.as_deref();
-        let panels = placement
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter_map(|row| {
-                let key = row["id"].as_str()?;
-                if Some(key) != visible_specialization {
-                    return None;
-                }
-                Some((
-                    art.images.get(key).map(gtk::gdk::Texture::for_pixbuf),
-                    [0., 0.],
-                    row["atlasDiameter"].as_f64()?,
-                ))
-            })
-            .collect::<Vec<_>>();
-        let witch_portrait = if class == "Witch" {
-            art.images.get("Witch").map(gtk::gdk::Texture::for_pixbuf)
-        } else {
-            None
-        };
-        // Campaign-reward ring around the Infernalist portrait — the HTML
-        // planner's campaign.js drawMarkers(): 14 fixed slots taken from the
-        // owner's screenshot, normalised to unit offsets around the portrait
-        // centre (1056, 729) at radius 447, placed on the portrait's screen
-        // radius. The ring appears once the portrait carries it (HTML:
-        // radius >= 72 px) and each marker hides when clipped by the viewport.
-        // Native campaign claims are not linked to slots yet, so every marker
-        // renders in the HTML "unmatched" state (desaturated gold).
-        let ring_draw: Rc<dyn Fn(&gtk::Snapshot, &Projection, f64, f64)> = {
-            let (data, index) = (data.clone(), index.clone());
-            let visible = witch_portrait.is_some();
-            let root = class_root;
-            const MARKER_SLOTS: [(f64, f64, &str); 14] = [
-                (1226., 294., ""),
-                (1292., 322., ""),
-                (1352., 365., ""),
-                (1520., 689., ""),
-                (1522., 765., "?"),
-                (1355., 1095., "3"),
-                (1293., 1134., ""),
-                (1227., 1166., ""),
-                (951., 1189., "1"),
-                (900., 1172., "2"),
-                (848., 1151., ""),
-                (802., 1125., "2"),
-                (756., 1092., "2"),
-                (716., 1056., "2"),
-            ];
-            Rc::new(move |target, p, w, h| {
-                if !visible {
-                    return;
-                }
-                let Some(root) = root else {
-                    return;
-                };
-                let n = &data.nodes[root];
-                let (x, y) = p.to_screen(n.x, n.y);
-                let r = node_radius(
-                    &n.kind,
-                    index[root].generic_attribute,
-                    index[root].start,
-                    p.z,
-                );
-                if r < 72. {
-                    return;
-                }
-                let size = (r * 0.098).clamp(9., 42.);
-                let glow =
-                    target.append_cairo(&gtk::graphene::Rect::new(0., 0., w as f32, h as f32));
-                for &(mx, my, glyph) in &MARKER_SLOTS {
-                    let px = x + r * (mx - 1056.) / 447.;
-                    let py = y + r * (my - 729.) / 447.;
-                    if px < size / 2. || px > w - size / 2. || py < size / 2. || py > h - size / 2.
-                    {
-                        continue;
-                    }
-                    glow.set_source_rgb(0.34, 0.30, 0.19);
-                    glow.arc(px, py, size / 2., 0., TAU);
-                    let _ = glow.fill();
-                    glow.set_source_rgb(0.60, 0.55, 0.42);
-                    glow.set_line_width(1.2);
-                    glow.arc(px, py, size / 2. - 0.6, 0., TAU);
-                    let _ = glow.stroke();
-                    let label = if glyph.is_empty() { "·" } else { glyph };
-                    glow.select_font_face(
-                        "Serif",
-                        gtk::cairo::FontSlant::Normal,
-                        gtk::cairo::FontWeight::Bold,
-                    );
-                    glow.set_font_size(size * 0.58);
-                    if let Ok(ext) = glow.text_extents(label) {
-                        glow.set_source_rgb(0.70, 0.63, 0.47);
-                        glow.move_to(
-                            px - ext.width() / 2. - ext.x_bearing(),
-                            py - ext.height() / 2. - ext.y_bearing(),
-                        );
-                        let _ = glow.show_text(label);
-                    }
-                }
-            })
-        };
+        let (hub, hub_hover) = (hub.clone(), hub_hover.clone());
+        let witch_portrait = (class == "Witch")
+            .then(|| art.images.get("Witch").map(gtk::gdk::Texture::for_pixbuf))
+            .flatten();
 
         let initial = Cell::new(true);
         area.set_draw_func(move |widget, target, w, h| {
@@ -1157,14 +1048,9 @@ fn page_inner(release: &Path, build: &Value, edit: Option<PassiveEdit>, inline: 
                 if inline {
                     let mut b =
                         bounds(&data, |n| ids.borrow().contains(&n.id)).unwrap_or(map_bounds);
-                    for (_, [x, y], width) in &panels {
-                        let r = width / 2.;
-                        b = (
-                            b.0.min(x - r),
-                            b.1.min(y - r),
-                            b.2.max(x + r),
-                            b.3.max(y + r),
-                        );
+                    if let Some(hub) = &hub {
+                        let r = hub.width() * 0.55;
+                        b = (b.0.min(-r), b.1.min(-r), b.2.max(r), b.3.max(r));
                     }
                     view.set(fit(b, w, h, extent));
                 } else {
@@ -1215,10 +1101,11 @@ fn page_inner(release: &Path, build: &Value, edit: Option<PassiveEdit>, inline: 
                 let p = Projection::new(view.get(), w, h, extent);
                 let viewport = gtk::graphene::Rect::new(0., 0., p.w as f32, p.h as f32);
                 target.append_color(&gtk::gdk::RGBA::new(0.065, 0.10, 0.08, 1.0), &viewport);
-                if current == Filter::Whole {
-                    for (texture, center, width) in &panels {
-                        paint_panel(target, p, texture.as_ref(), *center, *width);
-                    }
+                let visible_hub = (current == Filter::Whole && !marked_only.get())
+                    .then_some(hub.as_ref())
+                    .flatten();
+                if let Some(hub) = visible_hub {
+                    hub.background(target, p);
                 }
                 // Marked-only falls through to the inline raster path, which
                 // honours the toggle directly; the shared OverviewCache does
@@ -1272,7 +1159,9 @@ fn page_inner(release: &Path, build: &Value, edit: Option<PassiveEdit>, inline: 
                     }
                     overlay_draw(target, &p, w as f64, h as f64);
                     route_draw(target, &p);
-                    ring_draw(target, &p, w as f64, h as f64);
+                    if let Some(hub) = visible_hub {
+                        hub.foreground(target, p, hub_hover.get());
+                    }
                     return;
                 }
                 // One visible raster per frame. Passing every stroke/sprite
@@ -1482,7 +1371,9 @@ fn page_inner(release: &Path, build: &Value, edit: Option<PassiveEdit>, inline: 
                 }
                 overlay_draw(target, &p, w as f64, h as f64);
                 route_draw(target, &p);
-                ring_draw(target, &p, w as f64, h as f64);
+                if let Some(hub) = visible_hub {
+                    hub.foreground(target, p, hub_hover.get());
+                }
             });
         });
     }
@@ -1821,6 +1712,113 @@ fn page_inner(release: &Path, build: &Value, edit: Option<PassiveEdit>, inline: 
         });
     }
     area.add_controller(scroll);
+    if let Some(hub) = hub.clone() {
+        let motion = gtk::EventControllerMotion::new();
+        motion.connect_motion({
+            let (hub, view, filter, marked, hover, area, redraw) = (
+                hub.clone(),
+                view.clone(),
+                filter.clone(),
+                marked_only.clone(),
+                hub_hover.clone(),
+                area.downgrade(),
+                redraw.clone(),
+            );
+            move |_, x, y| {
+                let Some(a) = area.upgrade() else {
+                    return;
+                };
+                let p = Projection::new(view.get(), a.width(), a.height(), extent);
+                let next = if filter.get() == Filter::Whole && !marked.get() {
+                    hub.hit(p, x, y)
+                } else {
+                    None
+                };
+                if hover.replace(next) != next {
+                    a.set_cursor_from_name(next.map(|_| "pointer"));
+                    redraw();
+                }
+            }
+        });
+        motion.connect_leave({
+            let (hover, area, redraw) = (hub_hover.clone(), area.downgrade(), redraw.clone());
+            move |_| {
+                if hover.replace(None).is_some() {
+                    if let Some(a) = area.upgrade() {
+                        a.set_cursor_from_name(None);
+                    }
+                    redraw();
+                }
+            }
+        });
+        area.add_controller(motion);
+        area.connect_map({
+            let (hub, redraw) = (hub.clone(), redraw.clone());
+            move |_| {
+                hub.reload();
+                redraw();
+            }
+        });
+        if !inline {
+            let tools = gtk::Box::new(gtk::Orientation::Horizontal, 4);
+            let centre = gtk::Button::with_label("Center hub");
+            centre.connect_clicked({
+                let (view, area, filter, marked, mode, marked_toggle, redraw) = (
+                    view.clone(),
+                    area.downgrade(),
+                    filter.clone(),
+                    marked_only.clone(),
+                    mode.downgrade(),
+                    marked_toggle.downgrade(),
+                    redraw.clone(),
+                );
+                let width = hub.width();
+                move |_| {
+                    let Some(a) = area.upgrade() else {
+                        return;
+                    };
+                    let (w, h) = (a.width(), a.height());
+                    if w <= 0 || h <= 0 {
+                        return;
+                    }
+                    if let Some(m) = mode.upgrade() {
+                        m.set_selected(0);
+                    }
+                    if let Some(b) = marked_toggle.upgrade() {
+                        b.set_active(false);
+                    }
+                    filter.set(Filter::Whole);
+                    marked.set(false);
+                    let base = Projection::new(
+                        View {
+                            x: 0.,
+                            y: 0.,
+                            zoom: 1.,
+                        },
+                        w,
+                        h,
+                        extent,
+                    )
+                    .z;
+                    let z = (f64::from(w.min(h)) / (width * 1.36)).clamp(0.009, 0.83);
+                    view.set(View {
+                        x: 0.,
+                        y: 0.,
+                        zoom: z / base,
+                    });
+                    redraw();
+                }
+            });
+            let select = gtk::Button::with_label("Reward sockets");
+            select.connect_clicked({
+                let (hub, redraw) = (hub.clone(), redraw.clone());
+                move |b| hub.inspect(b, 0, redraw.clone())
+            });
+            tools.append(&centre);
+            tools.append(&select);
+            side.append(&tools);
+        }
+    }
     let click = gtk::GestureClick::new();
     {
         let (data, ids, view, filter, area, inspect, moved) = (
@@ -1836,6 +1834,7 @@ fn page_inner(release: &Path, build: &Value, edit: Option<PassiveEdit>, inline: 
         let (marked_only, marks_rc) = (marked_only.clone(), marks_rc.clone());
         let spatial = spatial.clone();
         let geometry = index.clone();
+        let (hub, redraw) = (hub.clone(), redraw.clone());
         click.connect_released(move |gesture, _, x, y| {
             if moved.replace(false) {
                 return;
@@ -1844,6 +1843,14 @@ fn page_inner(release: &Path, build: &Value, edit: Option<PassiveEdit>, inline: 
                 return;
             };
             let p = Projection::new(view.get(), a.width(), a.height(), extent);
+            if filter.get() == Filter::Whole
+                && !marked_only.get()
+                && let Some(hub) = hub.as_ref()
+                && let Some(slot) = hub.hit(p, x, y)
+            {
+                hub.inspect(&a, slot, redraw.clone());
+                return;
+            }
             let ids = ids.borrow();
             let (left, top) = p.to_world(x - 20., y - 20.);
             let (right, bottom) = p.to_world(x + 20., y + 20.);

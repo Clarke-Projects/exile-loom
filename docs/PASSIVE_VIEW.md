@@ -8,12 +8,13 @@ Edits are saved to the same build and feed its calculated views. Published guide
 
 - Scroll to zoom around the pointer; drag to pan. Click the minimap to reposition, and use its cyan outline to see the viewport.
 - **Whole tree**, **Main tree** and **Allocated only** filter the graph without mutating the plan. **Fit allocation** is unavailable for an empty plan. **Class start** jumps to the graph's actual class root.
+- **Center hub** fits the in-game frame and portrait. Click a reward socket on its rim, or use **Reward sockets** in the inspector. On a local character build, match the socket to the name shown by the game. A match never records a claim or spends points. Linked sockets reflect the existing **Campaign rewards** checklist. The bundled build shows the ring but does not record character claims.
 - Search by name, stat text or game ID. Enter opens the best match; activate a result to inspect it. The inspector reports the exact game ID, allocation state, ascendancy ID if applicable, and pinned passive lines.
 - At closer zoom levels, the canvas uses the original active/inactive icon atlas and matching frames. The inspector also uses the exact atlas rectangle. Missing art uses a neutral graph marker rather than borrowed artwork.
 
 ## Source and limits
 
-The graph comes from the pinned GGG export already regenerated into the native release database. The WebP sheets and atlas manifest in `assets/passive-tree/` are copied byte-for-byte from the sibling offline planner's pinned sprite pack. The app does not fetch replacements online. It uses official node positions and links, with straight line edges. Themed ascendancy panels and curved orbit rendering are still open. Weapon routes and ordinary verified Sapphire assignments are scoped as described below. The inspector follows base exported stat text; it does not calculate the selected skill or invent unspecified modifiers.
+The graph comes from the pinned GGG export already regenerated into the native release database. The WebP sheets and atlas manifest in `assets/passive-tree/` are copied byte-for-byte from the sibling offline planner's pinned sprite pack. The app does not fetch replacements online. It uses pinned node positions and links, with curved orbit arcs where present. The Witch family draws the original game-derived rim and the selected portrait; see [art provenance](../assets/passive-tree/HUB_ART.md). Weapon routes and ordinary verified Sapphire assignments are scoped as described below. The inspector follows base exported stat text; it does not calculate the selected skill or invent unspecified modifiers.
 
 ## Validation
 

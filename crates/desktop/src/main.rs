@@ -108,9 +108,10 @@ fn passive(
     store: Rc<builds::Store>,
     chosen: Option<&builds::Build>,
     changed: PassiveSaved,
+    access: Option<passive_view::HubAccess>,
 ) -> gtk::Box {
     let Some(chosen) = chosen.filter(|b| b.allows_passive_edit()) else {
-        return passive_view::page(release, build);
+        return passive_view::with_hub(release, build, None, access.clone());
     };
     let id = chosen.id;
     let (version, state) = match store.passive_plan(chosen, release, build) {
@@ -124,7 +125,12 @@ fn passive(
             banner.append(&label(&format!("This guide’s route could not be seeded on the pinned tree. Its original stays in the guide. {e}")));
             banner.append(&start);
             container.append(&banner);
-            container.append(&passive_view::page(release, build));
+            container.append(&passive_view::with_hub(
+                release,
+                build,
+                None,
+                access.clone(),
+            ));
             let (container_ref, store, build, chosen, release) = (
                 container.downgrade(),
                 store.clone(),
@@ -149,6 +155,7 @@ fn passive(
                                     store.clone(),
                                     Some(&chosen),
                                     changed.clone(),
+                                    access.clone(),
                                 ),
                             );
                         }
@@ -164,7 +171,7 @@ fn passive(
             return container;
         }
         Err(e) => {
-            let b = passive_view::page(release, build);
+            let b = passive_view::with_hub(release, build, None, access.clone());
             b.prepend(&label(&format!(
                 "Saved tree could not be opened safely. Nothing was changed. {e}"
             )));
@@ -181,10 +188,11 @@ fn passive(
         changed(id);
         Ok(())
     });
-    passive_view::page_editable(
+    passive_view::with_hub(
         release,
         build,
         Some(passive_view::PassiveEdit { state, save }),
+        access,
     )
 }
 
@@ -207,6 +215,11 @@ fn tree_and_campaign(
         let store = store.clone();
         let release = p.to_owned();
         let edit_build = persistent.then(|| chosen.clone());
+        let access = persistent.then(|| passive_view::HubAccess {
+            store: store.clone(),
+            build: chosen.clone(),
+            changed: on.clone(),
+        });
         // Don't construct an interactive graph while the user is still in
         // Builds, Overview or Equipment. On remap, only rebuild if the actual
         // workspace route or weapon scope changed.
@@ -248,6 +261,7 @@ fn tree_and_campaign(
                     store.clone(),
                     edit_build.as_ref(),
                     changed.clone(),
+                    access.clone(),
                 ));
             }
         });
@@ -290,10 +304,29 @@ fn tree_and_campaign(
         &passive_diff_view::page(p, store.clone(), chosen.id),
         Some(&gtk::Label::new(Some("Tree Diff"))),
     );
-    tabs.append_page(
-        &campaign_view::page(store, chosen, persistent, level, on),
-        Some(&gtk::Label::new(Some("Campaign rewards"))),
-    );
+    let campaign = vertical(0);
+    {
+        let rendered_rev = Cell::new(None);
+        campaign.connect_map(move |host| {
+            let revision = campaign_view::loaded(&store, &chosen)
+                .ok()
+                .map(|(rev, _)| rev);
+            if host.first_child().is_none() || rendered_rev.replace(revision) != revision {
+                rendered_rev.set(revision);
+                replace_page(
+                    host,
+                    &campaign_view::page(
+                        store.clone(),
+                        chosen.clone(),
+                        persistent,
+                        level.clone(),
+                        on.clone(),
+                    ),
+                );
+            }
+        });
+    }
+    tabs.append_page(&campaign, Some(&gtk::Label::new(Some("Campaign rewards"))));
     tabs
 }
 fn craft_page(release: &Path) -> gtk::Box {
@@ -630,6 +663,7 @@ fn window_session(
                                     store.clone(),
                                     persistent.then_some(&chosen),
                                     after_route,
+                                    None,
                                 ),
                             );
                         }
@@ -1601,6 +1635,85 @@ mod session_tests {
         window.close();
         drop(db);
         std::fs::remove_dir_all(&folder).unwrap();
+    }
+
+    #[test]
+    #[ignore = "requires the real GTK window and pinned catalog"]
+    fn native_campaign_hub_matches_without_claiming_or_spending() {
+        use calc::campaign::{self, State};
+        gtk::init().unwrap();
+        let db = Rc::new(builds::Store::memory().unwrap());
+        let build = db
+            .create("Campaign hub QA", "Witch", "Infernalist", false)
+            .unwrap();
+        db.select(build.id).unwrap();
+        let release = catalog::default_release();
+        let app = gtk::Application::builder()
+            .application_id("io.github.demonmagus.CampaignHubQA")
+            .flags(gtk::gio::ApplicationFlags::NON_UNIQUE)
+            .build();
+        app.register(None::<&gtk::gio::Cancellable>).unwrap();
+        window_session(&app, &release, false, Some("tree"), false, Some(db.clone()));
+        let window = app.active_window().unwrap();
+        let root = window.child().unwrap();
+        settle();
+        let button = |w: &gtk::Widget, name| {
+            find(w, |w| {
+                w.downcast_ref::<gtk::Button>()
+                    .is_some_and(|b| b.label().as_deref() == Some(name))
+            })
+            .unwrap()
+            .downcast::<gtk::Button>()
+            .unwrap()
+        };
+        button(&root, "Center hub").emit_clicked();
+        settle();
+        button(&root, "Reward sockets").emit_clicked();
+        settle();
+        let dialog = gtk::Window::list_toplevels()
+            .into_iter()
+            .filter_map(|w| w.downcast::<gtk::Window>().ok())
+            .find(|w| w.title().as_deref() == Some("Campaign reward socket"))
+            .unwrap();
+        let form = dialog.child().unwrap();
+        let drop = find(&form, |w| w.widget_name() == "campaign-hub-reward")
+            .unwrap()
+            .downcast::<gtk::DropDown>()
+            .unwrap();
+        drop.set_selected(1);
+        button(&form, "Save socket match").emit_clicked();
+        settle();
+        let (rev, doc) = db.load_campaign(build.id).unwrap().unwrap();
+        let report = campaign::evaluate(&doc).unwrap();
+        let links = campaign::marker_links(&doc).unwrap();
+        let id = *links.get(&0).unwrap();
+        assert_eq!(report.rows[0].id, id);
+        assert!(report.rows.iter().all(|r| r.state == State::Unknown));
+        assert_eq!(report.totals, campaign::Totals::default());
+        assert!(db.load_route(build.id).unwrap().is_none());
+        dialog.close();
+        db.save_campaign(
+            &build,
+            rev,
+            &campaign::set(&doc, id, State::Unclaimed).unwrap(),
+        )
+        .unwrap();
+        button(&root, "Reward sockets").emit_clicked();
+        settle();
+        let reopened = gtk::Window::list_toplevels()
+            .into_iter()
+            .filter_map(|w| w.downcast::<gtk::Window>().ok())
+            .find(|w| w.title().as_deref() == Some("Campaign reward socket"))
+            .unwrap();
+        let form = reopened.child().unwrap();
+        assert!(
+            find(&form, |w| w
+                .downcast_ref::<gtk::Label>()
+                .is_some_and(|l| l.text() == "Not claimed"))
+            .is_some()
+        );
+        reopened.close();
+        window.close();
     }
 
     #[test]

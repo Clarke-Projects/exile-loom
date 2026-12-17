@@ -21,6 +21,9 @@ pub fn loaded(store: &Store, build: &Build) -> Result<(i64, Value), Box<dyn std:
         None => Ok((0, campaign::empty(&Store::campaign_id(build.id))?)),
     }
 }
+pub fn can_edit(build: &Build) -> bool {
+    build.id != 0 && !build.is_reference() && !build.archived
+}
 pub fn page(
     store: Rc<Store>,
     build: Build,
@@ -37,7 +40,7 @@ pub fn page(
         ));
         return scrolled(&b);
     }
-    let is_active = persistent && build.id != 0 && !build.archived;
+    let is_active = persistent && can_edit(&build);
     if !is_active {
         b.append(&styled("The bundled plan is protected. Duplicate it to record campaign claims for your own character.","planner-note"));
     }
