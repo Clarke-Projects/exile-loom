@@ -1,6 +1,10 @@
 //! Native workbench projections over the audited actor-specific evaluators.
 //! No aggregation across skills, assumed overlap, or sustained encounter DPS.
-use crate::{minions, spell_parts};
+use crate::{
+    minions,
+    skill_modifiers::{DamageType, HitModifiers},
+    spell_parts,
+};
 use serde_json::Value;
 use std::sync::LazyLock;
 #[path = "weapon_attacks.rs"]
@@ -255,6 +259,7 @@ pub fn draft_with_weapon(
         catalog_detail,
         main_hand,
         &[],
+        &HitModifiers::default(),
     )
 }
 
@@ -268,6 +273,26 @@ pub fn draft_from_equipment(
     supports: &[String],
     catalog_detail: Option<&Value>,
     equipment: &[Value],
+) -> Result<SkillReport, &'static str> {
+    draft_with_build_effects(
+        skill_id,
+        base_level,
+        supports,
+        catalog_detail,
+        equipment,
+        &HitModifiers::default(),
+    )
+}
+
+/// Build-independent entry point: only the already verified active equipment
+/// and unconditional passive effects influence a scoped estimate.
+pub fn draft_with_build_effects(
+    skill_id: &str,
+    base_level: Option<u64>,
+    supports: &[String],
+    catalog_detail: Option<&Value>,
+    equipment: &[Value],
+    passive_hits: &HitModifiers,
 ) -> Result<SkillReport, &'static str> {
     let mut slots = std::collections::BTreeSet::new();
     if equipment
@@ -285,6 +310,7 @@ pub fn draft_from_equipment(
         catalog_detail,
         main_hand,
         equipment,
+        passive_hits,
     )
 }
 
@@ -344,6 +370,7 @@ fn draft_calculation(
     catalog_detail: Option<&Value>,
     main_hand: Option<&Value>,
     equipment: &[Value],
+    passive_hits: &HitModifiers,
 ) -> Result<SkillReport, &'static str> {
     let level = base_level.ok_or("Record this skill’s base gem level to calculate a result.")?;
     if !(1..=20).contains(&level) {
@@ -353,11 +380,30 @@ fn draft_calculation(
     if supports.iter().any(|id| !seen.insert(id.as_str())) {
         return Err("The draft contains a duplicate support.");
     }
+    let attack_multiplier = passive_hits.physical_attack_multiplier();
     if skill_id == BLADE_PLUNGE {
-        return blade_plunge_draft(level, supports, catalog_detail, main_hand);
+        return blade_plunge_draft(level, supports, catalog_detail, main_hand, passive_hits);
     }
     if let Some(attack) = weapon_attacks::curve(skill_id) {
-        return weapon_attacks::evaluate(attack, level, supports, main_hand, equipment);
+        if attack_multiplier == 1.0 {
+            return weapon_attacks::evaluate(attack, level, supports, main_hand, equipment);
+        }
+        let mut report = weapon_attacks::evaluate_with_multiplier(
+            attack,
+            level,
+            supports,
+            main_hand,
+            equipment,
+            attack_multiplier,
+        )?;
+        report.sources.push(
+            "Recognized unconditional passive lines (scope-filtered for the attack subtotal):"
+                .into(),
+        );
+        report
+            .sources
+            .extend(passive_hits.sources().iter().cloned());
+        return Ok(report);
     }
     if skill_id != ENTANGLE {
         let mut r = base_reference(skill_id, level)
@@ -403,23 +449,35 @@ fn draft_calculation(
     if !cost_is_known {
         r.sources.push("Mana/use is not shown because at least one linked support has an unmodeled cost multiplier.".into());
     }
+    let physical_multiplier = passive_hits.spell_multiplier(DamageType::Physical);
+    let cold_multiplier = passive_hits.spell_multiplier(DamageType::Cold);
+    let passive_change = physical_multiplier != 1. || (cold && cold_multiplier != 1.);
+    if passive_change {
+        r.sources.push(format!("Verified unconditional spell passives: Physical ×{physical_multiplier:.2}, Cold ×{cold_multiplier:.2} before rounding."));
+        r.sources.extend(passive_hits.sources().iter().cloned());
+    }
     for p in &mut r.parts {
-        let phys_min = p.minimum;
-        let phys_max = p.maximum;
-        if heft || cold || effective != level {
-            let maximum = if heft {
-                (phys_max * 1.3).round()
+        let base_min = p.minimum;
+        let base_max = p.maximum;
+        if heft || cold || effective != level || passive_change {
+            let minimum = (base_min * physical_multiplier).round();
+            let maximum = (base_max * physical_multiplier * if heft { 1.3 } else { 1. }).round();
+            let cold_min = if cold {
+                (base_min * 0.25 * cold_multiplier).round()
             } else {
-                phys_max
+                0.
             };
-            let cold_min = if cold { (phys_min * 0.25).round() } else { 0. };
-            let cold_max = if cold { (phys_max * 0.25).round() } else { 0. };
-            p.minimum = phys_min + cold_min;
+            let cold_max = if cold {
+                (base_max * 0.25 * cold_multiplier).round()
+            } else {
+                0.
+            };
+            p.minimum = minimum + cold_min;
             p.maximum = maximum + cold_max;
             p.average = Some((p.minimum + p.maximum) / 2.);
             p.kind = Basis::DraftSubtotal;
             p.note = Some(format!(
-                "Before crit or mitigation: Physical {phys_min}–{maximum}{}; no other gear effects, passives, unmodeled supports or overlap.",
+                "Before crit or mitigation: Physical {minimum}–{maximum}{}; excludes unmodeled gear, passives, supports and overlap.",
                 if cold {
                     format!(" + Cold {cold_min}–{cold_max}")
                 } else {
@@ -448,6 +506,7 @@ fn blade_plunge_draft(
     supports: &[String],
     detail: Option<&Value>,
     main_hand: Option<&Value>,
+    passive_hits: &HitModifiers,
 ) -> Result<SkillReport, &'static str> {
     let effect = draft_effect(detail, "BladePlungePlayer")
         .ok_or("No verified Blade Plunge catalog action was supplied.")?;
@@ -516,8 +575,15 @@ fn blade_plunge_draft(
         }
     });
     if let (Some((min, max)), Some(weapon)) = (base_damage, weapon) {
-        let scale = f64::from(coefficient) / 100.;
+        let passive_mult = passive_hits.physical_attack_multiplier();
+        let scale = f64::from(coefficient) / 100. * passive_mult;
         let (low, high) = ((min * scale).round(), (max * scale).round());
+        if passive_mult != 1.0 {
+            r.sources.push(format!(
+                "Verified unconditional Physical attack passives: ×{passive_mult:.2}."
+            ));
+            r.sources.extend(passive_hits.sources().iter().cloned());
+        }
         let mut p = hit(
             "Plunge · base weapon hit".into(),
             low,

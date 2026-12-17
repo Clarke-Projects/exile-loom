@@ -1138,7 +1138,11 @@ pub fn skills(ctrl: Controller) -> gtk::Box {
                             linked_skill.as_ref().is_some_and(|skill| {
                                 db.gem(&e.id).is_some_and(|gem| {
                                     gem.kind == GemKind::Support
-                                        && db.compatibility(skill, &gem) == Compatibility::Verified
+                                        && db.compatibility_with_links(
+                                            skill,
+                                            &gem,
+                                            group.map_or(&[], |g| g.supports()),
+                                        ) == Compatibility::Verified
                                 })
                             })
                         } else {

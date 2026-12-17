@@ -214,12 +214,13 @@ fn summary(
             } else {
                 &[]
             };
-            let report = calc::damage::draft_from_equipment(
+            let report = calc::damage::draft_with_build_effects(
                 group.gem(),
                 Some(u64::from(level)),
                 verified_ids,
                 Some(&detail),
                 &items,
+                passives,
             );
             card.append(&skill_result(
                 i, &detail, level, report, &projected, passives,
@@ -781,11 +782,15 @@ fn picker(
             let q = s.text();
             let catalog = Catalog::new(c.release());
             let w = c.snapshot();
-            let active = w
-                .loadout
-                .groups()
-                .get(group)
-                .and_then(|g| catalog.gem(g.gem()));
+            let existing = w.loadout.groups().get(group);
+            let active = existing.and_then(|g| catalog.gem(g.gem()));
+            let sibling_links = existing
+                .into_iter()
+                .flat_map(|g| g.supports())
+                .enumerate()
+                .filter(|(index, _)| Some(*index) != link)
+                .map(|(_, id)| id.clone())
+                .collect::<Vec<_>>();
             let mut rows = match catalog::search_gems(
                 c.release(),
                 if main {
@@ -819,7 +824,8 @@ fn picker(
                         .and_then(|skill| catalog.gem(&entry.id).map(|g| (skill, g)))
                         .is_some_and(|(skill, support)| {
                             support.kind == GemKind::Support
-                                && catalog.compatibility(skill, &support) == Compatibility::Verified
+                                && catalog.compatibility_with_links(skill, &support, &sibling_links)
+                                    == Compatibility::Verified
                         })
                         && if let Some(i) = link.filter(|&i| {
                             w.loadout
