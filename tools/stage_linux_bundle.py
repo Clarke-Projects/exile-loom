@@ -216,6 +216,7 @@ def stage(binary, release, images, bundle, mcp_binary=None, layouts=None, source
                 raise ValueError(f"staged art has changed: {relative}")
             copy(src, share / "assets/catalog-art" / relative)
         copy(catalogue / "manifest.json", share / "assets/catalog-art/manifest.json")
+    copy(ROOT / "assets/passive-tree/HUB_ART.md", bundle / "PASSIVE-HUB-ART.md")
     if layouts is not None:
         copy_layouts(layouts, share / "layouts")
     write(bundle / "BUNDLE-METADATA.json", json.dumps({

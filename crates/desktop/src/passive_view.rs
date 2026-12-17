@@ -64,6 +64,20 @@ impl Projection {
         )
     }
 }
+fn hub_camera(width: f64, w: i32, h: i32, extent: f64) -> View {
+    let v = View {
+        x: 0.,
+        y: 0.,
+        zoom: 1.,
+    };
+    let base = Projection::new(v, w, h, extent).z;
+    let z = (f64::from(w.min(h)) / (width * 1.36)).clamp(0.009, 0.83);
+    View {
+        zoom: z / base,
+        ..v
+    }
+}
+
 #[derive(Clone, Copy, Eq, PartialEq)]
 enum Filter {
     Whole,
@@ -1068,17 +1082,17 @@ fn page_inner(
                     let scale = (f64::from(w) / 5750.)
                         .min(f64::from(h) / 4250.)
                         .clamp(0.05, 0.46);
-                    let mut camera = view.get();
-                    // HTML parity (resize()): the initial camera sits on the
-                    // class start node, not the wheel origin. The projected
-                    // ascendancy hub is centred at [0,0], so the start lands
-                    // at the top of the hub exactly like the web witch view.
-                    if let Some(i) = class_root {
-                        camera.x = data.nodes[i].x;
-                        camera.y = data.nodes[i].y;
+                    if let Some(hub) = &hub {
+                        view.set(hub_camera(hub.width(), w, h, extent));
+                    } else {
+                        let mut camera = view.get();
+                        if let Some(i) = class_root {
+                            camera.x = data.nodes[i].x;
+                            camera.y = data.nodes[i].y;
+                        }
+                        camera.zoom = scale / base;
+                        view.set(camera);
                     }
-                    camera.zoom = scale / base;
-                    view.set(camera);
                     // A snapshot must not invalidate allocation of a sibling
                     // in the same frame. Update the HUD once GTK has painted.
                     let zl = zl.clone();
@@ -1789,23 +1803,7 @@ fn page_inner(
                     }
                     filter.set(Filter::Whole);
                     marked.set(false);
-                    let base = Projection::new(
-                        View {
-                            x: 0.,
-                            y: 0.,
-                            zoom: 1.,
-                        },
-                        w,
-                        h,
-                        extent,
-                    )
-                    .z;
-                    let z = (f64::from(w.min(h)) / (width * 1.36)).clamp(0.009, 0.83);
-                    view.set(View {
-                        x: 0.,
-                        y: 0.,
-                        zoom: z / base,
-                    });
+                    view.set(hub_camera(width, w, h, extent));
                     redraw();
                 }
             });
