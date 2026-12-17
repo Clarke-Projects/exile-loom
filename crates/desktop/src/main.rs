@@ -2590,6 +2590,117 @@ mod session_tests {
 
     #[test]
     #[ignore = "requires a local GTK display"]
+    fn native_full_monk_loadout_character_stats() {
+        use loadout::Slot;
+        gtk::init().unwrap();
+        let db = Rc::new(builds::Store::memory().unwrap());
+        let release = catalog::default_release();
+        let build = db
+            .create("Full Monk loadout", "Monk", "Acolyte of Chayula", false)
+            .unwrap();
+        db.select(build.id).unwrap();
+        let catalog = builds::drafts::Catalog::new(&release);
+        let mut draft = builds::drafts::Workspace::default();
+        draft.level = Some(90);
+        for (slot, id) in [
+            (
+                Slot::MainHand,
+                "Metadata/Items/Weapons/OneHandWeapons/Flails/FourFlail8Endgame",
+            ),
+            (
+                Slot::OffHand,
+                "Metadata/Items/Armours/Shields/FourShieldDex13",
+            ),
+            (Slot::Helmet, "unique:54"),
+            (
+                Slot::Body,
+                "Metadata/Items/Armours/BodyArmours/FourBodyStr15",
+            ),
+            (Slot::Gloves, "Metadata/Items/Armours/Gloves/FourGlovesInt8"),
+            (
+                Slot::Boots,
+                "Metadata/Items/Armours/Boots/FourBootsStrIntUnique1",
+            ),
+            (Slot::Amulet, "Metadata/Items/Amulets/FourAmulet3"),
+            (Slot::Belt, "unique:184"),
+            (Slot::RingLeft, "unique:177"),
+            (Slot::RingRight, "Metadata/Items/Rings/FourRing12"),
+            (Slot::LifeFlask, "Metadata/Items/Flasks/FourFlaskLife7"),
+            (Slot::ManaFlask, "Metadata/Items/Flasks/FourFlaskMana7"),
+            (Slot::Charm1, "unique:357"),
+            (Slot::Charm2, "unique:356"),
+            (Slot::Charm3, "Metadata/Items/Flasks/FourCharm11"),
+        ] {
+            draft.equip_base(slot, Some(id), &catalog).unwrap();
+        }
+        let gear = draft.calculation_items(&release);
+        assert_eq!(gear.len(), 15);
+        let class = catalog::class_attributes(&release, "Monk").unwrap();
+        let sheet = calc::draft_sheet::evaluate(calc::draft_sheet::Input {
+            class,
+            level: draft.level,
+            chosen: [0; 3],
+            unassigned: 0,
+            ordinary: &[],
+            campaign: Default::default(),
+            gear: &gear,
+        })
+        .unwrap();
+        assert_eq!(sheet.known_spirit, 60);
+        assert_eq!(sheet.attributes, [class[0], class[1] + 10, class[2]]);
+        assert_eq!(sheet.resistance_contributions, [-20, -20, -20, 0]);
+        assert!(sheet.known_life.is_some() && sheet.known_mana.is_some());
+        assert!(sheet.item_bases[0][0] >= 570);
+        assert!(
+            sheet
+                .sources
+                .iter()
+                .any(|s| s.contains("Alpha's Howl") && s.contains("+60 to Spirit"))
+        );
+        db.save_workspace(build.id, 0, &draft, &release).unwrap();
+        let app = gtk::Application::builder()
+            .application_id("io.github.demonmagus.MonkCharacterStatsQA")
+            .flags(gtk::gio::ApplicationFlags::NON_UNIQUE)
+            .build();
+        app.register(None::<&gtk::gio::Cancellable>).unwrap();
+        window_session(
+            &app,
+            &release,
+            false,
+            Some("overview"),
+            false,
+            Some(db.clone()),
+        );
+        let window = app.active_window().unwrap();
+        let root = window.child().unwrap();
+        settle();
+        let panel = find(&root, |w| {
+            w.is_mapped() && w.widget_name() == "overview-character-stats"
+        })
+        .unwrap();
+        let spirit = find(&panel, |w| w.widget_name() == "overview-stat-spirit").unwrap();
+        assert!(
+            find(&spirit, |w| w
+                .downcast_ref::<gtk::Label>()
+                .is_some_and(|l| l.text() == "60"))
+            .is_some()
+        );
+        assert!(
+            find(&panel, |w| w
+                .downcast_ref::<gtk::Label>()
+                .is_some_and(|l| l.text().contains("Subtotal unavailable")))
+            .is_none()
+        );
+        assert_eq!(
+            db.load_workspace(build.id, &release).unwrap().unwrap().1,
+            draft
+        );
+        window.close();
+        settle();
+    }
+
+    #[test]
+    #[ignore = "requires a local GTK display"]
     fn native_full_session_profile_switching_isolated() {
         gtk::init().unwrap();
         let db = Rc::new(builds::Store::memory().unwrap());

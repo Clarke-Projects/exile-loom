@@ -139,6 +139,53 @@ impl<'a> Catalog<'a> {
             "properties":properties,"catalog_base_units":true,"requirements":base_d["requirements"],"catalog_art":item_d["art"],
             "innate":innate,"lines":lines
         });
+        match kind {
+            ItemKind::Unique => {
+                // Lines from the resolved current or sole unambiguous template.
+                // Keep presentation lines separate from calculation inputs.
+                let explicit = lines.as_array().into_iter().flatten();
+                let implicit = innate.as_array().into_iter().flatten();
+                let current = implicit.chain(explicit).filter_map(Value::as_str);
+                let lines = current
+                    .filter_map(|line| {
+                        if let Some(tag) = line.strip_prefix("{tags:") {
+                            Some(tag.split_once('}')?.1)
+                        } else {
+                            Some(line)
+                        }
+                    })
+                    .filter(|line| !line.contains(['{', '}']))
+                    .collect::<Vec<_>>();
+                outcome["verified_template_lines"] = json!(lines);
+            }
+            ItemKind::Base => {
+                let mut fixed = Vec::new();
+                for id in innate
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(Value::as_str)
+                {
+                    let Some(record) = self.entry(Module::Specials, &format!("mod:{id}")) else {
+                        continue;
+                    };
+                    let Ok(detail) = serde_json::from_str::<Value>(&record.detail) else {
+                        continue;
+                    };
+                    for stat in detail["stats"].as_array().into_iter().flatten() {
+                        if let (Some(key), Some(min), Some(max)) = (
+                            stat["id"].as_str(),
+                            stat["min"].as_i64(),
+                            stat["max"].as_i64(),
+                        ) && min == max
+                        {
+                            fixed.push(json!([key, min, record.name]));
+                        }
+                    }
+                }
+                outcome["fixed_implicit_stats"] = json!(fixed);
+            }
+        }
         if !grants.is_empty() {
             outcome["granted"] = json!(format!("Base grants: {}", grants.join(", ")));
         }

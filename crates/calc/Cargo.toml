@@ -5,4 +5,5 @@ edition.workspace = true
 rust-version.workspace = true
 publish = false
 [dependencies]
+loadout = { path = "../loadout" }
 serde_json.workspace = true

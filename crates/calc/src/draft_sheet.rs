@@ -189,9 +189,11 @@ pub fn evaluate(i: Input<'_>) -> Result<Sheet, &'static str> {
         || i.level.is_some_and(|n| !(1..=100).contains(&n))
         || i.chosen.iter().any(|&n| n > 1000)
         || i.ordinary.len() > 132
-        || i.gear.len() > 12
     {
         return Err("Invalid base class, level or allocation range.");
+    }
+    if i.gear.len() > loadout::Slot::ALL.len() {
+        return Err("More items than equipment positions in the selected weapon set.");
     }
     let mut mods = Mods {
         flat: std::array::from_fn(|j| i.class[j] + i.chosen[j] as i64 + i.campaign.attributes[j]),
@@ -263,20 +265,55 @@ pub fn evaluate(i: Input<'_>) -> Result<Sheet, &'static str> {
     let mut bases = [[0_i64; 2]; 4];
     for item in i.gear {
         let name = item["name"].as_str().unwrap_or("Unnamed item");
-        if item["rarity"] == "Unique" {
-            omitted.push(format!(
-                "{name}: unique template rolls and effects are not selected."
-            ));
+        if matches!(
+            item["category"].as_str(),
+            Some("Life Flasks" | "Mana Flasks" | "Charms")
+        ) {
             continue;
         }
+        let unique = item["rarity"] == "Unique";
         let exact = item["craft_exact"] == true;
-        if item["rarity"] != "Base target" && !exact {
-            omitted.push(format!("{name}: not an ordinary base template."));
+        if item["rarity"] != "Base target" && !exact && !unique {
+            omitted.push(format!("{name}: not a supported equipment record."));
             continue;
+        }
+        if unique {
+            for line in item["verified_template_lines"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_str)
+            {
+                for s in line.lines().map(str::trim) {
+                    if passive(&mut mods, &s.to_ascii_lowercase()) {
+                        sources.push(format!("{name}: {s} · fixed unique template modifier"));
+                    }
+                }
+            }
+            omitted.push(format!(
+                "{name}: unselected unique rolls and unsupported effects are not counted."
+            ));
+        }
+        for stat in item["fixed_implicit_stats"]
+            .as_array()
+            .into_iter()
+            .flatten()
+        {
+            if let (Some(key), Some(value), Some(desc)) = (
+                stat[0].as_str(),
+                stat[1]
+                    .as_i64()
+                    .filter(|n| (-1_000_000..=1_000_000).contains(n)),
+                stat[2].as_str(),
+            ) && typed(&mut mods, key, value)
+            {
+                sources.push(format!("{name}: {desc} · fixed base implicit"));
+            }
         }
         let p = &item["properties"];
-        let sceptre =
-            item["category"] == "Sceptres" && matches!(item["slot"].as_str(), Some("main" | "off"));
+        let sceptre = !unique
+            && item["category"] == "Sceptres"
+            && matches!(item["slot"].as_str(), Some("main" | "off"));
         let mut local_spirit = 0;
         if exact {
             for stat in item["craft_stats"].as_array().into_iter().flatten() {
@@ -368,7 +405,7 @@ pub fn evaluate(i: Input<'_>) -> Result<Sheet, &'static str> {
         }
     }
     if !i.gear.is_empty() {
-        omitted.push("Only recorded ordinary rolls with verified stat mappings are counted. Quality, base implicits and unique effects are not inferred.".into());
+        omitted.push("Only recorded ordinary rolls and supported fixed template modifiers are counted. Quality, missing rolls and unsupported effects are not inferred.".into());
     }
     let scales = |base: i64, percent: i64| base.max(0) * (100 + percent).max(0) / 100;
     let attributes = std::array::from_fn(|j| scales(mods.flat[j], mods.inc[j]));
@@ -453,7 +490,7 @@ mod tests {
         assert_eq!(r.known_spirit, 156);
         assert_eq!(r.resistance_contributions, [0, 13, 0, 0]);
         assert_eq!(r.max_resistance_contributions, [2, 2, 2, 0]);
-        assert_eq!(r.item_bases, [[0, 0], [0, 0], [153, 153], [0, 0]]);
+        assert_eq!(r.item_bases, [[0, 0], [0, 0], [180, 180], [0, 0]]);
         assert_eq!(r.omitted.len(), 5);
     }
 }
