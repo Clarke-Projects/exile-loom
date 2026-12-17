@@ -190,6 +190,15 @@ pub(super) fn known_sheet(build: &Build, ctrl: &Controller) -> gtk::Box {
     let details = stats_detail_card();
     details.append(&label("Recovery rates and Spirit reservation are not modeled for this workspace. The dashes do not mean zero."));
     if let Some(r) = r {
+        if let Some(rule) = r.periodic_life_recovery {
+            let item = note(&format!(
+                "Igniferis · periodic Life recovery: {}. {}. The amount depends on your Life regeneration and is not included in continuous recovery.",
+                rule.exact_line(),
+                rule.suppression()
+            ));
+            item.set_widget_name("overview-periodic-life-recovery");
+            details.append(&item);
+        }
         details.append(&label(&format!(
             "Runic Ward: {} · {defence_basis}",
             base(3)

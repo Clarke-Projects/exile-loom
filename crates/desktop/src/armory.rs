@@ -285,6 +285,19 @@ fn item_rows(i: &Value) -> Vec<(DetailTone, String)> {
             }
         }
     }
+    if let Some(rule) = calc::draft_sheet::PeriodicLifeRecovery::equipped_record(i)
+        && !i["lines"]
+            .as_array()
+            .is_some_and(|lines| lines.iter().any(|line| line == &rule.exact_line()))
+    {
+        rows.push((
+            DetailTone::Note,
+            format!(
+                "Active catalog rule · {}. Captured rolls below are unchanged.",
+                rule.exact_line()
+            ),
+        ));
+    }
     if let Some(l) = i["level"]
         .as_u64()
         .or_else(|| i["requirements"]["level"].as_u64())

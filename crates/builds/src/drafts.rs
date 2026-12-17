@@ -84,6 +84,39 @@ impl<'a> Catalog<'a> {
         let d: Value = serde_json::from_str(&item.detail).ok()?;
         (d["state"] == "released").then(|| (item.clone(), item, ItemKind::Base))
     }
+    /// Update derived display/evaluation metadata, never captured stats,
+    /// names, or modifier rolls. Only the exact equipped identity qualifies.
+    pub fn annotate_igniferis(&self, item: &mut Value) {
+        use calc::draft_sheet::{IGNIFERIS_ID, PeriodicLifeRecovery};
+        let Some(fields) = item.as_object_mut() else {
+            return;
+        };
+        fields.remove("verified_periodic_life_recovery");
+        if item["id"] != IGNIFERIS_ID || item["slot"] != "amulet" {
+            return;
+        }
+        let Some(row) = self.entry(Module::Uniques, IGNIFERIS_ID) else {
+            return;
+        };
+        let Ok(d) = serde_json::from_str::<Value>(&row.detail) else {
+            return;
+        };
+        // Igniferis's reviewed patch mutates its pinned single template.
+        // Reference-only/current external rows do not establish this rule.
+        let template = Self::single_unique_template(&d).filter(|t| {
+            t["source"].as_str().is_some_and(|url| {
+                url.starts_with(
+                    "https://github.com/PathOfBuildingCommunity/PathOfBuilding-PoE2/blob/v0.26.0/",
+                )
+            })
+        });
+        if let Some(rule) = template
+            .and_then(|t| t["lines"].as_array())
+            .and_then(|lines| PeriodicLifeRecovery::from_catalog_lines(lines))
+        {
+            item["verified_periodic_life_recovery"] = json!(rule.exact_line());
+        }
+    }
     pub fn gear_record(&self, slot: loadout::Slot, id: &str) -> Option<Value> {
         let (item, base, kind) = self.gear_info(id)?;
         let base_d: Value = serde_json::from_str(&base.detail).ok()?;
@@ -216,6 +249,7 @@ impl<'a> Catalog<'a> {
         if !grants.is_empty() {
             outcome["granted"] = json!(format!("Base grants: {}", grants.join(", ")));
         }
+        self.annotate_igniferis(&mut outcome);
         Some(outcome)
     }
     /// A gem that can be put into a general draft skill socket. Granted skills

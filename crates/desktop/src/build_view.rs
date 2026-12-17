@@ -1247,7 +1247,8 @@ pub(super) fn captured_overview_gear(source: &Value, plan: &Value, set: &str) ->
 pub(super) fn captured_gear(release: &Path, source: &Value, plan: &Value, set: &str) -> Value {
     let mut gear = crate::armory::capture_set(source, plan, set);
     if let Some(items) = gear.as_object_mut() {
-        for item in items.values_mut() {
+        let equip_catalog = builds::drafts::Catalog::new(release);
+        for (slot, item) in items.iter_mut() {
             let (module, exact) = if item["rarity"] == "Unique" {
                 (catalog::Module::Uniques, text(item, "name"))
             } else {
@@ -1273,6 +1274,15 @@ pub(super) fn captured_gear(release: &Path, source: &Value, plan: &Value, set: &
                 None
             };
             if let Some(row) = row {
+                if slot == "amulet"
+                    && module == catalog::Module::Uniques
+                    && row.id == calc::draft_sheet::IGNIFERIS_ID
+                    && (id.is_empty() || id == row.id)
+                {
+                    item["slot"] = serde_json::json!(slot);
+                    item["id"] = serde_json::json!(row.id);
+                    equip_catalog.annotate_igniferis(item);
+                }
                 // Add only catalog identity to the presentation. Recorded
                 // properties, quality, rolls, and socket evidence never change.
                 if module == catalog::Module::Bases {
@@ -1389,6 +1399,21 @@ pub(super) fn captured_sheet(source: &Value, set: &str) -> gtk::Box {
     c
 }
 
+fn append_periodic_life_recovery(card: &gtk::Box, profile: &Value) {
+    if let Some(rule) = profile["items"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .find_map(calc::draft_sheet::PeriodicLifeRecovery::equipped_record)
+    {
+        card.append(&note_line(&format!(
+            "Igniferis · periodic Life recovery: {}. {}. Not added to continuous regeneration.",
+            rule.exact_line(),
+            rule.suppression()
+        )));
+    }
+}
+
 pub(super) fn planned_reference_sheet(data: &Value) -> gtk::Box {
     let c = gear_panel(
         "Character Stats",
@@ -1407,6 +1432,7 @@ pub(super) fn planned_reference_sheet(data: &Value) -> gtk::Box {
     ) {
         c.append(&verified_resources(&res, defences.as_ref(), None));
     }
+    append_periodic_life_recovery(&c, data);
     c.append(&note_line("Reference values only. My loadout uses its own equipment; campaign bonuses are not assumed."));
     c
 }
@@ -1684,6 +1710,7 @@ pub fn overview_campaign(
             "Reservation and recovery unavailable: {e}"
         ))),
     }
+    append_periodic_life_recovery(&sheet, data);
     if is_magus && data["workspace_id"].as_i64() == Some(0) {
         if let Ok(v) = &verified
             && let Some(s) = character_sheet_evidence(v, defences.as_ref(), resources.as_ref().ok())

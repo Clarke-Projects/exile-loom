@@ -675,6 +675,14 @@ fn render_window(
                         deferred_tree_refresh.set(None);
                     }
                     let mut model = chosen.model(calc::planned());
+                    if chosen.snapshot
+                        && let Some(items) = model["items"].as_array_mut()
+                    {
+                        let catalog = builds::drafts::Catalog::new(&p);
+                        for item in items {
+                            catalog.annotate_igniferis(item);
+                        }
+                    }
                     if let Err(e) = store.overlay_passives(&chosen, &p, &mut model) {
                         context.set_tooltip_text(Some(&format!(
                             "Saved passive projection could not be verified: {e}"
@@ -1513,6 +1521,86 @@ mod session_tests {
         );
         let old_catalog = builds::drafts::Catalog::new(&pin);
         let patched_catalog = builds::drafts::Catalog::new(&active);
+        use calc::draft_sheet::IGNIFERIS_ID;
+        let db = Rc::new(builds::Store::memory().unwrap());
+        let profile = db
+            .create("Igniferis patch QA", "Witch", "Infernalist", false)
+            .unwrap();
+        db.select(profile.id).unwrap();
+        let mut gear = builds::drafts::Workspace::default();
+        gear.equip_base(loadout::Slot::Amulet, Some(IGNIFERIS_ID), &old_catalog)
+            .unwrap();
+        db.save_workspace(profile.id, 0, &gear, &pin).unwrap();
+        let before = db.load_workspace(profile.id, &pin).unwrap().unwrap();
+        let after = db.load_workspace(profile.id, &active).unwrap().unwrap();
+        assert_eq!(before.0, after.0);
+        assert_eq!(before.1.to_json(), after.1.to_json());
+        let evaluate = |items: &[serde_json::Value]| {
+            calc::draft_sheet::evaluate(calc::draft_sheet::Input {
+                class: [7, 7, 15],
+                level: Some(60),
+                chosen: [0; 3],
+                unassigned: 0,
+                ordinary: &[],
+                campaign: Default::default(),
+                gear: items,
+            })
+            .unwrap()
+        };
+        let old = evaluate(&before.1.calculation_items(&pin));
+        let current = evaluate(&after.1.calculation_items(&active));
+        assert!(
+            old.periodic_life_recovery
+                .unwrap()
+                .exact_line()
+                .contains("every 0.2")
+        );
+        assert!(
+            current
+                .periodic_life_recovery
+                .unwrap()
+                .exact_line()
+                .contains("every 0.5")
+        );
+        assert_eq!(old.known_life, current.known_life);
+        let mut capture = serde_json::json!({
+            "id":IGNIFERIS_ID,"slot":"amulet","name":"Igniferis","rarity":"Unique",
+            "lines":["+17% to Fire Resistance","27% increased Mana Regeneration Rate",
+                "Every 4 seconds, Recover 4 Life for every 0.2 Life Recovery per second from Regeneration"],
+        });
+        let saved_capture = capture.clone();
+        patched_catalog.annotate_igniferis(&mut capture);
+        assert_eq!(capture["lines"], saved_capture["lines"]);
+        assert_eq!(capture["name"], saved_capture["name"]);
+        assert!(
+            capture["verified_periodic_life_recovery"]
+                .as_str()
+                .unwrap()
+                .contains("every 0.5")
+        );
+        let test_win = planner_window(&app);
+        render_window(
+            &test_win,
+            &active,
+            &pin,
+            false,
+            Some("overview"),
+            false,
+            Some(db.clone()),
+        );
+        let gear_view = test_win.child().unwrap();
+        await_until(&|| shown(&gear_view, "periodic Life recovery"));
+        assert!(shown(&gear_view, "every 0.5"));
+        assert!(shown(&gear_view, "not included in continuous recovery"));
+        assert_eq!(
+            db.load_workspace(profile.id, &active)
+                .unwrap()
+                .unwrap()
+                .1
+                .to_json(),
+            gear.to_json()
+        );
+        test_win.close();
         let mut build = builds::drafts::Workspace::default();
         let robe = "Metadata/Items/Armours/BodyArmours/FourBodyInt8Endgame";
         build

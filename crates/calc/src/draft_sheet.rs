@@ -2,12 +2,65 @@
 //! a rolled item; unique ranges and effects that require combat state are not guessed.
 use serde_json::Value;
 
+pub const IGNIFERIS_ID: &str = "unique:140";
+const IGNIFERIS_SUPPRESSION: &str = "Life Recovery from Regeneration is not applied";
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct PeriodicLifeRecovery {
+    interval_seconds: u8,
+    life: u8,
+    regen_per_second_tenths: u8,
+}
+impl PeriodicLifeRecovery {
+    /// Recognize only the reviewed pinned and applied catalog lines. A
+    /// captured tooltip alone can't establish the active catalog rule.
+    pub fn from_catalog_lines(lines: &[Value]) -> Option<Self> {
+        if !lines.iter().any(|line| line == IGNIFERIS_SUPPRESSION) {
+            return None;
+        }
+        let mut matched = lines.iter().filter_map(|line| match line.as_str()? {
+            "Every 4 seconds, Recover 4 Life for every 0.2 Life Recovery per second from Regeneration" => Some(2),
+            "Every 4 seconds, Recover 4 Life for every 0.5 Life Recovery per second from Regeneration" => Some(5),
+            _ => None,
+        });
+        let regen_per_second_tenths = matched.next()?;
+        if matched.next().is_some() {
+            return None;
+        }
+        Some(Self {
+            interval_seconds: 4,
+            life: 4,
+            regen_per_second_tenths,
+        })
+    }
+    pub fn exact_line(self) -> String {
+        format!(
+            "Every {} seconds, Recover {} Life for every 0.{} Life Recovery per second from Regeneration",
+            self.interval_seconds, self.life, self.regen_per_second_tenths
+        )
+    }
+    pub fn suppression(self) -> &'static str {
+        IGNIFERIS_SUPPRESSION
+    }
+    pub fn equipped_record(item: &Value) -> Option<Self> {
+        if item["id"] != IGNIFERIS_ID || item["slot"] != "amulet" {
+            return None;
+        }
+        let line = item["verified_periodic_life_recovery"].as_str()?;
+        Self::from_catalog_lines(&[
+            Value::String(line.into()),
+            Value::String(IGNIFERIS_SUPPRESSION.into()),
+        ])
+    }
+}
+
 #[derive(Debug)]
 pub struct Sheet {
     pub attributes: [i64; 3],
     pub known_life: Option<i64>,
     pub known_mana: Option<i64>,
     pub known_spirit: i64,
+    pub periodic_life_recovery: Option<PeriodicLifeRecovery>,
     pub cast_speed_increased: i64,
     pub minion_damage_increased: i64,
     pub resistance_contributions: [i64; 4],
@@ -425,6 +478,10 @@ pub fn evaluate(i: Input<'_>) -> Result<Sheet, &'static str> {
             )
         }),
         known_spirit: scales(mods.pool[2], mods.pool_inc[2]),
+        periodic_life_recovery: i
+            .gear
+            .iter()
+            .find_map(PeriodicLifeRecovery::equipped_record),
         cast_speed_increased: mods.cast_speed,
         minion_damage_increased: mods.minion_damage,
         resistance_contributions: mods.resist,
@@ -437,6 +494,43 @@ pub fn evaluate(i: Input<'_>) -> Result<Sheet, &'static str> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn igniferis_is_periodic_and_only_considers_reviewed_equipped_catalog_rule() {
+        use super::{IGNIFERIS_ID, IGNIFERIS_SUPPRESSION, PeriodicLifeRecovery};
+        use serde_json::json;
+        let old_line = "Every 4 seconds, Recover 4 Life for every 0.2 Life Recovery per second from Regeneration";
+        let patched_line = "Every 4 seconds, Recover 4 Life for every 0.5 Life Recovery per second from Regeneration";
+        let old = PeriodicLifeRecovery::from_catalog_lines(&[
+            json!(old_line),
+            json!(IGNIFERIS_SUPPRESSION),
+        ])
+        .unwrap();
+        let patched = PeriodicLifeRecovery::from_catalog_lines(&[
+            json!(patched_line),
+            json!(IGNIFERIS_SUPPRESSION),
+        ])
+        .unwrap();
+        assert_ne!(old, patched);
+        assert!(PeriodicLifeRecovery::from_catalog_lines(&[json!(patched_line)]).is_none());
+        assert!(
+            PeriodicLifeRecovery::from_catalog_lines(&[
+                json!(old_line),
+                json!(patched_line),
+                json!(IGNIFERIS_SUPPRESSION)
+            ])
+            .is_none()
+        );
+        assert!(
+            PeriodicLifeRecovery::equipped_record(
+                &json!({"id":IGNIFERIS_ID,"slot":"amulet","lines":[patched_line]})
+            )
+            .is_none()
+        );
+        assert!(PeriodicLifeRecovery::equipped_record(&json!({"id":IGNIFERIS_ID,"slot":"belt","verified_periodic_life_recovery":patched_line})).is_none());
+        let shown = PeriodicLifeRecovery::equipped_record(&json!({"id":IGNIFERIS_ID,"slot":"amulet","verified_periodic_life_recovery":patched_line})).unwrap();
+        assert_eq!(shown.exact_line(), patched_line);
+        assert_eq!(shown.suppression(), IGNIFERIS_SUPPRESSION);
+    }
     #[test]
     fn exact_passives_and_active_gear_keep_conditions_separate() {
         let n = vec![
