@@ -443,6 +443,34 @@ pub fn gem_draft_action(
     line
 }
 
+/// Honest passive-plan summary for the Overview: allocated/marked counts and
+/// the level-derived point budget, with a useful empty state for fresh builds.
+fn passive_summary(ctrl: &Controller) -> gtk::Box {
+    let b = vertical(4);
+    match ctrl.ordinary() {
+        Ok(rs) => {
+            let mut line = format!("{} points allocated", rs.allocated.len());
+            if !rs.marks.is_empty() {
+                line.push_str(&format!(" · {} marked", rs.marks.len()));
+            }
+            if let Some(budget) = rs.budget {
+                line.push_str(&format!(" · recorded budget {budget}"));
+            }
+            if let Some((tree, _set)) = ctrl.campaign_points() {
+                line.push_str(&format!(" · {tree} tree points available at this level"));
+            }
+            b.append(&note(&line));
+            if rs.allocated.is_empty() {
+                b.append(&note(
+                    "No points spent yet — open the Passive Tree and click an adjacent node to allocate.",
+                ));
+            }
+        }
+        Err(e) => b.append(&note(&format!("Passive plan unavailable: {e}"))),
+    }
+    b
+}
+
 pub fn overview(build: &Build, ctrl: Controller, links: [gtk::Button; 3]) -> gtk::ScrolledWindow {
     let b = content();
     let hero = vertical(7);
@@ -458,16 +486,50 @@ pub fn overview(build: &Build, ctrl: Controller, links: [gtk::Button; 3]) -> gtk
     b.append(&hero);
     let summary = label("");
     let sheet = vertical(0);
+    // The four Overview windows the fresh-build acceptance requires:
+    // equipment board, character stats, skill-gem roster and passive plan.
+    // All live-refresh through `redraw` like the stats sheet does.
+    let equipment_note = note("");
+    let board_cell = vertical(0);
+    let gems_cell = vertical(0);
+    let passive_cell = vertical(0);
     let redraw: Rc<dyn Fn()> = {
-        let (s, c, b, summary) = (
+        let (s, c, b, summary, board, gems, passive, eq_note) = (
             sheet.downgrade(),
             ctrl.clone(),
             build.clone(),
             summary.downgrade(),
+            board_cell.downgrade(),
+            gems_cell.downgrade(),
+            passive_cell.downgrade(),
+            equipment_note.downgrade(),
         );
         Rc::new(move || {
             if let Some(s) = s.upgrade() {
                 replace(&s, &known_sheet(&b, &c));
+            }
+            if let Some(board) = board.upgrade() {
+                let plan = crate::armory::planned(&target_items(&c.snapshot(), &c.release));
+                let count = plan
+                    .as_object()
+                    .map_or(0, |m| m.values().filter(|v| v.is_object()).count());
+                if let Some(n) = eq_note.upgrade() {
+                    n.set_text(&format!(
+                        "{count} planned item{} · select a slot to inspect",
+                        if count == 1 { "" } else { "s" }
+                    ));
+                }
+                let (inventory, inspector) = crate::armory::overview_view(&plan);
+                replace(&board, &inventory);
+                // append, not replace: a second replace() would clear the
+                // board and leave only the inspector behind.
+                board.append(&inspector);
+            }
+            if let Some(gems) = gems.upgrade() {
+                replace(&gems, &gem_rows(&c));
+            }
+            if let Some(passive) = passive.upgrade() {
+                replace(&passive, &passive_summary(&c));
             }
             if let Some(summary) = summary.upgrade() {
                 let w = c.snapshot();
@@ -542,7 +604,28 @@ pub fn overview(build: &Build, ctrl: Controller, links: [gtk::Button; 3]) -> gtk
         links_row.append(&button);
     }
     b.append(&links_row);
+    // Equipment window — the same silhouette board the fixture Overview
+    // shows; a fresh build renders every slot as an empty, selectable box
+    // instead of leaving the page blank.
+    let equipment = vertical(8);
+    equipment.append(&heading("Equipment"));
+    equipment.append(&equipment_note);
+    equipment.append(&board_cell);
+    b.append(&equipment);
+    // Character-stats window: the verified-subtotal sheet (its own titled
+    // card) stays the honest source until typed combat/defences cover
+    // arbitrary editable builds.
     b.append(&sheet);
+    // Skill-gems window — read-only group cards; an empty loadout says so.
+    let gems = vertical(8);
+    gems.append(&heading("Skill gems"));
+    gems.append(&gems_cell);
+    b.append(&gems);
+    // Passive-plan window.
+    let passive = vertical(8);
+    passive.append(&heading("Passive Tree"));
+    passive.append(&passive_cell);
+    b.append(&passive);
     b.append(&note("This profile is separate from the Demon Magus fixture. Exact workbench rolls contribute only where the native rules are verified; missing rolls and links remain marked."));
     scrolled(&b)
 }
@@ -1627,6 +1710,103 @@ mod gtk_tests {
         assert_eq!(read.loadout.groups()[0].level(), Some(20));
         assert!(read.loadout.groups()[0].supports()[0].ends_with("SupportGemGlaciation"));
         assert_eq!(db.active().unwrap(), 0);
+        win.close();
+    }
+    #[test]
+    #[ignore = "requires a local GTK display"]
+    fn native_fresh_overview_shows_equipment_stats_gems_and_passive_windows() {
+        gtk::init().unwrap();
+        let db = Rc::new(Store::memory().unwrap());
+        let build = db
+            .create("Overview QA", "Witch", "Infernalist", false)
+            .unwrap();
+        let path = catalog::default_release();
+        let ctrl = Controller::open(&build, &path, db.clone(), Rc::new(|_| {})).unwrap();
+        let win = gtk::Window::builder()
+            .default_width(1030)
+            .default_height(900)
+            .build();
+        crate::build_view::install_theme(&win);
+        let links = std::array::from_fn(|i| gtk::Button::with_label(&format!("jump {i}")));
+        let page = overview(&build, ctrl.clone(), links);
+        win.set_child(Some(&page));
+        win.present();
+        while gtk::glib::MainContext::default().pending() {
+            gtk::glib::MainContext::default().iteration(false);
+        }
+        // Every acceptance window must be visible with useful empty states.
+        for title in ["Equipment", "Skill gems", "Passive Tree"] {
+            assert!(
+                find::<gtk::Label>(page.upcast_ref(), |l| l.text() == title).is_some(),
+                "fresh Overview must show the {title} window"
+            );
+        }
+        assert!(
+            find::<gtk::ToggleButton>(page.upcast_ref(), |b| b
+                .widget_name()
+                .starts_with("overview-slot-"))
+            .is_some(),
+            "fresh Overview must show the equipment silhouette"
+        );
+        assert!(find::<gtk::Label>(page.upcast_ref(), |l| l
+            .text()
+            .starts_with("0 planned items"))
+            .is_some());
+        assert!(find::<gtk::Label>(page.upcast_ref(), |l| l
+            .label()
+            .contains("Verified character subtotals"))
+            .is_some());
+        assert!(find::<gtk::Label>(page.upcast_ref(), |l| l
+            .text()
+            == "No skill groups selected.")
+            .is_some());
+        assert!(find::<gtk::Label>(page.upcast_ref(), |l| l
+            .text()
+            .starts_with("0 points allocated"))
+            .is_some());
+        assert!(find::<gtk::Label>(page.upcast_ref(), |l| l
+            .text()
+            .starts_with("No points spent yet"))
+            .is_some());
+        // Equip exact gear and record a level: counts and stats must follow.
+        ctrl.edit(|w, repo| {
+            let sceptre = "Metadata/Items/Weapons/OneHandWeapons/Sceptres/FourSceptre8";
+            w.loadout = w.loadout.equip(Slot::OffHand, Some(sceptre), repo)?;
+            w.level = Some(60);
+            Ok(())
+        })
+        .unwrap();
+        let links2 = std::array::from_fn(|i| gtk::Button::with_label(&format!("jump2 {i}")));
+        let page2 = overview(&build, ctrl.clone(), links2);
+        assert!(find::<gtk::Label>(page2.upcast_ref(), |l| l
+            .text()
+            .starts_with("1 planned item "))
+            .is_some());
+        assert!(find::<gtk::Label>(page2.upcast_ref(), |l| l
+            .label()
+            .starts_with("100 known Spirit"))
+            .is_some());
+        assert!(find::<gtk::Label>(page2.upcast_ref(), |l| l
+            .text()
+            .starts_with("0 points allocated"))
+            .is_some());
+        assert!(find::<gtk::Label>(page2.upcast_ref(), |l| l
+            .text()
+            .contains("tree points available at this level"))
+            .is_some(),
+            "level 60 must expose the campaign point budget");
+        // Narrow-width smoke: the stacked windows must lay out without breaking.
+        let narrow = gtk::Window::builder()
+            .default_width(420)
+            .default_height(800)
+            .build();
+        crate::build_view::install_theme(&narrow);
+        narrow.set_child(Some(&page2));
+        narrow.present();
+        while gtk::glib::MainContext::default().pending() {
+            gtk::glib::MainContext::default().iteration(false);
+        }
+        narrow.close();
         win.close();
     }
 }
