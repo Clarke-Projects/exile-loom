@@ -1422,7 +1422,7 @@ mod session_tests {
     }
     #[test]
     #[ignore = "requires a local GTK display"]
-    fn native_quiver_guided_pair_and_equipment_filters() {
+    fn native_bowless_quiver_and_equipment_filters() {
         use loadout::Slot;
         gtk::init().unwrap();
         let db = Rc::new(builds::Store::memory().unwrap());
@@ -1502,8 +1502,20 @@ mod session_tests {
         assert!(
             selected().is_some_and(|item| item.starts_with("Asphyxia's Wrath · Quivers · Unique"))
         );
-        assert!(!wait("inline-use-item").is_sensitive());
-        click("inline-choose-quiver-bow");
+        click("inline-use-item");
+        let bowless = snapshot();
+        assert_eq!(bowless.weapon_view, 2);
+        let off = bowless.swap_gear.as_ref().unwrap();
+        assert!(off.equipped(Slot::MainHand).is_none());
+        assert_eq!(off.equipped(Slot::OffHand), Some("unique:138"));
+        assert!(
+            !bowless
+                .calculation_items(&release)
+                .iter()
+                .any(|i| i["category"] == "Quivers")
+        );
+        open("nav-overview");
+        open("overview-slot-main");
         query("Artillery Bow");
         assert!(selected().is_some_and(|item| item.contains("base lvl 45")));
         let limit = wait("inline-item-level-filter")
@@ -1528,17 +1540,11 @@ mod session_tests {
             settle();
         }
         assert!(
-            selected().is_some_and(|item| item.starts_with("Asphyxia's Wrath · Quivers · Unique"))
-        );
-        assert!(
             snapshot()
-                .swap_gear
-                .as_ref()
-                .unwrap()
-                .equipped(Slot::OffHand)
-                .is_none()
+                .calculation_items(&release)
+                .iter()
+                .any(|i| i["category"] == "Quivers")
         );
-        click("inline-use-item");
         let saved = snapshot();
         assert_eq!(saved.weapon_view, 2);
         let pair = saved.swap_gear.unwrap();
@@ -1550,6 +1556,11 @@ mod session_tests {
         assert_eq!(pair.equipped(Slot::OffHand), Some("unique:138"));
         assert!(saved.loadout.equipped(Slot::MainHand).is_none());
         assert!(saved.loadout.equipped(Slot::OffHand).is_none());
+        click("inline-clear-slot");
+        let cleared = snapshot();
+        let still_there = cleared.swap_gear.unwrap();
+        assert!(still_there.equipped(Slot::MainHand).is_none());
+        assert_eq!(still_there.equipped(Slot::OffHand), Some("unique:138"));
         window.close();
         settle();
     }

@@ -222,7 +222,6 @@ pub enum Error {
     WrongGearSlot { slot: Slot, id: String },
     UnsupportedOffhand(String),
     TwoHandOffhand,
-    QuiverNeedsBow,
     DoubleSceptre,
     WrongGemKind(String),
     BadGroup,
@@ -251,7 +250,6 @@ impl fmt::Display for Error {
                 f,
                 "Remove the offhand before equipping a two-handed weapon."
             ),
-            QuiverNeedsBow => write!(f, "Equip a bow in this weapon set before using a quiver."),
             DoubleSceptre => write!(
                 f,
                 "Two-sceptre combinations are not supported in this editor."
@@ -416,9 +414,7 @@ impl Draft {
         for (&slot, id) in &self.gear {
             let spec = gear(id, r)?;
             if !spec.class.fits(slot) {
-                if slot == Slot::OffHand
-                    && matches!(spec.class, GearClass::Quiver | GearClass::OneHandWeapon)
-                {
+                if slot == Slot::OffHand && spec.class == GearClass::OneHandWeapon {
                     return Err(Error::UnsupportedOffhand(id.into()));
                 }
                 return Err(Error::WrongGearSlot {
@@ -433,8 +429,9 @@ impl Draft {
         if let Some(off) = hands.get(&Slot::OffHand).copied() {
             let main = hands.get(&Slot::MainHand).copied();
             match (main, off) {
-                (Some(GearClass::Bow), GearClass::Quiver) => {}
-                (_, GearClass::Quiver) => return Err(Error::QuiverNeedsBow),
+                // Store the quiver as an independent planned off hand.
+                // Its effects are only evaluated by a bow-aware calculation.
+                (_, GearClass::Quiver) => {}
                 (Some(GearClass::Bow | GearClass::TwoHandWeapon), _) => {
                     return Err(Error::TwoHandOffhand);
                 }
@@ -667,13 +664,13 @@ mod tests {
         let ranged = with_bow.equip(Slot::OffHand, Some(QUIVER), &r).unwrap();
         assert_eq!(ranged.equipped(Slot::OffHand), Some(QUIVER));
         assert_eq!(Draft::from_json(&ranged.to_json(), &r).unwrap(), ranged);
+        let switched = ranged.equip(Slot::MainHand, Some(TALISMAN), &r).unwrap();
+        assert_eq!(switched.equipped(Slot::OffHand), Some(QUIVER));
+        let quiver_first = empty.equip(Slot::OffHand, Some(QUIVER), &r).unwrap();
+        assert_eq!(quiver_first.equipped(Slot::MainHand), None);
         assert_eq!(
-            ranged.equip(Slot::MainHand, Some(TALISMAN), &r),
-            Err(Error::QuiverNeedsBow)
-        );
-        assert_eq!(
-            empty.equip(Slot::OffHand, Some(QUIVER), &r),
-            Err(Error::QuiverNeedsBow)
+            Draft::from_json(&quiver_first.to_json(), &r).unwrap(),
+            quiver_first
         );
         assert!(empty.equip(Slot::LifeFlask, Some(LIFE), &r).is_ok());
         assert!(empty.equip(Slot::ManaFlask, Some(LIFE), &r).is_err());

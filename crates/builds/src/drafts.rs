@@ -315,6 +315,11 @@ mod tests {
             gear.iter()
                 .any(|item| item["name"] == "Broadhead Quiver" && item["slot"] == "off")
         );
+        assert!(
+            w.calculation_items(&root)
+                .iter()
+                .any(|i| i["category"] == "Quivers")
+        );
         let flask = gear.iter().find(|item| item["slot"] == "mana").unwrap();
         assert_eq!(flask["name"], "Lavianga's Spirits");
         assert!(
@@ -325,13 +330,18 @@ mod tests {
                 .any(|l| l == "This Flask cannot be Used but applies its Effect constantly")
         );
         let talisman = "Metadata/Items/Weapons/TwoHandWeapons/Talismans/Talisman1";
-        assert!(
-            w.equip_base(loadout::Slot::MainHand, Some(talisman), &data)
-                .is_err()
-        );
-        w.equip_base(loadout::Slot::OffHand, None, &data).unwrap();
         w.equip_base(loadout::Slot::MainHand, Some(talisman), &data)
             .unwrap();
+        assert_eq!(Workspace::from_json(&w.to_json(), &root).unwrap(), w);
+        assert_eq!(
+            w.loadout.equipped(loadout::Slot::OffHand),
+            Some("Metadata/Items/Quivers/FourQuiver1")
+        );
+        assert!(
+            !w.calculation_items(&root)
+                .iter()
+                .any(|i| i["category"] == "Quivers")
+        );
         assert!(
             w.items(&root)
                 .iter()
@@ -711,6 +721,16 @@ impl Workspace {
     }
     pub fn items(&self, p: &Path) -> Vec<Value> {
         self.items_for_set(p, self.weapon_view)
+    }
+    pub fn calculation_items(&self, p: &Path) -> Vec<Value> {
+        let mut items = self.items(p);
+        if !items
+            .iter()
+            .any(|i| i["slot"] == "main" && i["category"] == "Bows")
+        {
+            items.retain(|i| !(i["slot"] == "off" && i["category"] == "Quivers"));
+        }
+        items
     }
     pub fn items_for_set(&self, p: &Path, set: u8) -> Vec<Value> {
         let r = Catalog::new(p);

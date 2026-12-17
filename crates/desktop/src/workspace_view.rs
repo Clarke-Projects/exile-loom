@@ -293,7 +293,7 @@ fn draft_report(
         .map(|(_, v)| calc::campaign::evaluate(&v).map(|p| p.totals))
         .transpose()?
         .unwrap_or_default();
-    let items = w.items(&ctrl.release);
+    let items = w.calculation_items(&ctrl.release);
     let mut result = calc::draft_sheet::evaluate(calc::draft_sheet::Input {
         class: base,
         level: w.level,
