@@ -198,6 +198,92 @@ fn passive(
     )
 }
 
+// The Overview graph is still a route preview, but its reward sockets edit
+// the same local ledger as the full Passive Tree. Reuse the campaign update
+// path from either entry point so calculated values never lag the saved choice.
+#[derive(Clone)]
+struct SnapshotCampaignUi {
+    host: gtk::glib::WeakRef<gtk::Box>,
+    stack: gtk::glib::WeakRef<gtk::Stack>,
+    model: Rc<RefCell<serde_json::Value>>,
+    ledger: Rc<RefCell<Option<serde_json::Value>>>,
+    gems: Rc<RefCell<Option<skill_browser::GemEdit>>>,
+    store: Rc<builds::Store>,
+    build: builds::Build,
+    persistent: bool,
+}
+impl SnapshotCampaignUi {
+    fn changed(&self) -> campaign_view::Changed {
+        let ui = self.clone();
+        Rc::new(move |ledger| {
+            ui.ledger.replace(Some(ledger.clone()));
+            let ui = ui.clone();
+            // The save handler still has to repaint its open reward dialog.
+            gtk::glib::idle_add_local_once(move || ui.render(true));
+        })
+    }
+
+    fn render(&self, preserve_position: bool) {
+        let (Some(host), Some(stack)) = (self.host.upgrade(), self.stack.upgrade()) else {
+            return;
+        };
+        let access = self.persistent.then(|| passive_view::HubAccess {
+            store: self.store.clone(),
+            build: self.build.clone(),
+            changed: self.changed(),
+        });
+        let page = build_view::overview_campaign(
+            &self.model.borrow(),
+            &stack,
+            self.ledger.borrow().as_ref(),
+            self.gems.borrow().clone(),
+            access,
+        );
+        if preserve_position && let Some(old) = host.first_child() {
+            // Patch only campaign-dependent sections. Keep the scroller,
+            // anchors, and rendered canvas (including zoom and pan) mounted.
+            for name in ["overview-guide-campaign", "overview-reward-summary"] {
+                if let (Some(target), Some(next)) = (
+                    find_overview_widget(&old, name).and_downcast::<gtk::Label>(),
+                    find_overview_widget(&page, name).and_downcast::<gtk::Label>(),
+                ) {
+                    target.set_text(&next.text());
+                }
+            }
+            for name in ["overview-reward-gear", "overview-reward-skills"] {
+                if let (Some(target), Some(next)) = (
+                    find_overview_widget(&old, name).and_downcast::<gtk::Box>(),
+                    find_overview_widget(&page, name).and_downcast::<gtk::Box>(),
+                ) {
+                    while let Some(w) = target.first_child() {
+                        target.remove(&w);
+                    }
+                    while let Some(w) = next.first_child() {
+                        next.remove(&w);
+                        target.append(&w);
+                    }
+                }
+            }
+        } else {
+            replace_page(&host, &page);
+        }
+    }
+}
+
+fn find_overview_widget(widget: &gtk::Widget, name: &str) -> Option<gtk::Widget> {
+    if widget.widget_name() == name {
+        return Some(widget.clone());
+    }
+    let mut child = widget.first_child();
+    while let Some(w) = child {
+        if let Some(found) = find_overview_widget(&w, name) {
+            return Some(found);
+        }
+        child = w.next_sibling();
+    }
+    None
+}
+
 fn tree_and_campaign(
     p: &Path,
     model: &serde_json::Value,
@@ -764,6 +850,18 @@ fn render_window(
                                     });
                                     w
                                 };
+                                let campaign_refresh =
+                                    Rc::new(std::cell::OnceCell::<std::rc::Weak<dyn Fn()>>::new());
+                                let on_campaign: campaign_view::Changed = {
+                                    let refresh = campaign_refresh.clone();
+                                    Rc::new(move |_| {
+                                        if let Some(f) =
+                                            refresh.get().and_then(std::rc::Weak::upgrade)
+                                        {
+                                            f();
+                                        }
+                                    })
+                                };
                                 replace_page(
                                     &ov,
                                     &workspace_view::overview(
@@ -783,6 +881,12 @@ fn render_window(
                                                 }
                                             })
                                         },
+                                        passive_view::HubAccess {
+                                            store: store.clone(),
+                                            build: chosen.clone(),
+                                            changed: on_campaign.clone(),
+                                        },
+                                        &campaign_refresh,
                                     ),
                                 );
                                 replace_page(
@@ -817,7 +921,7 @@ fn render_window(
                                         chosen.clone(),
                                         store.clone(),
                                         persistent,
-                                        Rc::new(|_| {}),
+                                        on_campaign,
                                         Some(controller),
                                         Rc::new(|_| {}),
                                     ),
@@ -934,15 +1038,17 @@ fn render_window(
                         })
                     };
                     let gem_action = gem_editor(&chosen);
-                    replace_page(
-                        &ov,
-                        &build_view::overview_campaign(
-                            &model,
-                            &stack,
-                            recorded.borrow().as_ref(),
-                            gem_action.clone(),
-                        ),
-                    );
+                    let campaign_ui = SnapshotCampaignUi {
+                        host: ov.downgrade(),
+                        stack: stack.downgrade(),
+                        model: live_model,
+                        ledger: recorded,
+                        gems: Rc::new(RefCell::new(gem_action.clone())),
+                        store: store.clone(),
+                        build: chosen.clone(),
+                        persistent,
+                    };
+                    campaign_ui.render(false);
                     let skill_host = vertical(0);
                     replace_page(&skill_host, &build_view::skills(&model, gem_action.clone()));
                     let progress_host = vertical(0);
@@ -971,15 +1077,13 @@ fn render_window(
                         );
                         let edit = if persistent && chosen.id != 0 {
                             let shared = Rc::new(RefCell::new(chosen.clone()));
-                            let (o, d, m, view, s, before) = (
-                                ov.downgrade(),
+                            let (d, m, view, before) = (
                                 diff.downgrade(),
                                 minions.downgrade(),
                                 skill_host.downgrade(),
-                                stack.downgrade(),
                                 capture.clone(),
                             );
-                            let (live, c) = (live_model.clone(), recorded.clone());
+                            let campaign_ui = campaign_ui.clone();
                             let progress = progress_host.downgrade();
                             let editor = gem_editor.clone();
                             let (projection_store, release) = (store.clone(), p.clone());
@@ -988,18 +1092,9 @@ fn render_window(
                                 let _ =
                                     projection_store.overlay_passives(&changed, &release, &mut v);
                                 let gem_action = editor(&changed);
-                                live.replace(v.clone());
-                                if let (Some(o), Some(s)) = (o.upgrade(), s.upgrade()) {
-                                    replace_page(
-                                        &o,
-                                        &build_view::overview_campaign(
-                                            &v,
-                                            &s,
-                                            c.borrow().as_ref(),
-                                            gem_action.clone(),
-                                        ),
-                                    );
-                                }
+                                campaign_ui.model.replace(v.clone());
+                                campaign_ui.gems.replace(gem_action.clone());
+                                campaign_ui.render(false);
                                 if let Some(d) = d.upgrade() {
                                     replace_page(
                                         &d,
@@ -1093,23 +1188,6 @@ fn render_window(
                     }
                     replace_page(&sk, &deck);
                     replace_page(&minions, &minions_view::page(&model));
-                    let campaign_change = {
-                        let (o, s) = (ov.downgrade(), stack.downgrade());
-                        Rc::new(move |ledger: &serde_json::Value| {
-                            recorded.replace(Some(ledger.clone()));
-                            if let (Some(o), Some(s)) = (o.upgrade(), s.upgrade()) {
-                                replace_page(
-                                    &o,
-                                    &build_view::overview_campaign(
-                                        &live_model.borrow(),
-                                        &s,
-                                        Some(ledger),
-                                        gem_action.clone(),
-                                    ),
-                                );
-                            }
-                        })
-                    };
                     if !preserve_tree {
                         replace_page(
                             &tr,
@@ -1119,7 +1197,7 @@ fn render_window(
                                 chosen.clone(),
                                 store.clone(),
                                 persistent,
-                                campaign_change,
+                                campaign_ui.changed(),
                                 None,
                                 after_route,
                             ),
@@ -2601,6 +2679,186 @@ mod session_tests {
         window.close();
         drop(db);
         std::fs::remove_dir_all(&folder).unwrap();
+    }
+
+    #[test]
+    #[ignore = "requires GTK and pinned catalog"]
+    fn native_overview_campaign_choices_are_fixed_exclusive_and_persistent() {
+        use calc::campaign::{self, State};
+        gtk::init().unwrap();
+        let db = Rc::new(builds::Store::memory().unwrap());
+        let release = catalog::default_release();
+        let app = gtk::Application::builder()
+            .application_id("io.github.demonmagus.OverviewRewardQA")
+            .flags(gtk::gio::ApplicationFlags::NON_UNIQUE)
+            .build();
+        app.register(None::<&gtk::gio::Cancellable>).unwrap();
+        let draft = db
+            .create("Overview reward QA", "Witch", "Infernalist", false)
+            .unwrap();
+        for build in [db.builtin_plan().unwrap(), draft] {
+            db.select(build.id).unwrap();
+            let original_route = db.load_route(build.id).unwrap();
+            let original_model = build.model(calc::planned());
+            window_session(
+                &app,
+                &release,
+                false,
+                Some("overview"),
+                false,
+                Some(db.clone()),
+            );
+            let window = app.active_window().unwrap();
+            let root = window.child().unwrap();
+            for _ in 0..10 {
+                settle();
+            }
+            let anchor = find(&root, |w| w.widget_name() == "overview-jump-tree")
+                .unwrap()
+                .downcast::<gtk::Button>()
+                .unwrap();
+            anchor.emit_clicked();
+            for _ in 0..10 {
+                settle();
+            }
+            let open = |phase| {
+                let deadline = std::time::Instant::now() + std::time::Duration::from_secs(8);
+                let button = loop {
+                    if let Some(b) = find(&root, |w| {
+                        w.is_mapped()
+                            && w.downcast_ref::<gtk::Button>()
+                                .is_some_and(|b| b.label().as_deref() == Some("Reward sockets"))
+                    }) {
+                        break b.downcast::<gtk::Button>().unwrap();
+                    }
+                    assert!(
+                        std::time::Instant::now() < deadline,
+                        "reward controls mounted in Overview: build {} {phase}; graph={:?}",
+                        build.id,
+                        find(&root, |w| w.widget_name() == "overview-embedded-tree")
+                            .and_then(|w| w.first_child())
+                            .map(|w| (w.type_().name(), w.is_mapped(), w.height()))
+                    );
+                    settle();
+                };
+                button.emit_clicked();
+                settle();
+                gtk::Window::list_toplevels()
+                    .into_iter()
+                    .filter_map(|w| w.downcast::<gtk::Window>().ok())
+                    .find(|w| {
+                        w.is_mapped() && w.title().as_deref() == Some("Campaign reward socket")
+                    })
+                    .unwrap()
+            };
+            let choose_slot = |form: &gtk::Widget, i| {
+                find(form, |w| w.widget_name() == "campaign-hub-slot")
+                    .unwrap()
+                    .downcast::<gtk::DropDown>()
+                    .unwrap()
+                    .set_selected(i);
+                settle();
+                assert!(find(form, |w| w.widget_name() == "campaign-hub-reward").is_none());
+            };
+            let radio = |form: &gtk::Widget, id: &str| {
+                let key = format!("campaign-hub-choice-{id}");
+                find(form, |w| w.widget_name() == key)
+                    .unwrap()
+                    .downcast::<gtk::CheckButton>()
+                    .unwrap()
+            };
+            let all = [
+                (3, "clans", &["kabala", "sun"][..]),
+                (5, "draught", &["stone", "veil", "clarity"]),
+                (8, "justice", &["life", "mana"]),
+                (9, "lesson", &["kaom", "rakiata"]),
+                (11, "tawhoa", &["dex", "res"]),
+                (12, "tasalio", &["int", "res"]),
+                (13, "ngamahu", &["str", "res"]),
+            ];
+            let dialog = open("initial");
+            let overview_offset = || {
+                find(&root, |w| {
+                    w.is_mapped() && w.widget_name() == "overview-scroll"
+                })
+                .unwrap()
+                .downcast::<gtk::ScrolledWindow>()
+                .unwrap()
+                .vadjustment()
+                .value()
+            };
+            let original_offset = overview_offset();
+            assert!(original_offset > 300.0);
+            let form = dialog.child().unwrap();
+            for reward in campaign::verified_hub_rewards() {
+                choose_slot(&form, reward.slot as u32);
+                assert!(
+                    find(&form, |w| w
+                        .downcast_ref::<gtk::Label>()
+                        .is_some_and(|l| l.text() == reward.title))
+                    .is_some()
+                );
+            }
+            assert!(db.load_campaign(build.id).unwrap().is_none());
+            for (slot, reward, choices) in all {
+                choose_slot(&form, slot);
+                for id in choices {
+                    let before = db.load_campaign(build.id).unwrap();
+                    radio(&form, id).set_active(true);
+                    assert_eq!(
+                        choices
+                            .iter()
+                            .filter(|x| radio(&form, x).is_active())
+                            .count(),
+                        1
+                    );
+                    assert_eq!(db.load_campaign(build.id).unwrap(), before);
+                    find(&form, |w| {
+                        w.downcast_ref::<gtk::Button>()
+                            .is_some_and(|b| b.label().as_deref() == Some("Save reward choice"))
+                    })
+                    .unwrap()
+                    .downcast::<gtk::Button>()
+                    .unwrap()
+                    .emit_clicked();
+                    settle();
+                    let (_, doc) = db.load_campaign(build.id).unwrap().unwrap();
+                    let report = campaign::evaluate(&doc).unwrap();
+                    assert_eq!(
+                        report.rows.iter().find(|r| r.id == reward).unwrap().state,
+                        State::Claimed(id)
+                    );
+                    assert_eq!(report.totals.campaign_weapon_set_points, 0);
+                }
+            }
+            dialog.close();
+            for _ in 0..10 {
+                settle();
+            }
+            assert!(
+                (overview_offset() - original_offset).abs() <= 40.0,
+                "build {} jumped after save: {} → {}",
+                build.id,
+                original_offset,
+                overview_offset()
+            );
+            let reopened = open("after save");
+            let form = reopened.child().unwrap();
+            for (slot, _, choices) in all {
+                choose_slot(&form, slot);
+                assert!(radio(&form, choices.last().unwrap()).is_active());
+            }
+            assert_eq!(db.load_route(build.id).unwrap(), original_route);
+            assert_eq!(
+                db.active_build().unwrap().model(calc::planned()),
+                original_model
+            );
+            assert_eq!(db.active().unwrap(), build.id);
+            assert_eq!(db.list().unwrap().len(), 2);
+            reopened.close();
+            window.close();
+            settle();
+        }
     }
 
     #[test]

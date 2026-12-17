@@ -1763,7 +1763,18 @@ mod gtk_tests {
             .build();
         crate::build_view::install_theme(&win);
         let links = std::array::from_fn(|i| gtk::Button::with_label(&format!("jump {i}")));
-        let page = overview(&build, ctrl.clone(), links, Rc::new(|_| {}));
+        let page = overview(
+            &build,
+            ctrl.clone(),
+            links,
+            Rc::new(|_| {}),
+            crate::passive_view::HubAccess {
+                store: ctrl.store.clone(),
+                build: build.clone(),
+                changed: Rc::new(|_| {}),
+            },
+            &OnceCell::new(),
+        );
         win.set_child(Some(&page));
         win.present();
         while gtk::glib::MainContext::default().pending() {
@@ -1852,7 +1863,18 @@ mod gtk_tests {
         })
         .unwrap();
         let links2 = std::array::from_fn(|i| gtk::Button::with_label(&format!("jump2 {i}")));
-        let page2 = overview(&build, ctrl.clone(), links2, Rc::new(|_| {}));
+        let page2 = overview(
+            &build,
+            ctrl.clone(),
+            links2,
+            Rc::new(|_| {}),
+            crate::passive_view::HubAccess {
+                store: ctrl.store.clone(),
+                build: build.clone(),
+                changed: Rc::new(|_| {}),
+            },
+            &OnceCell::new(),
+        );
         assert!(
             find::<gtk::Label>(page2.upcast_ref(), |l| l
                 .text()

@@ -536,8 +536,12 @@ pub fn page_editable(release: &Path, build: &Value, edit: Option<PassiveEdit>) -
     page_inner(release, build, edit, false, None, None)
 }
 
-pub(super) fn overview_preview(release: &Path, build: &Value) -> gtk::Box {
-    page_inner(release, build, None, true, None, None)
+pub(super) fn overview_preview(
+    release: &Path,
+    build: &Value,
+    access: Option<HubAccess>,
+) -> gtk::Box {
+    page_inner(release, build, None, true, access, None)
 }
 
 pub(super) fn with_hub(
@@ -2024,11 +2028,11 @@ fn page_inner(
                 }
             });
             tools.append(&centre);
-            if !inline {
+            {
                 let select = gtk::Button::with_label("Reward sockets");
                 select.connect_clicked({
                     let (hub, redraw) = (hub.clone(), redraw.clone());
-                    move |b| hub.inspect(b, 0, redraw.clone())
+                    move |b| hub.inspect(b, None, redraw.clone())
                 });
                 tools.append(&select);
             }
@@ -2067,7 +2071,7 @@ fn page_inner(
             {
                 hover.set(None);
                 redraw();
-                hub.inspect(&a, slot, redraw.clone());
+                hub.inspect(&a, Some(slot), redraw.clone());
                 return;
             }
             let ids = ids.borrow();
@@ -3127,7 +3131,7 @@ mod gtk_tests {
             for inline in [false, true] {
                 let saves = Rc::new(Cell::new(0));
                 let view = if inline {
-                    overview_preview(&db, &doc)
+                    overview_preview(&db, &doc, None)
                 } else {
                     with_hub(
                         &db,
