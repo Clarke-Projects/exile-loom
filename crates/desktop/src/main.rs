@@ -2605,6 +2605,110 @@ mod session_tests {
 
     #[test]
     #[ignore = "requires the real GTK window and pinned catalog"]
+    fn native_hub_exclusive_campaign_choices_replace_and_reopen() {
+        use calc::campaign::{self, State};
+        gtk::init().unwrap();
+        let db = Rc::new(builds::Store::memory().unwrap());
+        let build = db
+            .create("Exclusive rewards QA", "Witch", "Infernalist", false)
+            .unwrap();
+        db.select(build.id).unwrap();
+        let release = catalog::default_release();
+        let app = gtk::Application::builder()
+            .application_id("io.github.demonmagus.ExclusiveRewardQA")
+            .flags(gtk::gio::ApplicationFlags::NON_UNIQUE)
+            .build();
+        app.register(None::<&gtk::gio::Cancellable>).unwrap();
+        window_session(&app, &release, false, Some("tree"), false, Some(db.clone()));
+        let window = app.active_window().unwrap();
+        let root = window.child().unwrap();
+        settle();
+        let button = |w: &gtk::Widget, name: &str| {
+            find(w, |w| {
+                w.downcast_ref::<gtk::Button>()
+                    .is_some_and(|b| b.label().as_deref() == Some(name))
+            })
+            .unwrap()
+            .downcast::<gtk::Button>()
+            .unwrap()
+        };
+        let open = || {
+            button(&root, "Reward sockets").emit_clicked();
+            settle();
+            gtk::Window::list_toplevels()
+                .into_iter()
+                .filter_map(|w| w.downcast::<gtk::Window>().ok())
+                .find(|w| w.title().as_deref() == Some("Campaign reward socket"))
+                .unwrap()
+        };
+        let select = |form: &gtk::Widget, i| {
+            find(form, |w| w.widget_name() == "campaign-hub-slot")
+                .unwrap()
+                .downcast::<gtk::DropDown>()
+                .unwrap()
+                .set_selected(i);
+            settle();
+        };
+        let radio = |form: &gtk::Widget, id| {
+            let name = format!("campaign-hub-choice-{id}");
+            find(form, |w| w.widget_name() == name)
+                .unwrap_or_else(|| panic!("Missing choice {id}"))
+                .downcast::<gtk::CheckButton>()
+                .unwrap()
+        };
+        let read = |key| {
+            let (_, doc) = db.load_campaign(build.id).unwrap().unwrap();
+            let report = campaign::evaluate(&doc).unwrap();
+            assert_eq!(report.totals.campaign_weapon_set_points, 0);
+            report.rows.into_iter().find(|r| r.id == key).unwrap().state
+        };
+        let dialog = open();
+        let form = dialog.child().unwrap();
+        select(&form, 3);
+        assert!(db.load_campaign(build.id).unwrap().is_none());
+        for (active, other) in [("kabala", "sun"), ("sun", "kabala"), ("kabala", "sun")] {
+            radio(&form, active).set_active(true);
+            assert!(!radio(&form, other).is_active());
+            button(&form, "Save reward choice").emit_clicked();
+            settle();
+            assert_eq!(read("clans"), State::Claimed(active));
+        }
+        select(&form, 5);
+        for active in ["stone", "veil", "clarity"] {
+            radio(&form, active).set_active(true);
+            assert!(
+                ["stone", "veil", "clarity"]
+                    .into_iter()
+                    .filter(|&id| radio(&form, id).is_active())
+                    .eq([active])
+            );
+            button(&form, "Save reward choice").emit_clicked();
+            settle();
+            assert_eq!(read("draught"), State::Claimed(active));
+        }
+        select(&form, 14);
+        assert_eq!(read("vial"), State::Unknown);
+        assert!(
+            find(&form, |w| w
+                .downcast_ref::<gtk::Label>()
+                .is_some_and(|l| l.text() == "5% increased maximum Life"))
+            .is_some()
+        );
+        dialog.close();
+        settle();
+        let reopened = open();
+        let form = reopened.child().unwrap();
+        select(&form, 3);
+        assert!(radio(&form, "kabala").is_active());
+        select(&form, 5);
+        assert!(radio(&form, "clarity").is_active());
+        assert!(db.load_route(build.id).unwrap().is_none());
+        reopened.close();
+        window.close();
+    }
+
+    #[test]
+    #[ignore = "requires the real GTK window and pinned catalog"]
     fn native_campaign_hub_matches_without_claiming_or_spending() {
         use calc::campaign::{self, State};
         gtk::init().unwrap();
