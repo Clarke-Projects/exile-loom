@@ -42,12 +42,7 @@ fn texture(path: PathBuf, max_edge: Option<i32>) -> Option<gtk::gdk::Texture> {
             cache.push_front(hit);
             return Some(texture);
         }
-        let p = if edge > 0 {
-            gtk::gdk_pixbuf::Pixbuf::from_file_at_scale(&path, edge, edge, true)
-        } else {
-            gtk::gdk_pixbuf::Pixbuf::from_file(&path)
-        }
-        .ok()?;
+        let p = crate::image_assets::pixbuf_from_path(&path, max_edge).ok()?;
         let t = gtk::gdk::Texture::for_pixbuf(&p);
         cache.push_front((path, edge, t.clone()));
         if cache.len() > 256 {

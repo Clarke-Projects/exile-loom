@@ -118,54 +118,44 @@ const NATIVE: [NativeReward; campaign::HUB_SLOTS] = [
     icon!("gemcrust", "a5skull", "a5skullunallocated"),
 ];
 
-#[derive(Clone, Default)]
+#[derive(Clone)]
 pub(super) struct SocketArt {
-    active: Option<Texture>,
-    inactive: Option<Texture>,
-    variants: Vec<Option<Texture>>,
+    active: Texture,
+    inactive: Texture,
+    variants: Vec<Texture>,
 }
 impl SocketArt {
-    pub(super) fn texture(&self, claimed: bool, choice: u8) -> Option<&Texture> {
-        if !claimed {
-            self.inactive.as_ref()
-        } else if choice > 0 && !self.variants.is_empty() {
-            self.variants
-                .get(usize::from(choice - 1))
-                .and_then(Option::as_ref)
+    pub(super) fn texture(&self, claimed: bool, choice: u8) -> &Texture {
+        if claimed {
+            choice
+                .checked_sub(1)
+                .and_then(|i| self.variants.get(usize::from(i)))
+                .unwrap_or(&self.active)
         } else {
-            self.active.as_ref()
+            &self.inactive
         }
-    }
-    pub(super) fn complete(&self) -> bool {
-        self.active.is_some()
-            && self.inactive.is_some()
-            && self.variants.iter().all(Option::is_some)
     }
 }
 thread_local! {
-    static NATIVE_TEXTURES: [SocketArt; campaign::HUB_SLOTS] = {
-        let icons = NATIVE.map(|row| {
-            let load = |bytes| super::texture(bytes, 168).ok();
-            SocketArt {
-                active: load(row.active),
-                inactive: load(row.inactive),
-                variants: row.variants.iter().map(|bytes| load(bytes)).collect(),
-            }
-        });
-        let missing: Vec<_> = NATIVE.iter().zip(&icons)
-            .filter_map(|(row, art)| (!art.complete()).then_some(row.reward))
-            .collect();
-        if !missing.is_empty() {
-            eprintln!("Exile Loom hub: artwork unavailable or incomplete for {}; using numbered sockets where needed.", missing.join(", "));
-        }
-        icons
-    };
+    static NATIVE_TEXTURES: Result<[SocketArt; campaign::HUB_SLOTS], String> = NATIVE
+        .iter().map(|row| {
+            let load = |bytes| super::texture(bytes, 168)
+                .map_err(|e| format!("{} reward image: {e}", row.reward));
+            Ok(SocketArt {
+                active: load(row.active)?,
+                inactive: load(row.inactive)?,
+                variants: row.variants.iter().map(|&bytes| load(bytes)).collect::<Result<_, _>>()?,
+            })
+        })
+        .collect::<Result<Vec<_>, String>>()
+        .and_then(|images| images.try_into().map_err(|_| "invalid socket artwork table length".into()));
 }
-pub(super) fn socket_textures() -> [SocketArt; campaign::HUB_SLOTS] {
-    // All embedded rows are bound to the exact ruleset for this ring.
-    debug_assert!((0..campaign::HUB_SLOTS).all(|slot| {
-        campaign::hub_reward(slot).is_some_and(|row| row.id == NATIVE[slot].reward)
-    }));
+pub(super) fn socket_textures() -> Result<[SocketArt; campaign::HUB_SLOTS], String> {
+    if !(0..campaign::HUB_SLOTS)
+        .all(|slot| campaign::hub_reward(slot).is_some_and(|row| row.id == NATIVE[slot].reward))
+    {
+        return Err("socket artwork does not match the fixed reward table".into());
+    }
     NATIVE_TEXTURES.with(Clone::clone)
 }
 #[cfg(test)]

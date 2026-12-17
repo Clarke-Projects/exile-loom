@@ -55,29 +55,24 @@ pub(super) const DIAMETER: f64 = 3000.;
 pub(super) const RIM_RATIO: f64 = 4008. / 3000.;
 
 thread_local! {
-    static HUB_FRAME: [Option<Texture>; 2] = [
-        checked_texture("rim illumination", include_bytes!("../../../assets/passive-tree/hub-active.webp"), 2200),
-        checked_texture("hub frame", include_bytes!("../../../assets/passive-tree/hub-frame.webp"), 2200),
-    ];
+    static HUB_FRAME: Result<[Texture; 2], String> = load_frame();
 }
-
-fn texture(data: &'static [u8], side: i32) -> Result<Texture, gtk::glib::Error> {
-    let stream = gtk::gio::MemoryInputStream::from_bytes(&gtk::glib::Bytes::from_static(data));
-    gtk::gdk_pixbuf::Pixbuf::from_stream_at_scale(
-        &stream,
-        side,
-        side,
-        true,
-        None::<&gtk::gio::Cancellable>,
-    )
-    .map(|image| Texture::for_pixbuf(&image))
+fn load_frame() -> Result<[Texture; 2], String> {
+    Ok([
+        texture(
+            include_bytes!("../../../assets/passive-tree/hub-active.webp"),
+            2200,
+        )
+        .map_err(|e| format!("rim illumination: {e}"))?,
+        texture(
+            include_bytes!("../../../assets/passive-tree/hub-frame.webp"),
+            2200,
+        )
+        .map_err(|e| format!("hub frame: {e}"))?,
+    ])
 }
-fn checked_texture(role: &str, data: &'static [u8], side: i32) -> Option<Texture> {
-    texture(data, side)
-        .inspect_err(|e| {
-            eprintln!("Exile Loom hub: {role} could not decode ({e}); rewards remain available.")
-        })
-        .ok()
+fn texture(data: &'static [u8], side: i32) -> Result<Texture, String> {
+    crate::image_assets::webp(data, Some(side)).map(|image| Texture::for_pixbuf(&image))
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Default)]
@@ -96,9 +91,10 @@ pub(crate) struct HubAccess {
 }
 #[derive(Clone)]
 pub(super) struct Hub {
-    portrait: Option<Texture>,
-    socket: Option<Texture>,
-    lit_socket: Option<Texture>,
+    portrait: Texture,
+    rim: [Texture; 2],
+    socket: Texture,
+    lit_socket: Texture,
     quest_icons: [rewards::SocketArt; campaign::HUB_SLOTS],
     clan_icons: [Option<Texture>; 2],
     access: Option<HubAccess>,
@@ -112,29 +108,36 @@ impl Hub {
         class: &str,
         ascendancy: Option<&str>,
         access: Option<HubAccess>,
-    ) -> Option<Self> {
+    ) -> Result<Self, String> {
         // IDs come from the pinned catalog. Never borrow another class's
         // portrait just to fill the centre if no artwork is available.
         let id = ascendancy.unwrap_or(class);
-        let portrait = checked_texture(id, portraits::bytes(id)?, 1500);
+        let portrait = texture(
+            portraits::bytes(id).ok_or_else(|| format!("no exact portrait for {id}"))?,
+            1500,
+        )
+        .map_err(|e| format!("{id} portrait: {e}"))?;
+        let rim = HUB_FRAME.with(Clone::clone)?;
         let socket = |name| {
-            let [x, y, w, h] = art.rect("frame", name)?;
-            Some(Texture::for_pixbuf(
-                &art.images.get("frame")?.new_subpixbuf(x, y, w, h),
-            ))
+            let [x, y, w, h] = art
+                .rect("frame", name)
+                .ok_or_else(|| format!("no verified atlas region for {name}"))?;
+            let frame = art.images.get("frame").ok_or("missing frame atlas")?;
+            Ok::<_, String>(Texture::for_pixbuf(&frame.new_subpixbuf(x, y, w, h)))
         };
         let hub = Self {
             portrait,
-            socket: socket("frame:AscendancyFrameNotableUnallocated"),
-            lit_socket: socket("frame:AscendancyFrameNotableAllocated"),
-            quest_icons: rewards::socket_textures(),
+            rim,
+            socket: socket("frame:AscendancyFrameNotableUnallocated")?,
+            lit_socket: socket("frame:AscendancyFrameNotableAllocated")?,
+            quest_icons: rewards::socket_textures()?,
             clan_icons: rewards::clan_textures(release),
             access,
             states: Rc::new(Cell::new([Marker::Unmatched; campaign::HUB_SLOTS])),
             choices: Default::default(),
         };
         hub.reload();
-        Some(hub)
+        Ok(hub)
     }
     pub fn reload(&self) {
         let mut states = [Marker::Unmatched; campaign::HUB_SLOTS];
@@ -172,11 +175,6 @@ impl Hub {
     }
     pub fn width(&self) -> f64 {
         DIAMETER
-    }
-    pub fn degraded(&self) -> bool {
-        self.portrait.is_none()
-            || self.quest_icons.iter().any(|icon| !icon.complete())
-            || HUB_FRAME.with(|images| images.iter().any(Option::is_none))
     }
     fn rect(cx: f64, cy: f64, r: f64) -> gtk::graphene::Rect {
         gtk::graphene::Rect::new(
@@ -218,24 +216,13 @@ impl Hub {
         let rect = Self::rect(x, y, r);
         target.push_rounded_clip(&gtk::gsk::RoundedRect::from_rect(rect, r as f32));
         target.append_color(&gtk::gdk::RGBA::new(0.055, 0.043, 0.037, 1.), &rect);
-        if let Some(portrait) = &self.portrait {
-            target.append_texture(portrait, &rect);
-        }
+        target.append_texture(&self.portrait, &rect);
         target.pop();
 
         let ring = Self::rect(x, y, r * RIM_RATIO);
-        HUB_FRAME.with(|images| {
-            for texture in images.iter().flatten() {
-                target.append_texture(texture, &ring);
-            }
-            if images[1].is_none() {
-                let cairo = target.append_cairo(&ring);
-                cairo.set_source_rgb(0.45, 0.33, 0.17);
-                cairo.set_line_width((r * 0.012).clamp(1.0, 4.0));
-                cairo.arc(x, y, r * 1.04, 0., TAU);
-                let _ = cairo.stroke();
-            }
-        });
+        for texture in &self.rim {
+            target.append_texture(texture, &ring);
+        }
     }
     /// Draw on the canvas surface, not a second GtkTooltip or an overlay
     /// that changes GTK allocation during hover-to-modal input.
@@ -353,19 +340,15 @@ impl Hub {
             fill.add_color_stop_rgb(1., 0.054, 0.043, 0.030);
             let _ = base.set_source(&fill);
             let _ = base.paint();
-            if let Some(socket) = if (claimed && !clan) || highlight {
+            let socket = if (claimed && !clan) || highlight {
                 &self.lit_socket
             } else {
                 &self.socket
-            } {
-                t.append_texture(socket, &rect);
-            }
+            };
+            t.append_texture(socket, &rect);
             let selected = self.choices.get()[i];
-            let icon = self.quest_icons[i].texture(claimed, selected);
-            if let Some(image) = icon {
-                // Keep the original sprite's transparent margins.
-                t.append_texture(image, &rect);
-            }
+            // Keep the original sprite's transparent margins.
+            t.append_texture(self.quest_icons[i].texture(claimed, selected), &rect);
             t.pop();
             let c = t.append_cairo(&Self::rect(x, y, r + 3.));
             if highlight {
@@ -374,28 +357,7 @@ impl Hub {
                 c.arc(x, y, r + 1.4, 0., TAU);
                 let _ = c.stroke();
             }
-            if icon.is_none() {
-                // Plain visual fallback, not artwork for a different reward.
-                c.set_line_width(1.2);
-                if claimed {
-                    c.set_source_rgb(0.91, 0.81, 0.60);
-                } else {
-                    c.set_source_rgb(0.72, 0.68, 0.58);
-                }
-                c.arc(x, y, r - 1., 0., TAU);
-                let _ = c.stroke();
-                let glyph = (i + 1).to_string();
-                c.select_font_face("Serif", FontSlant::Normal, FontWeight::Bold);
-                c.set_font_size((r * 0.9).max(8.));
-                if let Ok(e) = c.text_extents(&glyph) {
-                    c.move_to(
-                        x - e.width() / 2. - e.x_bearing(),
-                        y - e.height() / 2. - e.y_bearing(),
-                    );
-                    let _ = c.show_text(&glyph);
-                }
-            }
-            if (!clan || icon.is_none()) && selected > 0 {
+            if !clan && selected > 0 {
                 // A recorded choice remains legible without covering the art.
                 let bx = x + r * 0.49;
                 let by = y + r * 0.49;
@@ -759,95 +721,6 @@ impl Hub {
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[test]
-    #[ignore = "requires GTK display"]
-    fn native_reward_hub_keeps_fixed_sockets_and_choice_saves_without_artwork() {
-        gtk::init().unwrap();
-        let db = Rc::new(builds::Store::memory().unwrap());
-        let build = db
-            .create("Missing hub art QA", "Witch", "Infernalist", false)
-            .unwrap();
-        let mut hub = Hub::new(
-            &Art::new(),
-            &catalog::default_release(),
-            "Witch",
-            Some("Witch1"),
-            Some(HubAccess {
-                store: db.clone(),
-                build: build.clone(),
-                changed: Rc::new(|_| {}),
-            }),
-        )
-        .unwrap();
-        hub.portrait = checked_texture("fixture", b"not an image", 1500);
-        hub.socket = None;
-        hub.lit_socket = None;
-        hub.quest_icons = std::array::from_fn(|_| rewards::SocketArt::default());
-        assert!(hub.degraded());
-        let p = Projection {
-            x: 0.,
-            y: 0.,
-            w: 1000.,
-            h: 900.,
-            z: 0.19,
-        };
-        let snapshot = gtk::Snapshot::new();
-        hub.background(&snapshot, p);
-        hub.foreground(&snapshot, p, Some(5));
-        assert!(snapshot.to_node().is_some());
-        let (_, x, y, _) = Hub::slots(p).find(|(i, ..)| *i == 5).unwrap();
-        assert_eq!(hub.hit(p, x, y), Some(5));
-        let win = gtk::Window::new();
-        hub.inspect(&win, hub.hit(p, x, y), Rc::new(|| {}));
-        let dialog = gtk::Window::list_toplevels()
-            .into_iter()
-            .filter_map(|w| w.downcast::<gtk::Window>().ok())
-            .find(|w| w.title().as_deref() == Some("Campaign reward socket"))
-            .unwrap();
-        fn find(
-            w: &gtk::Widget,
-            predicate: impl Fn(&gtk::Widget) -> bool + Copy,
-        ) -> Option<gtk::Widget> {
-            if predicate(w) {
-                return Some(w.clone());
-            }
-            let mut child = w.first_child();
-            while let Some(c) = child {
-                if let Some(hit) = find(&c, predicate) {
-                    return Some(hit);
-                }
-                child = c.next_sibling();
-            }
-            None
-        }
-        let form = dialog.child().unwrap();
-        assert!(find(&form, |w| w.widget_name() == "campaign-hub-slot").is_none());
-        let choice = find(&form, |w| w.widget_name() == "campaign-hub-choice-clarity")
-            .unwrap()
-            .downcast::<gtk::CheckButton>()
-            .unwrap();
-        choice.set_active(true);
-        assert!(db.load_campaign(build.id).unwrap().is_none());
-        find(&form, |w| {
-            w.downcast_ref::<gtk::Button>()
-                .is_some_and(|b| b.label().as_deref() == Some("Save reward choice"))
-        })
-        .unwrap()
-        .downcast::<gtk::Button>()
-        .unwrap()
-        .emit_clicked();
-        let (_, saved) = db.load_campaign(build.id).unwrap().unwrap();
-        assert!(
-            campaign::evaluate(&saved)
-                .unwrap()
-                .rows
-                .iter()
-                .any(|r| r.id == "draught" && r.state == State::Claimed("clarity"))
-        );
-        assert!(db.load_route(build.id).unwrap().is_none());
-        dialog.close();
-    }
-
     #[test]
     #[ignore = "requires GTK display"]
     fn native_exclusive_hub_choices_switch_in_place_only_on_save() {

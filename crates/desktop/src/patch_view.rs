@@ -439,7 +439,8 @@ impl PatchUpdate {
                     else {
                         continue;
                     };
-                    let Ok(pixels) = gtk::gdk_pixbuf::Pixbuf::from_file(&verified.path) else {
+                    let Ok(pixels) = crate::image_assets::pixbuf_from_path(&verified.path, None)
+                    else {
                         continue;
                     };
                     let texture = gtk::gdk::Texture::for_pixbuf(&pixels);

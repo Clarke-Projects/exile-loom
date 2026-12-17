@@ -116,8 +116,7 @@ thread_local! {
     static PINNED_ART: Rc<Art> = Rc::new(Art::new());
 }
 fn load_art(bytes: &'static [u8]) -> Option<Pix> {
-    let s = gtk::gio::MemoryInputStream::from_bytes(&gtk::glib::Bytes::from_static(bytes));
-    Pix::from_stream(&s, None::<&gtk::gio::Cancellable>).ok()
+    crate::image_assets::webp(bytes, None).ok()
 }
 macro_rules! art_bytes {
     ($f:literal) => {
@@ -617,7 +616,14 @@ fn page_inner(
         &mut centers,
     ));
     let art = PINNED_ART.with(Clone::clone);
-    let hub = passive_hub::Hub::new(&art, release, class, active_ascendancy.as_deref(), access);
+    let hub = passive_hub::Hub::new(&art, release, class, active_ascendancy.as_deref(), access)
+        .map_err(|e| {
+            eprintln!("Exile Loom hub: {e}");
+            shell.append(&label(&format!(
+                "Could not open the original hub artwork: {e}"
+            )));
+        })
+        .ok();
     let hub_hover = Rc::new(Cell::new(None));
 
     let index: Rc<Vec<_>> = Rc::new(
@@ -1998,11 +2004,6 @@ fn page_inner(
             }
         });
         area.add_controller(motion);
-        if hub.degraded() {
-            history_tools.append(&label(
-                "Some hub artwork couldn’t load. The reward sockets are still usable.",
-            ));
-        }
         area.connect_map({
             let (hub, redraw) = (hub.clone(), redraw.clone());
             move |_| {

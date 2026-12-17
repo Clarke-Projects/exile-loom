@@ -14,6 +14,7 @@ mod filter_controls;
 mod filter_view;
 mod gear_diff;
 mod gear_roll_editor;
+mod image_assets;
 mod import_reference;
 mod jewel_view;
 mod mcp_clients;

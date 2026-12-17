@@ -17,7 +17,7 @@ pub fn header(win: &gtk::ApplicationWindow) -> gtk::HeaderBar {
     title.add_css_class("planner-brand");
     let brand = gtk::Box::new(gtk::Orientation::Horizontal, 8);
     let bytes =
-        gtk::glib::Bytes::from_static(include_bytes!("../../../assets/branding/planner.svg"));
+        gtk::glib::Bytes::from_static(include_bytes!("../../../assets/branding/planner.png"));
     let stream = gtk::gio::MemoryInputStream::from_bytes(&bytes);
     if let Ok(pixbuf) = gtk::gdk_pixbuf::Pixbuf::from_stream_at_scale(
         &stream,

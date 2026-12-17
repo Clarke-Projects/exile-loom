@@ -176,10 +176,7 @@ fn item_picture(item: Item) -> Option<gtk::Picture> {
         "Spirit Hold" => include_bytes!("../../../assets/equipment/99d035e3f654349238d3.webp"),
         _ => return None,
     };
-    let bytes = gtk::glib::Bytes::from_static(source);
-    let stream = gtk::gio::MemoryInputStream::from_bytes(&bytes);
-    let pixels =
-        gtk::gdk_pixbuf::Pixbuf::from_stream(&stream, None::<&gtk::gio::Cancellable>).ok()?;
+    let pixels = crate::image_assets::webp(source, None).ok()?;
     let image = gtk::Picture::for_paintable(&gtk::gdk::Texture::for_pixbuf(&pixels));
     image.set_size_request(58, 72);
     image.set_halign(gtk::Align::Start);
@@ -189,10 +186,7 @@ fn item_picture(item: Item) -> Option<gtk::Picture> {
 
 pub(super) fn socket_icon(id: &str, size: i32) -> Option<gtk::Picture> {
     let (_, name, art) = AUGMENTS.iter().find(|(k, _, _)| *k == id)?;
-    let bytes = gtk::glib::Bytes::from_static(art);
-    let stream = gtk::gio::MemoryInputStream::from_bytes(&bytes);
-    let pixels =
-        gtk::gdk_pixbuf::Pixbuf::from_stream(&stream, None::<&gtk::gio::Cancellable>).ok()?;
+    let pixels = crate::image_assets::webp(art, None).ok()?;
     let image = gtk::Picture::for_paintable(&gtk::gdk::Texture::for_pixbuf(&pixels));
     image.set_size_request(size, size);
     image.set_can_shrink(true);

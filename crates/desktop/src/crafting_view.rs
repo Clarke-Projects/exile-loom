@@ -150,8 +150,7 @@ fn orb_texture(binding: &str, size: i32) -> Option<gtk::gdk::Texture> {
         .map(PathBuf::from)
         .filter(|p| p.is_absolute())
         .unwrap_or_else(|| Path::new(catalog::ROOT).join("assets/catalog-art"));
-    let pixbuf =
-        gtk::gdk_pixbuf::Pixbuf::from_file_at_scale(root.join(rel), size, size, true).ok()?;
+    let pixbuf = crate::image_assets::pixbuf_from_path(&root.join(rel), Some(size)).ok()?;
     Some(gtk::gdk::Texture::for_pixbuf(&pixbuf))
 }
 struct View {

@@ -49,7 +49,7 @@ pub(crate) fn boxed_art_scaled(
     if !p.is_file() {
         return None;
     }
-    let pixels = gtk::gdk_pixbuf::Pixbuf::from_file_at_scale(p, pixels, pixels, true).ok()?;
+    let pixels = crate::image_assets::pixbuf_from_path(&p, Some(pixels)).ok()?;
     let image = gtk::Picture::for_paintable(&gtk::gdk::Texture::for_pixbuf(&pixels));
     image.set_size_request(request, request);
     image.set_can_shrink(true);
@@ -1154,7 +1154,8 @@ pub(super) fn chapter(kicker: &str, title: &str) -> gtk::Box {
     c
 }
 fn banner() -> Option<gtk::Picture> {
-    let p = gtk::gdk_pixbuf::Pixbuf::from_file(preview_assets().join("banner.png")).ok()?;
+    let p =
+        crate::image_assets::pixbuf_from_path(&preview_assets().join("banner.png"), None).ok()?;
     let image = gtk::Picture::for_paintable(&gtk::gdk::Texture::for_pixbuf(&p));
     image.set_content_fit(gtk::ContentFit::Cover);
     image.set_can_shrink(true);
