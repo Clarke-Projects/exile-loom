@@ -239,54 +239,33 @@ impl SnapshotCampaignUi {
             self.gems.borrow().clone(),
             access,
         );
-        // Retain the mounted canvas (zoom, pan and hover state) while replacing
-        // the summary and sheet. Its hub already reads the same live ledger.
-        let offset = host
-            .first_child()
-            .filter(|_| preserve_position)
-            .and_then(|old| find_overview_widget(&old, "overview-scroll"))
-            .and_downcast::<gtk::ScrolledWindow>()
-            .map(|scroller| scroller.vadjustment().value());
-        let canvas = if preserve_position {
-            host.first_child().and_then(|old| {
-                let graph = find_overview_widget(&old, "overview-embedded-tree")?
-                    .downcast::<gtk::Box>()
-                    .ok()?;
-                let canvas = graph.first_child()?;
-                canvas.first_child()?; // not the deferred-loading label
-                graph.remove(&canvas);
-                Some(canvas)
-            })
-        } else {
-            None
-        };
-        if let Some(canvas) = canvas
-            && let Some(graph) =
-                find_overview_widget(&page, "overview-embedded-tree").and_downcast::<gtk::Box>()
-        {
-            replace_page(&graph, &canvas);
-        }
-        replace_page(&host, &page);
-        if let Some(offset) = offset.filter(|offset| *offset > 0.0)
-            && let Some(scroller) =
-                find_overview_widget(&page, "overview-scroll").and_downcast::<gtk::ScrolledWindow>()
-        {
-            let frames = Cell::new(0);
-            scroller.add_tick_callback(move |scroller, _| {
-                let frame = frames.get() + 1;
-                frames.set(frame);
-                let adj = scroller.vadjustment();
-                let max = (adj.upper() - adj.page_size()).max(0.0);
-                // Reparenting the canvas can trigger intermediate layouts
-                // with a much smaller adjustment. Wait for the new size
-                // to accommodate the old offset (or clamp after 12 frames).
-                if adj.page_size() > 0.0 && (max >= offset - 3.0 || frame >= 12) {
-                    adj.set_value(offset.min(max));
-                    gtk::glib::ControlFlow::Break
-                } else {
-                    gtk::glib::ControlFlow::Continue
+        if preserve_position && let Some(old) = host.first_child() {
+            // Patch only campaign-dependent sections. Keep the scroller,
+            // anchors, and rendered canvas (including zoom and pan) mounted.
+            for name in ["overview-guide-campaign", "overview-reward-summary"] {
+                if let (Some(target), Some(next)) = (
+                    find_overview_widget(&old, name).and_downcast::<gtk::Label>(),
+                    find_overview_widget(&page, name).and_downcast::<gtk::Label>(),
+                ) {
+                    target.set_text(&next.text());
                 }
-            });
+            }
+            for name in ["overview-reward-gear", "overview-reward-skills"] {
+                if let (Some(target), Some(next)) = (
+                    find_overview_widget(&old, name).and_downcast::<gtk::Box>(),
+                    find_overview_widget(&page, name).and_downcast::<gtk::Box>(),
+                ) {
+                    while let Some(w) = target.first_child() {
+                        target.remove(&w);
+                    }
+                    while let Some(w) = next.first_child() {
+                        next.remove(&w);
+                        target.append(&w);
+                    }
+                }
+            }
+        } else {
+            replace_page(&host, &page);
         }
     }
 }

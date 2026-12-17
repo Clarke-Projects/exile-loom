@@ -1206,10 +1206,6 @@ fn mount_overview_tree(
         let (Some(doc), Some(host)) = (doc.upgrade(), host.upgrade()) else {
             return;
         };
-        if host.first_child().and_then(|w| w.first_child()).is_some() {
-            done.set(true);
-            return;
-        }
         let Some(bounds) = host.compute_bounds(&doc) else {
             return;
         };
@@ -1222,9 +1218,6 @@ fn mount_overview_tree(
         let access = access.clone();
         gtk::glib::idle_add_local_once(move || {
             let Some(host) = host.upgrade() else { return };
-            if host.first_child().and_then(|w| w.first_child()).is_some() {
-                return;
-            }
             let release = overview_release();
             while let Some(w) = host.first_child() {
                 host.remove(&w);
@@ -1582,7 +1575,9 @@ pub fn overview_campaign(
     let gear = vertical(13);
     gear.add_css_class("overview-chapter");
     gear.add_css_class("overview-equipment");
+    gear.set_widget_name("overview-reward-gear");
     let skills = vertical(10);
+    skills.set_widget_name("overview-reward-skills");
     skills.add_css_class("overview-chapter");
     let path = chapter("04  /  PATHING", "Passive Tree");
     for (key, name, target, n) in [
@@ -1636,6 +1631,9 @@ pub fn overview_campaign(
             "{regular} regular · {ascendancy} ascendancy nodes in the current calculation. {campaign_status}."
         ),
     );
+    if let Some(summary) = route.last_child().and_downcast::<gtk::Label>() {
+        summary.set_widget_name("overview-guide-campaign");
+    }
     let route_link = gtk::Button::with_label("See this passive route");
     route_link.set_halign(gtk::Align::Start);
     connect_anchor(&route_link, &scroller, &out, &path);
@@ -1817,9 +1815,11 @@ pub fn overview_campaign(
         skills.append(&evidence);
     }
 
-    path.append(&note_line(&format!(
+    let reward_status = note_line(&format!(
         "{regular} regular allocated · {ascendancy} ascendancy allocated. {campaign_status}."
-    )));
+    ));
+    reward_status.set_widget_name("overview-reward-summary");
+    path.append(&reward_status);
     path.append(&button_bar(
         stack,
         &[("tree", "Open route and campaign workspace")],
