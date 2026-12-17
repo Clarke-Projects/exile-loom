@@ -221,6 +221,7 @@ mod tests {
             .default_width(700)
             .default_height(520)
             .build();
+        crate::build_view::install_theme(&win);
         win.present();
         present(&win, ctrl.clone(), Slot::Body, Rc::new(|| {}));
         let dlg = gtk::Window::list_toplevels()

@@ -552,6 +552,7 @@ mod tests {
             .default_height(850)
             .child(&gear)
             .build();
+        crate::build_view::install_theme(&win);
         win.present();
         let search = find::<gtk::SearchEntry>(gear.upcast_ref(), "draft-item-search");
         search.set_text("Attuned Wand");
