@@ -14,7 +14,7 @@ pub mod spectres;
 
 pub type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 pub const DATASET: &str = "poe2-1.0.0.4-native-seed-v1";
-pub const CATALOG_SHA: &str = "cec2dda7e9752565243ba03b99838835b6288c9c8e8b3562702e5242b45dad9a";
+pub const CATALOG_SHA: &str = "9f06d1ece1ec7e3b9b52d8dc8ea756caa0054a656259759fa9039288d6302d72";
 pub const TREE_SHA: &str = "765bcfa6f95d7361d8f0dbd820a38b32fe0a02ecf616bfbac75eba4b8e0f5966";
 pub const ROOT: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../..");
 
@@ -604,8 +604,9 @@ mod codex_tests {
             ("unique:195", "One Hand Maces"), // Seeing Stars: Plated or Marching
             ("unique:124", "Tower Shields"),  // The Surrender: Stone or Vaal
             ("unique:242", "Life Flasks"),    // Pin template has one exact base
-            ("unique:129", "Unclassified (Shield)"), // Oaksworn is unresolved
-            ("unique:463", "Unclassified (Sword)"), // Agnar has no typed base
+            ("unique:129", "Crest Shields"),  // Oaksworn: poe2db fallback resolved Sigil Crest Shield (2026-12-17)
+            ("unique:451", "Belts"),          // Belmund's Bandolier: poe2db fallback (Loaded Belt), owner-reported Codex gap
+            ("unique:463", "Two Hand Swords"), // Agnar: poe2db fallback resolved Vampiric Longsword, matching its existing PoB template (2026-12-17)
         ] {
             let rows = codex_search_items(&p, ItemScope::Uniques, id, Some(class), ItemOrder::Type)
                 .unwrap();
