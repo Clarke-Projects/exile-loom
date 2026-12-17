@@ -18,6 +18,7 @@ mod gem_board;
 pub mod socket_editor;
 pub use gem_board::gem_board;
 type Changed = Rc<dyn Fn(&Workspace)>;
+type BoardRefresh = Rc<RefCell<Option<Weak<dyn Fn()>>>>;
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
 thread_local! {
@@ -909,7 +910,7 @@ pub fn skills(ctrl: Controller) -> gtk::Box {
     let deck = vertical(0);
     b.append(&advanced);
     b.append(&deck);
-    let board_after: Rc<RefCell<Option<Weak<dyn Fn()>>>> = Rc::new(RefCell::new(None));
+    let board_after: BoardRefresh = Rc::new(RefCell::new(None));
     let entries = Rc::new(RefCell::new(Vec::<catalog::GemMatch>::new()));
     let paint_links: Rc<dyn Fn()> = {
         let (g, w, c, a, ll, button) = (

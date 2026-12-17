@@ -44,16 +44,26 @@ fn art(
     catalog_art::codex_picture(release, module, &e.id, v["art"].as_str(), &e.name, size)
 }
 
+struct Search<'a> {
+    mode: Browse,
+    query: &'a str,
+    item_type: Option<&'a str>,
+    order: ItemOrder,
+}
+
 fn populate(
     list: &gtk::ListBox,
     status: &gtk::Label,
     rows: &Rc<RefCell<Vec<Entry>>>,
     release: &Path,
-    mode: Browse,
-    query: &str,
-    item_type: Option<&str>,
-    order: ItemOrder,
+    search: Search<'_>,
 ) {
+    let Search {
+        mode,
+        query,
+        item_type,
+        order,
+    } = search;
     list.unselect_all();
     while let Some(child) = list.first_child() {
         list.remove(&child);
@@ -578,13 +588,15 @@ pub(super) fn page(release: &Path) -> gtk::Box {
                 &status,
                 &rows,
                 &release,
-                mode(p.selected()),
-                &q.text(),
-                selected.as_deref(),
-                if s.selected() == 1 {
-                    ItemOrder::Type
-                } else {
-                    ItemOrder::Name
+                Search {
+                    mode: mode(p.selected()),
+                    query: &q.text(),
+                    item_type: selected.as_deref(),
+                    order: if s.selected() == 1 {
+                        ItemOrder::Type
+                    } else {
+                        ItemOrder::Name
+                    },
                 },
             );
         })

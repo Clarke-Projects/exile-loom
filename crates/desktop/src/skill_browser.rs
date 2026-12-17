@@ -239,16 +239,25 @@ fn report_panel(out: &gtk::Box, reports: &[SkillReport], g: &Value) {
         sources(out, &r.sources, "Calculation sources");
     }
 }
+struct InspectorContext<'a> {
+    model: &'a Rc<Value>,
+    reports: &'a [SkillReport],
+    requirements: Option<&'a calc::requirements::Report>,
+    recorded: &'a Value,
+}
 fn chosen_inspector(
     out: &gtk::Box,
-    model: &Rc<Value>,
-    reports: &Rc<Vec<SkillReport>>,
     source: &ViewData,
     group: &Value,
     slot: Option<usize>,
-    req: Option<&calc::requirements::Report>,
-    recorded: &Value,
+    context: InspectorContext<'_>,
 ) {
+    let InspectorContext {
+        model,
+        reports,
+        requirements: req,
+        recorded,
+    } = context;
     clear(out);
     let panel = card("skill-browser-inspector");
     panel.append(&style("SELECTED GEM", "kicker"));
@@ -1170,13 +1179,15 @@ pub(super) fn page(
             if let Some(g) = view.groups.get(i) {
                 chosen_inspector(
                     &host,
-                    &model,
-                    &reports,
                     view,
                     g,
                     chosen_slot.get(),
-                    req.as_ref().as_ref(),
-                    &fixture,
+                    InspectorContext {
+                        model: &model,
+                        reports: &reports,
+                        requirements: req.as_ref().as_ref(),
+                        recorded: &fixture,
+                    },
                 );
             } else {
                 clear(&host);

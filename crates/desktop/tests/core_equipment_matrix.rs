@@ -85,7 +85,7 @@ fn character_stats_are_independent_of_build_and_slot_count() {
                         chosen: [0; 3],
                         unassigned: 0,
                         ordinary: &[],
-                        campaign: campaign.clone(),
+                        campaign,
                         gear: &gear,
                     })
                     .unwrap_or_else(|e| {

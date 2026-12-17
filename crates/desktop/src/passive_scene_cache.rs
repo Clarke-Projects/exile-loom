@@ -262,6 +262,13 @@ pub(super) struct Sprite {
     outer: i32,
     factor: i32,
 }
+/// Destination geometry and pixel density for one atlas sprite.
+pub(super) struct SpritePlacement {
+    pub center: [f64; 2],
+    pub diameter: f64,
+    pub base: i32,
+    pub factor: i32,
+}
 #[derive(Default)]
 pub(super) struct SpriteCache {
     factor: i32,
@@ -275,12 +282,14 @@ impl SpriteCache {
         kind: &'static str,
         icon: Option<Rect>,
         frame: Option<Rect>,
-        x: f64,
-        y: f64,
-        diameter: f64,
-        base: i32,
-        factor: i32,
+        placement: SpritePlacement,
     ) -> bool {
+        let SpritePlacement {
+            center: [x, y],
+            diameter,
+            base,
+            factor,
+        } = placement;
         let size = diameter.round().max(1.) as i32;
         let outer = if frame.is_some() {
             (diameter * f64::from(base + 7) / f64::from(base))
@@ -624,11 +633,12 @@ impl OverviewCache {
                             "mastery",
                             d.mastery,
                             None,
-                            x,
-                            y,
-                            r * 3.1,
-                            40,
-                            factor,
+                            SpritePlacement {
+                                center: [x, y],
+                                diameter: r * 3.1,
+                                base: 40,
+                                factor,
+                            },
                         );
                     } else {
                         let small = !matches!(n.kind.as_str(), "keystone" | "notable" | "socket");
@@ -641,11 +651,12 @@ impl OverviewCache {
                             key,
                             d.icon[on as usize],
                             d.frame[on as usize],
-                            x,
-                            y,
-                            size,
-                            base,
-                            factor,
+                            SpritePlacement {
+                                center: [x, y],
+                                diameter: size,
+                                base,
+                                factor,
+                            },
                         ) {
                             dot_color(
                                 &canvas,
@@ -818,11 +829,12 @@ fn tile_raster(
                         "mastery",
                         d.mastery,
                         None,
-                        x,
-                        y,
-                        r * 3.1,
-                        40,
-                        factor,
+                        SpritePlacement {
+                            center: [x, y],
+                            diameter: r * 3.1,
+                            base: 40,
+                            factor,
+                        },
                     );
                     continue;
                 }
@@ -835,11 +847,12 @@ fn tile_raster(
                     if on { "active" } else { "inactive" },
                     d.icon[a],
                     d.frame[a],
-                    x,
-                    y,
-                    r * if small { 1.85 } else { 2.1 },
-                    if small { 13 } else { 20 },
-                    factor,
+                    SpritePlacement {
+                        center: [x, y],
+                        diameter: r * if small { 1.85 } else { 2.1 },
+                        base: if small { 13 } else { 20 },
+                        factor,
+                    },
                 ) {
                     dot_color(
                         &canvas,

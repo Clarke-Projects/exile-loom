@@ -252,7 +252,7 @@ impl Hub {
         let Some((_, x, y, r)) = Self::slots(p).find(|&(i, ..)| i == slot) else {
             return;
         };
-        let max_width = (p.w - 32.).min(365.).max(60.) as i32;
+        let max_width = (p.w - 32.).clamp(60., 365.) as i32;
         let layout = |text: &str, font: &str| {
             let l = widget.create_pango_layout(Some(text));
             l.set_font_description(Some(&gtk::pango::FontDescription::from_string(font)));

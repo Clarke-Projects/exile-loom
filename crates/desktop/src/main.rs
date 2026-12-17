@@ -284,16 +284,23 @@ fn find_overview_widget(widget: &gtk::Widget, name: &str) -> Option<gtk::Widget>
     None
 }
 
+struct TreeEvents {
+    campaign_saved: campaign_view::Changed,
+    route_saved: PassiveSaved,
+}
 fn tree_and_campaign(
     p: &Path,
     model: &serde_json::Value,
     chosen: builds::Build,
     store: Rc<builds::Store>,
     persistent: bool,
-    on: campaign_view::Changed,
     workspace: Option<workspace_view::Controller>,
-    changed: PassiveSaved,
+    events: TreeEvents,
 ) -> gtk::Notebook {
+    let TreeEvents {
+        campaign_saved: on,
+        route_saved: changed,
+    } = events;
     let tabs = gtk::Notebook::new();
     tabs.set_vexpand(true);
     let graph = vertical(0);
@@ -928,9 +935,11 @@ fn render_window(
                                         chosen.clone(),
                                         store.clone(),
                                         persistent,
-                                        on_campaign,
                                         Some(controller),
-                                        Rc::new(|_| {}),
+                                        TreeEvents {
+                                            campaign_saved: on_campaign,
+                                            route_saved: Rc::new(|_| {}),
+                                        },
                                     ),
                                 );
                                 let panel = content();
@@ -1223,9 +1232,11 @@ fn render_window(
                                 chosen.clone(),
                                 store.clone(),
                                 persistent,
-                                on_campaign,
                                 None,
-                                after_route,
+                                TreeEvents {
+                                    campaign_saved: on_campaign,
+                                    route_saved: after_route,
+                                },
                             ),
                         );
                     }

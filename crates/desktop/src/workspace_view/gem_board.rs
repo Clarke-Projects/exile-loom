@@ -16,7 +16,7 @@ pub(super) fn board(ctrl: Controller, after_save: Rc<dyn Fn()>) -> gtk::Box {
     let board = vertical(8);
     let redraw: Rc<dyn Fn()> = {
         let board = board.downgrade();
-        let refresh: Rc<RefCell<Option<Weak<dyn Fn()>>>> = Rc::new(RefCell::new(None));
+        let refresh: BoardRefresh = Rc::new(RefCell::new(None));
         let redraw: Rc<dyn Fn()> = {
             let refresh = refresh.clone();
             Rc::new(move || {

@@ -8,8 +8,8 @@ pub(crate) use passive_hub::profile_portrait;
 #[path = "passive_scene_cache.rs"]
 mod passive_scene_cache;
 use passive_scene_cache::{
-    OverviewCache, Palette, Spatial, SpriteCache, TreeCanvas, WorldTileCache, frame_texture,
-    world_rect,
+    OverviewCache, Palette, Spatial, SpriteCache, SpritePlacement, TreeCanvas, WorldTileCache,
+    frame_texture, world_rect,
 };
 #[cfg(test)]
 #[path = "passive_perf_probe.rs"]
@@ -31,6 +31,13 @@ use std::rc::Rc;
 const ART_JSON: &str = include_str!("../../../assets/passive-tree/atlas.json");
 type Pix = gtk::gdk_pixbuf::Pixbuf;
 type Rect = [i32; 4];
+type SaveRoute = Rc<dyn Fn(&RouteState) -> Result<(), String>>;
+type DeferredAction<T> = Rc<RefCell<Option<Rc<T>>>>;
+type FrontierCache = Rc<RefCell<(u64, Rc<BTreeSet<String>>)>>;
+type RouteDraw = Rc<dyn Fn(&gtk::Snapshot, &Projection)>;
+type OverlayDraw = Rc<dyn Fn(&gtk::Snapshot, &Projection, f64, f64)>;
+type MinimapBackdrop = ((i32, i32, i32, Filter, u64, bool), gtk::cairo::ImageSurface);
+
 #[derive(Clone, Copy, Debug, Default)]
 struct View {
     x: f64,
@@ -465,7 +472,7 @@ fn route_label(data: &Tree, graph: &RouteGraph, r: &passive_route::Route) -> Str
 
 pub struct PassiveEdit {
     pub state: RouteState,
-    pub save: Rc<dyn Fn(&RouteState) -> Result<(), String>>,
+    pub save: SaveRoute,
 }
 
 #[cfg(test)]
@@ -763,8 +770,8 @@ fn page_inner(
     ));
     import_btn.set_widget_name("passive-import-route");
     import_btn.set_sensitive(false);
-    let undo_cell: Rc<RefCell<Option<Rc<dyn Fn()>>>> = Rc::new(RefCell::new(None));
-    let redo_cell: Rc<RefCell<Option<Rc<dyn Fn()>>>> = Rc::new(RefCell::new(None));
+    let undo_cell: DeferredAction<dyn Fn()> = Rc::new(RefCell::new(None));
+    let redo_cell: DeferredAction<dyn Fn()> = Rc::new(RefCell::new(None));
     // Find Routes (HTML routeOptions/applyRoute): options computed from the
     // current allocation, applied as whole routes under budget validation.
     let routes_btn = gtk::Button::with_label("Find routes");
@@ -1142,9 +1149,8 @@ fn page_inner(
     // (purple key). Rings are recorded onto the finished frame, so the scene
     // caches stay untouched and panning/zooming never re-walks the graph.
     // The frontier itself is cached per route revision (u64::MAX = cold).
-    let frontier_cache: Rc<RefCell<(u64, Rc<BTreeSet<String>>)>> =
-        Rc::new(RefCell::new((u64::MAX, Rc::new(BTreeSet::new()))));
-    let route_draw: Rc<dyn Fn(&gtk::Snapshot, &Projection)> = {
+    let frontier_cache: FrontierCache = Rc::new(RefCell::new((u64::MAX, Rc::new(BTreeSet::new()))));
+    let route_draw: RouteDraw = {
         let (route, data, spatial) = (route_preview.clone(), data.clone(), spatial.clone());
         Rc::new(move |target, p| {
             let route = route.borrow();
@@ -1172,7 +1178,7 @@ fn page_inner(
             let _ = ctx.stroke();
         })
     };
-    let overlay_draw: Rc<dyn Fn(&gtk::Snapshot, &Projection, f64, f64)> = {
+    let overlay_draw: OverlayDraw = {
         let (data, index, filter, ids, spatial) = (
             data.clone(),
             index.clone(),
@@ -1499,11 +1505,12 @@ fn page_inner(
                                     "mastery",
                                     Some(icon),
                                     None,
-                                    x,
-                                    y,
-                                    r * 3.1,
-                                    40,
-                                    factor,
+                                    SpritePlacement {
+                                        center: [x, y],
+                                        diameter: r * 3.1,
+                                        base: 40,
+                                        factor,
+                                    },
                                 );
                             }
                         } else if layer == 2 {
@@ -1529,11 +1536,12 @@ fn page_inner(
                                     "frame",
                                     bits.frame[on as usize],
                                     None,
-                                    x,
-                                    y,
-                                    r * 2.,
-                                    24,
-                                    factor,
+                                    SpritePlacement {
+                                        center: [x, y],
+                                        diameter: r * 2.,
+                                        base: 24,
+                                        factor,
+                                    },
                                 );
                             }
                             c.arc(x, y, r, 0., TAU);
@@ -1553,11 +1561,12 @@ fn page_inner(
                                 key,
                                 bits.icon[a],
                                 bits.frame[a],
-                                x,
-                                y,
-                                diameter,
-                                base,
-                                factor,
+                                SpritePlacement {
+                                    center: [x, y],
+                                    diameter,
+                                    base,
+                                    factor,
+                                },
                             ) {
                                 let color = if on {
                                     0
@@ -1631,8 +1640,7 @@ fn page_inner(
         );
         let (marked_only, marks_rc) = (marked_only.clone(), marks_rc.clone());
         let (revision, palette) = (revision.clone(), palette.clone());
-        let mut backdrop: Option<((i32, i32, i32, Filter, u64, bool), gtk::cairo::ImageSurface)> =
-            None;
+        let mut backdrop: Option<MinimapBackdrop> = None;
         mini.set_draw_func(move |widget, c, w, h| {
             perf_draw(|| {
                 let mini = mini_projection(w, h);
@@ -1892,11 +1900,11 @@ fn page_inner(
         }
         area.add_controller(keys);
     }
-    let mark_cell: Rc<RefCell<Option<Rc<dyn Fn(usize)>>>> = Rc::new(RefCell::new(None));
+    let mark_cell: DeferredAction<dyn Fn(usize)> = Rc::new(RefCell::new(None));
     // Canvas click-to-allocate action (HTML: "Click an adjacent node to
     // allocate it"). Filled once the editing handles exist (below); without
     // a planned route the cell stays empty and plain clicks inspect only.
-    let allocate_cell: Rc<RefCell<Option<Rc<dyn Fn(usize) -> bool>>>> = Rc::new(RefCell::new(None));
+    let allocate_cell: DeferredAction<dyn Fn(usize) -> bool> = Rc::new(RefCell::new(None));
     let scroll = gtk::EventControllerScroll::new(gtk::EventControllerScrollFlags::VERTICAL);
     {
         let (view, area, redraw) = (view.clone(), area.downgrade(), redraw.clone());
