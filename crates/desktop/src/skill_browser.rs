@@ -923,6 +923,36 @@ fn open_gem_picker(
     }
     body.append(&row);
     let choices = Rc::new(RefCell::new(Vec::<gem_picker::Candidate>::new()));
+    let filling = Rc::new(Cell::new(false));
+    let rank: Rc<dyn Fn(u32)> = {
+        let level = level.downgrade();
+        let hits = choices.clone();
+        let existing_id = existing_id.clone();
+        let saved_level = existing["lv"].as_f64();
+        let recorded = capture.is_some();
+        let shown_id = RefCell::new(existing_id.clone());
+        Rc::new(move |selected| {
+            let Some(level) = level.upgrade() else { return };
+            let hits = hits.borrow();
+            let id = hits.get(selected as usize).map(|row| &row.id);
+            let min = if recorded {
+                1.
+            } else {
+                id.and_then(|id| gem_picker::planned_minimum(id))
+                    .map_or(1., f64::from)
+            };
+            level.set_range(min, highest);
+            if shown_id.borrow().as_ref() != id {
+                let restored = if existing_id.as_ref() == id {
+                    saved_level.unwrap_or(min)
+                } else {
+                    min
+                };
+                level.set_value(restored.clamp(min, highest));
+                shown_id.replace(id.cloned());
+            }
+        })
+    };
     {
         let (m, show, choices, apply, status, level_row) = (
             model.clone(),
@@ -935,6 +965,8 @@ fn open_gem_picker(
         let search_ref = search.downgrade();
         let mode_ref = modes.downgrade();
         let apply_ref = apply.downgrade();
+        let refresh_filling = filling.clone();
+        let refresh_rank = rank.clone();
         let change = Rc::new(move || {
             let Some(search) = search_ref.upgrade() else {
                 return;
@@ -952,6 +984,7 @@ fn open_gem_picker(
             let query = search.text();
             let hits = gem_picker::candidates_in(&m, target, mode, &query);
             let names = hits.iter().map(|c| c.name.as_str()).collect::<Vec<_>>();
+            refresh_filling.set(true);
             show.set_model(Some(&gtk::StringList::new(&names)));
             let selected = if query.trim().is_empty() {
                 existing_id
@@ -971,6 +1004,8 @@ fn open_gem_picker(
                 if hits.len() == 1 { "gem" } else { "gems" }
             ));
             choices.replace(hits);
+            refresh_filling.set(false);
+            refresh_rank(show.selected());
         });
         change();
         search.connect_changed({
@@ -979,6 +1014,10 @@ fn open_gem_picker(
         });
         modes.connect_selected_notify(move |_| change());
         list.connect_selected_notify(move |s| {
+            if filling.get() {
+                return;
+            }
+            rank(s.selected());
             if let Some(a) = apply_ref.upgrade() {
                 a.set_sensitive(s.selected() != gtk::INVALID_LIST_POSITION);
             }
