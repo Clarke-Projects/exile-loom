@@ -34,7 +34,7 @@ fn verified_base_properties(base: &Entry, details: &Value) -> Value {
 pub struct Catalog<'a> {
     root: &'a Path,
     by_id: RefCell<BTreeMap<(u8, String), Option<Entry>>>,
-    socket_catalog: OnceCell<std::result::Result<sockets::Catalog, String>>,
+    socket_catalog: OnceCell<std::result::Result<item_sockets::Augments, String>>,
 }
 impl<'a> Catalog<'a> {
     pub fn new(root: &'a Path) -> Self {

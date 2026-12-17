@@ -39,20 +39,25 @@ are added. Exported build backups retain the validated worksheet and placements.
 
 ## Editable native builds
 
-In **Equipment**, select an equipped ordinary item and choose **Edit item
-sockets**. Record its count (including an explicit zero) and choose a pinned
-compatible augment, an empty socket, or an occupied socket with unknown
-contents. This records a plan; it does not simulate adding sockets, infer
-count from rarity, or imply changes in PoE. Unique/special/corrupted and
-socket-bonded rules are not inferred. The picker uses the same reviewed
-augment catalog and ordinary effect text as the worksheet.
+In **Equipment**, select an equipped ordinary item and open the inline
+**Item sockets** editor. **Not recorded** and **0** are distinct. A count is
+limited by the exact item ID’s pinned base ceiling from the HTML planner’s PoB
+base table (for example Runeforged Ringmail Gauntlets: 3). The ceiling is not
+proof that those sockets are unlocked, and recording a plan does not simulate
+the currency or corruption needed to obtain them. Clear filled or unknown
+occupied positions before reducing the count.
 
-The record is bound to the exact equipped base and saved with the build:
-weapons are independent per set, and body/helmet/gloves/boots are shared.
-Updating exact rolls on the same base keeps the record; replacing the base
-drops the old slot record. Native backups preserve these records and validate
-them against the equipped item and catalog on import. Equipment displays the
-augment icon and checked effect text. The draft character sheet applies the
-checked Fire/Cold Resistance rune effects only when the recorded character
-level meets their pinned requirement. Other effects are identified as not
-counted rather than added to partial totals.
+Search each socket’s compatible augment list from the complete pinned native
+catalog. Exact class targets outrank broader targets, ambiguous targets fail
+closed, and equipment limits are enforced per active weapon set. The native
+record matches the item and weapon set; base changes clear the record, while
+same-base affix edits keep it. Native backups preserve and revalidate all
+positions.
+
+The editor shows exact artwork, required levels, ordinary effect lines and
+separately labelled bonded effects. The draft sheet only applies its checked,
+level-eligible ordinary Fire/Cold Resistance rune effects; effects on
+Runeforged bases and positions beyond the checked ordinary capacity are shown,
+not counted. Unique/special/corrupted and socket-bonded rules are not inferred.
+Reproduce the ceiling table using `tools/export_item_socket_caps.py` with
+the offline planner HTML and the destination JSON path.

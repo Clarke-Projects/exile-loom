@@ -662,6 +662,20 @@ pub fn named(release: &Path, module: Module, name: &str) -> Result<Vec<Entry>> {
     })?
     .collect::<rusqlite::Result<_>>()?)
 }
+/// Complete released augment records for exact item compatibility filtering.
+pub fn released_augments(release: &Path) -> Result<Vec<Entry>> {
+    let c = read_only(&release.join(Module::Augments.file()))?;
+    let mut q = c.prepare("SELECT id,name,category,detail_json FROM entries WHERE json_extract(detail_json,'$.state')='released' ORDER BY name COLLATE NOCASE,id")?;
+    Ok(q.query_map([], |r| {
+        Ok(Entry {
+            id: r.get(0)?,
+            name: r.get(1)?,
+            category: r.get(2)?,
+            detail: r.get(3)?,
+        })
+    })?
+    .collect::<rusqlite::Result<_>>()?)
+}
 pub fn class_attributes(release: &Path, class: &str) -> Result<[i64; 3]> {
     let db = read_only(&release.join("tree-graph.sqlite"))?;
     let raw: String = db.query_row("SELECT raw FROM class_index WHERE name=?1", [class], |r| {

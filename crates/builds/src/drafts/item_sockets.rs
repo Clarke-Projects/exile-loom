@@ -5,8 +5,21 @@ use super::{Catalog, Workspace, equip_scope};
 use crate::Result;
 use loadout::{GearClass, Slot};
 use serde_json::{Value, json};
-use sockets::{Item, Socket};
-use std::collections::BTreeSet;
+use sockets::Socket;
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    sync::LazyLock,
+};
+
+const AUGMENT_PREFIX: &str = "Metadata/Items/SoulCores/";
+const MAX_SOCKETS: usize = 6;
+static CAPS: LazyLock<Value> = LazyLock::new(|| {
+    serde_json::from_str(include_str!(
+        "../../../../assets/preview/item-socket-caps.json"
+    ))
+    .expect("pinned item socket ceilings")
+});
+pub(super) type Augments = BTreeMap<String, catalog::Entry>;
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) struct Record {
@@ -20,56 +33,219 @@ pub struct Choice {
     pub id: String,
     pub name: String,
     pub lines: Vec<String>,
+    pub bonded: Vec<String>,
+    pub art: Option<String>,
+    pub required_level: Option<u64>,
+    pub kind: Option<String>,
+    limit: Option<String>,
 }
 #[derive(Clone)]
 pub struct SocketPlan {
     pub name: String,
+    pub item_id: String,
     pub limit: usize,
     pub sockets: Option<Vec<Socket>>,
     pub choices: Vec<Choice>,
 }
 
-fn ordinary_item(c: &Catalog<'_>, slot: Slot, id: &str) -> Option<(Item, String)> {
+struct Item {
+    name: String,
+    category: String,
+    limit: usize,
+    modeled_limit: usize,
+    runeforged: bool,
+}
+fn ordinary_item(c: &Catalog<'_>, id: &str) -> Option<Item> {
     let (source, base, kind) = c.gear_info(id)?;
     if kind != loadout::ItemKind::Base {
         return None; // exceptional unique/socket rules are not inferred
     }
     let class = GearClass::from_base_category(&base.category)?;
-    let (name, category, limit) = match class {
-        GearClass::Helmet => ("ordinary helmet", "Helmet", 1),
-        GearClass::Body => ("ordinary body armour", "Body Armour", 2),
-        GearClass::Gloves => ("ordinary gloves", "Gloves", 1),
-        GearClass::Boots => ("ordinary boots", "Boots", 1),
-        GearClass::Focus => ("ordinary focus", "Focus", 1),
-        GearClass::Sceptre => ("ordinary sceptre", "Sceptre", 1),
-        GearClass::Shield => ("ordinary shield", "Shield", 1),
-        GearClass::OneHandWeapon if base.category == "Wands" => {
-            ("ordinary wand", "Wand or Staff", 1)
-        }
-        GearClass::TwoHandWeapon if base.category == "Staves" => {
-            ("ordinary staff", "Wand or Staff", 2)
-        }
-        GearClass::OneHandWeapon => ("ordinary one-handed weapon", "Martial Weapon", 1),
-        GearClass::TwoHandWeapon | GearClass::Bow => {
-            ("ordinary two-handed weapon", "Martial Weapon", 2)
-        }
-        _ => return None,
+    let modeled_limit = match class {
+        GearClass::Body | GearClass::TwoHandWeapon | GearClass::Bow => 2,
+        _ => 1,
     };
-    Some((
-        Item {
-            slot: slot.key(),
-            name,
+    let limit = CAPS["caps"][id]
+        .as_u64()
+        .map(|n| n as usize)
+        .filter(|n| (1..=MAX_SOCKETS).contains(n))?;
+    let detail: Value = serde_json::from_str(&base.detail).ok()?;
+    let runeforged = detail["tags"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .any(|tag| tag == "runeforged");
+    Some(Item {
+        name: source.name,
+        category: base.category,
+        limit,
+        modeled_limit,
+        runeforged,
+    })
+}
+fn plain(text: &str) -> String {
+    let mut out = String::new();
+    let mut rest = text;
+    while let Some((before, after)) = rest.split_once('[') {
+        out.push_str(before);
+        if let Some((token, tail)) = after.split_once(']') {
+            out.push_str(token.rsplit('|').next().unwrap_or(token));
+            rest = tail;
+        } else {
+            out.push('[');
+            out.push_str(after);
+            return out;
+        }
+    }
+    out.push_str(rest);
+    out
+}
+fn rating(target: &str, category: &str) -> i8 {
+    if target == category {
+        return 4;
+    }
+    let shield_a = matches!(category, "Bucklers" | "Targes");
+    let shield_b = matches!(category, "Shields" | "Tower Shields" | "Crest Shields");
+    let armour = shield_a
+        || shield_b
+        || matches!(
             category,
-            worksheet_limit: limit,
-        },
-        source.name,
-    ))
+            "Body Armours" | "Helmets" | "Gloves" | "Boots" | "Foci" | "Focus"
+        );
+    let wand_staff = matches!(category, "Wands" | "Staves");
+    let caster = wand_staff || category == "Sceptres";
+    let martial = matches!(
+        category,
+        "Bows"
+            | "Bow"
+            | "Crossbows"
+            | "Quarterstaves"
+            | "Spears"
+            | "Talismans"
+            | "Traps"
+            | "One Hand Axes"
+            | "Two Hand Axes"
+            | "One Hand Maces"
+            | "Two Hand Maces"
+            | "One Hand Swords"
+            | "Two Hand Swords"
+            | "Claws"
+            | "Daggers"
+            | "Flails"
+    );
+    match target {
+        "One Hand Mace or Quarterstaff"
+            if matches!(category, "One Hand Maces" | "Quarterstaves") =>
+        {
+            3
+        }
+        "Crossbow, Bow or Spear" if matches!(category, "Crossbows" | "Bows" | "Bow" | "Spears") => {
+            3
+        }
+        "One Hand Mace, Two Hand Mace or Talisman"
+            if matches!(category, "One Hand Maces" | "Two Hand Maces" | "Talismans") =>
+        {
+            3
+        }
+        "Quarterstaff or Spear" if matches!(category, "Quarterstaves" | "Spears") => 3,
+        "Sword" if matches!(category, "One Hand Swords" | "Two Hand Swords") => 3,
+        "Parrying Shields" if shield_a => 3,
+        "Other Shields" if shield_b => 3,
+        "Shields" if shield_a || shield_b => 3,
+        "Armour" if armour => 2,
+        "Martial Weapon" if martial => 2,
+        "Wand or Staff" if wand_staff => 2,
+        "Caster Weapon" if caster => 2,
+        "Martial Weapon, Wand or Staff" if martial || wand_staff => 1,
+        "Weapon" if martial || caster => 1,
+        "All Equipment" => 0,
+        _ => -1,
+    }
+}
+fn compatible(item: &Item, entry: &catalog::Entry) -> Option<Choice> {
+    let record: Value = serde_json::from_str(&entry.detail).ok()?;
+    let augment = &record["augment"];
+    let groups = augment["categories"].as_object()?;
+    let mut choices = groups
+        .values()
+        .filter_map(|v| {
+            let rank = if let Some(targets) = v["target"].as_array() {
+                targets
+                    .iter()
+                    .filter_map(Value::as_str)
+                    .map(|t| rating(&plain(t), &item.category))
+                    .max()?
+            } else {
+                rating(&plain(v["target"].as_str()?), &item.category)
+            };
+            (rank >= 0).then_some((rank, v))
+        })
+        .collect::<Vec<_>>();
+    choices.sort_by_key(|(rank, _)| std::cmp::Reverse(*rank));
+    let (rank, effect) = choices.first()?;
+    if choices.get(1).is_some_and(|(next, _)| rank == next) {
+        return None;
+    }
+    let lines = |key| {
+        effect[key]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .map(plain)
+            .collect::<Vec<_>>()
+    };
+    let limit = augment["limit"]
+        .as_str()
+        .filter(|s| !s.is_empty())
+        .map(|s| {
+            if s == "1" {
+                entry.id.clone()
+            } else if s.contains("Ancient") {
+                "@ancient".into()
+            } else if s.contains("Aldur") {
+                "@aldur".into()
+            } else {
+                "@unverified".into()
+            }
+        });
+    if limit.as_deref() == Some("@unverified") {
+        return None;
+    }
+    let lines_main = lines("stat_text");
+    let bonded = lines("bonded_stat_text");
+    if lines_main.is_empty() && bonded.is_empty() {
+        return None;
+    }
+    Some(Choice {
+        id: entry.id.strip_prefix(AUGMENT_PREFIX)?.into(),
+        name: entry.name.clone(),
+        lines: lines_main,
+        bonded,
+        art: record["art"].as_str().map(str::to_owned),
+        required_level: augment["required_level"].as_u64(),
+        kind: augment["type_id"].as_str().map(str::to_owned),
+        limit,
+    })
 }
 
 impl Catalog<'_> {
-    fn socket_catalog(&self) -> Result<&sockets::Catalog> {
+    fn socket_catalog(&self) -> Result<&Augments> {
         self.socket_catalog
-            .get_or_init(|| sockets::read_catalog(self.root).map_err(|e| e.to_string()))
+            .get_or_init(|| {
+                catalog::released_augments(self.root)
+                    .map(|rows| {
+                        rows.into_iter()
+                            .filter_map(|row| {
+                                row.id
+                                    .strip_prefix(AUGMENT_PREFIX)
+                                    .map(str::to_owned)
+                                    .map(|id| (id, row))
+                            })
+                            .collect()
+                    })
+                    .map_err(|e| e.to_string())
+            })
             .as_ref()
             .map_err(|e| e.clone().into())
     }
@@ -87,28 +263,29 @@ impl Workspace {
         let Some(id) = self.socket_item_id(slot, set) else {
             return Ok(None);
         };
-        let Some((item, name)) = ordinary_item(c, slot, id) else {
+        let Some(item) = ordinary_item(c, id) else {
             return Ok(None);
         };
         let augments = c.socket_catalog()?;
-        let choices = augments
-            .iter()
-            .filter_map(|(id, augment)| {
-                sockets::effect(item, augment).map(|lines| Choice {
-                    id: id.clone(),
-                    name: augment.name.clone(),
-                    lines: lines.to_vec(),
-                })
-            })
-            .collect();
+        let mut choices = augments
+            .values()
+            .filter_map(|augment| compatible(&item, augment))
+            .collect::<Vec<_>>();
+        choices.sort_by(|a, b| {
+            a.name
+                .to_lowercase()
+                .cmp(&b.name.to_lowercase())
+                .then_with(|| a.id.cmp(&b.id))
+        });
         let sockets = self
             .item_sockets
             .iter()
             .find(|r| r.slot == slot && r.set == set)
             .map(|r| r.sockets.clone());
         Ok(Some(SocketPlan {
-            name,
-            limit: item.worksheet_limit,
+            name: item.name,
+            item_id: id.into(),
+            limit: item.limit,
             sockets,
             choices,
         }))
@@ -155,19 +332,17 @@ impl Workspace {
                     "Saved socket record does not match the equipped item and weapon set.".into(),
                 );
             }
-            let (item, _) = ordinary_item(c, r.slot, &r.item)
-                .ok_or("This item's socket rules are not verified.")?;
-            if r.sockets.len() > item.worksheet_limit {
-                return Err("Socket count exceeds the checked ordinary capacity.".into());
+            let item =
+                ordinary_item(c, &r.item).ok_or("This item's socket rules are not verified.")?;
+            if r.sockets.len() > item.limit {
+                return Err("Socket count exceeds the pinned ceiling for this item.".into());
             }
             for id in r.sockets.iter().filter_map(Socket::id) {
-                let aug = augments.get(id).ok_or("Unknown or unsupported augment.")?;
-                if sockets::effect(item, aug).is_none() {
-                    return Err("This augment is not compatible with the selected item.".into());
-                }
-                if aug.limited_to_one() {
+                let choice = augments.get(id).and_then(|aug| compatible(&item, aug))
+                    .ok_or("This augment is not compatible with the selected item, or its target is unverified.")?;
+                if let Some(limit) = choice.limit {
                     for (i, names) in scoped_limits.iter_mut().enumerate() {
-                        if (r.set == 0 || r.set as usize == i + 1) && !names.insert(id) {
+                        if (r.set == 0 || r.set as usize == i + 1) && !names.insert(limit.clone()) {
                             return Err(
                                 "A limited augment would occur twice in this weapon set.".into()
                             );
@@ -187,7 +362,7 @@ impl Workspace {
         else {
             return;
         };
-        let Some((item, _)) = ordinary_item(c, slot, &record.item) else {
+        let Some(item) = ordinary_item(c, &record.item) else {
             return;
         };
         let Ok(augments) = c.socket_catalog() else {
@@ -199,22 +374,16 @@ impl Workspace {
         for (i, s) in record.sockets.iter().enumerate() {
             let mut row = s.as_json();
             if let Some(id) = s.id()
-                && let Some(a) = augments.get(id)
-                && let Some(lines) = sockets::effect(item, a)
+                && let Some(a) = augments.get(id).and_then(|e| compatible(&item, e))
             {
                 row["name"] = json!(a.name);
-                row["effects"] = json!(lines);
+                row["effects"] = json!(a.lines);
+                row["bonded_effects"] = json!(a.bonded);
+                row["art"] = json!(a.art);
                 let full_id = row["id"].as_str().unwrap_or_default();
                 let rune = &calc::socket_effects::catalog()["runes"][full_id];
-                let level = rune["required_level"].as_u64();
-                let target = if matches!(
-                    item.category,
-                    "Body Armour" | "Helmet" | "Gloves" | "Boots" | "Focus" | "Shield"
-                ) {
-                    "Armour"
-                } else {
-                    item.category
-                };
+                let level = a.required_level;
+                let target = "Armour";
                 let effect = &rune["targets"][target];
                 match (effect["stat_id"].as_str(), effect["amount"].as_i64(), level) {
                     (
@@ -225,8 +394,10 @@ impl Workspace {
                         Some(amount),
                         Some(level),
                     ) if self.level.is_some_and(|actual| u64::from(actual) >= level)
+                        && !item.runeforged
+                        && i < item.modeled_limit
                         && effect["local"] == false
-                        && lines.iter().any(|line| effect["label"] == *line) =>
+                        && a.lines.iter().any(|line| effect["label"] == *line) =>
                     {
                         stats.push(json!([
                             stat,
@@ -288,8 +459,8 @@ impl Record {
             .to_owned();
         let sockets = doc["sockets"]
             .as_array()
-            .filter(|r| r.len() <= 2)
-            .ok_or("Invalid ordinary socket list.")?
+            .filter(|r| r.len() <= MAX_SOCKETS)
+            .ok_or("Invalid item socket list.")?
             .iter()
             .map(Socket::from_json)
             .collect::<std::result::Result<Vec<_>, _>>()?;
@@ -312,6 +483,59 @@ mod tests {
     const SIPHON: &str = "Metadata/Items/Weapons/OneHandWeapons/Wands/FourWand4";
 
     #[test]
+    fn runeforged_exact_base_ceiling_and_exact_augment_filter() {
+        let path = catalog::default_release();
+        let c = Catalog::new(&path);
+        let mut w = Workspace::default();
+        const RUNEFORGED: &str = "Metadata/Items/Armours/Gloves/FourGlovesStrDex1Verisium";
+        w.equip_base(Slot::Gloves, Some(RUNEFORGED), &c).unwrap();
+        let plan = w.socket_plan(Slot::Gloves, &c).unwrap().unwrap();
+        assert_eq!(plan.name, "Runeforged Ringmail Gauntlets");
+        assert_eq!(plan.limit, 3);
+        assert!(plan.sockets.is_none());
+        let frost = plan
+            .choices
+            .iter()
+            .find(|r| r.id == "RuneColdGreater")
+            .unwrap();
+        assert_eq!(frost.lines, ["+18% to Cold Resistance"]);
+        assert!(
+            frost
+                .art
+                .as_deref()
+                .is_some_and(|path| path.starts_with("assets/"))
+        );
+        assert!(!frost.bonded.is_empty());
+        assert!(!plan.choices.iter().any(|r| r.id == "TalismanSpecial7"));
+        w.level = Some(75);
+        w.set_item_sockets(
+            Slot::Gloves,
+            Some(vec![
+                Socket::Unknown,
+                Socket::Empty,
+                Socket::Filled("RuneColdGreater".into()),
+            ]),
+            &c,
+        )
+        .unwrap();
+        assert!(
+            w.set_item_sockets(Slot::Gloves, Some(vec![Socket::Empty; 4]), &c)
+                .is_err()
+        );
+        let restored = Workspace::from_json(&w.to_json(), &path).unwrap();
+        let item = &restored.items(&path)[0];
+        assert_eq!(
+            item["sockets"][2]["id"],
+            "Metadata/Items/SoulCores/RuneColdGreater"
+        );
+        assert_eq!(
+            item["socket_details"][2]["effects"][0],
+            "+18% to Cold Resistance"
+        );
+        assert_eq!(item["socket_stats"], json!([])); // bonded state has not been verified
+    }
+
+    #[test]
     fn exact_socket_records_round_trip_in_ordinary_workspace_backup() {
         let path = catalog::default_release();
         let c = Catalog::new(&path);
@@ -325,12 +549,12 @@ mod tests {
                 .sockets
                 .is_none()
         );
-        assert_eq!(w.socket_plan(Slot::Body, &c).unwrap().unwrap().limit, 2);
+        assert_eq!(w.socket_plan(Slot::Body, &c).unwrap().unwrap().limit, 4);
         let mixed = vec![Socket::Unknown, Socket::Filled("RuneFireGreater".into())];
         w.set_item_sockets(Slot::Body, Some(mixed.clone()), &c)
             .unwrap();
         assert!(
-            w.set_item_sockets(Slot::MainHand, Some(vec![Socket::Empty; 2]), &c)
+            w.set_item_sockets(Slot::MainHand, Some(vec![Socket::Empty; 4]), &c)
                 .is_err()
         );
         assert!(
