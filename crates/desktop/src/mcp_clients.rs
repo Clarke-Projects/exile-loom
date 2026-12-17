@@ -101,9 +101,9 @@ fn valid(url: &str) -> bool {
 fn read(path: &Path) -> R<Option<(Vec<u8>, u32)>> {
     match path.symlink_metadata() {
         Ok(m) if !m.is_file() || m.file_type().is_symlink() => {
-            return Err("Not a regular configuration file.".into());
+            Err("Not a regular configuration file.".into())
         }
-        Ok(m) if m.len() > MAX => return Err("Configuration exceeds the safe size limit.".into()),
+        Ok(m) if m.len() > MAX => Err("Configuration exceeds the safe size limit.".into()),
         Ok(m) => {
             let mut buf = vec![];
             std::fs::File::open(path)?
@@ -200,13 +200,12 @@ fn configure(home: &Path, c: Client, url: Option<&str>) -> R<&'static str> {
     let table = table
         .as_object_mut()
         .ok_or("Unexpected MCP configuration section.")?;
-    if let Some(existing) = table.get(ID) {
-        if expected.as_ref() != Some(existing) {
-            return Err(
-                "A Demon Magus entry exists but this app does not own it. Nothing was changed."
-                    .into(),
-            );
-        }
+    if let Some(existing) = table.get(ID)
+        && expected.as_ref() != Some(existing)
+    {
+        return Err(
+            "A Demon Magus entry exists but this app does not own it. Nothing was changed.".into(),
+        );
     }
     let old = raw.as_ref().map(|(v, _)| v.as_slice());
     let mode = raw.as_ref().map_or(0o600, |(_, m)| *m);

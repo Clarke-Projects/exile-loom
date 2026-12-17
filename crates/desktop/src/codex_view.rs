@@ -293,12 +293,11 @@ pub(super) fn codex_detail(e: &Entry, release: &Path) -> String {
         if let Some(level) = v["dropLevel"].as_u64().filter(|level| *level > 0) {
             out.push_str(&format!("Drop level: {level}\n"));
         }
-        if let Some(size) = v["size"].as_array() {
-            if let [width, height] = size.as_slice() {
-                if let Some((width, height)) = width.as_u64().zip(height.as_u64()) {
-                    out.push_str(&format!("Inventory size: {width} × {height}\n"));
-                }
-            }
+        if let Some(size) = v["size"].as_array()
+            && let [width, height] = size.as_slice()
+            && let Some((width, height)) = width.as_u64().zip(height.as_u64())
+        {
+            out.push_str(&format!("Inventory size: {width} × {height}\n"));
         }
         out.push('\n');
     }
@@ -321,25 +320,22 @@ pub(super) fn codex_detail(e: &Entry, release: &Path) -> String {
                 .iter()
                 .filter_map(|v| v.as_str())
                 .map(|line| {
-                    if key == "grants" {
-                        if let Ok(Some(record)) = catalog::exact(release, Module::Skills, line) {
-                            return record.name;
-                        }
+                    if key == "grants"
+                        && let Ok(Some(record)) = catalog::exact(release, Module::Skills, line)
+                    {
+                        return record.name;
                     }
                     if key == "implicits" {
                         let id = format!("mod:{line}");
                         for module in [Module::Specials, Module::Prefixes, Module::Suffixes] {
-                            if let Ok(Some(record)) = catalog::exact(release, module, &id) {
-                                if let Ok(detail) =
+                            if let Ok(Some(record)) = catalog::exact(release, module, &id)
+                                && let Ok(detail) =
                                     serde_json::from_str::<serde_json::Value>(&record.detail)
-                                {
-                                    if let Some(text) = detail["text"]
-                                        .as_str()
-                                        .filter(|text| !text.trim().is_empty())
-                                    {
-                                        return clean_game_text(text);
-                                    }
-                                }
+                                && let Some(text) = detail["text"]
+                                    .as_str()
+                                    .filter(|text| !text.trim().is_empty())
+                            {
+                                return clean_game_text(text);
                             }
                         }
                         return format!("Description unavailable ({line})");

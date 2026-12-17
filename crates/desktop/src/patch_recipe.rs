@@ -823,7 +823,7 @@ pub(crate) mod tests {
                     post: id,
                     comment: None,
                 },
-                body.into(),
+                body,
             )
             .unwrap();
             let hash = n.canonical_hash();
@@ -893,7 +893,7 @@ pub(crate) mod tests {
                     post: 19_000,
                     comment: None,
                 },
-                "Changed Igniferis again.".into(),
+                "Changed Igniferis again.",
             )
             .unwrap(),
             published_at: "2026-12-18T12:00:00.000000000Z".into(),

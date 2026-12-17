@@ -274,10 +274,10 @@ pub fn page(
     ] {
         let weak = Rc::downgrade(&s);
         button.connect_toggled(move |w| {
-            if w.is_active() {
-                if let Some(s) = weak.upgrade() {
-                    s.set_source(mode);
-                }
+            if w.is_active()
+                && let Some(s) = weak.upgrade()
+            {
+                s.set_source(mode);
             }
         });
     }
@@ -528,12 +528,12 @@ impl Screen {
             &data,
             Some(self.slot.get()),
             Rc::new(move |id| {
-                if let Some(s) = weak.upgrade() {
-                    if let Some(key) = slot_key(id) {
-                        s.slot.set(key);
-                        s.redraw_editor();
-                        s.redraw_preview();
-                    }
+                if let Some(s) = weak.upgrade()
+                    && let Some(key) = slot_key(id)
+                {
+                    s.slot.set(key);
+                    s.redraw_editor();
+                    s.redraw_preview();
                 }
             }),
         );
@@ -615,10 +615,10 @@ impl Screen {
         // controls are replaced. Editing a roll/socket refreshes just data.
         let b = vertical(8);
         self.live.take();
-        if self.stats_jump.parent().is_some() {
-            if let Some(old) = self.stats_jump.parent().and_downcast::<gtk::Box>() {
-                old.remove(&self.stats_jump);
-            }
+        if self.stats_jump.parent().is_some()
+            && let Some(old) = self.stats_jump.parent().and_downcast::<gtk::Box>()
+        {
+            old.remove(&self.stats_jump);
         }
         let Some(slot) = self.current_slot() else {
             b.append(&styled("Selected slot", "title-2"));

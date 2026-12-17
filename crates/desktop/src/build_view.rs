@@ -311,7 +311,7 @@ fn stats_grid(rows: &[gtk::Box], breakpoint: i32) -> gtk::Box {
     let grid = vertical(8);
     grid.set_margin_start(3);
     grid.set_margin_end(3);
-    for pair in rows.chunks_exact(2) {
+    for pair in rows.as_chunks::<2>().0 {
         grid.append(&crate::overview_layout::Layout::stat_pair(
             &pair[0], &pair[1], breakpoint,
         ));

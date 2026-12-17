@@ -151,7 +151,7 @@ fn orb_texture(binding: &str, size: i32) -> Option<gtk::gdk::Texture> {
         .filter(|p| p.is_absolute())
         .unwrap_or_else(|| Path::new(catalog::ROOT).join("assets/catalog-art"));
     let pixbuf =
-        gtk::gdk_pixbuf::Pixbuf::from_file_at_scale(&root.join(rel), size, size, true).ok()?;
+        gtk::gdk_pixbuf::Pixbuf::from_file_at_scale(root.join(rel), size, size, true).ok()?;
     Some(gtk::gdk::Texture::for_pixbuf(&pixbuf))
 }
 struct View {
@@ -936,16 +936,12 @@ impl View {
         };
         let rows =
             catalog::search(&self.release, Module::Bases, &pool.base_name).unwrap_or_default();
-        if let Some(entry) = rows.iter().find(|r| r.name == pool.base_name) {
-            if let Ok(detail) = serde_json::from_str::<serde_json::Value>(&entry.detail) {
-                if let Some(art) = detail["art"].as_str() {
-                    if let Some(pic) =
-                        crate::catalog_art::picture_scaled(art, &pool.base_name, 64, 64)
-                    {
-                        self.card_art.append(&pic);
-                    }
-                }
-            }
+        if let Some(entry) = rows.iter().find(|r| r.name == pool.base_name)
+            && let Ok(detail) = serde_json::from_str::<serde_json::Value>(&entry.detail)
+            && let Some(art) = detail["art"].as_str()
+            && let Some(pic) = crate::catalog_art::picture_scaled(art, &pool.base_name, 64, 64)
+        {
+            self.card_art.append(&pic);
         }
         self.card_title.set_markup(&format!(
             "<span foreground=\"{}\">{}</span>",
@@ -1477,17 +1473,16 @@ fn new_view(release: &Path) -> (gtk::Box, Rc<View>) {
         let w = Rc::downgrade(&v);
         let keys = gtk::EventControllerKey::new();
         keys.connect_key_pressed(move |_, key, _, mods| {
-            if let Some(v) = w.upgrade() {
-                if mods.contains(gtk::gdk::ModifierType::CONTROL_MASK)
-                    && (key == gtk::gdk::Key::z || key == gtk::gdk::Key::Z)
-                {
-                    if mods.contains(gtk::gdk::ModifierType::SHIFT_MASK) {
-                        v.redo();
-                    } else {
-                        v.undo();
-                    }
-                    return gtk::glib::Propagation::Stop;
+            if let Some(v) = w.upgrade()
+                && mods.contains(gtk::gdk::ModifierType::CONTROL_MASK)
+                && (key == gtk::gdk::Key::z || key == gtk::gdk::Key::Z)
+            {
+                if mods.contains(gtk::gdk::ModifierType::SHIFT_MASK) {
+                    v.redo();
+                } else {
+                    v.undo();
                 }
+                return gtk::glib::Propagation::Stop;
             }
             gtk::glib::Propagation::Proceed
         });
@@ -1495,7 +1490,7 @@ fn new_view(release: &Path) -> (gtk::Box, Rc<View>) {
     }
     {
         let css = gtk::CssProvider::new();
-        let _ = css.load_from_data(
+        css.load_from_data(
             ".craft-drop-ok { outline: 3px solid #57e389; outline-offset: 2px; }\n.craft-drop-bad { outline: 3px solid #ff7b72; outline-offset: 2px; }",
         );
         if let Some(display) = gtk::gdk::Display::default() {
@@ -1532,7 +1527,7 @@ fn build_tiles(v: &Rc<View>, grid: &gtk::FlowBox) {
         let description = detail
             .as_ref()
             .and_then(|d| d["properties"]["description"].as_str())
-            .map(|s| crate::clean_game_text(s))
+            .map(crate::clean_game_text)
             .unwrap_or_default();
         let hazard_note = if spec.hazard {
             " Rules only — the planner does not simulate this outcome."

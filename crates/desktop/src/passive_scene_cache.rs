@@ -1086,6 +1086,14 @@ pub(super) fn assert_sprite_art(data: &Tree) {
                 .count()
                 <= 40
         );
-        assert!(actual.chunks_exact(4).filter(|p| p[3] > 15).count() > 70);
+        assert!(
+            actual
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .filter(|p| p[3] > 15)
+                .count()
+                > 70
+        );
     }
 }

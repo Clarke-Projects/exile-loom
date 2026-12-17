@@ -551,7 +551,7 @@ impl Hub {
             ));
             return;
         }
-        let choose: Box<dyn Fn() -> Option<u32>>;
+
         let initial = match row.state {
             State::Unknown => 0,
             State::Unclaimed => 1,
@@ -561,7 +561,7 @@ impl Hub {
                 .position(|o| o.id == id)
                 .map_or(0, |i| i as u32 + 2),
         };
-        if record.options.len() > 1 {
+        let choose: Box<dyn Fn() -> Option<u32>> = if record.options.len() > 1 {
             let group = crate::vertical(5);
             group.append(&crate::label("Choose one option, then save:"));
             let options = gtk::FlowBox::builder()
@@ -604,12 +604,12 @@ impl Hub {
             group.append(&records);
             host.append(&group);
             let buttons = buttons.iter().map(|b| b.downgrade()).collect::<Vec<_>>();
-            choose = Box::new(move || {
+            Box::new(move || {
                 buttons
                     .iter()
                     .position(|b| b.upgrade().is_some_and(|b| b.is_active()))
                     .map(|i| i as u32)
-            });
+            })
         } else {
             let mut choices = vec!["Not recorded".to_owned(), "Not claimed".to_owned()];
             choices.extend(record.options.iter().enumerate().map(|(i, _)| {
@@ -629,8 +629,8 @@ impl Hub {
             )]);
             host.append(&dropdown);
             let dropdown = dropdown.downgrade();
-            choose = Box::new(move || dropdown.upgrade().map(|q| q.selected()));
-        }
+            Box::new(move || dropdown.upgrade().map(|q| q.selected()))
+        };
         let status = crate::label(if record.unmodeled {
             "The choice is saved to the checklist; this reward’s effects are not all part of Exile Loom’s calculations."
         } else {

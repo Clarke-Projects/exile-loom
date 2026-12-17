@@ -2120,11 +2120,10 @@ fn page_inner(
                 if gesture
                     .current_event_state()
                     .contains(gtk::gdk::ModifierType::SHIFT_MASK)
+                    && let Some(mark) = mark
                 {
-                    if let Some(mark) = mark {
-                        mark(i);
-                        return;
-                    }
+                    mark(i);
+                    return;
                 }
                 inspect(i, false);
                 if let Some(alloc) = allocate_cell.borrow().clone() {

@@ -107,10 +107,10 @@ pub(super) fn codex_picture(
     alt: &str,
     size: i32,
 ) -> Option<(gtk::Widget, Option<&'static str>)> {
-    if let Some(art) = crate::patch_artwork::cached_art(release, module, id) {
-        if let Some(image) = native_pixels(art.path, alt, size) {
-            return Some((image, Some(art.source)));
-        }
+    if let Some(art) = crate::patch_artwork::cached_art(release, module, id)
+        && let Some(image) = native_pixels(art.path, alt, size)
+    {
+        return Some((image, Some(art.source)));
     }
     let image = contained_inner(bound_texture(binding?)?.upcast(), size, true);
     image.update_property(&[gtk::accessible::Property::Label(alt)]);

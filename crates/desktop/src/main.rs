@@ -1254,7 +1254,7 @@ fn render_window(
             }
 
             stack.add_titled(
-                &build_home::page(&win, p, store.clone(), persistent, &warning, change.clone()),
+                &build_home::page(win, p, store.clone(), persistent, &warning, change.clone()),
                 Some("builds"),
                 "Builds",
             );
@@ -1323,7 +1323,7 @@ fn render_window(
             );
             stack.add_titled(&crafting, Some("crafting"), "Crafting");
             stack.add_titled(
-                &filter_view::page(&win, p, filter_active),
+                &filter_view::page(win, p, filter_active),
                 Some("loot-filters"),
                 "Loot Filters",
             );
@@ -1344,7 +1344,7 @@ fn render_window(
     outer.prepend(&nav);
     navigation::keyboard(&outer, &stack);
     if gamepad_enabled {
-        outer.append(&navigation::gamepad(&win, &stack));
+        outer.append(&navigation::gamepad(win, &stack));
     }
     let preview_page = preview_page.map(|page| {
         if page == "patch-archive" {
