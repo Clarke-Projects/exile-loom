@@ -1588,7 +1588,7 @@ mod gtk_tests {
                 changed.loadout.groups()[1].gem(),
                 "Metadata/Items/Gems/SkillGemSpark"
             );
-            assert!(changed.loadout.groups()[1].level().is_none());
+            assert_eq!(changed.loadout.groups()[1].level(), Some(1));
             assert!(changed.loadout.groups()[1].supports().is_empty());
             assert_eq!(original.model(calc::planned()), saved);
             assert!(store.load_workspace(original.id, &data).unwrap().is_none());

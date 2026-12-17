@@ -128,6 +128,15 @@ fn summary(
         let level_caption = note(&level_text);
         level_caption.set_widget_name(&format!("draft-gem-level-{i}"));
         card.append(&level_caption);
+        if slots.rows[i] == SlotState::Equipped
+            && let Some(base) = legal_level.or(minimum.filter(|_| shown_level.is_none()))
+        {
+            let text = requirement_label(group.gem(), base)
+                .unwrap_or_else(|| "No verified equip requirements at this base level".into());
+            let requirement = note(&text);
+            requirement.set_widget_name(&format!("draft-gem-requirements-{i}"));
+            card.append(&requirement);
+        }
         for detail in catalog.patched_skill_lines(group.gem()) {
             let caption = note(&detail);
             caption.set_widget_name("draft-skill-patch-detail");
@@ -359,6 +368,27 @@ fn skill_numbers(
         source.append(&rows);
     }
     source
+}
+
+fn requirement_label(id: &str, level: u8) -> Option<String> {
+    let entry = calc::gem_requirements::equip(id, level)?;
+    let mut limits = Vec::new();
+    if entry.character_level != 0 {
+        limits.push(format!("level {}", entry.character_level));
+    }
+    for (name, value) in ["Str", "Dex", "Int"].into_iter().zip(entry.attributes) {
+        if value > 0 {
+            limits.push(format!("{value} {name}"));
+        }
+    }
+    if limits.is_empty() {
+        Some("No individual equip requirements".into())
+    } else {
+        Some(format!(
+            "Requires {} (base level {level})",
+            limits.join(", ")
+        ))
+    }
 }
 
 fn resource_cost_label(cost: &calc::skill_resources::Cost) -> String {
@@ -1223,6 +1253,7 @@ mod tests {
             }
             collect(&find(root.upcast_ref(), name).unwrap_or_else(|| panic!("missing {name}")))
         };
+        assert!(txt(&a, "draft-gem-requirements-0").contains("level 90"));
         let weapon = txt(&a, "draft-gem-calculation-0");
         assert!(
             weapon.contains("Wave") && weapon.contains("Shockwave"),

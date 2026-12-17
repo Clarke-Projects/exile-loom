@@ -1058,7 +1058,7 @@ fn open_gem_picker(
 /// borrowing another build's weapon, links, or passive totals.
 fn with_catalog_preview(data: &Value, mut reports: Vec<SkillReport>) -> Vec<SkillReport> {
     use calc::catalog_skill::{Activity, IntrinsicDamage};
-    let root = catalog::default_release();
+    let root = crate::build_view::overview_release();
     let catalog = builds::drafts::Catalog::new(&root);
     for group in array(&data["gems"]) {
         let Some(id) = group["id"].as_str() else {
