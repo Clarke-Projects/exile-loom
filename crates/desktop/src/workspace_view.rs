@@ -314,6 +314,7 @@ fn draft_report(
 mod draft_overview;
 pub mod inline_equipment;
 mod inline_rolls;
+#[cfg(test)]
 mod item_editor;
 #[cfg(test)]
 use draft_overview::known_sheet;
@@ -427,36 +428,8 @@ fn supported_ordinary(ctrl: &Controller, id: &str) -> bool {
     id.starts_with("Metadata/Items/")
         && Catalog::new(ctrl.release())
             .entry(Module::Bases, id)
-            .is_some_and(|x| crafting::workbench::supported_category(&x.category))
+            .is_some_and(|x| crafting::workbench::ordinary_planning_category(&x.category))
 }
-fn overview_item_actions(ctrl: &Controller, slot: Slot, after: Rc<dyn Fn()>) -> Option<gtk::Box> {
-    let id = equipped_id(ctrl, slot)?;
-    let tray = crate::skill_layout::Rows::wrap(false);
-    if supported_ordinary(ctrl, &id) {
-        let button = gtk::Button::with_label("Edit item rolls…");
-        let (c, r) = (ctrl.clone(), after.clone());
-        button.connect_clicked(move |b| {
-            if let Some(parent) = b.root().and_downcast::<gtk::Window>() {
-                item_editor::present(&parent, &c, slot, id.clone(), slot_name(slot), r.clone());
-            }
-        });
-        tray.add(&button);
-    }
-    if socket_editor::available(ctrl, slot) {
-        let button = gtk::Button::with_label("Edit item sockets…");
-        let (c, r) = (ctrl.clone(), after);
-        button.connect_clicked(move |b| {
-            if let Some(parent) = b.root().and_downcast::<gtk::Window>() {
-                socket_editor::present(&parent, c.clone(), slot, r.clone());
-            }
-        });
-        tray.add(&button);
-    }
-    let b = vertical(0);
-    b.append(&tray);
-    Some(b)
-}
-
 #[cfg(test)]
 pub fn gear(ctrl: Controller) -> gtk::Box {
     let b = content();
@@ -1790,7 +1763,7 @@ mod gtk_tests {
             .build();
         crate::build_view::install_theme(&win);
         let links = std::array::from_fn(|i| gtk::Button::with_label(&format!("jump {i}")));
-        let page = overview(&build, ctrl.clone(), links);
+        let page = overview(&build, ctrl.clone(), links, Rc::new(|_| {}));
         win.set_child(Some(&page));
         win.present();
         while gtk::glib::MainContext::default().pending() {
@@ -1873,7 +1846,7 @@ mod gtk_tests {
         })
         .unwrap();
         let links2 = std::array::from_fn(|i| gtk::Button::with_label(&format!("jump2 {i}")));
-        let page2 = overview(&build, ctrl.clone(), links2);
+        let page2 = overview(&build, ctrl.clone(), links2, Rc::new(|_| {}));
         assert!(
             find::<gtk::Label>(page2.upcast_ref(), |l| l
                 .text()

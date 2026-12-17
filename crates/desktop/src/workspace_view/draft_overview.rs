@@ -248,7 +248,12 @@ fn preview_data(build: &Build, ctrl: &Controller) -> Value {
     json!({"character_class":build.class,"ascendancy":build.ascendancy,"name":build.name,"tree":tree})
 }
 
-pub fn overview(build: &Build, ctrl: Controller, links: [gtk::Button; 4]) -> gtk::Widget {
+pub fn overview(
+    build: &Build,
+    ctrl: Controller,
+    links: [gtk::Button; 4],
+    edit_slot: crate::armory::SlotPick,
+) -> gtk::Widget {
     let [open_equipment, open_skills, open_tree, open_diff] = links;
     let out = vertical(14);
     out.set_margin_top(18);
@@ -418,7 +423,6 @@ pub fn overview(build: &Build, ctrl: Controller, links: [gtk::Button; 4]) -> gtk
         move |_| refresh()
     });
 
-    let refresh_hook: Rc<RefCell<Option<std::rc::Weak<dyn Fn()>>>> = Rc::new(RefCell::new(None));
     let selected = Rc::new(std::cell::Cell::new(None::<&'static str>));
     let refresh: Rc<dyn Fn()> = {
         let (board, sheet, equipment_note, passive_summary, level_status, number, set_i, set_ii) = (
@@ -432,7 +436,7 @@ pub fn overview(build: &Build, ctrl: Controller, links: [gtk::Button; 4]) -> gtk
             set_ii.downgrade(),
         );
         let (b, c) = (build.clone(), ctrl.clone());
-        let (hook, selected) = (refresh_hook.clone(), selected.clone());
+        let (edit_slot, selected) = (edit_slot.clone(), selected.clone());
         Rc::new(move || {
             let (
                 Some(board),
@@ -472,36 +476,26 @@ pub fn overview(build: &Build, ctrl: Controller, links: [gtk::Button; 4]) -> gtk
                 .as_object()
                 .map_or(0, |m| m.values().filter(|v| v.is_object()).count());
             title.set_text(&format!(
-                "{count} planned item{} · select a slot to inspect",
+                "{count} planned item{} · click a slot to add or edit gear",
                 if count == 1 { "" } else { "s" }
             ));
-            let actions: crate::armory::SocketPanel = Rc::new({
-                let (c, selected, hook) = (c.clone(), selected.clone(), hook.clone());
-                move |id| {
-                    let slot = loadout::Slot::ALL
-                        .into_iter()
-                        .find(|s| super::armory_slot(*s) == id)?;
-                    let (selected, hook) = (selected.clone(), hook.clone());
-                    let after: Rc<dyn Fn()> = Rc::new(move || {
-                        selected.set(Some(super::armory_slot(slot)));
-                        let refresh = hook.borrow().as_ref().and_then(std::rc::Weak::upgrade);
-                        if let Some(refresh) = refresh {
-                            refresh();
-                        }
-                    });
-                    super::overview_item_actions(&c, slot, after)
-                }
-            });
-            let (inventory, inspector) =
-                crate::armory::overview_with_actions(&plan, Some(actions), selected.get());
+            let (last, edit) = (selected.clone(), edit_slot.clone());
+            let inventory = crate::armory::silhouette(
+                &plan,
+                selected.get(),
+                Rc::new(move |id| {
+                    if let Some(key) = super::inline_equipment::slot_key(id) {
+                        last.set(Some(key));
+                        edit(key);
+                    }
+                }),
+            );
             replace(&board, &inventory);
             replace(&sheet, &known_sheet(&b, &c));
-            sheet.append(&inspector);
             replace(&summary_cell, &summary(&c));
             update_graph();
         })
     };
-    refresh_hook.replace(Some(Rc::downgrade(&refresh)));
     frame.connect_map({
         let r = refresh.clone();
         move |_| r()

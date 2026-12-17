@@ -1,6 +1,7 @@
 use super::*;
 use sockets::Socket;
 
+#[cfg(test)]
 pub fn available(ctrl: &Controller, slot: Slot) -> bool {
     ctrl.snapshot()
         .socket_plan(slot, &Catalog::new(ctrl.release()))
@@ -235,6 +236,7 @@ pub fn inline(ctrl: Controller, slot: Slot, after: Rc<dyn Fn()>) -> gtk::Box {
     body
 }
 
+#[cfg(test)]
 pub fn present(host: &gtk::Window, ctrl: Controller, slot: Slot, after: Rc<dyn Fn()>) {
     if !available(&ctrl, slot) {
         return;

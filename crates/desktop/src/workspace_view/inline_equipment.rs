@@ -217,7 +217,7 @@ pub fn page(
     deck.set_widget_name("inline-equipment-deck");
     let actions = gtk::gio::SimpleActionGroup::new();
     let edit_slot = gtk::gio::SimpleAction::new("edit-slot", Some(glib::VariantTy::STRING));
-    let (screen, deck_weak) = (Rc::downgrade(&s), deck.downgrade());
+    let (screen, deck_weak, viewport) = (Rc::downgrade(&s), deck.downgrade(), scroll.downgrade());
     edit_slot.connect_activate(move |_, arg| {
         let (Some(s), Some(d), Some(key)) = (
             screen.upgrade(),
@@ -227,10 +227,14 @@ pub fn page(
             return;
         };
         s.slot.set(key);
+        s.search_hint.take();
         d.set_visible_child_name("inline");
         s.mine.set_active(true);
         s.set_source(Source::Mine);
         s.redraw();
+        if let Some(scroll) = viewport.upgrade() {
+            scroll.vadjustment().set_value(0.);
+        }
     });
     actions.add_action(&edit_slot);
     deck.insert_action_group("equipment", Some(&actions));
@@ -806,7 +810,7 @@ pub(crate) fn edit_from_overview(stack: &gtk::Stack, slot: &str) {
     }
 }
 
-fn slot_key(id: &str) -> Option<&'static str> {
+pub(super) fn slot_key(id: &str) -> Option<&'static str> {
     Slot::ALL.into_iter().map(armory_slot).find(|k| *k == id)
 }
 struct ItemPicker {

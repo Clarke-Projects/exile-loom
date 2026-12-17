@@ -728,6 +728,14 @@ fn window_session(
                                             follow("tree", "Open Passive Tree"),
                                             follow("gear-diff", "Equipment Diff"),
                                         ],
+                                        {
+                                            let stack = stack.downgrade();
+                                            Rc::new(move |slot| {
+                                                if let Some(stack) = stack.upgrade() {
+                                                    workspace_view::inline_equipment::edit_from_overview(&stack, slot);
+                                                }
+                                            })
+                                        },
                                     ),
                                 );
                                 replace_page(
@@ -1271,6 +1279,123 @@ mod session_tests {
             }
             std::thread::sleep(std::time::Duration::from_millis(6));
         }
+    }
+    #[test]
+    #[ignore = "requires a local GTK display"]
+    fn native_fresh_amazon_overview_equips_offhand_and_saves_exact_roll() {
+        gtk::init().unwrap();
+        let db = Rc::new(builds::Store::memory().unwrap());
+        let release = catalog::default_release();
+        let build = db
+            .create("Fresh Amazon QA", "Huntress", "Amazon", false)
+            .unwrap();
+        db.select(build.id).unwrap();
+        let app = gtk::Application::builder()
+            .application_id("io.github.demonmagus.AmazonEquipmentQA")
+            .flags(gtk::gio::ApplicationFlags::NON_UNIQUE)
+            .build();
+        app.register(None::<&gtk::gio::Cancellable>).unwrap();
+        window_session(
+            &app,
+            &release,
+            false,
+            Some("overview"),
+            false,
+            Some(db.clone()),
+        );
+        let window = app.active_window().unwrap();
+        let root = window.child().unwrap();
+        let wait = |name: &str| -> gtk::Widget {
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+            loop {
+                settle();
+                if let Some(w) = find(&root, |w| w.is_mapped() && w.widget_name() == name) {
+                    return w;
+                }
+                assert!(
+                    std::time::Instant::now() < deadline,
+                    "missing visible {name}"
+                );
+            }
+        };
+        let open = |slot: &str| {
+            wait(slot)
+                .downcast::<gtk::ToggleButton>()
+                .unwrap()
+                .emit_clicked()
+        };
+        let click = |name: &str| {
+            let b = wait(name).downcast::<gtk::Button>().unwrap();
+            assert!(b.is_sensitive(), "{name} should be actionable");
+            b.emit_clicked();
+        };
+        let search = |name: &str, term: &str| {
+            let e = wait(name).downcast::<gtk::SearchEntry>().unwrap();
+            e.set_text(term);
+            e.emit_by_name::<()>("activate", &[]);
+            settle();
+        };
+        click("overview-jump-equipment");
+        open("overview-slot-off");
+        search("inline-item-search", "Leather Buckler");
+        click("inline-use-item");
+        let level = wait("inline-item-level")
+            .downcast::<gtk::SpinButton>()
+            .unwrap();
+        level.set_value(71.);
+        click("inline-apply-item");
+        search("inline-filter-suffix", "mod:FireResist7");
+        click("inline-add-suffix");
+        let save = wait("inline-save-suffix-roll")
+            .downcast::<gtk::Button>()
+            .unwrap();
+        let card = save.parent().unwrap();
+        let value = find(&card, |w| w.widget_name() == "inline-roll-0")
+            .unwrap()
+            .downcast::<gtk::Entry>()
+            .unwrap();
+        assert_eq!(value.text(), "36");
+        value.set_text("39");
+        save.emit_clicked();
+        settle();
+        let (_, workspace) = db.load_workspace(build.id, &release).unwrap().unwrap();
+        let doc = workspace.equipped_craft(loadout::Slot::OffHand, 1).unwrap();
+        assert_eq!(
+            doc["item"]["base"],
+            "Metadata/Items/Armours/Shields/FourShieldDex1"
+        );
+        assert_eq!(doc["item"]["itemLevel"], 71);
+        assert_eq!(
+            doc["item"]["explicits"][0]["rolls"],
+            serde_json::json!([39])
+        );
+        assert!(
+            workspace
+                .loadout
+                .equipped(loadout::Slot::MainHand)
+                .is_none()
+        );
+        assert_eq!(db.active().unwrap(), build.id);
+        open("nav-overview");
+        assert!(
+            find(&root, |w| w.is_mapped()
+                && w.downcast_ref::<gtk::Label>()
+                    .is_some_and(|l| l.text() == "+39%"))
+            .is_some()
+        );
+        open("overview-slot-off");
+        let save_again = wait("inline-save-suffix-roll");
+        assert_eq!(
+            find(&save_again.parent().unwrap(), |w| w.widget_name()
+                == "inline-roll-0")
+            .unwrap()
+            .downcast::<gtk::Entry>()
+            .unwrap()
+            .text(),
+            "39"
+        );
+        window.close();
+        settle();
     }
     fn rss_kib() -> u64 {
         std::fs::read_to_string("/proc/self/status")

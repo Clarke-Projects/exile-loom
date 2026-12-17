@@ -758,6 +758,7 @@ gtk::glib::wrapper! {
 pub(super) fn overview_view(items: &Value) -> (InventoryBoard, gtk::Expander) {
     overview_with_actions(items, None, None)
 }
+#[cfg(test)]
 pub(super) fn overview_with_actions(
     items: &Value,
     actions: Option<SocketPanel>,

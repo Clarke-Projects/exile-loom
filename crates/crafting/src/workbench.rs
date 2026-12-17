@@ -321,6 +321,35 @@ pub fn supported_category(cat: &str) -> bool {
             | "Belts"
     )
 }
+/// Item planning selects exact rolls already present in the pinned pool. It
+/// can cover ordinary weapon/off-hand categories even when the simulator's UI
+/// hasn't reviewed currency scenarios for them. Flasks and Charms have their
+/// own affix-cap rules and are not ordinary rare-equipment worksheets.
+pub fn ordinary_planning_category(cat: &str) -> bool {
+    supported_category(cat)
+        || matches!(
+            cat,
+            "Bows"
+                | "Bucklers"
+                | "Claws"
+                | "Crest Shields"
+                | "Crossbows"
+                | "Daggers"
+                | "Flails"
+                | "One Hand Axes"
+                | "One Hand Maces"
+                | "One Hand Swords"
+                | "Quarterstaves"
+                | "Quivers"
+                | "Spears"
+                | "Talismans"
+                | "Targes"
+                | "Tower Shields"
+                | "Two Hand Axes"
+                | "Two Hand Maces"
+                | "Two Hand Swords"
+        )
+}
 fn positive_tag(d: &Value, tags: &BTreeSet<&str>) -> Eligibility {
     // RePoE stores ordered tag gates. They are used only as eligibility sentinels.
     match d["weights"]
@@ -419,7 +448,7 @@ impl Pool {
             |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
         )?;
         let d: Value = serde_json::from_str(&detail)?;
-        if !supported_category(&category) || d["state"] != "released" {
+        if !ordinary_planning_category(&category) || d["state"] != "released" {
             return Err(
                 "Base category/release state is outside the verified ordinary-equipment scope"
                     .into(),
