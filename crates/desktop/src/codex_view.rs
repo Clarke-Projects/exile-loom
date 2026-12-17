@@ -211,26 +211,10 @@ fn append_unique_detail(out: &mut String, id: &str, v: &serde_json::Value) {
         }
         (base, template["source"].as_str())
     };
-    // Keep the immutable baseline/source record inspectable in the raw pane.
-    // Replace only the named line when the exact expected baseline still exists.
-    let mut reviewed = false;
-    for line in &mut explicit {
-        match (id, *line) {
-            ("unique:74", "Critical Hits Poison the enemy") => {
-                *line = "Ambushing Hits inflict Poison";
-                reviewed = true;
-            }
-            (
-                "unique:140",
-                "Every 4 seconds, Recover 4 Life for every 0.2 Life Recovery per second from Regeneration",
-            ) => {
-                *line = "Every 4 seconds, Recover 4 Life for every 0.5 Life Recovery per second from Regeneration";
-                reviewed = true;
-            }
-            _ => {}
-        }
-    }
-    out.push_str(if current["base"].is_string() {
+    let poe2db = source.is_some_and(|url| url.starts_with("https://poe2db.tw/"));
+    out.push_str(if poe2db {
+        "Item modifiers · Poe2DB reference\n"
+    } else if current["base"].is_string() {
         "Verified current variant\n"
     } else {
         "Path of Building template\n"
@@ -243,23 +227,33 @@ fn append_unique_detail(out: &mut String, id: &str, v: &serde_json::Value) {
     append_section(out, "Implicit modifiers", &implicit);
     append_section(out, "Explicit modifiers", &explicit);
     append_section(out, "Template information", &meta);
-    if reviewed || id == "unique:106" {
-        out.push_str("Official 1.0.0c update\n");
-        if id == "unique:106" {
-            out.push_str(
-                "GGG fixed Thunderstep not dropping; exact drop conditions are not specified.\n",
-            );
-        } else if id == "unique:140" {
-            out.push_str("The revised recovery effect also applies to existing items.\n");
-        }
+    // Distinguish the values actually in this catalog from notes that
+    // have not been mapped into it.
+    if id == "unique:106" {
+        out.push_str("Official 1.0.0c note · drop behavior\nGGG fixed Thunderstep not dropping; exact drop conditions are not specified.\n");
         out.push_str("https://pathofexile2.com/en/community/post/12865\n\n");
+    } else if id == "unique:74" && explicit.contains(&"Critical Hits Poison the enemy") {
+        out.push_str("Official 1.0.0c note · not applied to this catalog\nAmbushing Hits inflict Poison\nhttps://pathofexile2.com/en/community/post/12865\n\n");
+    } else if id == "unique:140"
+        && explicit
+            .iter()
+            .any(|line| line.contains("4 Life for every 0.5 Life Recovery"))
+    {
+        out.push_str("Official 1.0.0c update\nThe revised recovery effect also applies to existing items.\nhttps://pathofexile2.com/en/community/post/12865\n\n");
     }
 
     if implicit.is_empty() && explicit.is_empty() {
         out.push_str("No modifiers were provided by the pinned template.\n\n");
     }
     if let Some(source) = source {
-        out.push_str(&format!("Path of Building source\n{source}\n\n"));
+        let caption = if poe2db {
+            "Poe2DB source"
+        } else if source.starts_with("https://github.com/PathOfBuildingCommunity/") {
+            "Path of Building source"
+        } else {
+            "Catalog template source"
+        };
+        out.push_str(&format!("{caption}\n{source}\n\n"));
     }
 }
 
@@ -267,7 +261,7 @@ fn is_plain_base(base: &str) -> bool {
     !base.is_empty() && !base.starts_with('{') && !base.contains(':')
 }
 
-fn codex_detail(e: &Entry, release: &Path) -> String {
+pub(super) fn codex_detail(e: &Entry, release: &Path) -> String {
     let mut out = format!("{}\n{}\n\n", e.name, e.category);
     let Ok(v) = serde_json::from_str::<serde_json::Value>(&e.detail) else {
         return out + "No readable catalog detail.";
@@ -632,19 +626,15 @@ pub(super) fn page(release: &Path) -> gtk::Box {
 mod tests {
     use super::*;
     #[test]
-    fn reviewed_100c_codex_lines_replace_exact_stale_evidence() {
+    fn patch_notes_do_not_override_inactive_catalog_values() {
         let root = catalog::default_release();
         for (id, present, absent) in [
             (
-                "unique:74",
-                "Ambushing Hits inflict Poison",
-                "Critical Hits Poison the enemy",
-            ),
-            (
                 "unique:140",
-                "4 Life for every 0.5 Life Recovery",
                 "4 Life for every 0.2 Life Recovery",
+                "4 Life for every 0.5 Life Recovery",
             ),
+            ("unique:74", "not applied to this catalog", ""),
             (
                 "unique:106",
                 "fixed Thunderstep not dropping",
@@ -654,12 +644,20 @@ mod tests {
             let item = catalog::exact(&root, Module::Uniques, id).unwrap().unwrap();
             let shown = codex_detail(&item, &root);
             assert!(shown.contains(present), "{shown}");
-            assert!(shown.contains("Official 1.0.0c update"));
-            assert!(!shown.contains(absent), "{shown}");
-            assert!(
-                item.detail.contains(absent),
-                "pinned source must retain its old evidence"
-            );
+            assert!(absent.is_empty() || !shown.contains(absent), "{shown}");
         }
+    }
+
+    #[test]
+    fn external_unique_template_keeps_its_own_source_label() {
+        let detail = serde_json::json!({"currentTemplate": {
+            "base":"Loaded Belt", "implicit":["Has (1-3) Charm Slots"], "explicit":["Test modifier"],
+            "source":"https://poe2db.tw/us/Test_Belt"
+        }});
+        let mut shown = String::new();
+        append_unique_detail(&mut shown, "fixture", &detail);
+        assert!(shown.contains("Poe2DB reference"));
+        assert!(shown.contains("Poe2DB source\nhttps://poe2db.tw/us/Test_Belt"));
+        assert!(!shown.contains("Path of Building") && !shown.contains("Verified current variant"));
     }
 }

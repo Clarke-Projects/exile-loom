@@ -300,8 +300,73 @@ fn work<T: Send + 'static>(
         ControlFlow::Break
     });
 }
+fn show_receipt(panel: &gtk::Box, title: &str, receipt: crate::patch_recipe::Receipt) {
+    while let Some(child) = panel.first_child() {
+        panel.remove(&child);
+    }
+    let h = label(title);
+    h.add_css_class("title-3");
+    panel.append(&h);
+    for (group, version, url, rows) in [
+        (
+            "Rune availability",
+            "1.0",
+            "https://pathofexile2.com/en/community/post/683",
+            receipt.runes,
+        ),
+        (
+            "Unique item modifier",
+            "1.0.0c",
+            "https://pathofexile2.com/en/community/post/12865",
+            receipt.items,
+        ),
+        (
+            "Currency names",
+            "1.0.0c",
+            "https://pathofexile2.com/en/community/post/12865",
+            receipt.currency,
+        ),
+    ] {
+        if rows.is_empty() {
+            continue;
+        }
+        let block = vertical(4);
+        block.add_css_class("plan-card");
+        let caption = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+        let name = label(group);
+        name.add_css_class("heading");
+        caption.append(&name);
+        caption.append(&gtk::LinkButton::with_label(
+            url,
+            &format!("Official {version} notes"),
+        ));
+        block.append(&caption);
+        for row in rows {
+            let text = if row.name == "Name" {
+                format!("{} → {}", row.before, row.after)
+            } else if group == "Unique item modifier" {
+                format!("{}\nBefore: {}\nAfter: {}", row.name, row.before, row.after)
+            } else {
+                format!("{}: {} → {}", row.name, row.before, row.after)
+            };
+            let line = label(&text);
+            line.set_selectable(true);
+            block.append(&line);
+        }
+        if group == "Rune availability" {
+            block.append(&note_label("Existing socketed runes are kept."));
+        }
+        panel.append(&block);
+    }
+    panel.append(&note_label(
+        "No skill or passive values changed. Saved builds were not rewritten.",
+    ));
+    panel.set_visible(true);
+}
+
 impl PatchUpdate {
-    fn new(active: bool) -> Self {
+    fn new(data: &Path, baseline: &Path) -> Self {
+        let active = data != baseline;
         let root = vertical(10);
         root.append(&heading("Patch updates"));
         let actions = gtk::Box::new(gtk::Orientation::Horizontal, 8);
@@ -326,11 +391,22 @@ impl PatchUpdate {
         });
         status.set_selectable(true);
         root.append(&status);
-        let scope = note_label(&format!(
-            "Available update: {}. Unmapped item, skill, passive and other notes are kept as history only. Saved builds are not changed.",
-            crate::patch_recipe::ACTIVE_LABEL
+        root.append(&note_label(
+            "Notes without a supported catalog change are kept in the archive only.",
         ));
-        root.append(&scope);
+        let receipt = vertical(8);
+        receipt.set_widget_name("catalog-patch-receipt");
+        receipt.set_visible(false);
+        if active {
+            match crate::patch_recipe::applied_receipt(baseline, data) {
+                Ok(changes) => show_receipt(&receipt, "Applied changes", changes),
+                Err(_) => {
+                    receipt.append(&note_label("The active catalog is loaded, but its exact changes couldn’t be displayed."));
+                    receipt.set_visible(true);
+                }
+            }
+        }
+        root.append(&receipt);
         let details = gtk::Expander::new(Some("Pull options and details"));
         let inner = vertical(8);
         let full = gtk::CheckButton::with_label("Include full Early Access history");
@@ -352,6 +428,7 @@ impl PatchUpdate {
             status,
             full,
             report,
+            receipt,
             active_at_open: active,
         }
     }
@@ -373,6 +450,7 @@ impl PatchUpdate {
             status,
             full,
             report,
+            receipt,
             active_at_open,
         } = self;
         let has_early = |archive: Archive| {
@@ -400,12 +478,13 @@ impl PatchUpdate {
         }
         let ready = Rc::new(RefCell::new(None::<PreparedPatch>));
         {
-            let (apply, cancel, status, full, report, ready) = (
+            let (apply, cancel, status, full, report, receipt, ready) = (
                 apply.downgrade(),
                 cancel.downgrade(),
                 status.downgrade(),
                 full.downgrade(),
                 report.downgrade(),
+                receipt.downgrade(),
                 ready.clone(),
             );
             pull.connect_clicked(move |b| {
@@ -414,6 +493,10 @@ impl PatchUpdate {
                     else { return };
                 let scope = if f.is_active() { HistoryScope::All } else { HistoryScope::Current };
                 ready.take();
+                let receipt = receipt.clone();
+                if !active_at_open && let Some(panel) = receipt.upgrade() {
+                    panel.set_visible(false);
+                }
                 stop.store(false, Ordering::Relaxed);
                 b.set_sensitive(false);
                 a.set_sensitive(false);
@@ -492,6 +575,9 @@ impl PatchUpdate {
                                         summary.push_str(" The supported update is already active. Nothing to apply.");
                                     }
                                     Ok(p) => {
+                                        if let Some(panel) = receipt.upgrade() {
+                                            show_receipt(&panel, "Ready to apply (not yet applied)", p.receipt());
+                                        }
                                         ready.replace(Some(p));
                                         a.set_sensitive(true);
                                         summary.push_str(" The supported update is ready to apply.");
@@ -561,6 +647,7 @@ struct PatchUpdate {
     status: gtk::Label,
     full: gtk::CheckButton,
     report: gtk::TextView,
+    receipt: gtk::Box,
     active_at_open: bool,
 }
 
@@ -598,7 +685,7 @@ fn page_with_worker(
     source: PullFn,
 ) -> gtk::Box {
     let b = content();
-    let update = PatchUpdate::new(data != baseline);
+    let update = PatchUpdate::new(data, baseline);
     b.append(&update.root);
     let more = gtk::Expander::new(Some("Advanced patch archive"));
     let advanced = vertical(8);

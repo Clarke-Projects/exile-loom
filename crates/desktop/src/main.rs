@@ -1426,6 +1426,17 @@ mod session_tests {
             }
         };
         await_until(&|| apply.is_sensitive());
+        let shown = |root: &gtk::Widget, text: &str| {
+            find(root, |w| {
+                w.downcast_ref::<gtk::Label>()
+                    .is_some_and(|l| l.text().contains(text))
+            })
+            .is_some()
+        };
+        let widget = panel.clone().upcast();
+        assert!(shown(&widget, "Ready to apply (not yet applied)"));
+        assert!(shown(&widget, "Crimson Leather → Sanguar Thread"));
+        assert!(!shown(&widget, "Applied changes"));
         assert_eq!(app.windows().len(), 1);
         assert_eq!(crate::patch_recipe::active_for(&pin), pin);
         let archive_db = patches::store::Store::open(&archive).unwrap();
@@ -1450,6 +1461,37 @@ mod session_tests {
         let active = applied.borrow().clone().unwrap();
         assert_eq!(crate::patch_recipe::active_for(&pin), active);
         assert!(catalog::verify_base(&active).is_err());
+        let root = win.child().unwrap();
+        for text in [
+            "Applied changes",
+            "No skill or passive values changed",
+            "Legacy of Kingsguard: Available for new use → Disabled for new use",
+            "Greater Vision Rune: Available for new use → No longer obtainable",
+            "Before: Every 4 seconds, Recover 4 Life for every 0.2",
+            "After: Every 4 seconds, Recover 4 Life for every 0.5",
+            "Crimson Copper → Sanguar Resin",
+            "Crimson Leather → Sanguar Thread",
+            "Crimson Silver → Sanguar Oil",
+        ] {
+            assert!(shown(&root, text), "{text}");
+        }
+        let receipt = crate::patch_recipe::applied_receipt(&pin, &active).unwrap();
+        let prepared =
+            crate::patch_recipe::prepare_official(&crate::patch_recipe::tests::pulled_fixture())
+                .unwrap()
+                .receipt();
+        assert_eq!(receipt, prepared);
+        let info = |p: &Path| {
+            let item = catalog::exact(p, catalog::Module::Uniques, "unique:140")
+                .unwrap()
+                .unwrap();
+            codex_view::codex_detail(&item, p)
+        };
+        assert!(info(&pin).contains("4 Life for every 0.2 Life Recovery"));
+        assert!(!info(&pin).contains("4 Life for every 0.5 Life Recovery"));
+        assert!(info(&active).contains("4 Life for every 0.5 Life Recovery"));
+        assert!(!info(&active).contains("4 Life for every 0.2 Life Recovery"));
+
         assert_eq!(
             catalog::search(&active, catalog::Module::Bases, "Sanguar Thread")
                 .unwrap()

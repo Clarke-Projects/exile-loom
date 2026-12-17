@@ -263,6 +263,117 @@ pub struct InstallResult {
     pub changed: bool,
 }
 
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ChangeReceipt {
+    pub name: String,
+    pub before: String,
+    pub after: String,
+}
+#[derive(Default, Debug, Eq, PartialEq)]
+pub struct Receipt {
+    pub runes: Vec<ChangeReceipt>,
+    pub items: Vec<ChangeReceipt>,
+    pub currency: Vec<ChangeReceipt>,
+}
+fn change(
+    name: impl Into<String>,
+    before: impl Into<String>,
+    after: impl Into<String>,
+) -> ChangeReceipt {
+    ChangeReceipt {
+        name: name.into(),
+        before: before.into(),
+        after: after.into(),
+    }
+}
+fn rune_status(db_value: &str) -> Result<&'static str> {
+    match db_value {
+        "released" => Ok("Available for new use"),
+        "no_longer_obtainable" => Ok("No longer obtainable"),
+        "disabled_for_new" => Ok("Disabled for new use"),
+        _ => Err("Unrecognized catalog availability.".into()),
+    }
+}
+
+impl PreparedPatch {
+    pub fn receipt(&self) -> Receipt {
+        let mut receipt = Receipt::default();
+        for row in &self.rows {
+            match row {
+                PatchRow::RuneAvailability { name, effect, .. } => receipt.runes.push(change(
+                    name,
+                    "Available for new use",
+                    match effect {
+                        RuneAvailability::NoLongerObtainable => "No longer obtainable",
+                        RuneAvailability::DisabledForNew => "Disabled for new use",
+                    },
+                )),
+                PatchRow::UniqueTemplateLine { before, after, .. } => {
+                    receipt.items.push(change("Igniferis", before, after));
+                }
+                PatchRow::BaseName { before, after, .. } => {
+                    receipt.currency.push(change("Name", before, after));
+                }
+            }
+        }
+        receipt
+    }
+}
+
+/// Read the actual paired fields from the two validated snapshots. The
+/// receipt is not a second ledger, so it also works for pre-receipt installs
+/// and never reports merely pulled notes as applied.
+pub fn applied_receipt(baseline: &Path, active: &Path) -> Result<Receipt> {
+    use catalog::Module;
+    if baseline == active {
+        return Err("No patch snapshot is active.".into());
+    }
+    let entries = |module, id| -> Result<(catalog::Entry, catalog::Entry)> {
+        let get = |path| -> Result<catalog::Entry> {
+            catalog::exact(path, module, id)?
+                .ok_or_else(|| format!("Catalog record {id} is missing.").into())
+        };
+        Ok((get(baseline)?, get(active)?))
+    };
+    let detail = |row: &catalog::Entry| -> Result<Value> { Ok(serde_json::from_str(&row.detail)?) };
+    let mut receipt = Receipt::default();
+    for (id, name, _) in RUNES {
+        let (old, new) = entries(Module::Augments, id)?;
+        let (o, n) = (detail(&old)?, detail(&new)?);
+        if old.name != name
+            || new.name != name
+            || o["state"] == n["state"]
+            || n["patchAvailability"]["existingItemRecordPreserved"] != true
+        {
+            return Err("An installed rune change could not be verified.".into());
+        }
+        receipt.runes.push(change(
+            new.name,
+            rune_status(o["state"].as_str().unwrap_or_default())?,
+            rune_status(n["state"].as_str().unwrap_or_default())?,
+        ));
+    }
+    let (old, new) = entries(Module::Uniques, IGNIFERIS)?;
+    let (o, n) = (detail(&old)?, detail(&new)?);
+    let at = o["templates"][0]["lines"]
+        .as_array()
+        .and_then(|lines| lines.iter().position(|v| v.as_str() == Some(PINNED_LINE)))
+        .ok_or("The original Igniferis modifier is missing.")?;
+    let after = n["templates"][0]["lines"][at]
+        .as_str()
+        .filter(|v| *v != PINNED_LINE)
+        .ok_or("The installed Igniferis modifier is missing.")?;
+    receipt.items.push(change(new.name, PINNED_LINE, after));
+    for (id, _, _) in CHANGES {
+        let (old, new) = entries(Module::Bases, id)?;
+        if old.name == new.name {
+            return Err("An installed currency rename could not be verified.".into());
+        }
+        receipt.currency.push(change("Name", old.name, new.name));
+    }
+    Ok(receipt)
+}
+
 /// Only consume notes produced by the official pull. Archive imports and
 /// manually approved transcripts remain useful for audit, not installation.
 pub fn prepare_official(notes: &[PulledNote]) -> Result<PreparedPatch> {
