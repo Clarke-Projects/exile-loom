@@ -1,0 +1,318 @@
+//! Reviewed PoE2 1.0 mappings from official notes. Deliberately separate from
+//! the active data source. Unknown notes/fields do not become catalog changes.
+use catalog::candidate::{PatchRow, stage_patch_rows};
+use patches::{
+    Archive, Note, SourceTopic, hash_hex,
+    replay::{self, Batch, Domain, Edit, Key, Point, State},
+};
+use serde_json::{Value, json};
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
+
+const CHANGES: [(&str, &str, &str); 3] = [
+    (
+        "Metadata/Items/Currency/ConquerorsReforgeWeaponModTier",
+        "Crimson Copper",
+        "Sanguar Resin",
+    ),
+    (
+        "Metadata/Items/Currency/ConquerorsReforgeArmourModTier",
+        "Crimson Leather",
+        "Sanguar Thread",
+    ),
+    (
+        "Metadata/Items/Currency/ConquerorsReforgeJewelleryModTier",
+        "Crimson Silver",
+        "Sanguar Oil",
+    ),
+];
+const IGNIFERIS: &str = "unique:140";
+const PINNED_LINE: &str =
+    "Every 4 seconds, Recover 4 Life for every 0.2 Life Recovery per second from Regeneration";
+pub const REQUIRED: [(u64, &str, u16, &str); 3] = [
+    (2941, "1.0.0", 5, "2026-12-12"),
+    (8442, "1.0.0b", 0, "2026-12-14"),
+    (12865, "1.0.0c", 0, "2026-12-17"),
+];
+pub fn instructions() -> &'static str {
+    "Review these official posts first: 1.0.0 Hotfix 5 (2941), 1.0.0b (8442), and 1.0.0c (12865). This recipe replays only the mapped Igniferis and Reforging currency changes. It records 1.0.0b as a checkpoint without mapping its fixes. It does not activate the candidate or update the offline HTML planner."
+}
+fn version(v: &str, hotfix: u16) -> Point {
+    Point {
+        version: v.parse().expect("fixed official version"),
+        hotfix,
+    }
+}
+fn gain(life: u16, regen_tenths: u16) -> Value {
+    json!({"life":life,"regen_per_second_tenths":regen_tenths,"interval_seconds":4})
+}
+fn exact_claims(note: &Note, id: u64) -> bool {
+    let text = note.body().to_lowercase();
+    let has = |s: &str| text.contains(s);
+    match id {
+        2941 => has("igniferis") && has("1 life for every 0.2") && has("4 life every 0.2"),
+        8442 => has("crimson amulets") && has("forge hammer") && has("atsak"),
+        12865 => {
+            has("igniferis")
+                && has("4 life for every 0.5")
+                && has("1 life for every 0.2")
+                && CHANGES
+                    .iter()
+                    .all(|(_, old, new)| has(&old.to_lowercase()) && has(&new.to_lowercase()))
+        }
+        _ => false,
+    }
+}
+fn preview(archive: &Archive) -> Result<(Vec<PatchRow>, Value)> {
+    let anchor = version("1.0.0", 0);
+    let mut before = BTreeMap::new();
+    let ign = Key(Domain::Items, IGNIFERIS.into());
+    before.insert(ign.clone(), State::Live(gain(4, 2)));
+    for (id, name, _) in CHANGES {
+        before.insert(Key(Domain::Currency, id.into()), State::Live(json!(name)));
+    }
+
+    let mut plan = Vec::new();
+    let mut batches = Vec::new();
+    let mut trace = Vec::new();
+    let mut old = anchor;
+    for (id, v, h, d) in REQUIRED {
+        let p = version(v, h);
+        let source = SourceTopic::PoE2Community {
+            post: id,
+            comment: None,
+        };
+        let (hash, entry) = archive
+            .entries()
+            .find(|(_, r)| {
+                r.note.source() == source
+                    && r.review
+                        .as_ref()
+                        .is_some_and(|r| r.decision == patches::Decision::Accept)
+            })
+            .ok_or_else(|| format!("Accept the official review for {p} (post {id}) first."))?;
+        if entry.note.date().to_string() != d || !exact_claims(&entry.note, id) {
+            return Err(format!("Reviewed {p} no longer matches the official evidence used by this recipe. Recheck it before applying.").into());
+        }
+        let mut edits = Vec::new();
+        let coverage = match id {
+            2941 => {
+                edits.push(Edit::Replace {
+                    key: ign.clone(),
+                    before: gain(4, 2),
+                    after: gain(1, 2),
+                });
+                "Applied temporary Igniferis recovery: 1 per 0.2; interval 4 seconds."
+            }
+            8442 => {
+                "Order checkpoint only. Its skill, item and gameplay fixes are not mapped by this recipe."
+            }
+            12865 => {
+                edits.push(Edit::Replace {
+                    key: ign.clone(),
+                    before: gain(1, 2),
+                    after: gain(4, 5),
+                });
+                for (id, old, new) in CHANGES {
+                    edits.push(Edit::Replace {
+                        key: Key(Domain::Currency, id.into()),
+                        before: json!(old),
+                        after: json!(new),
+                    });
+                }
+                "Applied final Igniferis recovery: 4 per 0.5; interval 4 seconds. Renamed three currency IDs. Verified replacement artwork is still missing."
+            }
+            _ => unreachable!(),
+        };
+        plan.push((p, source));
+        batches.push(Batch {
+            previous: old,
+            point: p,
+            source,
+            note: *hash,
+            edits,
+        });
+        trace.push(json!({"point":p.to_string(),"published_date_utc":d,"source":source.to_string(),"note_sha256":hash_hex(hash),"coverage":coverage}));
+        old = p;
+    }
+    let out = replay::run(archive, anchor, &before, &plan, &batches)?;
+    let mut rows = Vec::new();
+    let Some(State::Live(igniferis)) = out.snapshot.get(&ign) else {
+        return Err("Igniferis missing after replay.".into());
+    };
+    let get = |key: &str| {
+        igniferis[key]
+            .as_u64()
+            .ok_or("Malformed reviewed Igniferis field.")
+    };
+    let regen = get("regen_per_second_tenths")?;
+    let after = format!(
+        "Every {} seconds, Recover {} Life for every {}.{} Life Recovery per second from Regeneration",
+        get("interval_seconds")?,
+        get("life")?,
+        regen / 10,
+        regen % 10
+    );
+    rows.push(PatchRow::UniqueTemplateLine {
+        id: IGNIFERIS.into(),
+        before: PINNED_LINE.into(),
+        after,
+    });
+    for (id, old, _) in CHANGES {
+        let key = Key(Domain::Currency, id.into());
+        let Some(State::Live(value)) = out.snapshot.get(&key) else {
+            return Err("Reviewed currency missing.".into());
+        };
+        rows.push(PatchRow::BaseName {
+            id: id.into(),
+            before: old.into(),
+            after: value.as_str().ok_or("Currency name missing.")?.into(),
+        });
+    }
+    Ok((
+        rows,
+        json!({
+            "replay_sha256":out.manifest_sha256,"scope":"reviewed records only; not a full game patch or an activation",
+            "target":out.point.to_string(),"baseline_anchor":"1.0.0 observed launch rows in the pinned seed; not a complete historical snapshot",
+            "ordered_patches":trace,"remaining":["Replacement currency artwork","Ambiguous alternate quest currency IDs","Unmapped notes, passives, skills, affixes and other mechanics","All hotfixes after 1.0.0c"],
+        }),
+    ))
+}
+pub fn create_candidate(archive: &Archive, baseline: &Path, parent: &Path) -> Result<PathBuf> {
+    let (rows, provenance) = preview(archive)?;
+    stage_patch_rows(baseline, parent, &provenance, &rows)
+}
+
+#[cfg(test)]
+pub(crate) mod tests {
+    use super::*;
+    use patches::{Decision, Review};
+    pub(crate) fn archive() -> Archive {
+        let mut a = Archive::default();
+        for (id, v, _, date) in REQUIRED.into_iter().rev() {
+            let body = match id {
+                2941 => {
+                    "Igniferis: temporary 1 Life for every 0.2; launched with 4 Life every 0.2."
+                }
+                8442 => "Crimson Amulets, Forge Hammer, Atsak: reviewed separately.",
+                _ => {
+                    "Igniferis: 4 Life for every 0.5 replaces 1 Life for every 0.2. Crimson Copper to Sanguar Resin; Crimson Leather to Sanguar Thread; Crimson Silver to Sanguar Oil."
+                }
+            };
+            let n = Note::new(
+                v.parse().unwrap(),
+                date.parse().unwrap(),
+                SourceTopic::PoE2Community {
+                    post: id,
+                    comment: None,
+                },
+                body.into(),
+            )
+            .unwrap();
+            let hash = n.canonical_hash();
+            a.stage(n).unwrap();
+            a.review(
+                &hash,
+                Review {
+                    decision: Decision::Accept,
+                    reviewer: "Fixture".into(),
+                    rationale: "Synthetic evidence for ordered mapping".into(),
+                    reviewed_on: date.parse().unwrap(),
+                },
+            )
+            .unwrap();
+        }
+        a
+    }
+    #[test]
+    fn recipe_checks_three_posts_and_final_values_and_refuses_missing_review() {
+        assert!(preview(&Archive::default()).is_err());
+        let (r, p) = preview(&archive()).unwrap();
+        assert_eq!(r.len(), 4);
+        assert!(
+            matches!(&r[0],PatchRow::UniqueTemplateLine{after,..} if after.contains("4 Life for every 0.5"))
+        );
+        assert_eq!(p["ordered_patches"][0]["point"], "1.0.0 Hotfix 5");
+        assert_eq!(p["ordered_patches"][1]["point"], "1.0.0b");
+        assert_eq!(p["ordered_patches"][2]["point"], "1.0.0c");
+    }
+    #[test]
+    fn staged_candidate_preserves_pin_and_updates_only_expected_rows() {
+        let run = std::env::temp_dir().join(format!(
+            "exile-reviewed-candidate-test-{}",
+            std::process::id()
+        ));
+        std::fs::create_dir(&run).unwrap();
+        struct Clean(PathBuf);
+        impl Drop for Clean {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+        let _clean = Clean(run.clone());
+        let pin = catalog::default_release();
+        let dest = create_candidate(&archive(), &pin, &run).unwrap();
+        let found = catalog::search(&dest, catalog::Module::Bases, "Sanguar Resin").unwrap();
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].id, CHANGES[0].0);
+        let detail: Value = serde_json::from_str(&found[0].detail).unwrap();
+        assert!(detail["art"].is_null());
+        let found = catalog::search(&dest, catalog::Module::Uniques, "Igniferis").unwrap();
+        assert_eq!(found.len(), 1);
+        assert!(found[0].detail.contains("4 Life for every 0.5"));
+        assert!(
+            catalog::search(&pin, catalog::Module::Bases, "Sanguar Resin")
+                .unwrap()
+                .is_empty()
+        );
+        catalog::verify(&pin).unwrap();
+        assert!(
+            catalog::verify(&dest).is_err(),
+            "candidate must not be a pinned active release"
+        );
+    }
+    #[test]
+    #[ignore = "requires anonymous live HTTPS to GGG; uses only in-memory evidence"]
+    fn real_ggg_notes_replay_end_to_end() {
+        let db = patches::store::Store::memory().unwrap();
+        for (id, _, _, date) in REQUIRED.into_iter().rev() {
+            let note =
+                patches::current::fetch(id).unwrap_or_else(|e| panic!("Official post {id}: {e}"));
+            assert!(
+                exact_claims(&note, id),
+                "official evidence changed for {id}"
+            );
+            let hash = note.canonical_hash();
+            db.stage(note).unwrap();
+            db.review(
+                &hash,
+                Review {
+                    decision: Decision::Accept,
+                    reviewer: "Live smoke".into(),
+                    rationale: "Verified fixed official-source claims in disposable archive".into(),
+                    reviewed_on: date.parse().unwrap(),
+                },
+            )
+            .unwrap();
+        }
+        let (changes, provenance) = preview(&db.read().unwrap()).unwrap();
+        assert_eq!(changes.len(), 4);
+        assert!(
+            matches!(&changes[0],PatchRow::UniqueTemplateLine{after,..} if after.contains("4 Life for every 0.5"))
+        );
+        assert_eq!(provenance["target"], "1.0.0c");
+        if let Some(output) = std::env::var_os("EXILE_PATCH_REVIEW_OUTPUT") {
+            let path = create_candidate(
+                &db.read().unwrap(),
+                &catalog::default_release(),
+                Path::new(&output),
+            )
+            .unwrap();
+            println!("Verified real-source candidate: {}", path.display());
+        }
+        println!(
+            "Verified real official notes 2941, 8442, 12865, pulled in reverse and mapped in explicit deployment order."
+        );
+    }
+}

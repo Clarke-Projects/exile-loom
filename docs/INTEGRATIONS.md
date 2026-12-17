@@ -84,3 +84,27 @@ Initial tools: `list_builds`, `get_build`, `get_catalog_record`, `calculate_buil
   response separates player spells, minion actions, and Magus socketed spell
   hits; null never means zero, and no encounter DPS is inferred. This
   remains local, read-only and does not open personal workspaces.
+
+### Ordered replay and staged 1.0 candidate
+
+In **Codex → Patch archive**, pull official notes, review the exact evidence,
+then expand **Apply reviewed 1.0 changes** and choose **Build reviewed 1.0.0c candidate**.
+Inspect the resulting directory with **Codex → Catalog audit**. It is isolated
+from the active app dataset and saved builds. It is not a new game pin or a
+complete historical snapshot, and it does not change the offline HTML planner.
+
+The replay checks an explicit list of version + numbered hotfix + official URL,
+verified note hashes, predecessor order, and exact before-values. Rebuilding
+is deterministic; the staged artifact records the digest and source trail.
+Removed IDs remain tombstones. Only an explicit restoration referring to the
+removing patch can revive one; an old update or add cannot. Source publication
+timestamps are not a substitute for verified rollout order.
+
+The built-in recipe takes the pinned 1.0 launch values for its matched records:
+- [1.0.0 Hotfix 5](https://pathofexile2.com/en/community/post/2941): apply the temporary Igniferis recovery result to the replay.
+- [1.0.0b](https://pathofexile2.com/en/community/post/8442): verified checkpoint; this recipe does not model its fixes.
+- [1.0.0c](https://pathofexile2.com/en/community/post/12865): replace that temporary Igniferis value, and rename three exact Reforging currency IDs. The new artwork is unresolved, so the candidate does not present the old icons as the new ones. Other same-name quest IDs are not changed without an exact mapping.
+
+Unit tests exercise reverse arrival order, missing/altered evidence, stale
+before-values, explicit removal/restoration, and the final rows in a copied
+SQLite catalog. Unknown mechanics and later hotfixes are not silently applied.

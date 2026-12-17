@@ -809,3 +809,174 @@ mod tests {
         assert!(report.aliases.compared);
     }
 }
+
+// Creates a separate Codex candidate from exact reviewed row edits. Does not
+// alter either the source pin or the active release pointer.
+#[derive(Clone, Debug)]
+pub enum PatchRow {
+    BaseName {
+        id: String,
+        before: String,
+        after: String,
+    },
+    UniqueTemplateLine {
+        id: String,
+        before: String,
+        after: String,
+    },
+}
+pub fn stage_patch_rows(
+    baseline: &Path,
+    parent: &Path,
+    provenance: &Value,
+    changes: &[PatchRow],
+) -> Result<std::path::PathBuf> {
+    let replay = provenance["replay_sha256"]
+        .as_str()
+        .filter(|s| is_hash(s))
+        .ok_or("Missing verified replay digest.")?;
+    if changes.is_empty() || changes.len() > 128 {
+        return Err("Invalid candidate row count.".into());
+    }
+    verify(baseline)?;
+    fs::create_dir_all(parent)?;
+    let timestamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)?
+        .as_nanos();
+    let id = format!("poe2-reviewed-patch-preview-{}-{timestamp}", &replay[..12]);
+    let temp = parent.join(format!(".{id}.staging"));
+    let out = parent.join(&id);
+    fs::create_dir(&temp)?;
+    let result = (|| -> Result<()> {
+        for (file, _) in files() {
+            fs::copy(baseline.join(file), temp.join(file))?;
+        }
+        let base = Connection::open(temp.join(Module::Bases.file()))?;
+        let unique = Connection::open(temp.join(Module::Uniques.file()))?;
+        let mut used = BTreeSet::new();
+        for change in changes {
+            let (module, key) = match change {
+                PatchRow::BaseName { id, .. } => (Module::Bases, id),
+                PatchRow::UniqueTemplateLine { id, .. } => (Module::Uniques, id),
+            };
+            if !used.insert((module.file(), key)) {
+                return Err("Duplicate reviewed candidate row.".into());
+            }
+            match change {
+                PatchRow::BaseName { id, before, after } => {
+                    let allowed = |s: &str| {
+                        !s.trim().is_empty() && s.len() <= 150 && !s.chars().any(|c| c.is_control())
+                    };
+                    if !allowed(after) || before == after {
+                        return Err("Invalid reviewed currency rename.".into());
+                    }
+                    let row:String=base.query_row("SELECT detail_json FROM entries WHERE id=?1 AND name=?2 AND category='Stackable Currency'",[id,before],|r|r.get(0))?;
+                    let mut detail: Value = serde_json::from_str(&row)?;
+                    // GGG says the art changed too; old artwork must not be
+                    // presented as the new asset. Keep the missing art visible.
+                    let d = detail.as_object_mut().ok_or("Invalid base detail.")?;
+                    d.remove("art");
+                    d.remove("artSource");
+                    d.insert(
+                        "patchArtStatus".into(),
+                        Value::String("Changed in source; replacement asset not verified".into()),
+                    );
+                    if base.execute(
+                        "UPDATE entries SET name=?1,detail_json=?2 WHERE id=?3 AND name=?4",
+                        rusqlite::params![after, serde_json::to_string(&detail)?, id, before],
+                    )? != 1
+                    {
+                        return Err("Currency rename did not match exactly one row.".into());
+                    }
+                }
+                PatchRow::UniqueTemplateLine { id, before, after } => {
+                    if before == after
+                        || after.is_empty()
+                        || after.len() > 300
+                        || after.chars().any(|c| c.is_control())
+                    {
+                        return Err("Invalid reviewed unique modifier.".into());
+                    }
+                    let raw: String = unique.query_row(
+                        "SELECT detail_json FROM entries WHERE id=?1",
+                        [id],
+                        |r| r.get(0),
+                    )?;
+                    let mut detail: Value = serde_json::from_str(&raw)?;
+                    let templates = detail["templates"]
+                        .as_array_mut()
+                        .ok_or("No pinned unique template.")?;
+                    if templates.len() != 1 {
+                        return Err(
+                            "Unique has multiple or no templates; verify each variant first."
+                                .into(),
+                        );
+                    }
+                    let replace = |v: &mut Value, key: &str| -> Result<()> {
+                        let lines = v[key]
+                            .as_array_mut()
+                            .ok_or("Missing expected unique modifier list.")?;
+                        let mut matches = lines
+                            .iter_mut()
+                            .filter(|l| l.as_str() == Some(before.as_str()));
+                        let first = matches.next().ok_or("Prior unique modifier not found.")?;
+                        if matches.next().is_some() {
+                            return Err("Ambiguous prior unique modifier.".into());
+                        }
+                        *first = Value::String(after.clone());
+                        Ok(())
+                    };
+                    replace(&mut templates[0], "lines")?;
+                    if !detail["currentTemplate"].is_null() {
+                        replace(&mut detail["currentTemplate"], "explicit")?;
+                    }
+                    if unique.execute(
+                        "UPDATE entries SET detail_json=?1 WHERE id=?2 AND detail_json=?3",
+                        rusqlite::params![serde_json::to_string(&detail)?, id, raw],
+                    )? != 1
+                    {
+                        return Err("Unique modifier did not match exactly one row.".into());
+                    }
+                }
+            }
+        }
+        drop((base, unique));
+        let mut manifest: Value = serde_json::from_slice(&read_bounded(
+            &baseline.join("manifest.json"),
+            MAX_MANIFEST,
+        )?)?;
+        manifest["id"] = Value::String(id);
+        for (file, _) in files() {
+            manifest["files"][file] = Value::String(hash_file(&temp.join(file))?);
+        }
+        fs::write(
+            temp.join("manifest.json"),
+            serde_json::to_vec_pretty(&manifest)?,
+        )?;
+        fs::write(
+            temp.join("PATCH-PROVENANCE.json"),
+            serde_json::to_vec_pretty(provenance)?,
+        )?;
+        let check = compare(baseline, &temp)?;
+        if !check.reviewable
+            || check.tables.iter().map(|t| t.changed).sum::<usize>() != changes.len()
+            || check.tables.iter().any(|t| t.added + t.removed > 0)
+        {
+            return Err(format!(
+                "Candidate did not pass the structural and exact-row audit: {:?}",
+                check.diagnostics
+            )
+            .into());
+        }
+        if out.exists() {
+            return Err("Candidate already exists.".into());
+        }
+        fs::rename(&temp, &out)?;
+        Ok(())
+    })();
+    if result.is_err() {
+        let _ = fs::remove_dir_all(&temp);
+    }
+    result?;
+    Ok(out)
+}

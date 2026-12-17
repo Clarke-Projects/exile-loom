@@ -262,7 +262,7 @@ fn current_note_preview(
     win.present();
 }
 
-pub fn page(win: &gtk::ApplicationWindow) -> gtk::Box {
+pub fn page(win: &gtk::ApplicationWindow, data: &Path) -> gtk::Box {
     let b = content();
     b.append(&heading("Patch archive and coverage"));
     b.append(&note_label("Local notes are staged for review. Their prose does not modify item rules, passives, calculations or the active dataset."));
@@ -314,6 +314,47 @@ pub fn page(win: &gtk::ApplicationWindow) -> gtk::Box {
             return b;
         }
     };
+    let candidate = gtk::Button::with_label("Build reviewed 1.0.0c candidate");
+    let recipe = gtk::Expander::new(Some("Apply reviewed 1.0 changes"));
+    let recipe_details = vertical(8);
+    recipe_details.append(&note_label(crate::patch_recipe::instructions()));
+    recipe_details.append(&candidate);
+    recipe.set_child(Some(&recipe_details));
+    b.append(&recipe);
+    {
+        let (db, data, status) = (db.clone(), data.to_path_buf(), msg.downgrade());
+        candidate.connect_clicked(move |button| {
+            let Some(status_widget) = status.upgrade() else { return; };
+            let archive = match db.read() { Ok(v)=>v, Err(e)=>{status_widget.set_text(&e.to_string()); return;} };
+            let Some(parent) = patches::store::path().and_then(|p| p.parent().map(|directory|directory.join("patch-candidates"))) else {
+                status_widget.set_text("No candidate directory available."); return;
+            };
+            button.set_sensitive(false);
+            status_widget.set_text("Replaying reviewed changes against the immutable baseline…");
+            let (send,recv)=std::sync::mpsc::channel();
+            let data=data.clone();
+            std::thread::spawn(move || {
+                let r = crate::patch_recipe::create_candidate(&archive,&data,&parent).map_err(|e|e.to_string());
+                let _ = send.send(r);
+            });
+            let (button,status)=(button.downgrade(),status.clone());
+            gtk::glib::timeout_add_local(std::time::Duration::from_millis(100),move || {
+                use gtk::glib::ControlFlow;
+                let (Some(b),Some(s))=(button.upgrade(),status.upgrade()) else {return ControlFlow::Break;};
+                match recv.try_recv() {
+                    Ok(Ok(path))=>{
+                        s.set_text(&format!("Staged four reviewed rows. Active data is unchanged. Open this directory in Catalog audit:\n{}",path.display()));
+                        s.set_selectable(true);
+                    }
+                    Ok(Err(err))=>s.set_text(&err),
+                    Err(std::sync::mpsc::TryRecvError::Empty)=>return ControlFlow::Continue,
+                    Err(std::sync::mpsc::TryRecvError::Disconnected)=>s.set_text("The patch candidate worker stopped without a result."),
+                }
+                b.set_sensitive(true);
+                ControlFlow::Break
+            });
+        });
+    }
     let select = gtk::DropDown::from_strings(&[]);
     select.set_hexpand(true);
     select.update_property(&[gtk::accessible::Property::Label("Archived patch note")]);
@@ -342,26 +383,45 @@ pub fn page(win: &gtk::ApplicationWindow) -> gtk::Box {
             else {
                 return;
             };
-            match db.read() {
-                Ok(archive) => {
+            match db
+                .read()
+                .and_then(|archive| Ok((archive, db.publications()?)))
+            {
+                Ok((archive, publications)) => {
                     let current = all.borrow().get(s.selected() as usize).map(|(h, _)| *h);
                     let mut rows = archive
                         .entries()
                         .map(|(h, m)| (*h, m.clone()))
                         .collect::<Rows>();
+                    let list = |h: &Hash| publications.get(&hash_hex(h));
                     rows.sort_by(|x, y| {
                         y.1.note
                             .date()
                             .cmp(&x.1.note.date())
+                            .then_with(|| {
+                                list(&y.0)
+                                    .map(|p| &p.published_at)
+                                    .cmp(&list(&x.0).map(|p| &p.published_at))
+                            })
+                            .then_with(|| y.1.note.version().cmp(&x.1.note.version()))
                             .then_with(|| x.1.note.source().cmp(&y.1.note.source()))
                     });
                     let tags = rows
                         .iter()
-                        .map(|(_, e)| {
+                        .map(|(hash, e)| {
+                            let (title, when) = list(hash).map_or_else(
+                                || {
+                                    (
+                                        e.note.version().to_string(),
+                                        format!("{} · time not recorded", e.note.date()),
+                                    )
+                                },
+                                |published| {
+                                    (published.title.clone(), published.published_at.clone())
+                                },
+                            );
                             format!(
-                                "{} · {} · {}",
-                                e.note.version(),
-                                e.note.date(),
+                                "{title} · {when} · {}",
                                 match e.review.as_ref().map(|r| r.decision) {
                                     None => "Staged",
                                     Some(Decision::Accept) => "Accepted",

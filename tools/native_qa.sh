@@ -40,3 +40,5 @@ if [[ -n "${OPENBOX:-}" ]]; then
 else
   printf '%s\n' 'Window manager test skipped: set OPENBOX for the private display.' | tee "$out/window-manager.log"
 fi
+
+XDG_DATA_HOME="$tmp/patch-replay" run native_reviewed_patch_button_stages_without_activation

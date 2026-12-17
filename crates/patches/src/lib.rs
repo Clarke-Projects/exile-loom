@@ -811,3 +811,5 @@ pub mod store;
 pub mod discovery;
 
 pub mod current;
+
+pub mod replay;

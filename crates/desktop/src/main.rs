@@ -25,6 +25,7 @@ mod overview_layout;
 mod passive_diff_view;
 mod passive_view;
 mod patch_discovery_view;
+mod patch_recipe;
 mod patch_view;
 mod planned_skill_editor;
 mod reading_view;
@@ -1119,7 +1120,7 @@ fn window_session(
                 Some(&gtk::Label::new(Some("Game data"))),
             );
             codex_tabs.append_page(
-                &scrolled(&patch_view::page(&win)),
+                &scrolled(&patch_view::page(&win, p)),
                 Some(&gtk::Label::new(Some("Patch archive"))),
             );
             codex_tabs.append_page(
@@ -1280,6 +1281,87 @@ mod session_tests {
             std::thread::sleep(std::time::Duration::from_millis(6));
         }
     }
+    #[test]
+    #[ignore = "requires a local GTK display and disposable XDG_DATA_HOME"]
+    fn native_reviewed_patch_button_stages_without_activation() {
+        gtk::init().unwrap();
+        let data = std::path::PathBuf::from(
+            std::env::var_os("XDG_DATA_HOME").expect("disposable XDG_DATA_HOME"),
+        );
+        assert!(data.starts_with(std::env::temp_dir()));
+        let path = patches::store::path().unwrap();
+        assert!(!path.exists(), "Use a fresh disposable archive");
+        let archive = patches::store::Store::open(&path).unwrap();
+        for (hash, entry) in crate::patch_recipe::tests::archive().entries() {
+            archive.stage(entry.note.clone()).unwrap();
+            archive.review(hash, entry.review.clone().unwrap()).unwrap();
+        }
+        let app = gtk::Application::builder()
+            .application_id("io.github.demonmagus.PatchRecipeQA")
+            .flags(gtk::gio::ApplicationFlags::NON_UNIQUE)
+            .build();
+        app.register(None::<&gtk::gio::Cancellable>).unwrap();
+        let window = gtk::ApplicationWindow::builder()
+            .application(&app)
+            .default_width(850)
+            .default_height(720)
+            .build();
+        let pinned = catalog::default_release();
+        build_view::install_theme(&window);
+        let panel = crate::patch_view::page(&window, &pinned);
+        window.set_child(Some(&scrolled(&panel)));
+        window.present();
+        let expander = find(&panel.clone().upcast(), |w| {
+            w.downcast_ref::<gtk::Expander>()
+                .is_some_and(|p| p.label().as_deref() == Some("Apply reviewed 1.0 changes"))
+        })
+        .unwrap()
+        .downcast::<gtk::Expander>()
+        .unwrap();
+        expander.set_expanded(true);
+        settle();
+        let button = find(&panel.clone().upcast(), |w| {
+            w.downcast_ref::<gtk::Button>()
+                .is_some_and(|p| p.label().as_deref() == Some("Build reviewed 1.0.0c candidate"))
+        })
+        .unwrap()
+        .downcast::<gtk::Button>()
+        .unwrap();
+        assert!(button.is_mapped() && button.is_sensitive());
+        button.emit_clicked();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+        let status = |prefix: &str| {
+            find(&panel.clone().upcast(), |w| {
+                w.downcast_ref::<gtk::Label>()
+                    .is_some_and(|l| l.text().starts_with(prefix))
+            })
+        };
+        while status("Staged four reviewed rows").is_none() {
+            settle();
+            assert!(
+                std::time::Instant::now() < deadline,
+                "no audited candidate confirmation"
+            );
+        }
+        let dir = path.parent().unwrap().join("patch-candidates");
+        let mut candidates = std::fs::read_dir(dir).unwrap();
+        let candidate = candidates.next().unwrap().unwrap().path();
+        assert!(candidates.next().is_none());
+        assert_eq!(
+            catalog::search(&candidate, catalog::Module::Bases, "Sanguar Thread")
+                .unwrap()
+                .len(),
+            1
+        );
+        assert!(
+            catalog::search(&pinned, catalog::Module::Bases, "Sanguar Thread")
+                .unwrap()
+                .is_empty()
+        );
+        assert!(!data.join("demon-magus/builds-v1.sqlite").exists());
+        window.close();
+    }
+
     #[test]
     #[ignore = "requires a local GTK display"]
     fn native_fresh_amazon_overview_equips_offhand_and_saves_exact_roll() {
