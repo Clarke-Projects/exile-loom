@@ -486,8 +486,22 @@ mod viewport_imp {
     impl WidgetImpl for TreeCanvas {
         fn snapshot(&self, s: &gtk::Snapshot) {
             let view = self.obj();
+            let (width, height) = (view.width(), view.height());
+            if width <= 0 || height <= 0 {
+                return;
+            }
             if let Some(draw) = self.draw.borrow().as_ref() {
-                draw(&view, s, view.width(), view.height());
+                // Both tree views pan in canvas coordinates. Clip the complete
+                // scene here so the portrait, rim, nodes and hover cards cannot
+                // paint into sibling widgets, regardless of render path.
+                s.push_clip(&gtk::graphene::Rect::new(
+                    0.,
+                    0.,
+                    width as f32,
+                    height as f32,
+                ));
+                draw(&view, s, width, height);
+                s.pop();
             }
         }
     }
@@ -510,6 +524,45 @@ impl TreeCanvas {
         self.queue_draw();
     }
 }
+#[cfg(test)]
+mod viewport_tests {
+    use super::*;
+    use gtk::subclass::prelude::{ObjectSubclassIsExt, WidgetImpl};
+
+    #[test]
+    #[ignore = "requires a display"]
+    fn native_passive_canvas_clips_every_layer_to_its_allocation() {
+        gtk::init().unwrap();
+        let area = TreeCanvas::new();
+        area.allocate(320, 180, -1, None);
+        // Model panning at high zoom: the artwork's draw bounds extend past
+        // all four edges, even though its upper-left corner is off-screen.
+        area.set_draw_func(|_, snapshot, w, h| {
+            let frame = gtk::graphene::Rect::new(0., 0., w as f32, h as f32);
+            snapshot.append_color(&gtk::gdk::RGBA::BLACK, &frame);
+            let art = gtk::gdk::MemoryTexture::new(
+                1,
+                1,
+                gtk::gdk::MemoryFormat::R8g8b8a8,
+                &gtk::glib::Bytes::from_static(&[255, 0, 0, 255]),
+                4,
+            );
+            snapshot.append_texture(
+                &art,
+                &gtk::graphene::Rect::new(-200., -300., w as f32 + 410., h as f32 + 630.),
+            );
+        });
+        let snapshot = gtk::Snapshot::new();
+        area.imp().snapshot(&snapshot);
+        let node = snapshot.to_node().unwrap();
+        assert_eq!(
+            node.bounds(),
+            gtk::graphene::Rect::new(0., 0., 320., 180.),
+            "canvas scene may not paint on its toolbar, tabs, or inspector"
+        );
+    }
+}
+
 pub(super) fn frame_texture(surface: gtk::cairo::ImageSurface) -> Option<gtk::gdk::MemoryTexture> {
     let (w, h, stride) = (surface.width(), surface.height(), surface.stride() as usize);
     // Hand the exclusive Cairo raster to immutable GBytes instead of copying

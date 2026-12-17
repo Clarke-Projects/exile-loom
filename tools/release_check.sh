@@ -23,5 +23,8 @@ fi
 if [[ "${EXILE_RUN_CANVAS_QA:-0}" == 1 ]]; then
     export EXILE_CANVAS_QA_OUT="$out/canvas"
 fi
+if [[ -n "${OPENBOX:-}" ]]; then
+    export EXILE_HUB_QA_OUT="${EXILE_HUB_QA_OUT:-$out/hub}"
+fi
 tools/promote_local_preview.sh "$revision" "$initial_current" | tee "$out/promotion.log"
 

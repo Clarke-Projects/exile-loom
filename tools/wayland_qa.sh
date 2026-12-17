@@ -64,8 +64,10 @@ env -u GSK_RENDERER -u GDK_DISABLE timeout 35 "${CARGO_TARGET_DIR:-target}/debug
 grep -q "all ten pages" "$1/controller-opt-in.log" || exit 4
 env GDK_DISABLE=vulkan cargo test --locked --offline -p desktop native_titlebar_actions -- --ignored > "$1/titlebar.log" 2>&1 || exit 5
 grep -q "1 passed" "$1/titlebar.log" || exit 5
+cargo test --locked --offline -p desktop native_passive_canvas_clips_every_layer_to_its_allocation -- --ignored > "$1/passive-viewport.log" 2>&1 || exit 6
+grep -q "1 passed" "$1/passive-viewport.log" || exit 6
 ' _ "$out" > "$out/wayland.log" 2>&1; then
-    cat "$out/default.log" "$out/controller-opt-in.log" "$out/titlebar.log" "$out/wayland.log" 2>/dev/null || true
+    cat "$out/default.log" "$out/controller-opt-in.log" "$out/titlebar.log" "$out/passive-viewport.log" "$out/wayland.log" 2>/dev/null || true
     exit 1
 fi
 echo 'Wayland: all ten pages launched on default settings; optional controller startup and native window actions passed.'

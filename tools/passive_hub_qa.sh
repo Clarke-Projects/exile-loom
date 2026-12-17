@@ -36,6 +36,34 @@ before="$(sqlite3 -readonly "$db" 'select count(*) from route_drafts; select cou
 # Center hub in the current toolbar, not Reset this tree.
 xdotool mousemove --window "$id" 545 267 click 1
 sleep .8
+# Pan the portrait beyond the top edge of the graph, as a user can do.
+# Compare actual window pixels above the graph, not the canvas paintable:
+# the app toolbar and navigation must be untouched while the canvas moves.
+xdotool mousemove --window "$id" 1550 216
+sleep .35
+import -window "$id" "$out/hub-before-pan.png"
+xdotool mousemove --window "$id" 700 560 mousedown 1
+sleep .12
+for y in 520 470 420 370 320 270 220 170; do
+  xdotool mousemove --window "$id" 700 "$y"
+  sleep .05
+done
+xdotool mouseup 1 mousemove --window "$id" 1550 216
+sleep .55
+import -window "$id" "$out/hub-panned-up.png"
+for frame in hub-before-pan hub-panned-up; do
+  magick "$out/$frame.png" -crop 1300x292+0+0 +repage -depth 8 "RGB:$out/$frame-toolbar.rgb"
+  magick "$out/$frame.png" -crop 400x350+550+350 +repage -depth 8 "RGB:$out/$frame-map.rgb"
+done
+if cmp -s "$out/hub-before-pan-map.rgb" "$out/hub-panned-up-map.rgb"; then
+  echo 'Viewport regression did not move the canvas.' >&2; exit 1
+fi
+if ! cmp -s "$out/hub-before-pan-toolbar.rgb" "$out/hub-panned-up-toolbar.rgb"; then
+  echo 'Panning the hub changed pixels outside the canvas (toolbar and navigation).' >&2; exit 1
+fi
+rm -- "$out"/hub-{before-pan,panned-up}-{toolbar,map}.rgb
+xdotool mousemove --window "$id" 545 267 click 1
+sleep .8
 import -window "$id" "$out/native-hub.png"
 # First reward of batch two, Head of the Winter Wolf, offset +80,-206 at 139%.
 xdotool mousemove --window "$id" 805 418
