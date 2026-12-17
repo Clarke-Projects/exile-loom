@@ -186,6 +186,103 @@ impl Hub {
             target.append_texture(&images.0, &ring);
         });
     }
+    /// Draw on the canvas surface, not a second GtkTooltip or an overlay
+    /// that changes GTK allocation during hover-to-modal input.
+    pub fn paint_tooltip(
+        &self,
+        widget: &impl IsA<gtk::Widget>,
+        t: &gtk::Snapshot,
+        p: Projection,
+        slot: usize,
+    ) {
+        let Some(reward) = campaign::hub_reward(slot) else {
+            return;
+        };
+        let Some((_, x, y, r)) = self.slots(p).find(|&(i, ..)| i == slot) else {
+            return;
+        };
+        let max_width = (p.w - 32.).min(365.).max(60.) as i32;
+        let layout = |text: &str, font: &str| {
+            let l = widget.create_pango_layout(Some(text));
+            l.set_font_description(Some(&gtk::pango::FontDescription::from_string(font)));
+            l.set_width((max_width - 22) * gtk::pango::SCALE);
+            l.set_wrap(gtk::pango::WrapMode::WordChar);
+            l
+        };
+        let title = layout(&reward.title, "Serif Bold 12");
+        let choices = reward
+            .options
+            .iter()
+            .enumerate()
+            .map(|(i, o)| {
+                let text = o.lines.join("\n");
+                let text = if reward.options.len() > 1 {
+                    format!("{}  {}", i + 1, text)
+                } else {
+                    text
+                };
+                layout(&text, "Sans 10")
+            })
+            .collect::<Vec<_>>();
+        let state = layout(
+            match self.states.get()[slot] {
+                Marker::Claimed => "Claim recorded",
+                Marker::Unclaimed => "Not claimed",
+                _ => "Claim not recorded",
+            },
+            "Sans 9",
+        );
+        let width = (std::iter::once(&title)
+            .chain(&choices)
+            .chain(std::iter::once(&state))
+            .map(|l| l.pixel_size().0)
+            .max()
+            .unwrap_or(0)
+            + 22)
+            .max(167)
+            .min(max_width) as f64;
+        let height = (title.pixel_size().1
+            + 28
+            + state.pixel_size().1
+            + choices.iter().map(|l| l.pixel_size().1 + 4).sum::<i32>())
+            as f64;
+        let left = (x + r + 8.).clamp(4., (p.w - width - 5.).max(4.));
+        let top = (y - height / 2.).clamp(4., (p.h - height - 5.).max(4.));
+        let rect = gtk::graphene::Rect::new(left as f32, top as f32, width as f32, height as f32);
+        t.append_color(&gtk::gdk::RGBA::new(0.44, 0.36, 0.23, 1.), &rect);
+        let inside = gtk::graphene::Rect::new(
+            (left + 1.) as f32,
+            (top + 1.) as f32,
+            (width - 2.) as f32,
+            (height - 2.) as f32,
+        );
+        t.append_color(&gtk::gdk::RGBA::new(0.073, 0.069, 0.052, 0.99), &inside);
+        let mut line = top + 7.;
+        let paint = |l: &gtk::pango::Layout, line: f64, color: gtk::gdk::RGBA| {
+            t.save();
+            t.translate(&gtk::graphene::Point::new((left + 10.) as f32, line as f32));
+            t.append_layout(l, &color);
+            t.restore();
+        };
+        paint(&title, line, gtk::gdk::RGBA::new(0.94, 0.87, 0.72, 1.));
+        line += f64::from(title.pixel_size().1) + 7.;
+        for (i, c) in choices.iter().enumerate() {
+            if self.choices.get()[slot] as usize == i + 1 {
+                t.append_color(
+                    &gtk::gdk::RGBA::new(0.23, 0.19, 0.12, 1.),
+                    &gtk::graphene::Rect::new(
+                        (left + 6.) as f32,
+                        line as f32,
+                        (width - 12.) as f32,
+                        (c.pixel_size().1 + 2) as f32,
+                    ),
+                );
+            }
+            paint(c, line, gtk::gdk::RGBA::new(0.76, 0.72, 1., 1.));
+            line += f64::from(c.pixel_size().1) + 4.;
+        }
+        paint(&state, line + 1., gtk::gdk::RGBA::new(0.75, 0.79, 0.72, 1.));
+    }
     pub fn foreground(&self, t: &gtk::Snapshot, p: Projection, hover: Option<usize>) {
         let states = self.states.get();
         for (i, x, y, r) in self.slots(p) {

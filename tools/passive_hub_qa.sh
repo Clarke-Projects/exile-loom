@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Exact staged build, real pointer, isolated bundled plan. No user DB access.
 set -euo pipefail
+ulimit -c 0
 out="${1:?}"; launcher="${2:?}"
 mkdir -p "$out"/{config,data,cache,state}
 "${XVFB:-Xvfb}" -displayfd 3 -screen 0 1700x950x24 -nolisten tcp 3>"$out/display" >"$out/server.log" 2>&1 & xv=$!
@@ -33,12 +34,18 @@ before="$(sqlite3 -readonly "$db" 'select count(*) from route_drafts; select cou
 xdotool mousemove --window "$id" 805 825
 sleep 1.2
 import -window root "$out/native-reward-hover.png"
-# The area beneath the selected socket (not its hover outline) must change.
-hover_pixels() {
-  magick "$1" -crop 145x80+735+849 +repage -depth 8 RGB:- |
-    python3 -c 'import sys; p=sys.stdin.buffer.read(); print(sum(r>170 and g>150 and b>110 for r,g,b in zip(p[::3],p[1::3],p[2::3])))'
-}
-test "$(hover_pixels "$out/native-reward-hover.png")" -gt "$(( $(hover_pixels "$out/native-hub.png") + 50 ))"
+# The in-canvas card is beside the selected socket (not just its outline).
+for image in native-hub native-reward-hover; do
+  magick "$out/$image.png" -crop 205x180+833+700 +repage -depth 8 RGB:"$out/$image.rgb"
+done
+python3 - "$out/native-hub.rgb" "$out/native-reward-hover.rgb" <<'ASSERT'
+from pathlib import Path
+import sys
+a, b = [Path(p).read_bytes() for p in sys.argv[1:]]
+assert len(a) == len(b) == 205*180*3
+assert sum(abs(x-y)>45 for x,y in zip(a,b)) > 250, "reward card did not render"
+ASSERT
+rm "$out/native-hub.rgb" "$out/native-reward-hover.rgb"
 if command -v tesseract >/dev/null && tesseract --list-langs 2>/dev/null | grep -qx eng; then
   tesseract "$out/native-reward-hover.png" stdout 2>/dev/null >"$out/native-hover.txt"
   grep -qi 'Gemrot Skull' "$out/native-hover.txt"

@@ -1175,6 +1175,9 @@ fn page_inner(
                     route_draw(target, &p);
                     if let Some(hub) = visible_hub {
                         hub.foreground(target, p, hub_hover.get());
+                        if let Some(slot) = hub_hover.get() {
+                            hub.paint_tooltip(widget, target, p, slot);
+                        }
                     }
                     return;
                 }
@@ -1387,6 +1390,9 @@ fn page_inner(
                 route_draw(target, &p);
                 if let Some(hub) = visible_hub {
                     hub.foreground(target, p, hub_hover.get());
+                    if let Some(slot) = hub_hover.get() {
+                        hub.paint_tooltip(widget, target, p, slot);
+                    }
                 }
             });
         });
@@ -1680,6 +1686,7 @@ fn page_inner(
     let scroll = gtk::EventControllerScroll::new(gtk::EventControllerScrollFlags::VERTICAL);
     {
         let (view, area, redraw) = (view.clone(), area.downgrade(), redraw.clone());
+        let hover = hub_hover.clone();
         scroll.connect_scroll(move |e, _, dy| {
             if inline
                 && !e
@@ -1691,6 +1698,8 @@ fn page_inner(
             let Some(a) = area.upgrade() else {
                 return gtk::glib::Propagation::Proceed;
             };
+            hover.set(None);
+            a.set_cursor_from_name(None);
             let v = view.get();
             let anchor = e
                 .current_event()
@@ -1748,10 +1757,11 @@ fn page_inner(
                 } else {
                     None
                 };
-                if hover.replace(next) != next {
-                    a.set_cursor_from_name(next.map(|_| "pointer"));
-                    redraw();
+                if hover.replace(next) == next {
+                    return;
                 }
+                a.set_cursor_from_name(next.map(|_| "pointer"));
+                redraw();
             }
         });
         motion.connect_leave({
@@ -1763,28 +1773,6 @@ fn page_inner(
                     }
                     redraw();
                 }
-            }
-        });
-        area.set_has_tooltip(true);
-        area.connect_query_tooltip({
-            let (hub, view, filter, marked) = (
-                hub.clone(),
-                view.clone(),
-                filter.clone(),
-                marked_only.clone(),
-            );
-            move |a, x, y, keyboard, tooltip| {
-                if keyboard || filter.get() != Filter::Whole || marked.get() {
-                    return false;
-                }
-                let p = Projection::new(view.get(), a.width(), a.height(), extent);
-                if let Some(i) = hub.hit(p, f64::from(x), f64::from(y))
-                    && let Some(card) = hub.reward_details(i)
-                {
-                    tooltip.set_custom(Some(&card));
-                    return true;
-                }
-                false
             }
         });
         area.add_controller(motion);
@@ -1855,6 +1843,7 @@ fn page_inner(
         let spatial = spatial.clone();
         let geometry = index.clone();
         let (hub, redraw) = (hub.clone(), redraw.clone());
+        let hover = hub_hover.clone();
         click.connect_released(move |gesture, _, x, y| {
             if moved.replace(false) {
                 return;
@@ -1868,6 +1857,8 @@ fn page_inner(
                 && let Some(hub) = hub.as_ref()
                 && let Some(slot) = hub.hit(p, x, y)
             {
+                hover.set(None);
+                redraw();
                 hub.inspect(&a, slot, redraw.clone());
                 return;
             }
