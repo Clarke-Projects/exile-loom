@@ -1151,8 +1151,11 @@ fn overview_release() -> std::path::PathBuf {
 }
 
 pub(super) fn captured_overview_gear(source: &Value, plan: &Value, set: &str) -> Value {
+    captured_gear(&overview_release(), source, plan, set)
+}
+
+pub(super) fn captured_gear(release: &Path, source: &Value, plan: &Value, set: &str) -> Value {
     let mut gear = crate::armory::capture_set(source, plan, set);
-    let release = overview_release();
     if let Some(items) = gear.as_object_mut() {
         for item in items.values_mut() {
             if item["art"].is_string() || item["catalog_art"].is_string() {
@@ -1168,12 +1171,12 @@ pub(super) fn captured_overview_gear(source: &Value, plan: &Value, set: &str) ->
                 && id.starts_with("Metadata/Items/")
                 && module == catalog::Module::Bases
             {
-                catalog::exact(&release, module, id)
+                catalog::exact(release, module, id)
                     .ok()
                     .flatten()
                     .filter(|r| exact.is_empty() || r.name == exact)
             } else if !exact.is_empty() {
-                catalog::search(&release, module, exact)
+                catalog::search(release, module, exact)
                     .ok()
                     .and_then(|entries| {
                         let mut candidates = entries.into_iter().filter(|e| e.name == exact);
@@ -1193,7 +1196,7 @@ pub(super) fn captured_overview_gear(source: &Value, plan: &Value, set: &str) ->
     }
     gear
 }
-fn captured_sheet(source: &Value, set: &str) -> gtk::Box {
+pub(super) fn captured_sheet(source: &Value, set: &str) -> gtk::Box {
     let stats = &source["sheet"]["stats"];
     let recorded_set = text(&source["current"], "weaponSet");
     let subtitle = if set == recorded_set {

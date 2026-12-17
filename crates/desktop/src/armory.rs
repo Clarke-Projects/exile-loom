@@ -416,8 +416,16 @@ fn hover_label(text: &str, class: &str) -> gtk::Label {
 }
 
 fn item_hover_card(slot: &Slot, item: &Value) -> gtk::Box {
+    item_card(slot, item, false)
+}
+
+fn item_card(slot: &Slot, item: &Value, selectable: bool) -> gtk::Box {
     let card = vertical(0);
-    card.set_widget_name("gear-hover-card");
+    card.set_widget_name(if selectable {
+        "gear-selected-item-card"
+    } else {
+        "gear-hover-card"
+    });
     card.add_css_class("gear-hover-card");
     card.add_css_class(match item["rarity"].as_str() {
         Some("Rare") => "gear-hover-rare",
@@ -432,16 +440,20 @@ fn item_hover_card(slot: &Slot, item: &Value) -> gtk::Box {
     } else {
         item_name(item)
     };
-    head.append(&hover_label(title, "gear-hover-title"));
+    let title = hover_label(title, "gear-hover-title");
+    title.set_selectable(selectable);
+    head.append(&title);
     let subtitle = item_subtitle(item);
     if !subtitle.is_empty() {
-        head.append(&hover_label(&subtitle, "gear-hover-subtitle"));
+        let subtitle = hover_label(&subtitle, "gear-hover-subtitle");
+        subtitle.set_selectable(selectable);
+        head.append(&subtitle);
     }
     card.append(&head);
     let body = vertical(4);
     body.add_css_class("gear-hover-body");
     for (tone, text) in item_rows(item) {
-        body.append(&hover_label(
+        let row = hover_label(
             &text,
             match tone {
                 DetailTone::Property => "gear-hover-property",
@@ -450,7 +462,9 @@ fn item_hover_card(slot: &Slot, item: &Value) -> gtk::Box {
                 DetailTone::Note => "gear-hover-note",
                 DetailTone::Heading => "gear-hover-section",
             },
-        ));
+        );
+        row.set_selectable(selectable);
+        body.append(&row);
     }
     if let Some(marks) = socket_marks(item) {
         marks.set_halign(gtk::Align::Center);
@@ -458,6 +472,31 @@ fn item_hover_card(slot: &Slot, item: &Value) -> gtk::Box {
     }
     card.append(&body);
     card
+}
+
+/// A persistent read-only item tooltip. Optional actions are provided by the
+/// caller so viewing a captured item can never invoke planned item edit logic.
+pub(super) fn selected_slot_card(
+    items: &Value,
+    key: &str,
+    actions: Option<&SocketPanel>,
+) -> gtk::Box {
+    let pane = vertical(9);
+    pane.set_widget_name("equipment-selected-slot");
+    pane.add_css_class("overview-item-detail");
+    let Some(slot) = SHAPE.iter().find(|s| s.id == key) else {
+        pane.append(&note("No known equipment slot was selected."));
+        return pane;
+    };
+    let title = label(&format!("Selected slot: {}", slot.label));
+    title.add_css_class("title-3");
+    pane.append(&title);
+    let card = item_card(slot, &items[slot.id], true);
+    pane.append(&card);
+    if let Some(action) = actions.and_then(|get| get(slot.id)) {
+        pane.append(&action);
+    }
+    pane
 }
 
 // GTK wraps custom content in a theme-owned tooltip. Scope the transparent
@@ -592,7 +631,7 @@ pub(super) fn socket_marks(item: &Value) -> Option<gtk::Box> {
 pub fn view(items: &Value, sockets: Option<SocketPanel>) -> Refresh {
     view_inner(items, sockets, false, None, None)
 }
-type SlotPick = Rc<dyn Fn(&str)>;
+pub(super) type SlotPick = Rc<dyn Fn(&str)>;
 pub(super) fn view_pick(items: &Value, initial: &str, pick: SlotPick) -> Refresh {
     view_inner(items, None, false, Some(initial), Some(pick))
 }
@@ -695,18 +734,52 @@ pub(super) fn overview_with_actions(
     actions: Option<SocketPanel>,
     initial: Option<&str>,
 ) -> (InventoryBoard, gtk::Expander) {
-    let board: InventoryBoard = gtk::glib::Object::new();
-    board.set_widget_name("overview-inventory");
-    board.set_hexpand(true);
-    board.update_property(&[gtk::accessible::Property::Label("Equipment slots")]);
     let detail = vertical(5);
     detail.add_css_class("overview-item-detail");
     let inspector = gtk::Expander::new(Some("Selected item"));
     inspector.set_child(Some(&detail));
-    let items = Rc::new(items.clone());
     let initial_slot = initial
         .and_then(|id| SHAPE.iter().find(|s| s.id == id))
         .unwrap_or(&SHAPE[0]);
+    fill(
+        &detail,
+        initial_slot,
+        &items[initial_slot.id],
+        actions.as_ref(),
+    );
+    inspector.set_expanded(initial.is_some());
+    let board = silhouette(
+        items,
+        initial,
+        Rc::new({
+            let (items, fold, detail) = (items.clone(), inspector.downgrade(), detail.downgrade());
+            move |key| {
+                if let (Some(fold), Some(detail), Some(slot)) = (
+                    fold.upgrade(),
+                    detail.upgrade(),
+                    SHAPE.iter().find(|s| s.id == key),
+                ) {
+                    fill(&detail, slot, &items[key], actions.as_ref());
+                    let exact = items[key]["name"].as_str().unwrap_or(slot.label);
+                    fold.set_label(Some(&format!("Selected slot: {} · {exact}", slot.label)));
+                    fold.set_expanded(true);
+                }
+            }
+        }),
+    );
+    (board, inspector)
+}
+
+/// The same 16-column silhouette in Overview and Equipment. Selection is
+/// local UI state; mounting or changing the initial slot never fires a pick.
+pub(super) fn silhouette(items: &Value, initial: Option<&str>, pick: SlotPick) -> InventoryBoard {
+    let board: InventoryBoard = gtk::glib::Object::new();
+    board.set_widget_name("overview-inventory");
+    board.set_hexpand(true);
+    board.update_property(&[gtk::accessible::Property::Label("Equipment slots")]);
+    let initial = initial
+        .filter(|id| SHAPE.iter().any(|s| s.id == *id))
+        .unwrap_or(SHAPE[0].id);
     let mut initial_button = None;
     let mut group: Option<gtk::ToggleButton> = None;
     for (key, _, _, _, _) in SILHOUETTE {
@@ -770,22 +843,12 @@ pub(super) fn overview_with_actions(
         } else {
             group = Some(b.clone());
         }
-        let (items, fold, detail, actions) = (
-            items.clone(),
-            inspector.downgrade(),
-            detail.downgrade(),
-            actions.clone(),
-        );
+        let pick = pick.clone();
         b.connect_clicked(move |b| {
-            if let (Some(fold), Some(detail)) = (fold.upgrade(), detail.upgrade()) {
-                b.set_active(true);
-                fill(&detail, slot, &items[key], actions.as_ref());
-                let exact = items[key]["name"].as_str().unwrap_or(slot.label);
-                fold.set_label(Some(&format!("Selected slot: {} · {exact}", slot.label)));
-                fold.set_expanded(true);
-            }
+            b.set_active(true);
+            pick(key);
         });
-        if key == initial_slot.id {
+        if key == initial {
             initial_button = Some(b.clone());
         }
         b.set_parent(&board);
@@ -793,14 +856,7 @@ pub(super) fn overview_with_actions(
     if let Some(lead) = initial_button {
         lead.set_active(true);
     }
-    fill(
-        &detail,
-        initial_slot,
-        &items[initial_slot.id],
-        actions.as_ref(),
-    );
-    inspector.set_expanded(initial.is_some());
-    (board, inspector)
+    board
 }
 
 #[test]
@@ -1157,6 +1213,63 @@ mod tests {
         settle();
         assert!(inspector.is_expanded());
         assert!(has_label(inspector.upcast_ref(), "Displayed Spirit: 167"));
+        let picked = Rc::new(std::cell::RefCell::new(Vec::new()));
+        let inline = silhouette(
+            &captured,
+            Some("boots"),
+            Rc::new({
+                let picked = picked.clone();
+                move |key| picked.borrow_mut().push(key.to_owned())
+            }),
+        );
+        assert!(
+            picked.borrow().is_empty(),
+            "initial selection does not fire a click"
+        );
+        assert!(slot(inline.upcast_ref(), "overview-slot-boots").is_active());
+        assert!(child_named(inline.upcast_ref(), "overview-sockets-boots").is_some());
+        assert!(slot(inline.upcast_ref(), "overview-slot-off").has_tooltip());
+        slot(inline.upcast_ref(), "overview-slot-off").emit_clicked();
+        assert_eq!(&*picked.borrow(), &["off".to_owned()]);
+        assert!(slot(inline.upcast_ref(), "overview-slot-off").is_active());
+        assert!(!slot(inline.upcast_ref(), "overview-slot-boots").is_active());
+
+        let actions: SocketPanel = Rc::new(|id| {
+            assert_eq!(id, "off");
+            let action = vertical(0);
+            action.append(&gtk::Button::with_label("See stat contributions"));
+            Some(action)
+        });
+        let card = selected_slot_card(&captured, "off", Some(&actions));
+        let inspect = child_named(card.upcast_ref(), "gear-selected-item-card").unwrap();
+        assert!(inspect.has_css_class("gear-hover-rare"));
+        for evidence in [
+            "Selected slot: Off hand",
+            "Woe Bane",
+            "Clasped Sceptre · Sceptres · Rare",
+            "Displayed Spirit: 167",
+            "67% increased Spirit",
+            "In-game tooltip · Weapon Set I · item level not shown",
+            "Socket count not recorded.",
+        ] {
+            assert!(has_label(card.upcast_ref(), evidence), "{evidence}");
+        }
+        let action = card
+            .last_child()
+            .unwrap()
+            .first_child()
+            .unwrap()
+            .downcast::<gtk::Button>()
+            .unwrap();
+        assert_eq!(action.label().as_deref(), Some("See stat contributions"));
+        assert!(has_label(
+            selected_slot_card(&captured, "ring2", None).upcast_ref(),
+            "Base identified by artwork only. Exact rolls were not recorded."
+        ));
+        assert!(has_label(
+            selected_slot_card(&Value::Null, "off", None).upcast_ref(),
+            UNRECORDED_ITEM
+        ));
         window.close();
     }
 
