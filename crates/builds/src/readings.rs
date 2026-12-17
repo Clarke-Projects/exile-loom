@@ -190,7 +190,7 @@ mod tests {
             recorded: 1797426900,
         };
         db.append_reading(a.id, &v).unwrap();
-        assert_eq!(db.readings(a.id).unwrap(), [v.clone()]);
+        assert_eq!(db.readings(a.id).unwrap(), std::slice::from_ref(&v));
         assert!(db.readings(b.id).unwrap().is_empty());
         assert_eq!(db.active().unwrap(), 0);
         let before = a.model(calc::planned());
@@ -205,7 +205,7 @@ mod tests {
         );
         let bytes = db.export_backup(a.id).unwrap();
         let c = db.import_backup(&bytes).unwrap();
-        assert_eq!(db.readings(c.id).unwrap(), [v.clone()]);
+        assert_eq!(db.readings(c.id).unwrap(), std::slice::from_ref(&v));
         assert_eq!(db.readings(a.id).unwrap(), [v]);
         let mut bad: Value = serde_json::from_slice(&bytes).unwrap();
         bad["profile"]["readings"][0]["metric"] = "fabricated_boss_dps".into();

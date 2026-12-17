@@ -62,10 +62,17 @@ impl Report {
         if !(1..=100).contains(&level) {
             return Err("Character level must be between 1 and 100.");
         }
-        let set = self.totals.campaign_weapon_set_points + self.totals.expedition_weapon_set_points;
+        let set = self
+            .totals
+            .campaign_weapon_set_points
+            .checked_add(self.totals.expedition_weapon_set_points)
+            .ok_or("Campaign weapon-set points overflow.")?;
+        let shared_tree_points = (level - 1)
+            .checked_add(set)
+            .ok_or("Shared passive-tree budget overflow.")?;
         Ok(Budget {
             level_points: level - 1,
-            shared_tree_points: level - 1 + set,
+            shared_tree_points,
             per_weapon_set_limit: set,
             unknown_weapon_set_points: self.unknown_weapon_set_points,
         })
@@ -431,6 +438,29 @@ pub fn import_web_v1(character_id: &str, legacy: &Value) -> R<Value> {
 }
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn budget_rejects_overflow_from_external_aggregate_inputs() {
+        let mut report = super::Report {
+            character_id: "fixture".into(),
+            totals: super::Totals {
+                campaign_weapon_set_points: u16::MAX,
+                expedition_weapon_set_points: 1,
+                ..Default::default()
+            },
+            rows: vec![],
+            unknown_weapon_set_points: 0,
+        };
+        assert_eq!(
+            report.budget(1),
+            Err("Campaign weapon-set points overflow.")
+        );
+        report.totals.expedition_weapon_set_points = 0;
+        assert_eq!(
+            report.budget(100),
+            Err("Shared passive-tree budget overflow.")
+        );
+    }
+
     use super::*;
     #[test]
     fn verified_hub_evidence_uses_canonical_options_without_inferring_claims() {

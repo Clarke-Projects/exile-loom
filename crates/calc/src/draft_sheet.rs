@@ -248,6 +248,26 @@ pub fn evaluate(i: Input<'_>) -> Result<Sheet, &'static str> {
     if i.gear.len() > loadout::Slot::ALL.len() {
         return Err("More items than equipment positions in the selected weapon set.");
     }
+    // The public calculator accepts caller-supplied aggregates as well as validated
+    // ledger totals. Reject malformed numbers before adding or scaling them.
+    let campaign_values = i
+        .campaign
+        .attributes
+        .into_iter()
+        .chain(i.campaign.resistances)
+        .chain([
+            i.campaign.maximum_life_flat,
+            i.campaign.maximum_life_increased,
+            i.campaign.maximum_mana_increased,
+            i.campaign.mana_regeneration_increased,
+            i.campaign.spirit,
+        ]);
+    if campaign_values
+        .into_iter()
+        .any(|n| !(-1_000_000..=1_000_000).contains(&n))
+    {
+        return Err("Campaign contribution is outside the calculator input range.");
+    }
     let mut mods = Mods {
         flat: std::array::from_fn(|j| i.class[j] + i.chosen[j] as i64 + i.campaign.attributes[j]),
         resist: i.campaign.resistances,
@@ -500,6 +520,28 @@ pub fn evaluate(i: Input<'_>) -> Result<Sheet, &'static str> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn malformed_campaign_aggregate_returns_error_instead_of_overflowing() {
+        use super::{Input, evaluate};
+        let campaign = crate::campaign::Totals {
+            attributes: [i64::MAX, 0, 0],
+            ..Default::default()
+        };
+        assert_eq!(
+            evaluate(Input {
+                class: [7, 7, 15],
+                level: Some(60),
+                chosen: [0; 3],
+                unassigned: 0,
+                ordinary: &[],
+                campaign,
+                gear: &[],
+            })
+            .unwrap_err(),
+            "Campaign contribution is outside the calculator input range."
+        );
+    }
+
     #[test]
     fn campaign_flat_rewards_scale_before_additive_increases() {
         let passive = [("Growth".into(), vec!["10% increased maximum Life".into()])];

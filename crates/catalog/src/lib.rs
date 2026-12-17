@@ -163,10 +163,10 @@ pub fn build_data(base: &Path, tree: &Path, release: &Path) -> Result<()> {
         write_tree(&stage, &tree)?;
         let mut files = BTreeMap::new();
         for entry in fs::read_dir(&stage)? {
-            let p = entry?.path();
+            let entry = entry?;
             files.insert(
-                p.file_name().unwrap().to_string_lossy().to_string(),
-                digest(&p)?,
+                entry.file_name().to_string_lossy().into_owned(),
+                digest(&entry.path())?,
             );
         }
         fs::write(

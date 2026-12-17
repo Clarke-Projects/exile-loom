@@ -231,8 +231,7 @@ mod tests {
         {
             let source = SourceTopic::LegacyForum(12345 + i as u64);
             let date = format!("2026-01-{:02}", i + 1).parse().unwrap();
-            let note =
-                Note::new(p.version, date, source, "Synthetic reviewed note.".into()).unwrap();
+            let note = Note::new(p.version, date, source, "Synthetic reviewed note.").unwrap();
             let hash = note.canonical_hash();
             archive.stage(note).unwrap();
             archive

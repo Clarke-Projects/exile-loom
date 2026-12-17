@@ -158,10 +158,10 @@ impl Dom {
         }
     }
     fn end(&mut self, tag: &str) {
-        if let Some(pos) = self.stack.iter().rposition(|n| n.name == tag) {
-            if pos > 0 {
-                self.finish(pos);
-            }
+        if let Some(pos) = self.stack.iter().rposition(|n| n.name == tag)
+            && pos > 0
+        {
+            self.finish(pos);
         }
     }
     fn finish(&mut self, min: usize) {

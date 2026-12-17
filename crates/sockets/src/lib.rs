@@ -171,7 +171,7 @@ pub fn read_catalog(release: &Path) -> catalog::Result<Catalog> {
     Ok(out)
 }
 
-pub fn effect<'a>(item: Item, aug: &'a Augment) -> Option<&'a [String]> {
+pub fn effect(item: Item, aug: &Augment) -> Option<&[String]> {
     aug.categories
         .get(item.category)
         .or_else(|| {

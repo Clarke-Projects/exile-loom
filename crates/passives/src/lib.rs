@@ -1114,7 +1114,7 @@ mod tests {
             "Druid",
         ] {
             let g = RouteGraph::new(&data, c).unwrap();
-            assert!(g.ordinary[g.root()].len() >= 1);
+            assert!(!g.ordinary[g.root()].is_empty());
         }
         let g = RouteGraph::new(&data, "Witch").unwrap();
         assert_eq!(g.root(), "54447");

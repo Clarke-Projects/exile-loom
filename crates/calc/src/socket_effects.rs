@@ -546,7 +546,7 @@ mod tests {
         );
         b["level"] = json!(29);
         assert!(matches!(
-            apply(&b, &[same.clone()]),
+            apply(&b, std::slice::from_ref(&same)),
             Err(Error::LevelRequirement {
                 required: 30,
                 actual: 29,
@@ -556,13 +556,13 @@ mod tests {
         b["level"] = json!(90);
         b["items"][0]["corrupted"] = json!(true);
         assert_eq!(
-            apply(&b, &[same.clone()]).unwrap_err(),
+            apply(&b, std::slice::from_ref(&same)).unwrap_err(),
             Error::UnverifiedItemState("main".into())
         );
         b["items"][0]["corrupted"] = json!(false);
         b["items"][0]["sockets"] = json!([{"state":"unknown"}]);
         assert_eq!(
-            apply(&b, &[same.clone()]).unwrap_err(),
+            apply(&b, std::slice::from_ref(&same)).unwrap_err(),
             Error::UnverifiedItemState("main".into())
         );
         b["items"][0]["sockets"] =

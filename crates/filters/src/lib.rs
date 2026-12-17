@@ -446,12 +446,11 @@ fn lint_directive<'a>(
                     err(ds, "Expected one non-negative font size.");
                 }
             }
-            "DisableDropSound" | "EnableDropSound" => {
+            "DisableDropSound" | "EnableDropSound"
                 if !args.is_empty()
-                    && !matches!(&args[..], [t] if !t.quoted && matches!(t.text.as_str(), "True"|"False"))
-                {
-                    err(ds, "Expected no arguments or a Boolean value.");
-                }
+                    && !matches!(&args[..], [t] if !t.quoted && matches!(t.text.as_str(), "True"|"False")) =>
+            {
+                err(ds, "Expected no arguments or a Boolean value.");
             }
             _ => {} // Styling and audio argument semantics intentionally not modeled.
         },

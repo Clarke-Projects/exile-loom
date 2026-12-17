@@ -25,15 +25,13 @@ pub fn entangle(b: &Value) -> Result<Report, &'static str> {
     let seed = super::planned();
     let tree = b["tree"].as_array().ok_or("Missing passive tree")?;
     let gear = b["items"].as_array().ok_or("Missing equipment")?;
-    for (a, o) in gear
-        .iter()
-        .zip(seed["items"].as_array().ok_or("Missing pinned items")?)
-    {
+    let pinned_items = seed["items"].as_array().ok_or("Missing pinned items")?;
+    for (a, o) in gear.iter().zip(pinned_items) {
         if a["id"] != o["id"] || a["slot"] != o["slot"] || a["sockets"] != o["sockets"] {
             return Err("Unknown item or socket changes; freeze sources cannot be checked.");
         }
     }
-    if gear.len() != seed["items"].as_array().unwrap().len() {
+    if gear.len() != pinned_items.len() {
         return Err("Missing pinned item slots.");
     }
     let g = b["gems"]

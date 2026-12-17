@@ -65,7 +65,7 @@ impl FromStr for DateUtc {
         let y: u16 = s[..4].parse().map_err(|_| Error::InvalidDate)?;
         let m: u8 = s[5..7].parse().map_err(|_| Error::InvalidDate)?;
         let d: u8 = s[8..].parse().map_err(|_| Error::InvalidDate)?;
-        let leap = y % 4 == 0 && (y % 100 != 0 || y % 400 == 0);
+        let leap = y.is_multiple_of(4) && (!y.is_multiple_of(100) || y.is_multiple_of(400));
         let max = match m {
             1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
             4 | 6 | 9 | 11 => 30,
@@ -421,21 +421,22 @@ impl Archive {
                 CoverageStatus::Conflict
             };
             // Expose all nonrejected same-topic siblings in a version-only row too.
-            if status == CoverageStatus::Conflict && candidates.len() == 1 {
-                if let Some((_, entry)) = nonrejected.first() {
-                    candidates.extend(
-                        self.entries
-                            .iter()
-                            .filter(|(h, e)| {
-                                !rejected(e)
-                                    && e.note.source == entry.note.source
-                                    && **h != candidates[0]
-                            })
-                            .map(|(h, _)| *h)
-                            .collect::<Vec<_>>(),
-                    );
-                    candidates.sort_unstable();
-                }
+            if status == CoverageStatus::Conflict
+                && candidates.len() == 1
+                && let Some((_, entry)) = nonrejected.first()
+            {
+                candidates.extend(
+                    self.entries
+                        .iter()
+                        .filter(|(h, e)| {
+                            !rejected(e)
+                                && e.note.source == entry.note.source
+                                && **h != candidates[0]
+                        })
+                        .map(|(h, _)| *h)
+                        .collect::<Vec<_>>(),
+                );
+                candidates.sort_unstable();
             }
             if status == CoverageStatus::Covered && candidates.len() != 1 {
                 status = CoverageStatus::Conflict;

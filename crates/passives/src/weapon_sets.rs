@@ -121,10 +121,11 @@ impl WeaponGraph {
         // Scope topology may contain ordinary sockets as shared-only nodes.
         // Re-run the exact raw identity checks, lifting only the socket flag.
         for (n, r) in tree.nodes.iter().zip(&raw) {
-            if n.kind == "keystone" || flag(r, "isKeystone") {
-                if n.id != root && adjacency.contains_key(&n.id) {
-                    shared_only.insert(n.id.clone());
-                }
+            if (n.kind == "keystone" || flag(r, "isKeystone"))
+                && n.id != root
+                && adjacency.contains_key(&n.id)
+            {
+                shared_only.insert(n.id.clone());
             }
             if n.kind != "socket"
                 || r["isJewelSocket"] != true

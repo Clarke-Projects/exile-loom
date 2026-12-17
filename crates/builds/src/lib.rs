@@ -479,8 +479,10 @@ impl Store {
             .find(|f| f.id == id && f.snapshot && !f.archived && !f.is_reference())
             .ok_or("Only an available pinned plan can seed a gem draft.")?;
         let plan = source.model(calc::planned());
-        let mut w = drafts::Workspace::default();
-        w.level = plan["level"].as_u64().and_then(|n| u8::try_from(n).ok());
+        let mut w = drafts::Workspace {
+            level: plan["level"].as_u64().and_then(|n| u8::try_from(n).ok()),
+            ..Default::default()
+        };
         let cat = drafts::Catalog::new(release);
         for row in plan["gems"].as_array().into_iter().flatten() {
             let Some(skill) = row["id"].as_str().and_then(|id| cat.socketable_skill(id)) else {
@@ -963,9 +965,7 @@ impl Store {
             return Err("Build backup exceeds the 2 MB limit.".into());
         }
         let doc: Value = serde_json::from_slice(bytes)?;
-        if doc["kind"] != BACKUP_KIND
-            || !matches!(doc["schema"].as_u64(), Some(1 | 2 | 3 | 4 | 5 | 6 | 7))
-        {
+        if doc["kind"] != BACKUP_KIND || !matches!(doc["schema"].as_u64(), Some(1..=7)) {
             return Err("Not a supported native planner backup. Use Import .build reference for a GGG guide.".into());
         }
         if doc["catalog"] != DATASET || doc["tree_revision"] != TREE {
@@ -989,7 +989,7 @@ impl Store {
             Some(snapshot.clone())
         };
         let route = match doc["schema"].as_u64() {
-            Some(2 | 3 | 4 | 5 | 6 | 7) => p
+            Some(2..=7) => p
                 .get("route_draft")
                 .ok_or("Backup is missing its route draft field.")?,
             _ if !p["route_draft"].is_null() => {
@@ -1002,7 +1002,7 @@ impl Store {
             verified_route(release, class, asc, r)?;
         }
         let worksheet = match doc["schema"].as_u64() {
-            Some(3 | 4 | 5 | 6 | 7) => p
+            Some(3..=7) => p
                 .get("socket_worksheet")
                 .ok_or("Backup is missing its socket worksheet field.")?,
             _ if !p["socket_worksheet"].is_null() => {
@@ -1020,7 +1020,7 @@ impl Store {
             validate_worksheet(release, w)?;
         }
         let workspace = match doc["schema"].as_u64() {
-            Some(4 | 5 | 6 | 7) => p
+            Some(4..=7) => p
                 .get("workspace")
                 .ok_or("Backup is missing native workspace data field.")?,
             _ if !p["workspace"].is_null() => {
@@ -1050,7 +1050,7 @@ impl Store {
             Some(checked)
         };
         let campaign = match doc["schema"].as_u64() {
-            Some(5 | 6 | 7) => p
+            Some(5..=7) => p
                 .get("campaign")
                 .ok_or("Backup is missing its campaign ledger field.")?,
             _ if !p["campaign"].is_null() => {

@@ -127,22 +127,21 @@ fn passive_line(m: &mut Mods, s: &str) -> bool {
         }
         let max = k.starts_with("maximum ") || k.starts_with("all maximum ");
         let k = k.trim_start_matches("maximum ");
-        if pct {
-            if let Some(r) = k
+        if pct
+            && let Some(r) = k
                 .strip_suffix(" resistances")
                 .or_else(|| k.strip_suffix(" resistance"))
-            {
-                return resistance(
-                    m,
-                    if r == "all maximum elemental" {
-                        "all elemental"
-                    } else {
-                        r
-                    },
-                    max,
-                    v,
-                );
-            }
+        {
+            return resistance(
+                m,
+                if r == "all maximum elemental" {
+                    "all elemental"
+                } else {
+                    r
+                },
+                max,
+                v,
+            );
         }
     }
     if pct {

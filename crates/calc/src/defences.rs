@@ -250,9 +250,9 @@ impl Model {
                 Conversion::EvasionToArmour => (EVA, ARM),
                 Conversion::ArmourToEvasion => (ARM, EVA),
             };
-            for j in 0..2 {
-                base[dst][j] += base[src][j];
-                base[src][j] = 0;
+            let source = std::mem::take(&mut base[src]);
+            for (dest, amount) in base[dst].iter_mut().zip(source) {
+                *dest += amount;
             }
             self.notes.push("Converted base is scaled by the destination rating's increases; source-only increases do not transfer.".into());
         }
