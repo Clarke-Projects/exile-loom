@@ -80,8 +80,8 @@ If bundled, bin/demon-planner-mcp is a separate read-only stdio endpoint.
 It opens the bundled catalog only and does not register with any MCP client.
 The desktop-entry template expects the launcher on PATH and its matching
 icon in an icon search directory. Staging does not register either file.
-Needs compatible Linux system libraries including GTK 4.10 or later and
-SQLite. A private staging artifact for the existing project; no redistribution
+Needs compatible Linux system libraries including GTK 4.10 or later,
+libwebp (pulled in directly, not a GTK image plugin), and SQLite. A private staging artifact for the existing project; no redistribution
 or licensing clearance is claimed. Contains project build/assets; do not share
 without reviewing the contents and the underlying game artwork rights.
 """

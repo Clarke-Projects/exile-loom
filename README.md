@@ -22,6 +22,13 @@ cargo run -p desktop    # launch the native app
 
 You can open a page directly with `cargo run --offline -p desktop -- --page=tree`.
 
+The Rust desktop uses GTK4 on Wayland (or X11); the active package does not
+use wgpu. Building desktop requires the system GTK4 and libwebp development
+libraries. The app decodes WebP directly, without depending on GTK/GIO
+discovery of WebP image plugins. The shipped header raster is generated from
+the original SVG with `rsvg-convert --width 66 --height 66 assets/branding/planner.svg -o assets/branding/planner.png`.
+
+
 ## Sources of truth
 - **Items / gems / affixes:** Pinned local catalog at `../My build/poe2-data/poe2.sqlite` (34 MB, not committed). The seed build also uses the bundled official tree. Once Cargo dependencies are cached, build and run with `--offline`.
 - **Passive tree / classes:** GGG official tree export (`sources/official-tree.json.gz`, sha256-pinned, rev `73854d1d…`).

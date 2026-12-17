@@ -33,3 +33,11 @@ an owner's profile. For a known source-frame smoke:
 For UI changes, run the focused GTK tests and recheck through the packaged
 launcher on an isolated XDG profile. Hashes, linters and unit tests cannot
 verify a click or rendered layout.
+
+
+For decoder regressions, repeat the packaged GTK smoke under the restricted
+`XDG_DATA_DIRS` that previously hid the desktop WebP plugin. The exact hub
+sprites must load and the real reward socket must open. The project raster
+loader uses the bounded [libwebp decode API](https://developers.google.com/speed/webp/docs/api),
+not substitute art. The QA exception for Xvfb's duplicate-frame warning
+does not apply to criticals or other warnings.
