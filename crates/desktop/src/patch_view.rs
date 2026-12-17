@@ -579,7 +579,12 @@ impl PatchUpdate {
                             )).cloned().collect::<Vec<_>>();
                             prepare_official(&current).map_err(|e| e.to_string())
                         };
-                        let art = if !stop.load(Ordering::Relaxed) {
+                        // When this pull prepares a newer snapshot, fetch its
+                        // artwork on Apply. Otherwise repair any missing art on
+                        // the already installed snapshot without needing Apply.
+                        let art = if !stop.load(Ordering::Relaxed)
+                            && (active_at_open || preparatory.is_err())
+                        {
                             artwork_release.map(|path| {
                                 let report = artwork(&path, &|| stop.load(Ordering::Relaxed));
                                 (path, report)
