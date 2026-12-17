@@ -13,6 +13,8 @@ import tarfile
 from decimal import Decimal
 from pathlib import Path
 
+from source_archive import read_member
+
 ROOT = Path(__file__).resolve().parents[1]
 SKILLS = ("act_str.lua", "act_dex.lua", "act_int.lua", "other.lua")
 SUPPORTED_TYPES = {
@@ -34,11 +36,11 @@ NO_HIT = re.compile(
     r'"(?:base_deal_no_damage|display_statset_no_hit_damage|base_[a-z]+_damage_to_deal_per_minute)"'
 )
 CONVERSION = re.compile(r'"[^"]*(?:_to_convert_to_|_damage_convert_|_conversion_)[^"]*"')
-KEYED_SKILL = re.compile(r'^skills\["([a-zA-Z0-9_]+)"\] = \{', re.M)
-LEVEL = re.compile(r"^\s*\[(\d+)\] = \{\s*(.*?)\s*\},\s*$", re.M)
+KEYED_SKILL = re.compile(r'^skills\["([a-zA-Z0-9_]+)"\] = \{', re.MULTILINE)
+LEVEL = re.compile(r"^\s*\[(\d+)\] = \{\s*(.*?)\s*\},\s*$", re.MULTILINE)
 COEFFICIENT = re.compile(r"(?:^|,\s*)baseMultiplier = (\d+(?:\.\d+)?),")
-WEAPON_TYPE = re.compile(r'^\s*\["([^"]+)"\] = (true|false),\s*$', re.M)
-PART = re.compile(r"^\t\t\[(\d+)\] = \{", re.M)
+WEAPON_TYPE = re.compile(r'^\s*\["([^"]+)"\] = (true|false),\s*$', re.MULTILINE)
+PART = re.compile(r"^\t\t\[(\d+)\] = \{", re.MULTILINE)
 
 
 def block_after(source, open_at):
@@ -72,7 +74,7 @@ def block_after(source, open_at):
 
 
 def direct_table(source, indent, field):
-    starts = list(re.finditer(r"^" + "\t" * indent + field + r" = \{", source, re.M))
+    starts = list(re.finditer(r"^" + "\t" * indent + field + r" = \{", source, re.MULTILINE))
     return block_after(source, starts[0].end() - 1) if len(starts) == 1 else None
 
 
@@ -110,7 +112,7 @@ def po_actions(archive):
     with tarfile.open(archive, "r:gz") as src:
         for name in SKILLS:
             file = "pob/src/Data/Skills/" + name
-            data = src.extractfile(file).read()
+            data = read_member(src, file)
             hashes[file] = hashlib.sha256(data).hexdigest()
             lua = data.decode("utf-8")
             for m in KEYED_SKILL.finditer(lua):
@@ -131,12 +133,12 @@ def reviewed_parts(body):
     for match in PART.finditer(statsets):
         pos = int(match[1])
         part = block_after(statsets, match.end() - 1)
-        label = re.search(r'^\t\t\tlabel = "([^"\\]+)",', part, re.M)
+        label = re.search(r'^\t\t\tlabel = "([^"\\]+)",', part, re.MULTILINE)
         if not label:
             continue
         label = label[1]
         flags = direct_table(part, 3, "baseFlags") or ""
-        if NO_HIT.search(part) or (pos != 1 and not re.search(r"^\s*attack = true,", flags, re.M)):
+        if NO_HIT.search(part) or (pos != 1 and not re.search(r"^\s*attack = true,", flags, re.MULTILINE)):
             omitted.append(label)
             continue
         local = coeffs(direct_table(part, 3, "levels"))
