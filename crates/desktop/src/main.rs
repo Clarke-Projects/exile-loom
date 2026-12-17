@@ -1353,13 +1353,22 @@ mod session_tests {
             window.height()
         );
         let picker = wait("inline-item-search");
-        let bounds = picker.compute_bounds(&viewport).unwrap();
-        assert!(
-            bounds.height() > 0.
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+        loop {
+            let bounds = picker.compute_bounds(&viewport).unwrap();
+            if bounds.height() > 0.
                 && bounds.y() >= 0.
-                && bounds.bottom_right().y() < viewport.height() as f32,
-            "The item search must be onscreen after the Overview slot click"
-        );
+                && bounds.bottom_right().y() < viewport.height() as f32
+            {
+                break;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "The item search must be onscreen after the Overview slot click: {bounds:?} in a {}px viewport",
+                viewport.height()
+            );
+            settle();
+        }
         search("inline-item-search", "Leather Buckler");
         click("inline-use-item");
         let level = wait("inline-item-level")

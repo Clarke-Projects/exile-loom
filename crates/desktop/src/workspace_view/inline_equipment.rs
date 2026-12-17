@@ -258,6 +258,7 @@ pub fn page(
         s.redraw();
         if let Some(scroll) = viewport.upgrade() {
             scroll.vadjustment().set_value(0.);
+            reveal_item_search(&scroll, &s.editor);
         }
     });
     actions.add_action(&edit_slot);
@@ -840,6 +841,60 @@ impl Screen {
         );
     }
 }
+// Opening a slot from Overview should leave its search reachable immediately,
+// even after the asynchronously loaded picker changes the GTK allocation.
+fn reveal_item_search(scroll: &gtk::ScrolledWindow, editor: &gtk::Box) {
+    fn search(w: &gtk::Widget) -> Option<gtk::Widget> {
+        if w.widget_name() == "inline-item-search" {
+            return Some(w.clone());
+        }
+        let mut next = w.first_child();
+        while let Some(w) = next {
+            if let Some(search) = search(&w) {
+                return Some(search);
+            }
+            next = w.next_sibling();
+        }
+        None
+    }
+
+    let (scroll, editor) = (scroll.downgrade(), editor.downgrade());
+    let mut retries = 0;
+    glib::timeout_add_local(Duration::from_millis(16), move || {
+        use glib::ControlFlow::{Break, Continue};
+        let (Some(scroll), Some(editor)) = (scroll.upgrade(), editor.upgrade()) else {
+            return Break;
+        };
+        retries += 1;
+        if !scroll.is_mapped() || retries > 180 {
+            return Break;
+        }
+        let Some(bounds) = search(editor.upcast_ref())
+            .filter(|w| w.is_mapped() && w.height() > 0)
+            .and_then(|w| w.compute_bounds(&scroll))
+        else {
+            return Continue;
+        };
+        let height = scroll.height() as f32;
+        let y = bounds.y();
+        let bottom = y + bounds.height();
+        let delta = if y >= height {
+            y - 64.
+        } else if bottom > height - 12. {
+            bottom - height + 12.
+        } else if y < 0. {
+            y - 12.
+        } else {
+            0.
+        };
+        if delta != 0. {
+            let a = scroll.vadjustment();
+            a.set_value(a.value() + f64::from(delta));
+        }
+        Break
+    });
+}
+
 pub(crate) fn edit_from_overview(stack: &gtk::Stack, slot: &str) {
     fn find(node: &gtk::Widget) -> Option<gtk::Widget> {
         if node.widget_name() == "inline-equipment-deck" {
