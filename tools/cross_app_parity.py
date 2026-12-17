@@ -237,7 +237,13 @@ def compare(html, native):
     template, = entry["detail"]["templates"]
     assert template["base"] == "Heavy Belt" and len(template["lines"]) == 7
     html_lines = set(html["headhunter"].splitlines())
-    assert set(template["lines"]) <= html_lines, (template["lines"], html_lines)
+    current = entry["detail"]["currentTemplate"]
+    assert current["base"] == "Heavy Belt"
+    # The resolved variant renders its six game modifiers, not PoB's
+    # "Implicits: 2" parser directive. Assert both sources agree exactly.
+    modifiers = set(current["implicit"] + current["explicit"])
+    assert len(modifiers) == 6 and modifiers == set(template["lines"][1:])
+    assert modifiers <= html_lines, (modifiers, html_lines)
     return {
         "equipmentNamesMatched": len(h),
         "exactTypedRollSetsMatched": len(plan["gear"]),
