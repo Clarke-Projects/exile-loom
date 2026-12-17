@@ -1384,13 +1384,21 @@ pub(super) fn page(
                 };
                 for j in 0..count {
                     let gem = array(&g["links"]).get(j);
-                    let name = if v.kind == Source::Planned && gem.is_none_or(Value::is_null) {
-                        "Empty planned socket".to_owned()
+                    let planning = v.kind == Source::Planned && gem_editor.is_some();
+                    let unlisted_plan = planning && gem.is_none();
+                    let name = match gem {
+                        None if unlisted_plan && g["cap"].is_u64() => "Empty support socket".into(),
+                        None if unlisted_plan => "Plan a support socket".into(),
+                        Some(v) if planning && v.is_null() => "Empty support socket".into(),
+                        _ => socket_label(gem),
+                    };
+                    let visual = if unlisted_plan {
+                        Some(&Value::Null)
                     } else {
-                        socket_label(gem)
+                        gem
                     };
                     for is_compact in [false, true] {
-                        let socket = socket_button(gem, &name, is_compact);
+                        let socket = socket_button(visual, &name, is_compact);
                         if !is_compact {
                             socket.set_widget_name(&format!("skill-support-{i}-{j}"));
                         }

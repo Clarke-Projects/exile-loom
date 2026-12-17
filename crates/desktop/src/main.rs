@@ -723,9 +723,10 @@ fn window_session(
                                         &chosen,
                                         controller.clone(),
                                         [
-                                            follow("equipment", "Equipment"),
-                                            follow("skills", "Skill gems"),
-                                            follow("tree", "Passive tree"),
+                                            follow("equipment", "Open Equipment"),
+                                            follow("skills", "Open Skill Gems"),
+                                            follow("tree", "Open Passive Tree"),
+                                            follow("gear-diff", "Equipment Diff"),
                                         ],
                                     ),
                                 );

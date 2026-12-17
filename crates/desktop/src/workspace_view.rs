@@ -307,67 +307,10 @@ fn draft_report(
     Ok(result)
 }
 
-fn known_sheet(build: &Build, ctrl: &Controller) -> gtk::Box {
-    let b = vertical(6);
-    b.add_css_class("plan-card");
-    b.append(&styled("Verified character subtotals", "title-2"));
-    let result = draft_report(build, ctrl, None);
-    match result {
-        Ok(r) => {
-            let [x, y, z] = r.attributes;
-            b.append(&label(&format!(
-                "{x} Strength · {y} Dexterity · {z} Intelligence"
-            )));
-            if let (Some(a), Some(m)) = (r.known_life, r.known_mana) {
-                b.append(&label(&format!(
-                    "{a} Life · {m} Mana from level and verified sources"
-                )));
-            } else {
-                b.append(&note("Record a level to calculate Life and Mana."));
-            }
-            b.append(&label(&format!(
-                "{} known Spirit before reservations",
-                r.known_spirit
-            )));
-            if r.cast_speed_increased != 0 || r.minion_damage_increased != 0 {
-                b.append(&label(&format!(
-                    "Known modifiers: {:+}% cast speed · {:+}% minion damage",
-                    r.cast_speed_increased, r.minion_damage_increased
-                )));
-            }
-
-            let [fire, cold, lightning, chaos] = r.resistance_contributions;
-            b.append(&label(&format!("Recorded resistance: {fire:+}% Fire · {cold:+}% Cold · {lightning:+}% Lightning · {chaos:+}% Chaos")));
-            let [fire, cold, lightning, chaos] = r.max_resistance_contributions;
-            if [fire, cold, lightning, chaos] != [0; 4] {
-                b.append(&label(&format!("To maximum resistances: {fire:+}% Fire · {cold:+}% Cold · {lightning:+}% Lightning · {chaos:+}% Chaos")));
-            }
-            let ratings = r.item_bases.map(|[a, b]| {
-                if a == b {
-                    a.to_string()
-                } else {
-                    format!("{a}–{b}")
-                }
-            });
-            if r.item_bases != [[0, 0]; 3] {
-                b.append(&label(&format!(
-                    "Ordinary item bases: {} Armour · {} Evasion · {} Energy Shield",
-                    ratings[0], ratings[1], ratings[2]
-                )));
-            }
-            b.append(&note("Resistances exclude area penalties; armour, evasion and shield here are unscaled item bases."));
-            let exp = gtk::Expander::new(Some("Included sources and remaining unknowns"));
-            let c = vertical(4);
-            for l in r.sources.iter().chain(r.omitted.iter()) {
-                c.append(&note(l));
-            }
-            exp.set_child(Some(&c));
-            b.append(&exp);
-        }
-        Err(e) => b.append(&note(&format!("Subtotal unavailable: {e}"))),
-    }
-    b
-}
+mod draft_overview;
+pub use draft_overview::overview;
+#[cfg(test)]
+use draft_overview::known_sheet;
 /// Show both existing weapon pairs. Does not select a set, create a
 /// hypothetical substitution or re-use the protected build's DPS model.
 pub fn gear_diff(build: Build, ctrl: Controller) -> gtk::Box {
@@ -443,193 +386,6 @@ pub fn gem_draft_action(
         }
     });
     line
-}
-
-/// Honest passive-plan summary for the Overview: allocated/marked counts and
-/// the level-derived point budget, with a useful empty state for fresh builds.
-fn passive_summary(ctrl: &Controller) -> gtk::Box {
-    let b = vertical(4);
-    match ctrl.ordinary() {
-        Ok(rs) => {
-            let mut line = format!("{} points allocated", rs.allocated.len());
-            if !rs.marks.is_empty() {
-                line.push_str(&format!(" · {} marked", rs.marks.len()));
-            }
-            if let Some(budget) = rs.budget {
-                line.push_str(&format!(" · recorded budget {budget}"));
-            }
-            if let Some((tree, _set)) = ctrl.campaign_points() {
-                line.push_str(&format!(" · {tree} tree points available at this level"));
-            }
-            b.append(&note(&line));
-            if rs.allocated.is_empty() {
-                b.append(&note(
-                    "No points spent yet — open the Passive Tree and click an adjacent node to allocate.",
-                ));
-            }
-        }
-        Err(e) => b.append(&note(&format!("Passive plan unavailable: {e}"))),
-    }
-    b
-}
-
-pub fn overview(build: &Build, ctrl: Controller, links: [gtk::Button; 3]) -> gtk::ScrolledWindow {
-    let b = content();
-    let hero = vertical(7);
-    hero.add_css_class("plan-hero");
-    hero.append(&styled("LOCAL BUILD", "kicker"));
-    hero.append(&heading(&build.name));
-    let identity = if build.ascendancy.is_empty() {
-        build.class.clone()
-    } else {
-        format!("{} · {}", build.class, build.ascendancy)
-    };
-    hero.append(&label(&identity));
-    b.append(&hero);
-    let summary = label("");
-    let sheet = vertical(0);
-    // The four Overview windows the fresh-build acceptance requires:
-    // equipment board, character stats, skill-gem roster and passive plan.
-    // All live-refresh through `redraw` like the stats sheet does.
-    let equipment_note = note("");
-    let board_cell = vertical(0);
-    let gems_cell = vertical(0);
-    let passive_cell = vertical(0);
-    let redraw: Rc<dyn Fn()> = {
-        let (s, c, b, summary, board, gems, passive, eq_note) = (
-            sheet.downgrade(),
-            ctrl.clone(),
-            build.clone(),
-            summary.downgrade(),
-            board_cell.downgrade(),
-            gems_cell.downgrade(),
-            passive_cell.downgrade(),
-            equipment_note.downgrade(),
-        );
-        Rc::new(move || {
-            if let Some(s) = s.upgrade() {
-                replace(&s, &known_sheet(&b, &c));
-            }
-            if let Some(board) = board.upgrade() {
-                let plan = crate::armory::planned(&target_items(&c.snapshot(), &c.release));
-                let count = plan
-                    .as_object()
-                    .map_or(0, |m| m.values().filter(|v| v.is_object()).count());
-                if let Some(n) = eq_note.upgrade() {
-                    n.set_text(&format!(
-                        "{count} planned item{} · select a slot to inspect",
-                        if count == 1 { "" } else { "s" }
-                    ));
-                }
-                let (inventory, inspector) = crate::armory::overview_view(&plan);
-                replace(&board, &inventory);
-                // append, not replace: a second replace() would clear the
-                // board and leave only the inspector behind.
-                board.append(&inspector);
-            }
-            if let Some(gems) = gems.upgrade() {
-                replace(&gems, &gem_rows(&c));
-            }
-            if let Some(passive) = passive.upgrade() {
-                replace(&passive, &passive_summary(&c));
-            }
-            if let Some(summary) = summary.upgrade() {
-                let w = c.snapshot();
-                summary.set_text(&format!(
-                    "Set {} · {} gear slots · {} skill groups",
-                    if w.weapon_view == 2 { "II" } else { "I" },
-                    w.items(&c.release).len(),
-                    w.loadout.groups().len()
-                ));
-            }
-        })
-    };
-    b.connect_map({
-        let r = redraw.clone();
-        move |_| r()
-    });
-    let state = ctrl.snapshot();
-    let saved = note(&state.level.map_or_else(
-        || "Level not recorded.".into(),
-        |l| format!("Saved character level: {l}"),
-    ));
-    redraw();
-    b.append(&summary);
-    let msg = note("");
-    let number = gtk::SpinButton::with_range(1., 100., 1.);
-    number.set_numeric(true);
-    number.set_value(f64::from(state.level.unwrap_or(1)));
-    let line = gtk::Box::new(gtk::Orientation::Horizontal, 7);
-    line.append(&label("Character level"));
-    line.append(&number);
-    let a = ctrl.clone();
-    let ui = msg.clone();
-    let saved_label = saved.clone();
-    let refresh = redraw.clone();
-    line.append(&tool("Save level", move || {
-        number.update();
-        let data = number.value_as_int() as u8;
-        success(
-            &ui,
-            a.edit(|v, _| {
-                v.level = Some(data);
-                Ok(())
-            }),
-            || {
-                saved_label.set_text(&format!("Saved character level: {data}"));
-                refresh();
-            },
-        );
-    }));
-    let a = ctrl.clone();
-    let ui = msg.clone();
-    let saved_label = saved.clone();
-    let refresh = redraw.clone();
-    line.append(&tool("Clear recorded level", move || {
-        success(
-            &ui,
-            a.edit(|v, _| {
-                v.level = None;
-                Ok(())
-            }),
-            || {
-                saved_label.set_text("Level not recorded.");
-                refresh();
-            },
-        )
-    }));
-    b.append(&line);
-    b.append(&saved);
-    b.append(&msg);
-    let links_row = gtk::Box::new(gtk::Orientation::Horizontal, 7);
-    for button in links {
-        links_row.append(&button);
-    }
-    b.append(&links_row);
-    // Equipment window — the same silhouette board the fixture Overview
-    // shows; a fresh build renders every slot as an empty, selectable box
-    // instead of leaving the page blank.
-    let equipment = vertical(8);
-    equipment.append(&heading("Equipment"));
-    equipment.append(&equipment_note);
-    equipment.append(&board_cell);
-    b.append(&equipment);
-    // Character-stats window: the verified-subtotal sheet (its own titled
-    // card) stays the honest source until typed combat/defences cover
-    // arbitrary editable builds.
-    b.append(&sheet);
-    // Skill-gems window — read-only group cards; an empty loadout says so.
-    let gems = vertical(8);
-    gems.append(&heading("Skill gems"));
-    gems.append(&gems_cell);
-    b.append(&gems);
-    // Passive-plan window.
-    let passive = vertical(8);
-    passive.append(&heading("Passive Tree"));
-    passive.append(&passive_cell);
-    b.append(&passive);
-    b.append(&note("This profile is separate from the Demon Magus fixture. Exact workbench rolls contribute only where the native rules are verified; missing rolls and links remain marked."));
-    scrolled(&b)
 }
 
 pub fn gear(ctrl: Controller) -> gtk::Box {
@@ -880,70 +636,6 @@ pub fn gear(ctrl: Controller) -> gtk::Box {
         success(&status, result, || refresh_board());
     });
     b
-}
-
-fn gem_rows(ctrl: &Controller) -> gtk::Box {
-    let c = Catalog::new(&ctrl.release);
-    let view = vertical(5);
-    let w = ctrl.snapshot();
-    let report = w.loadout.validate(&c);
-    use builds::drafts::skill_slots::SlotState;
-    let slots = w.skill_slots(&c);
-    let summary = note(&format!(
-        "Skill gem slots: {} / {} used",
-        slots.used, slots.capacity
-    ));
-    summary.set_widget_name("draft-gem-capacity");
-    view.append(&summary);
-    for (i, g) in w.loadout.groups().iter().enumerate() {
-        let card = vertical(5);
-        card.add_css_class("plan-card");
-        card.append(&styled(
-            &format!(
-                "{}. {}",
-                i + 1,
-                c.gem_label(g.gem(), false)
-                    .unwrap_or_else(|| g.gem().into())
-            ),
-            "title-2",
-        ));
-        card.append(&note(
-            &g.level()
-                .map(|n| format!("Base gem level {n} · effective level not modeled"))
-                .unwrap_or_else(|| "Base gem level not recorded".into()),
-        ));
-        let inactive = match slots.rows[i] {
-            SlotState::Equipped => None,
-            SlotState::Overflow => {
-                Some("Not equipped · no free skill slot. Saved with its supports.")
-            }
-            SlotState::Duplicate => {
-                Some("Not equipped · duplicate skill gem. Saved with its supports.")
-            }
-            SlotState::GrantedSkill => Some("Not equipped · cannot occupy a main skill slot."),
-        };
-        if let Some(reason) = inactive {
-            card.append(&note(reason));
-        }
-        for k in g.supports() {
-            let known = match &report {
-                Ok(issues) if !issues.iter().any(|r| r.group == i && r.support == *k) => {
-                    "catalogue link allowed"
-                }
-                Ok(_) => "compatibility not verified",
-                Err(_) => "build validation failed",
-            };
-            card.append(&label(&format!(
-                "{} · {known}",
-                c.gem_label(k, true).unwrap_or_else(|| k.clone())
-            )));
-        }
-        view.append(&card);
-    }
-    if w.loadout.groups().is_empty() {
-        view.append(&note("No skill groups selected."));
-    }
-    view
 }
 
 pub fn skills(ctrl: Controller) -> gtk::Box {
@@ -1494,14 +1186,7 @@ mod gtk_tests {
         );
         let get_str = || {
             let sheet = known_sheet(&build, &ctrl);
-            find::<gtk::Label>(sheet.upcast_ref(), |l| l.label().contains(" Strength · "))
-                .unwrap()
-                .label()
-                .split_once(" Strength")
-                .unwrap()
-                .0
-                .parse::<u16>()
-                .unwrap()
+            stat_value(sheet.upcast_ref(), "strength").parse::<u16>().unwrap()
         };
         let a = get_str();
         ctrl.edit(|w, _| {
@@ -1701,24 +1386,22 @@ mod gtk_tests {
         .unwrap();
         let spirit = |value: &str| {
             let panel = known_sheet(&build, &ctrl);
-            assert!(
-                find::<gtk::Label>(panel.upcast_ref(), |l| l.label().starts_with(value)).is_some()
-            );
+            assert_eq!(stat_value(panel.upcast_ref(), "spirit"), value);
         };
-        spirit("100 known Spirit");
+        spirit("100");
         ctrl.edit(|w, _| {
             w.weapon_view = 2;
             Ok(())
         })
         .unwrap();
-        spirit("0 known Spirit");
+        spirit("0");
         assert!(ctrl.snapshot().items(&path).is_empty());
         ctrl.edit(|w, _| {
             w.weapon_view = 1;
             Ok(())
         })
         .unwrap();
-        spirit("100 known Spirit");
+        spirit("100");
         let compare = gear_diff(build.clone(), ctrl.clone());
         win.set_child(Some(&compare));
         while gtk::glib::MainContext::default().pending() {
@@ -1841,6 +1524,11 @@ mod gtk_tests {
         win.close();
     }
 
+    fn stat_value(root: &gtk::Widget, key: &str) -> String {
+        let row = find::<gtk::Box>(root, |w| w.widget_name() == format!("overview-stat-{key}")).unwrap();
+        find::<gtk::Label>(row.upcast_ref(), |l| l.has_css_class("overview-stat-value"))
+            .unwrap().label().to_string()
+    }
     #[test]
     #[ignore = "requires a local GTK display"]
     fn native_fresh_overview_shows_equipment_stats_gems_and_passive_windows() {
@@ -1852,7 +1540,7 @@ mod gtk_tests {
         let path = catalog::default_release();
         let ctrl = Controller::open(&build, &path, db.clone(), Rc::new(|_| {})).unwrap();
         let win = gtk::Window::builder()
-            .default_width(1030)
+            .default_width(1350)
             .default_height(900)
             .build();
         crate::build_view::install_theme(&win);
@@ -1864,7 +1552,7 @@ mod gtk_tests {
             gtk::glib::MainContext::default().iteration(false);
         }
         // Every acceptance window must be visible with useful empty states.
-        for title in ["Equipment", "Skill gems", "Passive Tree"] {
+        for title in ["Equipment", "Character Stats", "Skill Gems", "Passive Tree", "On this page"] {
             assert!(
                 find::<gtk::Label>(page.upcast_ref(), |l| l.text() == title).is_some(),
                 "fresh Overview must show the {title} window"
@@ -1889,11 +1577,21 @@ mod gtk_tests {
                 .contains("Verified character subtotals"))
             .is_some()
         );
-        assert!(
-            find::<gtk::Label>(page.upcast_ref(), |l| l.text()
-                == "No skill groups selected.")
-            .is_some()
-        );
+        let columns = find::<crate::overview_layout::Layout>(page.upcast_ref(), |w|
+            w.widget_name() == "overview-equipment-columns").unwrap();
+        let board = columns.first_child().unwrap();
+        let right = board.next_sibling().unwrap();
+        let a = board.compute_bounds(&columns).unwrap();
+        let b = right.compute_bounds(&columns).unwrap();
+        assert!(b.x() >= a.x() + a.width() && b.y() == a.y());
+        let inventory = find::<crate::armory::InventoryBoard>(page.upcast_ref(), |_| true).unwrap();
+        assert!(inventory.width() < 850, "equipment must not stretch across the screen");
+        let anchor = find::<gtk::Button>(page.upcast_ref(), |w|
+            w.widget_name() == "overview-jump-equipment").unwrap();
+        let scroller = find::<gtk::ScrolledWindow>(page.upcast_ref(), |w|
+            w.widget_name() == "overview-scroll").unwrap();
+        anchor.emit_clicked();
+        assert!(scroller.vadjustment().value() > 0.);
         assert!(
             find::<gtk::Label>(page.upcast_ref(), |l| l
                 .text()
@@ -1922,12 +1620,7 @@ mod gtk_tests {
                 .starts_with("1 planned item "))
             .is_some()
         );
-        assert!(
-            find::<gtk::Label>(page2.upcast_ref(), |l| l
-                .label()
-                .starts_with("100 known Spirit"))
-            .is_some()
-        );
+        assert_eq!(stat_value(page2.upcast_ref(),"spirit"), "100");
         assert!(
             find::<gtk::Label>(page2.upcast_ref(), |l| l
                 .text()
@@ -1952,6 +1645,14 @@ mod gtk_tests {
         while gtk::glib::MainContext::default().pending() {
             gtk::glib::MainContext::default().iteration(false);
         }
+        let columns = find::<crate::overview_layout::Layout>(page2.upcast_ref(), |w|
+            w.widget_name() == "overview-equipment-columns").unwrap();
+        let board = columns.first_child().unwrap();
+        let right = board.next_sibling().unwrap();
+        let a = board.compute_bounds(&columns).unwrap();
+        let b = right.compute_bounds(&columns).unwrap();
+        assert!(b.y() >= a.y() + a.height() && b.x() == a.x());
+        assert!(!scroller.hadjustment().page_size().is_nan());
         narrow.close();
         win.close();
     }

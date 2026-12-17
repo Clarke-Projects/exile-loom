@@ -82,7 +82,7 @@ fn interval(values: [f64; 2], places: usize) -> String {
         format!("{low}–{high}")
     }
 }
-fn gear_panel(title: &str, subtitle: &str, infernalist: bool) -> gtk::Box {
+pub(super) fn gear_panel(title: &str, subtitle: &str, infernalist: bool) -> gtk::Box {
     let c = card();
     c.add_css_class("overview-sheet");
     let row = gtk::Box::new(gtk::Orientation::Horizontal, 11);
@@ -148,7 +148,7 @@ fn inspector_column(sheet: &gtk::Box, detail: &gtk::Expander) -> gtk::Box {
     c.append(detail);
     c
 }
-fn stat_lines(source: &[String], terms: &[&str]) -> Vec<String> {
+pub(super) fn stat_lines(source: &[String], terms: &[&str]) -> Vec<String> {
     source
         .iter()
         .filter(|s| {
@@ -190,7 +190,7 @@ fn sources_chip(title: &str, lines: &[String]) -> Option<gtk::MenuButton> {
     Some(menu)
 }
 
-fn stat_tiles() -> gtk::FlowBox {
+pub(super) fn stat_tiles() -> gtk::FlowBox {
     gtk::FlowBox::builder()
         .selection_mode(gtk::SelectionMode::None)
         .homogeneous(true)
@@ -203,7 +203,7 @@ fn stat_tiles() -> gtk::FlowBox {
 fn stat_tile(title: &str, value: &str, detail: Option<&str>, css: &str) -> gtk::Box {
     sourced_stat(title, value, detail, css, &[])
 }
-fn sourced_stat(
+pub(super) fn sourced_stat(
     title: &str,
     value: &str,
     detail: Option<&str>,
@@ -1064,7 +1064,7 @@ fn field_notes(data: &Value) -> gtk::Expander {
     e.set_child(Some(&c));
     e
 }
-fn chapter(kicker: &str, title: &str) -> gtk::Box {
+pub(super) fn chapter(kicker: &str, title: &str) -> gtk::Box {
     let c = vertical(12);
     c.add_css_class("overview-chapter");
     c.append(&styled(kicker, "kicker"));
@@ -1092,7 +1092,7 @@ fn button_bar(stack: &gtk::Stack, links: &[(&'static str, &'static str)]) -> gtk
     }
     bar
 }
-fn connect_anchor(
+pub(super) fn connect_anchor(
     button: &gtk::Button,
     root: &gtk::ScrolledWindow,
     document: &gtk::Box,
