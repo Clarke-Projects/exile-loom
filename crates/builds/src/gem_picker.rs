@@ -22,6 +22,11 @@ pub struct Candidate {
     pub id: String,
     pub name: String,
 }
+/// Artwork from the pinned gem registry, separate from gameplay properties.
+pub fn artwork(id: &str) -> Option<&'static str> {
+    record(id)?.get("art")?.as_str().filter(|s| !s.is_empty())
+}
+
 pub(super) fn record(id: &str) -> Option<&'static Value> {
     RECORDS["rows"].get(id)
 }

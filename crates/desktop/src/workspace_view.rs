@@ -14,6 +14,8 @@ use std::{
     path::{Path, PathBuf},
     rc::{Rc, Weak},
 };
+mod gem_board;
+pub use gem_board::gem_board;
 type Changed = Rc<dyn Fn(&Workspace)>;
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
@@ -947,7 +949,10 @@ fn gem_rows(ctrl: &Controller) -> gtk::Box {
 pub fn skills(ctrl: Controller) -> gtk::Box {
     let b = content();
     b.append(&heading("Skill gem draft"));
-    b.append(&note("Select a skill group and search for a new skill or support. Replacing a skill clears its old level and links; replacing a support keeps the other links and their order. Only verified support links are offered."));
+    b.append(&note("Click a skill gem or support socket to edit the current build."));
+    let advanced = gtk::Expander::new(Some("List editor"));
+    let fields = vertical(7);
+    advanced.set_child(Some(&fields));
     let groups = gtk::DropDown::from_strings(&[]);
     let support = gtk::CheckButton::with_label("Search support gems");
     let search = gtk::SearchEntry::builder()
@@ -983,8 +988,8 @@ pub fn skills(ctrl: Controller) -> gtk::Box {
     ] {
         row.append(w);
     }
-    b.append(&row);
-    b.append(&results);
+    fields.append(&row);
+    fields.append(&results);
     let row = gtk::Box::new(gtk::Orientation::Horizontal, 7);
     for w in [
         groups.upcast_ref::<gtk::Widget>(),
@@ -994,7 +999,7 @@ pub fn skills(ctrl: Controller) -> gtk::Box {
     ] {
         row.append(w);
     }
-    b.append(&row);
+    fields.append(&row);
     let level = gtk::SpinButton::with_range(0., 20., 1.);
     level.set_numeric(true);
     level.update_property(&[gtk::accessible::Property::Label(
@@ -1005,13 +1010,15 @@ pub fn skills(ctrl: Controller) -> gtk::Box {
     lr.append(&label("Selected gem's base level · 0 = not recorded"));
     lr.append(&level);
     lr.append(&set_level);
-    b.append(&lr);
+    fields.append(&lr);
     let matches_status = note("Search by gem name.");
-    b.append(&matches_status);
+    fields.append(&matches_status);
     let status = note("");
-    b.append(&status);
+    fields.append(&status);
     let deck = vertical(0);
-    b.append(&scrolled(&deck));
+    b.append(&deck);
+    b.append(&advanced);
+    let board_after: Rc<RefCell<Option<Weak<dyn Fn()>>>> = Rc::new(RefCell::new(None));
     let entries = Rc::new(RefCell::new(Vec::<catalog::GemMatch>::new()));
     let paint_links: Rc<dyn Fn()> = {
         let (g, w, c, a, ll, button) = (
@@ -1060,12 +1067,13 @@ pub fn skills(ctrl: Controller) -> gtk::Box {
         })
     };
     let repaint: Rc<dyn Fn()> = {
-        let (g, d, c, after, rm) = (
+        let (g, d, c, after, rm, board_after) = (
             groups.downgrade(),
             deck.downgrade(),
             ctrl.clone(),
             paint_links.clone(),
             remove_group.downgrade(),
+            board_after.clone(),
         );
         Rc::new(move || {
             let (Some(g), Some(d), Some(rm)) = (g.upgrade(), d.upgrade(), rm.upgrade()) else {
@@ -1099,7 +1107,13 @@ pub fn skills(ctrl: Controller) -> gtk::Box {
                 index.min(tags.len() - 1) as u32
             });
             rm.set_sensitive(!tags.is_empty());
-            replace(&d, &gem_rows(&c));
+            let notify = {
+                let weak = board_after.clone();
+                Rc::new(move || {
+                    if let Some(update) = weak.borrow().as_ref().and_then(Weak::upgrade) { update(); }
+                })
+            };
+            replace(&d, &gem_board::board(c.clone(), notify));
             after();
         })
     };
@@ -1357,6 +1371,7 @@ pub fn skills(ctrl: Controller) -> gtk::Box {
             success(&s, next, || repaint());
         });
     }
+    *board_after.borrow_mut() = Some(Rc::downgrade(&repaint));
     repaint();
     b.connect_map(move |_| {
         repaint();
