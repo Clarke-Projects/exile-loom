@@ -59,7 +59,91 @@ const RUNES: [(&str, &str, RuneAvailability); 5] = [
         RuneAvailability::DisabledForNew,
     ),
 ];
-const REVIEWED_ROWS: usize = 1 + CHANGES.len() + RUNES.len();
+const ATS: &str = "unique:74";
+const ATS_BEFORE: &str = "Critical Hits Poison the enemy";
+const ATS_AFTER: &str = "Ambushing Hits inflict Poison";
+const QUALITY: [(&str, &str, &str, &str, &str); 3] = [
+    (
+        "Metadata/Items/Gem/SkillGemExplosiveShot",
+        "Explosive Shot",
+        "ExplosiveShotPlayer",
+        "0–30% more Ignite Magnitude",
+        "0–20% more Reload Speed",
+    ),
+    (
+        "Metadata/Items/Gems/SkillGemWarmth",
+        "Warmth",
+        "WarmthPlayer",
+        "+0–0.03 Life Regeneration",
+        "Aura grants 0–10% increased speed of Recoup Effects",
+    ),
+    (
+        "Metadata/Items/Gems/SkillGemPerfectDraw",
+        "Perfect Draw",
+        "PerfectDrawPlayer",
+        "No quality bonus",
+        "0–20% increased Cooldown Recovery Rate",
+    ),
+];
+const CASCADE: [(&str, &str, &str, bool); 3] = [
+    (
+        "Metadata/Items/Gem/SkillGemLivingBombPlayer",
+        "Living Bomb",
+        "LivingBombPlayer",
+        false,
+    ),
+    (
+        "Metadata/Items/Gem/SkillGemAbyssalLivingBomb",
+        "Untether",
+        "AbyssalLivingBomb",
+        false,
+    ),
+    (
+        "Metadata/Items/Gem/SkillGemAscendancySummonFireDjinn",
+        "Ruzhan’s Brand command only",
+        "CommandFireDjinnLivingBombPlayer",
+        true,
+    ),
+];
+fn skill_extension() -> Vec<(
+    String,
+    &'static str,
+    &'static str,
+    Value,
+    &'static str,
+    &'static str,
+)> {
+    QUALITY
+        .into_iter()
+        .map(|(id, name, effect, before, after)| {
+            (
+                id.to_owned(),
+                name,
+                effect,
+                json!({"quality":{"effect":effect,"before":before,"after":after}}),
+                before,
+                after,
+            )
+        })
+        .chain(CASCADE.into_iter().map(|(id, name, effect, command)| {
+            let detail = if command {
+                json!({"spellCascadeCommandEffect":effect})
+            } else {
+                json!({"spellCascadeEffect":effect})
+            };
+            (
+                id.to_owned(),
+                name,
+                effect,
+                detail,
+                "Not present in pinned catalog",
+                "Spell Cascade supported",
+            )
+        }))
+        .collect()
+}
+const PREVIOUS_ROWS: usize = 1 + CHANGES.len() + RUNES.len();
+const REVIEWED_ROWS: usize = PREVIOUS_ROWS + 1 + QUALITY.len() + CASCADE.len();
 pub const REQUIRED: [(u64, &str, u16, &str); 4] = [
     (683, "1.0.0", 0, "2026-12-08"),
     (2941, "1.0.0", 5, "2026-12-12"),
@@ -90,6 +174,16 @@ fn exact_claims(note: &Note, id: u64) -> bool {
             has("igniferis")
                 && has("4 life for every 0.5")
                 && has("1 life for every 0.2")
+                && has("ambushing hits inflict poison")
+                && has("critical hits poison the enemy")
+                && has("living bomb, the master's reach untether skill")
+                && has("ruzhan's brand command skill can all now be supported by spell cascade")
+                && has("0-10% increased speed of recoup effects")
+                && has("+0-0.03 life regeneration")
+                && has("0-20% more reload speed")
+                && has("0-30% more ignite magnitude")
+                && has("0-20% increased cooldown recovery rate")
+                && has("previously had nothing")
                 && CHANGES
                     .iter()
                     .all(|(_, old, new)| has(&old.to_lowercase()) && has(&new.to_lowercase()))
@@ -101,6 +195,12 @@ fn preview(archive: &Archive) -> Result<(Vec<PatchRow>, Value)> {
     let anchor = version("0.5.5h", 0);
     let mut before = BTreeMap::new();
     let ign = Key(Domain::Items, IGNIFERIS.into());
+    let ats = Key(Domain::Items, ATS.into());
+    let skill_extension = skill_extension();
+    before.insert(ats.clone(), State::Live(json!(ATS_BEFORE)));
+    for (id, _, _, _, _, _) in &skill_extension {
+        before.insert(Key(Domain::Skills, id.clone()), State::Live(json!({})));
+    }
     for (id, _, _) in RUNES {
         before.insert(
             Key(Domain::Runes, id.into()),
@@ -177,7 +277,19 @@ fn preview(archive: &Archive) -> Result<(Vec<PatchRow>, Value)> {
                         after: json!(new),
                     });
                 }
-                "Applied final Igniferis recovery: 4 per 0.5; interval 4 seconds. Renamed three currency IDs. Verified replacement artwork is still missing."
+                edits.push(Edit::Replace {
+                    key: ats.clone(),
+                    before: json!(ATS_BEFORE),
+                    after: json!(ATS_AFTER),
+                });
+                for (id, _, _, evidence, _, _) in &skill_extension {
+                    edits.push(Edit::Replace {
+                        key: Key(Domain::Skills, id.clone()),
+                        before: json!({}),
+                        after: evidence.clone(),
+                    });
+                }
+                "Applied final Igniferis recovery, the current Atsak’s Sight modifier, three currency renames and six exact skill effect records. Artwork is verified separately."
             }
             _ => unreachable!(),
         };
@@ -215,6 +327,27 @@ fn preview(archive: &Archive) -> Result<(Vec<PatchRow>, Value)> {
         before: PINNED_LINE.into(),
         after,
     });
+    let Some(State::Live(ats_after)) = out.snapshot.get(&ats) else {
+        return Err("Reviewed unique modifier missing.".into());
+    };
+    rows.push(PatchRow::CurrentUniqueTemplateLine {
+        id: ATS.into(),
+        before: ATS_BEFORE.into(),
+        after: ats_after
+            .as_str()
+            .ok_or("Malformed reviewed modifier.")?
+            .into(),
+    });
+    for (id, _, effect, _, _, _) in skill_extension {
+        let Some(State::Live(value)) = out.snapshot.get(&Key(Domain::Skills, id.clone())) else {
+            return Err("Reviewed skill effect missing.".into());
+        };
+        rows.push(PatchRow::SkillEvidence {
+            id,
+            effect: effect.into(),
+            evidence: value.clone(),
+        });
+    }
     for (id, old, _) in CHANGES {
         let key = Key(Domain::Currency, id.into());
         let Some(State::Live(value)) = out.snapshot.get(&key) else {
@@ -243,7 +376,7 @@ fn preview(archive: &Archive) -> Result<(Vec<PatchRow>, Value)> {
         json!({
             "replay_sha256":out.manifest_sha256,"scope":"reviewed records only; not a full game patch or an activation",
             "target":out.point.to_string(),"baseline_anchor":"Reviewed pre-launch rune availability plus observed launch records from the pinned seed; not a complete historical snapshot",
-            "ordered_patches":trace,"remaining":["Replacement currency artwork","Ambiguous alternate quest currency IDs","Unmapped notes, passives, skills, affixes and other mechanics","All hotfixes after 1.0.0c"],
+            "ordered_patches":trace,"remaining":["Artwork verified separately","Ambiguous alternate quest currency IDs","Unmapped notes, passives, skills, affixes and other mechanics","All hotfixes after 1.0.0c"],
         }),
     ))
 }
@@ -253,7 +386,17 @@ fn create_candidate(archive: &Archive, baseline: &Path, parent: &Path) -> Result
     catalog::candidate::stage_patch_rows(baseline, parent, &provenance, &rows)
 }
 
-pub const ACTIVE_LABEL: &str = "1.0.0c · 9 supported catalog changes";
+pub const ACTIVE_LABEL: &str = "1.0.0c · 16 supported catalog changes";
+pub fn current_snapshot(path: &Path) -> bool {
+    path.file_name().and_then(|p| p.to_str()) == Some(catalog::PATCH_100C_V3_SNAPSHOT)
+}
+pub fn active_label(path: &Path) -> &'static str {
+    if current_snapshot(path) {
+        ACTIVE_LABEL
+    } else {
+        "1.0.0c · 9 supported catalog changes"
+    }
+}
 pub struct PreparedPatch {
     rows: Vec<PatchRow>,
     provenance: Value,
@@ -274,6 +417,7 @@ pub struct Receipt {
     pub runes: Vec<ChangeReceipt>,
     pub items: Vec<ChangeReceipt>,
     pub currency: Vec<ChangeReceipt>,
+    pub skills: Vec<ChangeReceipt>,
 }
 fn change(
     name: impl Into<String>,
@@ -311,6 +455,16 @@ impl PreparedPatch {
                 PatchRow::UniqueTemplateLine { before, after, .. } => {
                     receipt.items.push(change("Igniferis", before, after));
                 }
+                PatchRow::CurrentUniqueTemplateLine { before, after, .. } => {
+                    receipt.items.push(change("Atsak’s Sight", before, after));
+                }
+                PatchRow::SkillEvidence { id, .. } => {
+                    if let Some((_, name, _, _, before, after)) =
+                        skill_extension().into_iter().find(|row| row.0 == *id)
+                    {
+                        receipt.skills.push(change(name, before, after));
+                    }
+                }
                 PatchRow::BaseName { before, after, .. } => {
                     receipt.currency.push(change("Name", before, after));
                 }
@@ -328,7 +482,7 @@ pub fn applied_receipt(baseline: &Path, active: &Path) -> Result<Receipt> {
     if baseline == active {
         return Err("No patch snapshot is active.".into());
     }
-    let entries = |module, id| -> Result<(catalog::Entry, catalog::Entry)> {
+    let entries = |module, id: &str| -> Result<(catalog::Entry, catalog::Entry)> {
         let get = |path| -> Result<catalog::Entry> {
             catalog::exact(path, module, id)?
                 .ok_or_else(|| format!("Catalog record {id} is missing.").into())
@@ -371,6 +525,37 @@ pub fn applied_receipt(baseline: &Path, active: &Path) -> Result<Receipt> {
         }
         receipt.currency.push(change("Name", old.name, new.name));
     }
+    if current_snapshot(active) {
+        let (old, new) = entries(Module::Uniques, ATS)?;
+        let (o, n) = (detail(&old)?, detail(&new)?);
+        let contains = |v: &Value, exact: &str| {
+            v["currentTemplate"]["explicit"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter(|line| *line == exact)
+                .count()
+                == 1
+        };
+        if !contains(&o, ATS_BEFORE)
+            || !contains(&n, ATS_AFTER)
+            || contains(&n, ATS_BEFORE)
+            || o["templates"] != n["templates"]
+        {
+            return Err("The installed Atsak’s Sight change could not be verified.".into());
+        }
+        receipt.items.push(change(new.name, ATS_BEFORE, ATS_AFTER));
+        for (id, name, _, evidence, before, after) in skill_extension() {
+            let (old, new) = entries(Module::Skills, &id)?;
+            if old.name != new.name
+                || detail(&old)?.get("patchSkill").is_some()
+                || detail(&new)?["patchSkill"] != evidence
+            {
+                return Err("The installed skill evidence could not be verified.".into());
+            }
+            receipt.skills.push(change(name, before, after));
+        }
+    }
     Ok(receipt)
 }
 
@@ -412,9 +597,21 @@ pub fn prepare_official(notes: &[PulledNote]) -> Result<PreparedPatch> {
             continue;
         };
         let text = newer.note.body().to_lowercase();
-        if ["igniferis", "vision rune", "legacy of kingsguard"]
-            .iter()
-            .any(|key| text.contains(key))
+        if [
+            "igniferis",
+            "vision rune",
+            "legacy of kingsguard",
+            "atsak",
+            "untether",
+            "living bomb",
+            "perfect draw",
+            "warmth skill",
+            "explosive shot",
+            "spell cascade",
+            "ruzhan",
+        ]
+        .iter()
+        .any(|key| text.contains(key))
             || CHANGES.iter().any(|(_, old, new)| {
                 text.contains(&old.to_lowercase()) || text.contains(&new.to_lowercase())
             })
@@ -551,6 +748,16 @@ fn carried_patch(legacy: &Path) -> Result<PreparedPatch> {
     Ok(PreparedPatch { rows, provenance })
 }
 fn active_at(baseline: &Path, parent: &Path) -> Result<Option<PathBuf>> {
+    let extended = parent.join(catalog::PATCH_100C_V3_SNAPSHOT);
+    if extended.try_exists()? {
+        catalog::verify_base(baseline)?;
+        match catalog::verify_supported_100c_v3(&extended) {
+            Ok(()) => return Ok(Some(extended)),
+            Err(e) => {
+                eprintln!("Extended patch data not loaded; checking the previous snapshot: {e}")
+            }
+        }
+    }
     let current = parent.join(catalog::PATCH_100C_SNAPSHOT);
     let legacy = parent.join(catalog::LEGACY_PATCH_100C_SNAPSHOT);
     if current.try_exists()? {
@@ -582,12 +789,12 @@ pub fn install(prepared: PreparedPatch, baseline: &Path) -> Result<InstallResult
     install_at(prepared, baseline, &install_parent()?)
 }
 fn install_at(prepared: PreparedPatch, baseline: &Path, parent: &Path) -> Result<InstallResult> {
-    let (path, changed) = catalog::candidate::install_supported_100c(
-        baseline,
-        parent,
-        &prepared.provenance,
-        &prepared.rows,
-    )?;
+    let install = match prepared.rows.len() {
+        PREVIOUS_ROWS => catalog::candidate::install_supported_100c,
+        REVIEWED_ROWS => catalog::candidate::install_supported_100c_v3,
+        _ => return Err("Unknown supported catalog transition.".into()),
+    };
+    let (path, changed) = install(baseline, parent, &prepared.provenance, &prepared.rows)?;
     Ok(InstallResult { path, changed })
 }
 
@@ -606,7 +813,7 @@ pub(crate) mod tests {
                 }
                 8442 => "Crimson Amulets, Forge Hammer, Atsak: reviewed separately.",
                 _ => {
-                    "Igniferis: 4 Life for every 0.5 replaces 1 Life for every 0.2. Crimson Copper to Sanguar Resin; Crimson Leather to Sanguar Thread; Crimson Silver to Sanguar Oil."
+                    "Igniferis: 4 Life for every 0.5 replaces 1 Life for every 0.2. Crimson Copper to Sanguar Resin; Crimson Leather to Sanguar Thread; Crimson Silver to Sanguar Oil. Ambushing Hits inflict Poison instead of Critical Hits Poison the enemy. Living Bomb, The Master's Reach Untether Skill, and Disciple of Varashta's Ruzhan's Brand Command Skill can all now be supported by Spell Cascade. 0-10% increased speed of Recoup Effects instead of +0-0.03 Life Regeneration. 0-20% more Reload Speed instead of 0-30% more Ignite Magnitude. 0-20% increased Cooldown Recovery Rate (previously had nothing)."
                 }
             };
             let n = Note::new(
@@ -822,13 +1029,34 @@ pub(crate) mod tests {
         let wanted = prepared.receipt();
         let installed = install_at(prepared, &base, &run.0).unwrap();
         assert!(installed.changed);
-        assert!(installed.path.ends_with(catalog::PATCH_100C_SNAPSHOT));
+        assert!(installed.path.ends_with(catalog::PATCH_100C_V3_SNAPSHOT));
         assert_eq!(
             active_at(&base, &run.0).unwrap(),
             Some(installed.path.clone())
         );
         let actual = applied_receipt(&base, &installed.path).unwrap();
         assert_eq!(actual, wanted);
+        assert_eq!(actual.skills.len(), 6);
+        assert_eq!(actual.items.len(), 2);
+        let atlas = builds::drafts::Catalog::new(&installed.path);
+        let slot = loadout::Slot::Helmet;
+        let item = atlas
+            .gear_record(slot, ATS)
+            .expect("Atsak’s Sight is selectable");
+        assert!(
+            item["lines"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|line| line == ATS_AFTER)
+        );
+        assert!(
+            !item["lines"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|line| line == ATS_BEFORE)
+        );
         let row = |p| {
             catalog::exact(p, catalog::Module::Uniques, "unique:120")
                 .unwrap()
@@ -867,10 +1095,10 @@ pub(crate) mod tests {
         assert_eq!(active_at(&base, &run.0).unwrap(), Some(migrated.clone()));
         catalog::verify_supported_100c(&migrated).unwrap();
         let receipt = applied_receipt(&base, &migrated).unwrap();
-        assert_eq!(
-            receipt,
-            prepare_official(&pulled_fixture()).unwrap().receipt()
-        );
+        assert!(receipt.skills.is_empty());
+        assert_eq!(receipt.items.len(), 1);
+        assert_eq!(receipt.currency.len(), 3);
+        assert_eq!(receipt.runes.len(), 5);
         for (file, before) in old_files_before {
             assert_eq!(std::fs::read(old.join(file)).unwrap(), before);
         }
@@ -926,11 +1154,12 @@ pub(crate) mod tests {
         let prepared = prepare_official(&report.notes).unwrap();
         let result = install_at(prepared, &pin, &root).unwrap();
         assert!(result.changed);
-        catalog::verify_supported_100c(&result.path).unwrap();
+        catalog::verify_supported_100c_v3(&result.path).unwrap();
         assert!(catalog::verify_base(&pin).is_ok());
         println!(
-            "{} official notes; 9 changes installed and checked in a disposable catalog.",
-            report.notes.len()
+            "{} official notes; {} changes installed and checked in a disposable catalog.",
+            report.notes.len(),
+            REVIEWED_ROWS
         );
     }
     #[test]

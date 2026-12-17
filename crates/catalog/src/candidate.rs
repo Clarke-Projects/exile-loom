@@ -824,6 +824,16 @@ pub enum PatchRow {
         before: String,
         after: String,
     },
+    CurrentUniqueTemplateLine {
+        id: String,
+        before: String,
+        after: String,
+    },
+    SkillEvidence {
+        id: String,
+        effect: String,
+        evidence: Value,
+    },
     RuneAvailability {
         id: String,
         name: String,
@@ -842,7 +852,7 @@ pub fn stage_patch_rows(
     provenance: &Value,
     changes: &[PatchRow],
 ) -> Result<std::path::PathBuf> {
-    write_patch_snapshot(baseline, parent, provenance, changes, false)
+    write_patch_snapshot(baseline, parent, provenance, changes, None)
 }
 
 /// Install only the embedded, exact 1.0.0c transition. A candidate or edited
@@ -853,17 +863,47 @@ pub fn install_supported_100c(
     provenance: &Value,
     changes: &[PatchRow],
 ) -> Result<(std::path::PathBuf, bool)> {
-    let path = parent.join(super::PATCH_100C_SNAPSHOT);
+    install_snapshot(
+        baseline,
+        parent,
+        provenance,
+        changes,
+        super::PATCH_100C_SNAPSHOT,
+    )
+}
+pub fn install_supported_100c_v3(
+    baseline: &Path,
+    parent: &Path,
+    provenance: &Value,
+    changes: &[PatchRow],
+) -> Result<(std::path::PathBuf, bool)> {
+    install_snapshot(
+        baseline,
+        parent,
+        provenance,
+        changes,
+        super::PATCH_100C_V3_SNAPSHOT,
+    )
+}
+fn install_snapshot(
+    baseline: &Path,
+    parent: &Path,
+    provenance: &Value,
+    changes: &[PatchRow],
+    snapshot: &str,
+) -> Result<(std::path::PathBuf, bool)> {
+    let path = parent.join(snapshot);
+    let verify = |p: &Path| super::verify_snapshot(p, Some(snapshot));
     super::verify_base(baseline)?;
     if path.exists() {
-        super::verify_supported_100c(&path)?;
+        verify(&path)?;
         return Ok((path, false));
     }
-    match write_patch_snapshot(baseline, parent, provenance, changes, true) {
+    match write_patch_snapshot(baseline, parent, provenance, changes, Some(snapshot)) {
         Ok(path) => Ok((path, true)),
         Err(_) if path.exists() => {
             // Another instance may have finished the exact same transaction.
-            super::verify_supported_100c(&path)?;
+            verify(&path)?;
             Ok((path, false))
         }
         Err(e) => Err(e),
@@ -874,7 +914,7 @@ fn write_patch_snapshot(
     parent: &Path,
     provenance: &Value,
     changes: &[PatchRow],
-    activate: bool,
+    snapshot: Option<&str>,
 ) -> Result<std::path::PathBuf> {
     let audit_digest = provenance["replay_sha256"]
         .as_str()
@@ -883,7 +923,9 @@ fn write_patch_snapshot(
             // Migration uses the separately verified, compiled legacy
             // semantic anchor, not an unverified prior replay manifest.
             let supplied = provenance["verified_legacy_migration_sha256"].as_str()?;
-            (activate && supplied == super::legacy_supported_100c_anchor()).then_some(supplied)
+            (snapshot == Some(super::PATCH_100C_SNAPSHOT)
+                && supplied == super::legacy_supported_100c_anchor())
+            .then_some(supplied)
         })
         .ok_or("Missing verified replay or migration digest.")?;
     if changes.is_empty() || changes.len() > 128 {
@@ -899,11 +941,7 @@ fn write_patch_snapshot(
         &audit_digest[..12]
     );
     let temp = parent.join(format!(".{id}-{}.staging", std::process::id()));
-    let final_id = if activate {
-        super::PATCH_100C_SNAPSHOT
-    } else {
-        id.as_str()
-    };
+    let final_id = snapshot.unwrap_or(id.as_str());
     let out = parent.join(final_id);
     fs::create_dir(&temp)?;
     let result = (|| -> Result<()> {
@@ -913,11 +951,14 @@ fn write_patch_snapshot(
         let base = Connection::open(temp.join(Module::Bases.file()))?;
         let unique = Connection::open(temp.join(Module::Uniques.file()))?;
         let augments = Connection::open(temp.join(Module::Augments.file()))?;
+        let skills = Connection::open(temp.join(Module::Skills.file()))?;
         let mut used = BTreeSet::new();
         for change in changes {
             let (module, key) = match change {
                 PatchRow::BaseName { id, .. } => (Module::Bases, id),
-                PatchRow::UniqueTemplateLine { id, .. } => (Module::Uniques, id),
+                PatchRow::UniqueTemplateLine { id, .. }
+                | PatchRow::CurrentUniqueTemplateLine { id, .. } => (Module::Uniques, id),
+                PatchRow::SkillEvidence { id, .. } => (Module::Skills, id),
                 PatchRow::RuneAvailability { id, .. } => (Module::Augments, id),
             };
             if !used.insert((module.file(), key)) {
@@ -972,6 +1013,75 @@ fn write_patch_snapshot(
                         return Err("Currency rename did not match exactly one row.".into());
                     }
                 }
+                PatchRow::SkillEvidence {
+                    id,
+                    effect,
+                    evidence,
+                } => {
+                    let raw: String = skills.query_row(
+                        "SELECT detail_json FROM entries WHERE id=?1",
+                        [id],
+                        |r| r.get(0),
+                    )?;
+                    let mut detail: Value = serde_json::from_str(&raw)?;
+                    if detail.get("patchSkill").is_some()
+                        || !evidence.is_object()
+                        || detail["effects"]
+                            .as_array()
+                            .into_iter()
+                            .flatten()
+                            .filter(|e| e["id"] == effect.as_str())
+                            .count()
+                            != 1
+                    {
+                        return Err(
+                            "Skill evidence does not match exactly one pinned effect.".into()
+                        );
+                    }
+                    detail["patchSkill"] = evidence.clone();
+                    if skills.execute(
+                        "UPDATE entries SET detail_json=?1 WHERE id=?2 AND detail_json=?3",
+                        rusqlite::params![serde_json::to_string(&detail)?, id, raw],
+                    )? != 1
+                    {
+                        return Err("Skill update did not match exactly one row.".into());
+                    }
+                }
+                PatchRow::CurrentUniqueTemplateLine { id, before, after } => {
+                    let raw: String = unique.query_row(
+                        "SELECT detail_json FROM entries WHERE id=?1",
+                        [id],
+                        |r| r.get(0),
+                    )?;
+                    let mut detail: Value = serde_json::from_str(&raw)?;
+                    let lines = detail["currentTemplate"]["explicit"]
+                        .as_array_mut()
+                        .ok_or("Missing current unique template.")?;
+                    let indexes = lines
+                        .iter()
+                        .enumerate()
+                        .filter_map(|(i, v)| (v == before.as_str()).then_some(i))
+                        .collect::<Vec<_>>();
+                    let [index] = indexes.as_slice() else {
+                        return Err("Current unique line is missing or ambiguous.".into());
+                    };
+                    if before == after
+                        || after.is_empty()
+                        || after.len() > 300
+                        || after.chars().any(|c| c.is_control())
+                    {
+                        return Err("Invalid current unique update.".into());
+                    }
+                    // Historical variant rows remain source evidence.
+                    lines[*index] = Value::String(after.clone());
+                    if unique.execute(
+                        "UPDATE entries SET detail_json=?1 WHERE id=?2 AND detail_json=?3",
+                        rusqlite::params![serde_json::to_string(&detail)?, id, raw],
+                    )? != 1
+                    {
+                        return Err("Current unique update did not match exactly one row.".into());
+                    }
+                }
                 PatchRow::UniqueTemplateLine { id, before, after } => {
                     if before == after
                         || after.is_empty()
@@ -1023,7 +1133,7 @@ fn write_patch_snapshot(
                 }
             }
         }
-        drop((base, unique, augments));
+        drop((base, unique, augments, skills));
         let mut manifest: Value = serde_json::from_slice(&read_bounded(
             &baseline.join("manifest.json"),
             MAX_MANIFEST,
@@ -1051,8 +1161,8 @@ fn write_patch_snapshot(
             )
             .into());
         }
-        if activate {
-            super::verify_supported_100c(&temp)?;
+        if let Some(snapshot) = snapshot {
+            super::verify_snapshot(&temp, Some(snapshot))?;
             for item in fs::read_dir(&temp)? {
                 fs::File::open(item?.path())?.sync_all()?;
             }
@@ -1064,7 +1174,9 @@ fn write_patch_snapshot(
             return Err("Candidate already exists.".into());
         }
         fs::rename(&temp, &out)?;
-        if activate && let Err(e) = fs::File::open(parent).and_then(|d| d.sync_all()) {
+        if snapshot.is_some()
+            && let Err(e) = fs::File::open(parent).and_then(|d| d.sync_all())
+        {
             eprintln!("Catalog installed, but directory sync failed: {e}");
         }
         Ok(())

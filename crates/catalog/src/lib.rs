@@ -253,6 +253,7 @@ fn write_tree(stage: &Path, tree: &Value) -> Result<()> {
 /// Immutable snapshot identity for the nine supported 1.0 changes. A version
 /// label alone never authorizes different game data.
 pub const PATCH_100C_SNAPSHOT: &str = "poe2-1.0.0.4-supported-1.0.0c-v2";
+pub const PATCH_100C_V3_SNAPSHOT: &str = "poe2-1.0.0.4-supported-1.0.0c-v3";
 pub const LEGACY_PATCH_100C_SNAPSHOT: &str = "poe2-1.0.0.4-supported-1.0.0c-v1";
 const LEGACY_PATCH_100C_ROWS: &str = include_str!("legacy-patch-100c-fingerprints.json");
 const LEGACY_CATALOG_SHA: &str = "cec2dda7e9752565243ba03b99838835b6288c9c8e8b3562702e5242b45dad9a";
@@ -279,7 +280,10 @@ pub fn verify_base(release: &Path) -> Result<()> {
 pub fn verify_supported_100c(release: &Path) -> Result<()> {
     verify_snapshot(release, Some(PATCH_100C_SNAPSHOT))
 }
-/// The previous release is accepted only as a read-only source for verified
+pub fn verify_supported_100c_v3(release: &Path) -> Result<()> {
+    verify_snapshot(release, Some(PATCH_100C_V3_SNAPSHOT))
+}
+/// The v1 release is accepted only as a read-only source for verified
 /// migration. It is not a valid active catalog under the new Codex seed.
 pub fn verify_legacy_supported_100c(release: &Path) -> Result<()> {
     verify_snapshot(release, Some(LEGACY_PATCH_100C_SNAPSHOT))
@@ -307,7 +311,8 @@ fn verify_snapshot(release: &Path, required: Option<&str>) -> Result<()> {
     let known = if legacy_migration {
         id == LEGACY_PATCH_100C_SNAPSHOT && m["catalog_sha256"] == LEGACY_CATALOG_SHA
     } else {
-        [DATASET, PATCH_100C_SNAPSHOT].contains(&id) && m["catalog_sha256"] == CATALOG_SHA
+        [DATASET, PATCH_100C_SNAPSHOT, PATCH_100C_V3_SNAPSHOT].contains(&id)
+            && m["catalog_sha256"] == CATALOG_SHA
     };
     if m["schema"] != 1
         || !known
@@ -365,10 +370,20 @@ fn verify_snapshot(release: &Path, required: Option<&str>) -> Result<()> {
     } else {
         include_str!("../../../sources/seed-row-fingerprints.json")
     })?;
-    if id == PATCH_100C_SNAPSHOT {
+    if id == PATCH_100C_SNAPSHOT || id == PATCH_100C_V3_SNAPSHOT {
         for (file, hash) in PATCH_100C_FINGERPRINTS {
             anchor.insert(file.into(), hash.into());
         }
+    }
+    if id == PATCH_100C_V3_SNAPSHOT {
+        anchor.insert(
+            "uniques.sqlite".into(),
+            "1e0d1a10f425028d217d4928da5413d8835656c2b830b2f0b9aff8dccb7c12a9".into(),
+        );
+        anchor.insert(
+            "skill-gems.sqlite".into(),
+            "05b8bec65de4cc71a1d778c45fe80e78ea2eadaee0ce027fb6bda0c129b4a1c4".into(),
+        );
     }
     let actual = semantic::fingerprints(release)?;
     for (name, value) in &actual {
