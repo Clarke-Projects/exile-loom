@@ -153,10 +153,44 @@ pub(super) fn evaluate_with_multiplier(
     equipment: &[Value],
     physical_attack_multiplier: f64,
 ) -> Result<SkillReport, &'static str> {
-    if !(0.0..=100.0).contains(&physical_attack_multiplier) {
-        return Err("Invalid scoped physical attack multiplier.");
+    let (level, sources, mastery) = effective_level(row, base_level, supports, equipment)?;
+    evaluate_with_rank(
+        row,
+        level,
+        sources,
+        supports,
+        if mastery { &[PHYSICAL_MASTERY] } else { &[] },
+        main,
+        equipment,
+        1.0,
+        physical_attack_multiplier,
+    )
+}
+
+/// Consume an already projected effective level from shared active-set inputs.
+/// Type-specific Physical increases must not scale converted components;
+/// only the independent untyped/Attack multiplier applies there.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn evaluate_with_rank(
+    row: &'static Value,
+    level: u64,
+    mut sources: Vec<String>,
+    supports: &[String],
+    modeled_supports: &[&str],
+    main: Option<&Value>,
+    equipment: &[Value],
+    attack_wide_multiplier: f64,
+    physical_attack_multiplier: f64,
+) -> Result<SkillReport, &'static str> {
+    if !(1..=40).contains(&level) {
+        return Err("The effective attack level is outside its checked curve (up to level 40).");
     }
-    let (level, mut sources, mastery) = effective_level(row, base_level, supports, equipment)?;
+    if [attack_wide_multiplier, physical_attack_multiplier]
+        .into_iter()
+        .any(|m| !(0.0..=100.0).contains(&m))
+    {
+        return Err("Invalid scoped attack multiplier.");
+    }
     if equipment.iter().any(|item| {
         item["slot"] == "off"
             && item["category"]
@@ -198,9 +232,9 @@ pub(super) fn evaluate_with_multiplier(
     sources.push(format!(
         "{weapon_name}: {base_min}–{base_max} verified base Physical weapon damage."
     ));
-    if physical_attack_multiplier != 1.0 {
+    if attack_wide_multiplier != 1.0 || physical_attack_multiplier != 1.0 {
         sources.push(format!(
-            "Reviewed additive modifiers to this Physical attack subtotal: ×{physical_attack_multiplier:.2} before rounding."
+            "Reviewed additive modifiers before rounding: converted weapon-base references ×{attack_wide_multiplier:.2}; non-converting Physical components ×{physical_attack_multiplier:.2}."
         ));
     }
     let mut parts = Vec::new();
@@ -222,8 +256,14 @@ pub(super) fn evaluate_with_multiplier(
             omitted.push(label);
             continue;
         };
+        let conversion = source["converts_damage"].as_bool().unwrap_or(true);
+        let multiplier = if conversion {
+            attack_wide_multiplier
+        } else {
+            physical_attack_multiplier
+        };
         let from_base = |base| {
-            let value = (base * bps) as f64 / 10000. * physical_attack_multiplier;
+            let value = (base * bps) as f64 / 10000. * multiplier;
             (value + 8.0 * f64::EPSILON * value.abs().max(1.0)).round()
         };
         let (low, high) = (from_base(base_min), from_base(base_max));
@@ -235,8 +275,13 @@ pub(super) fn evaluate_with_multiplier(
         );
         part.kind = Basis::DraftSubtotal;
         part.note = Some(format!(
-            "{} × base Physical weapon damage before conversion, item rolls, crit and mitigation. This component is separate; its activation or overlap is not assumed.",
-            percentage(bps)
+            "{} × base Physical weapon damage{}; item rolls, crit and mitigation omitted. This component is separate; its activation or overlap is not assumed.",
+            percentage(bps),
+            if conversion {
+                " before its intrinsic conversion (no Physical-only bonus applied)"
+            } else {
+                ""
+            },
         ));
         parts.push(part);
     }
@@ -257,11 +302,7 @@ pub(super) fn evaluate_with_multiplier(
         parts,
         sources,
     };
-    note_sources(
-        &mut r,
-        supports,
-        if mastery { &[PHYSICAL_MASTERY] } else { &[] },
-    );
+    note_sources(&mut r, supports, modeled_supports);
     Ok(r)
 }
 
@@ -316,7 +357,12 @@ mod tests {
         assert_eq!(molten.parts.len(), 2);
         for part in &molten.parts {
             assert_eq!((part.minimum, part.maximum, part.dps), (106., 186., None));
-            assert!(part.note.as_deref().unwrap().contains("before conversion"));
+            assert!(
+                part.note
+                    .as_deref()
+                    .unwrap()
+                    .contains("before its intrinsic conversion")
+            );
         }
         let bow = json!({"name":"Test bow","slot":"main","category":"Bows","catalog_base_units":true,
             "properties":{"physical_damage_min":20,"physical_damage_max":30}});
@@ -356,9 +402,43 @@ mod tests {
             adjusted
                 .sources
                 .iter()
-                .any(|s| s.contains("×1.30 before rounding"))
+                .any(|s| s.contains("non-converting Physical components ×1.30"))
         );
         assert!(evaluate_with_multiplier(rake, 20, &[], Some(&spear), &[], f64::NAN).is_err());
+    }
+
+    #[test]
+    fn precomputed_rank_does_not_double_count_levels_and_converted_hits_skip_physical_only() {
+        let mace = json!({"name":"Test mace","slot":"main","category":"Two Hand Maces","catalog_base_units":true,
+            "properties":{"physical_damage_min":40,"physical_damage_max":70},
+            "craft_exact":true, "craft_stats":[["attack_skill_gem_level_+",4,"already considered"]]});
+        let molten = curve("Metadata/Items/Gem/SkillGemMoltenBlast").unwrap();
+        let plain = evaluate(molten, 20, &[], Some(&mace), &[]).unwrap();
+        let adjusted = evaluate_with_rank(
+            molten,
+            20,
+            vec!["caller rank source".into()],
+            &[],
+            &[],
+            Some(&mace),
+            &[mace.clone()],
+            1.2,
+            1.5,
+        )
+        .unwrap();
+        assert_eq!(adjusted.effective_level, 20);
+        for (reference, supported) in plain.parts.iter().zip(&adjusted.parts) {
+            assert_eq!(supported.minimum, 127.); // 40 × 2.65 × 1.2, excludes Physical-only
+            assert_eq!(reference.minimum, 106.);
+            assert!(
+                supported
+                    .note
+                    .as_deref()
+                    .unwrap()
+                    .contains("no Physical-only bonus")
+            );
+        }
+        assert!(adjusted.sources.iter().any(|s| s == "caller rank source"));
     }
 
     #[test]

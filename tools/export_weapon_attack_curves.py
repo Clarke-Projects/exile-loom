@@ -33,6 +33,7 @@ UNMODELED_ACTION = {
 NO_HIT = re.compile(
     r'"(?:base_deal_no_damage|display_statset_no_hit_damage|base_[a-z]+_damage_to_deal_per_minute)"'
 )
+CONVERSION = re.compile(r'"[^"]*(?:_to_convert_to_|_damage_convert_|_conversion_)[^"]*"')
 KEYED_SKILL = re.compile(r'^skills\["([a-zA-Z0-9_]+)"\] = \{', re.M)
 LEVEL = re.compile(r"^\s*\[(\d+)\] = \{\s*(.*?)\s*\},\s*$", re.M)
 COEFFICIENT = re.compile(r"(?:^|,\s*)baseMultiplier = (\d+(?:\.\d+)?),")
@@ -125,6 +126,8 @@ def reviewed_parts(body):
         return [], []
     primary = coeffs(direct_table(body, 1, "levels"))
     parts, omitted = [], []
+    shared_scope = body.split("\n\tstatSets = {", 1)[0]
+    shared_conversion = bool(CONVERSION.search(shared_scope))
     for match in PART.finditer(statsets):
         pos = int(match[1])
         part = block_after(statsets, match.end() - 1)
@@ -144,7 +147,10 @@ def reviewed_parts(body):
         if not levels:
             omitted.append(label)
             continue
-        parts.append({"label": label, "levels_bps": levels})
+        parts.append({
+            "label": label, "levels_bps": levels,
+            "converts_damage": shared_conversion or bool(CONVERSION.search(part)),
+        })
     return parts, omitted
 
 
