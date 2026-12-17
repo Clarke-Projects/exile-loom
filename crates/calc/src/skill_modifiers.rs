@@ -8,6 +8,7 @@ pub struct HitModifiers {
     attack: f64,
     typed: [f64; 5],
     elemental: f64,
+    cast_speed: f64,
     sources: Vec<String>,
 }
 
@@ -45,6 +46,7 @@ impl HitModifiers {
                 let destination = match effect {
                     "Damage" => &mut out.global,
                     "Spell Damage" => &mut out.spell,
+                    "Cast Speed" => &mut out.cast_speed,
                     "Attack Damage" => &mut out.attack,
                     "Elemental Damage" => &mut out.elemental,
                     "Physical Damage" => &mut out.typed[DamageType::Physical as usize],
@@ -63,6 +65,10 @@ impl HitModifiers {
 
     pub fn sources(&self) -> &[String] {
         &self.sources
+    }
+
+    pub(crate) fn cast_speed(&self) -> f64 {
+        self.cast_speed
     }
 
     pub fn spell_multiplier(&self, damage: DamageType) -> f64 {

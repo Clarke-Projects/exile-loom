@@ -70,8 +70,10 @@ env GDK_DISABLE=vulkan cargo test --locked --offline -p desktop native_draft_ski
 grep -q "1 passed" "$1/skill-gems.log" || exit 7
 env GDK_DISABLE=vulkan cargo test --locked --offline -p desktop native_shared_skill_system_crosses_attack_spell_and_persistent_builds -- --ignored > "$1/shared-skills.log" 2>&1 || exit 8
 grep -q "1 passed" "$1/shared-skills.log" || exit 8
+env GDK_DISABLE=vulkan cargo test --locked --offline -p desktop native_shared_skill_inspector_renders_same_inputs_across_classes -- --ignored > "$1/skill-parity.log" 2>&1 || exit 9
+grep -q "1 passed" "$1/skill-parity.log" || exit 9
 ' _ "$out" > "$out/wayland.log" 2>&1; then
-    cat "$out/default.log" "$out/controller-opt-in.log" "$out/titlebar.log" "$out/passive-viewport.log" "$out/skill-gems.log" "$out/shared-skills.log" "$out/wayland.log" 2>/dev/null || true
+    cat "$out/default.log" "$out/controller-opt-in.log" "$out/titlebar.log" "$out/passive-viewport.log" "$out/skill-gems.log" "$out/shared-skills.log" "$out/skill-parity.log" "$out/wayland.log" 2>/dev/null || true
     exit 1
 fi
 echo 'Wayland: all ten pages launched on default settings; optional controller startup and native window actions passed.'

@@ -34,19 +34,19 @@ fn array(v: &Value) -> &[Value] {
 fn clean(l: &str) -> String {
     crate::clean_game_text(l)
 }
-fn minor(s: &str) -> gtk::Label {
+pub(super) fn minor(s: &str) -> gtk::Label {
     style(s, "planner-note")
 }
-fn style(s: &str, class: &str) -> gtk::Label {
+pub(super) fn style(s: &str, class: &str) -> gtk::Label {
     let w = label(s);
     w.set_wrap_mode(gtk::pango::WrapMode::WordChar);
     w.add_css_class(class);
     w
 }
-fn title(s: &str) -> gtk::Label {
+pub(super) fn title(s: &str) -> gtk::Label {
     style(s, "title-2")
 }
-fn card(c: &str) -> gtk::Box {
+pub(super) fn card(c: &str) -> gtk::Box {
     let b = vertical(6);
     b.add_css_class(c);
     b
@@ -114,14 +114,14 @@ fn low_high(a: f64, b: f64) -> String {
         format!("{a:.0}–{b:.0}")
     }
 }
-fn actor(r: &Actor) -> &'static str {
+pub(super) fn actor(r: &Actor) -> &'static str {
     match r {
         Actor::Player => "Player",
         Actor::Minion => "Minion",
         Actor::DemonMagus => "Demon Magus",
     }
 }
-fn sources(out: &gtk::Box, rows: &[String], caption: &str) {
+pub(super) fn sources(out: &gtk::Box, rows: &[String], caption: &str) {
     if rows.is_empty() {
         return;
     }
@@ -133,16 +133,12 @@ fn sources(out: &gtk::Box, rows: &[String], caption: &str) {
     ex.set_child(Some(&list));
     out.append(&ex);
 }
-fn render_part(out: &gtk::Box, p: &PartReport, _r: &SkillReport) {
+pub(super) fn render_part(out: &gtk::Box, p: &PartReport) {
     let b = card("skill-browser-part");
     if p.dps_kind == Some(calc::damage::DpsKind::BaseDamageOverTime) {
         if let Some(damage) = p.dps {
             b.append(&style(
-                &format!(
-                    "{} · {} base damage per second",
-                    p.name,
-                    crate::build_view::number(damage)
-                ),
+                &format!("{} · {:.2} base damage/s", p.name, damage),
                 "skill-browser-result",
             ));
         }
@@ -156,7 +152,13 @@ fn render_part(out: &gtk::Box, p: &PartReport, _r: &SkillReport) {
         Some(n) if p.dps_kind == Some(calc::damage::DpsKind::PerMinionAction) => {
             format!("{} modeled DPS / minion", crate::build_view::number(n))
         }
+        Some(n) if p.kind == Basis::DraftSubtotal => {
+            format!("{} tooltip DPS (subtotal)", crate::build_view::number(n))
+        }
         Some(n) => format!("{} tooltip DPS", crate::build_view::number(n)),
+        None if p.kind == Basis::DraftSubtotal => {
+            format!("{:.2}–{:.2} hit subtotal", p.minimum, p.maximum)
+        }
         None => format!("{} damage / hit", low_high(p.minimum, p.maximum)),
     };
     b.append(&style(
@@ -214,16 +216,22 @@ fn headline(reports: &[SkillReport], g: &Value, mode: Source) -> Option<String> 
         return Some(format!("{} socketed spell hits", rs.len()));
     }
     let r = rs.first()?;
+    damage_headline(r)
+}
+pub(super) fn damage_headline(r: &SkillReport) -> Option<String> {
     let p = r
         .parts
         .iter()
-        .find(|p| matches!(p.kind, Basis::Modeled))
+        .find(|p| p.dps_kind == Some(calc::damage::DpsKind::Tooltip))
+        .or_else(|| r.parts.iter().find(|p| matches!(p.kind, Basis::Modeled)))
         .or_else(|| r.parts.first())?;
     Some(if let Some(n) = p.dps {
         if p.dps_kind == Some(calc::damage::DpsKind::BaseDamageOverTime) {
             format!("{} base damage/s", crate::build_view::number(n))
         } else if matches!(r.actor, Actor::Minion) {
             format!("{} modeled DPS / minion", crate::build_view::number(n))
+        } else if p.kind == Basis::DraftSubtotal {
+            format!("{} tooltip DPS (subtotal)", crate::build_view::number(n))
         } else {
             format!("{} tooltip DPS", crate::build_view::number(n))
         }
@@ -253,7 +261,7 @@ fn report_panel(out: &gtk::Box, reports: &[SkillReport], g: &Value) {
             "skill-browser-caption",
         ));
         for p in &r.parts {
-            render_part(out, p, r);
+            render_part(out, p);
         }
         sources(out, &r.sources, "Calculation sources");
     }
@@ -264,6 +272,31 @@ struct InspectorContext<'a> {
     requirements: Option<&'a calc::requirements::Report>,
     recorded: &'a Value,
 }
+pub(super) fn grid_with_inspector(
+    left: &impl IsA<gtk::Widget>,
+    inspector: &impl IsA<gtk::Widget>,
+) -> crate::overview_layout::Layout {
+    crate::overview_layout::Layout::columns(left, inspector, 785, 64)
+}
+
+pub(super) fn gem_header(
+    art: &impl IsA<gtk::Widget>,
+    name: &str,
+    facts: &str,
+    damage: Option<&str>,
+) -> gtk::Box {
+    let body = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+    body.append(art);
+    let meta = vertical(2);
+    meta.append(&style(name, "skill-browser-gem-name"));
+    meta.append(&minor(facts));
+    if let Some(headline) = damage {
+        meta.append(&style(headline, "skill-browser-result"));
+    }
+    body.append(&meta);
+    body
+}
+
 fn chosen_inspector(
     out: &gtk::Box,
     source: &ViewData,
@@ -533,7 +566,7 @@ fn inert_damage(out: &gtk::Box, g: &Value, source: &ViewData, recorded: &Value) 
         let ex = gtk::Expander::new(Some("Pinned base damage at this level"));
         let b = vertical(6);
         for p in &r.parts {
-            render_part(&b, p, &r);
+            render_part(&b, p);
         }
         sources(&b, &r.sources, "Data sources");
         ex.set_child(Some(&b));
@@ -753,7 +786,7 @@ fn damage_calculator(model: &Value, reports: &Rc<Vec<SkillReport>>) -> gtk::Box 
         clear(&e);
         if let Some(r) = result {
             if let Some(p) = r.parts.get(b.selected() as usize) {
-                render_part(&e, p, r);
+                render_part(&e, p);
                 sources(&e, &r.sources, "Calculation sources");
             }
         } else {
@@ -1292,9 +1325,7 @@ pub(super) fn page(
     order_box.append(&style("GEM ORDER", "kicker"));
     order_box.append(&order);
     left.append(&order_box);
-    box_.append(&crate::overview_layout::Layout::columns(
-        &left, &selection, 785, 64,
-    ));
+    box_.append(&grid_with_inspector(&left, &selection));
     let state = Rc::new(Cell::new((0usize, 0usize)));
     let chosen_slot = Rc::new(Cell::new(None::<usize>));
     let compact = Rc::new(Cell::new(false));
@@ -1445,10 +1476,6 @@ pub(super) fn page(
                 let button = gtk::ToggleButton::new();
                 button.set_widget_name(&format!("skill-group-{i}"));
                 button.add_css_class("skill-browser-gem-button");
-                let body = gtk::Box::new(gtk::Orientation::Horizontal, 6);
-                body.append(&pict(g, 29));
-                let meta = vertical(2);
-                meta.append(&style(name, "skill-browser-gem-name"));
                 let lv = g["lv"]
                     .as_u64()
                     .map(|n| {
@@ -1469,21 +1496,19 @@ pub(super) fn page(
                 if let Some(n) = g["count"].as_u64() {
                     facts.push_str(&format!(" · ×{n}"));
                 }
-                meta.append(&minor(&facts));
-                if g["userEditedCapture"] == true {
-                    let marker = minor("User-edited in-game record");
-                    marker.set_widget_name(&format!("capture-edited-group-{i}"));
-                    meta.append(&marker);
-                }
                 let damage = headline(&reports, g, v.kind).or_else(|| {
                     (v.kind == Source::Captured)
                         .then(|| recorded_badge(&recorded, g, v))
                         .flatten()
                 });
-                if let Some(h) = damage {
-                    meta.append(&style(&h, "skill-browser-result"));
+                let body = gem_header(&pict(g, 29), name, &facts, damage.as_deref());
+                if g["userEditedCapture"] == true {
+                    let marker = minor("User-edited in-game record");
+                    marker.set_widget_name(&format!("capture-edited-group-{i}"));
+                    if let Some(meta) = body.last_child().and_downcast::<gtk::Box>() {
+                        meta.append(&marker);
+                    }
                 }
-                body.append(&meta);
                 button.set_child(Some(&body));
                 button.update_property(&[gtk::accessible::Property::Label(name)]);
                 if let Some(lead) = &first {

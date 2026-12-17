@@ -35,6 +35,13 @@ pub struct Report {
     pub sources: Vec<String>,
 }
 
+/// Tooltip convention uses the displayed two-decimal action rate.
+fn tooltip_damage(low: f64, high: f64, rate: f64, crit: f64, crit_bonus: f64) -> (f64, f64) {
+    let average = (low + high) * 0.5 * (1. + crit * crit_bonus / 10000.);
+    let dps = average * (rate * 100.).round() / 100.;
+    (average, dps)
+}
+
 fn increase(line: &str, suffix: &str) -> Option<f64> {
     let v = line.strip_suffix(suffix)?;
     if let Some(pct) = v.strip_suffix("% increased ") {
@@ -280,8 +287,7 @@ pub(crate) fn evaluate_entangle(b: &Value, fissure: bool) -> Result<Report, &'st
         .ok_or("Missing crit chance")?
         * (1. + crit / 100.))
         .clamp(0., 100.);
-    let average = (low + high) * 0.5 * (1. + crit * crit_bonus / 10000.);
-    let dps = average * (rate * 100.).round() / 100.;
+    let (average, dps) = tooltip_damage(low, high, rate, crit, crit_bonus);
     let base_cost = b["entangle_mana"][&key]
         .as_f64()
         .ok_or("Missing mana by level")?;

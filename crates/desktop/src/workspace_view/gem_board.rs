@@ -1,6 +1,7 @@
 //! Click-to-edit skill draft slots. GTK is only a projection of Workspace's
 //! verified capacity, planned gem levels, and sourced skill reports.
 use super::*;
+use crate::skill_browser as ui;
 
 #[derive(Clone, Copy)]
 enum Socket {
@@ -72,15 +73,45 @@ fn summary(
         card_deck.append(&note("No skill groups selected."));
     }
     card_deck.append(&note("Click a main gem or support socket to edit. Support sockets are planned slots, not a readout of in-game unlocks."));
-    let flow = gtk::FlowBox::builder()
-        .selection_mode(gtk::SelectionMode::None)
-        .activate_on_single_click(false)
-        .column_spacing(8)
-        .row_spacing(8)
-        .homogeneous(true)
-        .min_children_per_line(1)
-        .max_children_per_line(4)
-        .build();
+    card_deck.add_css_class("skill-browser");
+    let flow = crate::skill_layout::Rows::grid(4);
+    flow.set_widget_name("skill-groups");
+    let selection = gtk::Stack::new();
+    selection.set_hhomogeneous(false);
+    selection.set_vhomogeneous(false);
+    selection.set_valign(gtk::Align::Start);
+    selection.set_widget_name("skill-inspector");
+    let left = vertical(8);
+    left.append(&flow);
+    let order = crate::skill_layout::Rows::wrap(false);
+    let order_box = vertical(4);
+    order_box.append(&ui::style("GEM ORDER", "kicker"));
+    order_box.append(&order);
+    left.append(&order_box);
+    let compact = Rc::new(Cell::new(false));
+    let decks = Rc::new(RefCell::new(Vec::<gtk::glib::WeakRef<gtk::Stack>>::new()));
+    let collapse = gtk::Button::with_label("Collapse skills");
+    collapse.set_halign(gtk::Align::Start);
+    collapse.set_widget_name("skill-collapse");
+    collapse.add_css_class("skill-browser-action");
+    collapse.connect_clicked({
+        let compact = compact.clone();
+        let decks = decks.clone();
+        move |button| {
+            let short = !compact.get();
+            compact.set(short);
+            button.set_label(if short {
+                "Expand skills"
+            } else {
+                "Collapse skills"
+            });
+            for deck in decks.borrow().iter().filter_map(|d| d.upgrade()) {
+                deck.set_visible_child_name(if short { "compact" } else { "expanded" });
+            }
+        }
+    });
+    card_deck.append(&collapse);
+    let selected = Selection::default();
     let groups = draft.loadout.groups();
     let diagnostics = draft.loadout.validate(&catalog);
     let items = if groups.is_empty() {
@@ -99,19 +130,31 @@ fn summary(
     let empty_modifiers = calc::skill_modifiers::HitModifiers::default();
     let passives = active_modifiers.as_ref().unwrap_or(&empty_modifiers);
     for (i, group) in groups.iter().enumerate() {
-        let card = vertical(5);
-        card.add_css_class("plan-card");
+        let card = ui::card("skill-browser-tile");
+        let panel = ui::card("skill-browser-inspector");
+        panel.append(&ui::style("SELECTED GEM", "kicker"));
         let name = catalog
             .gem_label(group.gem(), false)
             .unwrap_or_else(|| group.gem().into());
-        card.append(&socket_button(
+        let main = socket_button(
             ctrl,
             Socket::Main(i),
             Some((group.gem(), &name)),
             None,
             redraw.clone(),
             after_save.clone(),
-        ));
+        );
+        if i == 0 {
+            main.add_css_class("active-build");
+            *selected.borrow_mut() = main.downgrade();
+        }
+        card.append(&main);
+        let panel_header = gtk::Box::new(gtk::Orientation::Horizontal, 9);
+        panel_header.append(&badge(Some(group.gem()), &name, 38));
+        let words = vertical(4);
+        words.append(&ui::title(&name));
+        panel_header.append(&words);
+        panel.append(&panel_header);
         let minimum = catalog.planned_gem_minimum(group.gem());
         let shown_level = group.level();
         let legal_level = shown_level.filter(|&n| minimum.is_none_or(|min| n >= min));
@@ -127,7 +170,7 @@ fn summary(
         };
         let level_caption = note(&level_text);
         level_caption.set_widget_name(&format!("draft-gem-level-{i}"));
-        card.append(&level_caption);
+        words.append(&level_caption);
         if slots.rows[i] == SlotState::Equipped
             && let Some(base) = legal_level.or(minimum.filter(|_| shown_level.is_none()))
         {
@@ -135,15 +178,15 @@ fn summary(
                 .unwrap_or_else(|| "No verified equip requirements at this base level".into());
             let requirement = note(&text);
             requirement.set_widget_name(&format!("draft-gem-requirements-{i}"));
-            card.append(&requirement);
+            words.append(&requirement);
         }
         for detail in catalog.patched_skill_lines(group.gem()) {
             let caption = note(&detail);
             caption.set_widget_name("draft-skill-patch-detail");
-            card.append(&caption);
+            panel.append(&caption);
         }
         if slots.rows[i] != SlotState::Equipped {
-            card.append(&note(match slots.rows[i] {
+            panel.append(&note(match slots.rows[i] {
                 SlotState::Overflow => {
                     "Not equipped · no free skill slot. Saved with its supports."
                 }
@@ -154,6 +197,11 @@ fn summary(
                 SlotState::Equipped => unreachable!(),
             }));
         }
+        let socket_deck = gtk::Stack::new();
+        socket_deck.set_hhomogeneous(false);
+        socket_deck.set_vhomogeneous(false);
+        let expanded = vertical(3);
+        let icons = crate::skill_layout::Rows::wrap(false);
         let count = group.supports().len();
         for j in 0..loadout::MAX_LINKS_PER_GROUP {
             let id = group.supports().get(j);
@@ -173,18 +221,41 @@ fn summary(
             } else {
                 None
             };
-            let b = socket_button(
-                ctrl,
-                Socket::Support(i, j),
-                id.zip(name.as_ref())
-                    .map(|(id, name)| (id.as_str(), name.as_str())),
-                why,
-                redraw.clone(),
-                after_save.clone(),
-            );
-            b.set_sensitive(id.is_some() || (j == count && slots.rows[i] == SlotState::Equipped));
-            card.append(&b);
+            let gem = id
+                .zip(name.as_ref())
+                .map(|(id, name)| (id.as_str(), name.as_str()));
+            for compact in [false, true] {
+                let b = socket_button(
+                    ctrl,
+                    Socket::Support(i, j),
+                    gem,
+                    why,
+                    redraw.clone(),
+                    after_save.clone(),
+                );
+                b.set_sensitive(
+                    id.is_some() || (j == count && slots.rows[i] == SlotState::Equipped),
+                );
+                on_select(&b, &selection, &selected, &main, i);
+                if compact {
+                    b.set_widget_name("");
+                    b.add_css_class("skill-browser-socket-compact");
+                    b.set_child(Some(&badge(
+                        gem.map(|(id, _)| id),
+                        name.as_deref().unwrap_or("Empty socket"),
+                        21,
+                    )));
+                    icons.add(&b);
+                } else {
+                    expanded.append(&b);
+                }
+            }
         }
+        socket_deck.add_named(&expanded, Some("expanded"));
+        socket_deck.add_named(&icons, Some("compact"));
+        decks.borrow_mut().push(socket_deck.downgrade());
+        card.append(&socket_deck);
+        let mut damage = None;
         if slots.rows[i] == SlotState::Equipped
             && let Some(level) = legal_level.or(minimum.filter(|_| shown_level.is_none()))
             && let Some(detail) = catalog.skill_detail(group.gem())
@@ -234,15 +305,69 @@ fn summary(
                     rank: Some(&projected.rank),
                 },
             );
-            card.append(&skill_result(
+            let calc = ui::card("skill-browser-calc");
+            calc.append(&ui::title(
+                if report
+                    .as_ref()
+                    .is_ok_and(|r| r.actor != calc::damage::Actor::Player)
+                {
+                    "Calculated minion damage"
+                } else {
+                    "Skill damage"
+                },
+            ));
+            damage = report.as_ref().ok().and_then(ui::damage_headline);
+            if !links_verified {
+                calc.append(&note(
+                    "Unverified support links are excluded from this calculation.",
+                ));
+            }
+            calc.append(&skill_result(
                 i, &detail, level, report, &projected, passives,
             ));
+            panel.append(&calc);
+        } else {
+            let calc = ui::card("skill-browser-calc");
+            calc.append(&ui::title("Skill damage"));
+            calc.append(&note(
+                "No calculation for this slot. Equip the gem and record a legal base level.",
+            ));
+            panel.append(&calc);
         }
-        flow.append(&card);
+        let facts = match (shown_level, minimum, legal_level) {
+            (Some(level), _, Some(_)) => format!("Base Lv {level}"),
+            (None, Some(level), _) => format!("Base Lv {level} preview"),
+            (Some(level), _, None) => format!("Base Lv {level} · invalid"),
+            _ => "Level not recorded".into(),
+        };
+        main.set_child(Some(&ui::gem_header(
+            &badge(Some(group.gem()), &name, 29),
+            &name,
+            &facts,
+            damage.as_deref(),
+        )));
+        selection.add_named(&panel, Some(&i.to_string()));
+        on_select(&main, &selection, &selected, &main, i);
+        let jump = gtk::Button::new();
+        jump.add_css_class("skill-browser-socket");
+        jump.set_child(Some(&badge(Some(group.gem()), &name, 23)));
+        jump.set_tooltip_text(Some(&name));
+        jump.update_property(&[gtk::accessible::Property::Label(&name)]);
+        on_select(&jump, &selection, &selected, &main, i);
+        order.add(&jump);
+        flow.add(&card);
+    }
+    if groups.is_empty() {
+        order_box.set_visible(false);
+        let empty = ui::card("skill-browser-inspector");
+        empty.append(&ui::style("SELECTED GEM", "kicker"));
+        empty.append(&note(
+            "Add a skill gem to see its details and calculations.",
+        ));
+        selection.add_named(&empty, Some("empty"));
     }
     for i in 0..slots.capacity.saturating_sub(slots.used) {
-        let card = vertical(5);
-        card.add_css_class("plan-card");
+        let card = ui::card("skill-browser-tile");
         let b = socket_button(
             ctrl,
             Socket::Main(groups.len()),
@@ -253,10 +378,33 @@ fn summary(
         );
         b.set_widget_name(&format!("draft-empty-main-{i}"));
         card.append(&b);
-        flow.append(&card);
+        flow.add(&card);
     }
-    card_deck.append(&flow);
+    card_deck.append(&ui::grid_with_inspector(&left, &selection));
     card_deck
+}
+
+type Selection = Rc<RefCell<gtk::glib::WeakRef<gtk::Button>>>;
+
+fn on_select(
+    b: &gtk::Button,
+    stack: &gtk::Stack,
+    selected: &Selection,
+    main: &gtk::Button,
+    index: usize,
+) {
+    let (stack, main) = (stack.downgrade(), main.downgrade());
+    let selected = selected.clone();
+    b.connect_clicked(move |_| {
+        if let (Some(stack), Some(main)) = (stack.upgrade(), main.upgrade()) {
+            stack.set_visible_child_name(&index.to_string());
+            if let Some(previous) = selected.borrow().upgrade() {
+                previous.remove_css_class("active-build");
+            }
+            main.add_css_class("active-build");
+            *selected.borrow_mut() = main.downgrade();
+        }
+    });
 }
 
 // Keep each in-game component distinct (e.g. Blade Plunge's Blood Ground
@@ -439,27 +587,15 @@ fn skill_result(
             Ok(report) => {
                 let headline = vertical(3);
                 headline.set_widget_name(&format!("draft-gem-calculation-{index}"));
-                if report.effective_level != u64::from(level) {
-                    headline.append(&note(&format!(
-                        "Effective gem level {}",
-                        report.effective_level
-                    )));
-                }
+                let effective = format!(
+                    "{} · {} · Effective gem level {}",
+                    report.name,
+                    ui::actor(&report.actor),
+                    report.effective_level
+                );
+                headline.append(&ui::style(&effective, "skill-browser-caption"));
                 for part in &report.parts {
-                    let name = &part.name;
-                    let values = if part.dps_kind == Some(DpsKind::BaseDamageOverTime) {
-                        part.dps
-                            .map(|damage| format!("{name}: {damage:.2} base damage/s"))
-                            .unwrap_or_else(|| format!("{name}: base damage/s not available"))
-                    } else {
-                        let scope = match part.kind {
-                            Basis::DraftSubtotal => "hit subtotal",
-                            Basis::BaseReference => "base damage/hit",
-                            Basis::Modeled => "modeled damage/hit",
-                        };
-                        format!("{name}: {:.2}–{:.2} {scope}", part.minimum, part.maximum)
-                    };
-                    headline.append(&note(&values));
+                    ui::render_part(&headline, part);
                 }
                 out.append(&headline);
                 if report.parts.len() == 1
@@ -469,21 +605,7 @@ fn skill_result(
                     "No Plunge hit: this weapon set needs a two-handed sword with known base damage.",
                 ));
                 }
-                let details = vertical(3);
-                for part in report.parts {
-                    if let Some(note_text) = part.note {
-                        details.append(&note(&note_text));
-                    }
-                }
-                for text in report.sources {
-                    details.append(&note(&text));
-                }
-                let exp = gtk::Expander::new(Some("Calculation scope and sources"));
-                exp.set_child(Some(&details));
-                out.append(&note(
-                    "Not full build DPS. Unmodeled modifiers are not included.",
-                ));
-                out.append(&exp);
+                ui::sources(&out, &report.sources, "Calculation sources");
             }
             Err(reason) => {
                 let status = note(reason);
@@ -622,11 +744,11 @@ fn socket_button(
     let is_main = matches!(socket, Socket::Main(_));
     let name = gem.map(|(_, n)| n).unwrap_or(match socket {
         Socket::Main(_) => "Empty skill slot",
-        Socket::Support(_, slot) if slot >= 2 => "Plan extra support",
+        Socket::Support(_, slot) if slot >= 2 => "Plan a support socket",
         Socket::Support(_, _) => "Empty support socket",
     });
     b.add_css_class(if is_main {
-        "skill-browser-compact-group"
+        "skill-browser-gem-button"
     } else {
         "skill-browser-socket"
     });
@@ -1077,6 +1199,9 @@ mod tests {
         let legacy_board = gem_board(legacy_ctrl);
         assert!(node_text(&legacy_board, "draft-gem-level-0").contains("Level 1 preview"));
         assert!(node_text(&legacy_board, "draft-gem-calculation-0").contains("Fissure"));
+        assert!(
+            node_text(&legacy_board, "draft-gem-calculation-0").contains("tooltip DPS (subtotal)")
+        );
         let (_, legacy_saved) = db.load_workspace(legacy.id, &release).unwrap().unwrap();
         assert_eq!(legacy_saved.loadout.groups()[0].level(), None);
         let open = |button: &str, query: &str| {
@@ -1130,6 +1255,11 @@ mod tests {
             assert!(node_text(root, "draft-gem-base-cost-1").contains("806 Mana/min"));
             let e = node_text(root, "draft-gem-calculation-0");
             assert!(e.contains("Fissure") && e.contains("Vine"), "{e}");
+            assert!(
+                e.contains("tooltip DPS (subtotal)") && e.contains("1.11 casts/s"),
+                "{e}"
+            );
+            assert!(find(root.upcast_ref(), "skill-inspector").is_some());
             let blade = node_text(root, "draft-gem-calculation-1");
             assert!(
                 blade.contains("34.80 base damage/s") && !blade.contains("hit subtotal"),
@@ -1276,6 +1406,83 @@ mod tests {
         assert!(txt(&b, "draft-gem-calculation-0").contains("Lightning"));
         let (_, saved_spell) = db.load_workspace(spell.id, &release).unwrap().unwrap();
         assert_eq!(saved_spell.loadout.groups().len(), 2);
+    }
+
+    #[test]
+    #[ignore = "requires a local GTK display"]
+    fn native_shared_skill_inspector_renders_same_inputs_across_classes() {
+        gtk::init().unwrap();
+        let db = Rc::new(Store::memory().unwrap());
+        let release = catalog::default_release();
+        let make = |name, class, asc| {
+            let build = db.create(name, class, asc, false).unwrap();
+            let ctrl = Controller::open(&build, &release, db.clone(), Rc::new(|_| {})).unwrap();
+            ctrl.edit(|w, c| {
+                w.place_skill(0, "Metadata/Items/Gem/SkillGemEntangle", c)?;
+                w.place_skill(1, "Metadata/Items/Gems/SkillGemBladePlunge", c)
+            })
+            .unwrap();
+            gem_board(ctrl)
+        };
+        let shadow = make("Shadow parity", "Shadow", "Assassin");
+        let witch = make("Witch parity", "Witch", "Infernalist");
+        let sorceress = make("Sorceress parity", "Sorceress", "Stormweaver");
+        fn labels(w: &gtk::Widget, into: &mut Vec<String>) {
+            if let Some(l) = w.downcast_ref::<gtk::Label>() {
+                into.push(l.text().to_string());
+            }
+            let mut child = w.first_child();
+            while let Some(w) = child {
+                labels(&w, into);
+                child = w.next_sibling();
+            }
+        }
+        let mut expected = Vec::new();
+        for board in [&shadow, &witch, &sorceress] {
+            let grid = find(board.upcast_ref(), "skill-groups").unwrap();
+            assert!(grid.is::<crate::skill_layout::Rows>());
+            let inspector = find(board.upcast_ref(), "skill-inspector")
+                .unwrap()
+                .downcast::<gtk::Stack>()
+                .unwrap();
+            assert_eq!(inspector.visible_child_name().as_deref(), Some("0"));
+            let mut result = Vec::new();
+            labels(&inspector.visible_child().unwrap(), &mut result);
+            assert!(
+                result
+                    .iter()
+                    .any(|text| text.contains("Fissure") && text.contains("tooltip DPS"))
+            );
+            assert!(
+                result
+                    .iter()
+                    .any(|text| text.contains("Vine") && !text.contains("DPS"))
+            );
+            if expected.is_empty() {
+                expected = result;
+            } else {
+                assert_eq!(expected, result);
+            }
+            let collapse = find(board.upcast_ref(), "skill-collapse")
+                .unwrap()
+                .downcast::<gtk::Button>()
+                .unwrap();
+            collapse.emit_clicked();
+            assert_eq!(collapse.label().as_deref(), Some("Expand skills"));
+            let blade = find(board.upcast_ref(), "draft-main-gem-1")
+                .unwrap()
+                .downcast::<gtk::Button>()
+                .unwrap();
+            blade.emit_clicked();
+            assert_eq!(inspector.visible_child_name().as_deref(), Some("1"));
+            assert!(
+                find(
+                    &inspector.visible_child().unwrap(),
+                    "draft-gem-calculation-1"
+                )
+                .is_some()
+            );
+        }
     }
 
     #[test]

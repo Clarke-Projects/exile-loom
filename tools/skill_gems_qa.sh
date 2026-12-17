@@ -56,10 +56,30 @@ if [[ "$expected" == before ]]; then
     grep -qi 'not recorded' "$out/skills.txt"
     ! grep -qi 'Blood Ground' "$out/skills.txt"
 else
-    grep -qi 'Level 1 preview' "$out/skills.txt"
-    grep -qi 'Level 5 preview' "$out/skills.txt"
-    grep -qi 'Blood Ground' "$out/skills.txt"
-    grep -qi '806 Mana' "$out/skills.txt"
+    grep -Eqi 'Level 1 preview|Base Lv 1 preview' "$out/skills.txt"
+    grep -Eqi 'Level 5 preview|Base Lv 5 preview' "$out/skills.txt"
+    if grep -qi 'SELECTED GEM' "$out/skills.txt"; then
+        grep -qi 'tooltip DPS' "$out/skills.txt"
+        grep -qi 'Fissure' "$out/skills.txt"
+        tesseract "$out/skills.png" stdout -l "$lang" tsv 2>/dev/null > "$out/skills.tsv"
+        read -r px py < <(awk -F '\t' '$12 == "Blade" {print $7 + $9/2, $8 + $10/2; exit}' OFMT='%.0f' "$out/skills.tsv")
+        xdotool mousemove --window "$win" "$px" "$py" click 1
+        for i in {1..30}; do
+            picker=$(xdotool search --onlyvisible --name 'Edit skill gem|Choose skill gem' 2>/dev/null | tail -1 || true)
+            [[ -n "$picker" ]] && break
+            sleep .1
+        done
+        xdotool key Escape
+        sleep .7
+        import -window "$win" "$out/blade.png"
+        tesseract "$out/blade.png" stdout -l "$lang" 2>/dev/null > "$out/blade.txt"
+        grep -qi 'Blood Ground' "$out/blade.txt"
+        grep -qi '806 Mana' "$out/blade.txt"
+        grep -Eqi 'two.handed sword' "$out/blade.txt"
+    else
+        grep -qi 'Blood Ground' "$out/skills.txt"
+        grep -qi '806 Mana' "$out/skills.txt"
+    fi
 fi
 sqlite3 -readonly "$db" .dump > "$out/after-state"
 cmp "$out/before-state" "$out/after-state"

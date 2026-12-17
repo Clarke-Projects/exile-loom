@@ -256,6 +256,7 @@ pub fn base_reference(name_or_id: &str, level: u64) -> Option<SkillReport> {
 
 const ENTANGLE: &str = "Metadata/Items/Gem/SkillGemEntangle";
 const BLADE_PLUNGE: &str = "Metadata/Items/Gems/SkillGemBladePlunge";
+const CONSIDERED_CASTING: &str = "Metadata/Items/Gem/SupportGemConsideredCasting";
 const HEFT: &str = "Metadata/Items/Gem/SupportGemHeft";
 const COLD_ATTUNEMENT: &str = "Metadata/Items/Gems/SupportGemColdInfusion";
 const ACCELERATED_GROWTH: &str = "Metadata/Items/Gems/SupportGemExplosiveGrowth";
@@ -428,6 +429,103 @@ fn entangle_gear_levels(equipment: &[Value]) -> (u64, Vec<String>) {
     (levels, sources)
 }
 
+/// Exact global spell-hit effects only. Local weapon damage and unpublished
+/// template rolls cannot enter this projection.
+#[derive(Default)]
+struct SpellGear {
+    increase: f64,
+    physical: f64,
+    cold: f64,
+    extra_cold: f64,
+    extra_physical: f64,
+    cast_speed: f64,
+    critical_chance: f64,
+    critical_bonus: f64,
+    more: Vec<f64>,
+    sources: Vec<String>,
+}
+
+impl SpellGear {
+    fn from_equipment(items: &[Value]) -> Self {
+        let mut out = Self::default();
+        for item in items
+            .iter()
+            .filter(|item| item["catalog_base_units"] == true)
+        {
+            for field in ["fixed_implicit_stats", "craft_stats"] {
+                if field == "craft_stats" && item["craft_exact"] != true {
+                    continue;
+                }
+                for stat in item[field].as_array().into_iter().flatten() {
+                    let (Some(key), Some(n)) = (stat[0].as_str(), stat[1].as_f64()) else {
+                        continue;
+                    };
+                    if !(-1000. ..=10000.).contains(&n) {
+                        continue;
+                    }
+                    match key {
+                        "spell_damage_+%" | "damage_+%" => out.increase += n,
+                        "spell_physical_damage_+%" | "physical_damage_+%" => out.physical += n,
+                        "cold_damage_+%" => out.cold += n,
+                        "base_cast_speed_+%" | "attack_and_cast_speed_+%" => out.cast_speed += n,
+                        "spell_critical_strike_chance_+%" | "critical_strike_chance_+%" => {
+                            out.critical_chance += n
+                        }
+                        "base_spell_critical_strike_multiplier_+"
+                        | "base_critical_strike_multiplier_+" => out.critical_bonus += n,
+                        "non_skill_base_all_damage_%_to_gain_as_cold" => out.extra_cold += n,
+                        "non_skill_base_all_damage_%_to_gain_as_physical" => {
+                            out.extra_physical += n
+                        }
+                        "wand_mod_all_spell_damage_+%_final" => {
+                            out.more.push((1. + n / 100.).max(0.))
+                        }
+                        _ => continue,
+                    }
+                    out.sources.push(format!(
+                        "{}: {key} {n} · exact equipped stat",
+                        item["name"].as_str().unwrap_or("Equipment")
+                    ));
+                }
+            }
+        }
+        out
+    }
+}
+
+fn entangle_tooltip(
+    p: &mut PartReport,
+    cast_speed: f64,
+    cast_more: f64,
+    crit_increase: f64,
+    crit_bonus: f64,
+) {
+    let Some(raw) = CATALOG["rows"][ENTANGLE]["parts"]
+        .as_array()
+        .and_then(|parts| parts.iter().find(|r| r["label"] == p.name))
+    else {
+        return;
+    };
+    let (Some(time), Some(critical_chance)) = (
+        raw["tooltip"]["castMs"].as_f64(),
+        raw["tooltip"]["critChance"].as_f64(),
+    ) else {
+        return;
+    };
+    let rate = 1000. / time * (1. + cast_speed / 100.).max(0.) * cast_more;
+    let crit = (critical_chance * (1. + crit_increase / 100.)).clamp(0., 100.);
+    let (average, dps) = crate::tooltip_damage(p.minimum, p.maximum, rate, crit, crit_bonus);
+    p.kind = Basis::DraftSubtotal;
+    p.average = Some(average);
+    p.dps = Some(dps);
+    p.dps_kind = Some(DpsKind::Tooltip);
+    p.rate = Some(rate);
+    p.rate_kind = Some(RateKind::CastsPerSecond);
+    p.crit_chance = Some(crit);
+    p.crit_bonus = Some(crit_bonus);
+    p.note = Some("Fissure tooltip DPS for the verified modifiers only, before mitigation. Vine, Overgrowth, and encounter uptime are not included.".into());
+}
+
 fn draft_calculation(
     skill_id: &str,
     base_level: Option<u64>,
@@ -534,7 +632,22 @@ fn draft_calculation(
     let heft = seen.contains(HEFT);
     let cold = seen.contains(COLD_ATTUNEMENT);
     let growth = seen.contains(ACCELERATED_GROWTH);
-    let recognized = [HEFT, COLD_ATTUNEMENT, ACCELERATED_GROWTH, PHYSICAL_MASTERY];
+    let considered = seen.contains(CONSIDERED_CASTING);
+    let recognized = [
+        HEFT,
+        COLD_ATTUNEMENT,
+        ACCELERATED_GROWTH,
+        PHYSICAL_MASTERY,
+        CONSIDERED_CASTING,
+    ];
+    let gear = SpellGear::from_equipment(equipment);
+    let total_cold = gear.extra_cold + if cold { 25. } else { 0. };
+    let more = gear.more.iter().product::<f64>() * if considered { 1.35 } else { 1. };
+    let cast_more = if considered { 0.85 } else { 1. };
+    r.sources.extend(gear.sources.iter().cloned());
+    if considered {
+        r.sources.push("Considered Casting: supported spells deal 35% more damage and have 15% less cast speed.".into());
+    }
     note_sources(&mut r, supports, &recognized);
     if heft {
         r.sources.push("Heft: 30% more maximum Physical Hit Damage only; no extra minimum damage or direct increase to the cold component. 120% base cost multiplier.".into());
@@ -545,10 +658,16 @@ fn draft_calculation(
     if growth {
         r.sources.push("Accelerated Growth: separate triggered skill when a plant Overgrows; not modeled as part of these individual Entangle hits.".into());
     }
-    if !supports.is_empty() && supports.iter().all(|id| recognized.contains(&id.as_str())) {
+    if !supports.is_empty()
+        && supports
+            .iter()
+            .all(|id| recognized.contains(&id.as_str()) && id != CONSIDERED_CASTING)
+    {
         r.sources.push("Support cost multipliers verified in RePoE 1.0.0.4 and PoB2 v0.26.0: Heft 120%; Cold Attunement, Accelerated Growth and Physical Mastery 100%.".into());
     }
-    let cost_is_known = supports.iter().all(|id| recognized.contains(&id.as_str()));
+    let cost_is_known = supports
+        .iter()
+        .all(|id| recognized.contains(&id.as_str()) && id != CONSIDERED_CASTING);
     let mana = draft_effect(catalog_detail, "EntanglePlayer")
         .and_then(|e| e["levels"][effective.to_string()]["costs"]["Mana"].as_u64())
         .filter(|&n| n <= 10_000);
@@ -560,36 +679,42 @@ fn draft_calculation(
     if !cost_is_known {
         r.sources.push("Mana/use is not shown because at least one linked support has an unmodeled cost multiplier.".into());
     }
-    let physical_multiplier = passive_hits.spell_multiplier(DamageType::Physical);
-    let cold_multiplier = passive_hits.spell_multiplier(DamageType::Cold);
-    let passive_change = physical_multiplier != 1. || (cold && cold_multiplier != 1.);
+    let physical_multiplier = (passive_hits.spell_multiplier(DamageType::Physical)
+        + (gear.increase + gear.physical) / 100.)
+        .max(0.);
+    let cold_multiplier = (passive_hits.spell_multiplier(DamageType::Cold)
+        + (gear.increase + gear.cold) / 100.)
+        .max(0.);
+    let passive_change = !passive_hits.sources().is_empty();
     if passive_change {
         r.sources.push(format!("Verified unconditional spell passives: Physical ×{physical_multiplier:.2}, Cold ×{cold_multiplier:.2} before rounding."));
         r.sources.extend(passive_hits.sources().iter().cloned());
     }
+    r.sources.push("Fissure uses pinned 900 ms base cast time and 10% base crit, with 100% base critical damage bonus. Tooltip DPS multiplies the crit-weighted mean by the displayed cast rate.".into());
     for p in &mut r.parts {
         let base_min = p.minimum;
         let base_max = p.maximum;
-        if heft || cold || effective != level || passive_change {
-            let minimum = (base_min * physical_multiplier).round();
-            let maximum = (base_max * physical_multiplier * if heft { 1.3 } else { 1. }).round();
-            let cold_min = if cold {
-                (base_min * 0.25 * cold_multiplier).round()
-            } else {
-                0.
-            };
-            let cold_max = if cold {
-                (base_max * 0.25 * cold_multiplier).round()
-            } else {
-                0.
-            };
+        if heft
+            || total_cold != 0.
+            || gear.extra_physical != 0.
+            || more != 1.
+            || effective != level
+            || passive_change
+            || physical_multiplier != 1.
+        {
+            let physical = physical_multiplier * (1. + gear.extra_physical / 100.).max(0.) * more;
+            let minimum = (base_min * physical).round();
+            let maximum = (base_max * physical * if heft { 1.3 } else { 1. }).round();
+            let extra_cold = total_cold.max(0.) / 100. * cold_multiplier * more;
+            let cold_min = (base_min * extra_cold).round();
+            let cold_max = (base_max * extra_cold).round();
             p.minimum = minimum + cold_min;
             p.maximum = maximum + cold_max;
             p.average = Some((p.minimum + p.maximum) / 2.);
             p.kind = Basis::DraftSubtotal;
             p.note = Some(format!(
                 "Before crit or mitigation: Physical {minimum}–{maximum}{}; excludes unmodeled gear, passives, supports and overlap.",
-                if cold {
+                if extra_cold != 0. {
                     format!(" + Cold {cold_min}–{cold_max}")
                 } else {
                     String::new()
@@ -597,9 +722,20 @@ fn draft_calculation(
             ));
         }
         // Entangle pays on Fissure cast, not again for each Vine hit.
-        if cost_is_known && p.name == "Fissure" {
-            p.mana_per_use =
-                mana.map(|base| ((if heft { base * 120 } else { base * 100 }) / 100) as f64);
+        if p.name == "Fissure" {
+            if cost_is_known {
+                p.mana_per_use =
+                    mana.map(|base| ((if heft { base * 120 } else { base * 100 }) / 100) as f64);
+            }
+            if effects.rank.is_some() {
+                entangle_tooltip(
+                    p,
+                    gear.cast_speed + passive_hits.cast_speed(),
+                    cast_more,
+                    gear.critical_chance,
+                    (100. + gear.critical_bonus).max(0.),
+                );
+            }
         }
     }
     Ok(r)
@@ -802,6 +938,51 @@ pub fn evaluate(b: &Value, options: minions::MinionOptions) -> Vec<SkillReport> 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn entangle_tooltip_dps_uses_verified_inputs_without_build_identity() {
+        let rank = crate::skill_system::SkillRank {
+            effective: 1,
+            sources: Vec::new(),
+        };
+        let empty = HitModifiers::default();
+        let base = draft_with_build_effects(
+            ENTANGLE,
+            Some(1),
+            &[],
+            None,
+            &[],
+            DraftEffects {
+                passive_hits: &empty,
+                rank: Some(&rank),
+            },
+        )
+        .unwrap();
+        let p = &base.parts[0];
+        let [lo, hi] = pinned_base_range(ENTANGLE, "Fissure", 1).unwrap();
+        assert_eq!([p.minimum, p.maximum], [lo, hi]);
+        assert!((p.dps.unwrap() - ((lo + hi) / 2. * 1.1 * 1.11)).abs() < 1e-10);
+        assert!(base.parts[1].dps.is_none());
+        let gear = serde_json::json!({"slot":"main","name":"Verified wand","catalog_base_units":true,
+            "craft_exact":true, "craft_stats":[["base_cast_speed_+%",25],["spell_damage_+%",100],["spell_critical_strike_chance_+%",50]]});
+        let modified = draft_with_build_effects(
+            ENTANGLE,
+            Some(1),
+            &[CONSIDERED_CASTING.to_owned()],
+            None,
+            &[gear],
+            DraftEffects {
+                passive_hits: &empty,
+                rank: Some(&rank),
+            },
+        )
+        .unwrap();
+        let p = &modified.parts[0];
+        assert_eq!(p.crit_chance, Some(15.));
+        assert!((p.rate.unwrap() - (1000. / 900. * 1.25 * 0.85)).abs() < 1e-10);
+        assert!((p.dps.unwrap() - ((p.minimum + p.maximum) / 2. * 1.15 * 1.18)).abs() < 1e-10);
+        assert!(modified.parts[1].dps.is_none());
+    }
+
     #[test]
     fn exact_selected_spell_level_roll_and_physical_mastery_change_entangle_curve() {
         let set_1 = [
