@@ -111,6 +111,9 @@ fn summary(
             (Some(n), Some(min), None) => {
                 format!("Base gem level {n} is below minimum {min} · edit gem")
             }
+            (None, Some(min), _) => {
+                format!("Level {min} preview · click the gem to record its actual level")
+            }
             _ => "Base gem level not recorded · click the gem to set it".into(),
         };
         let level_caption = note(&level_text);
@@ -165,7 +168,7 @@ fn summary(
             card.append(&b);
         }
         if slots.rows[i] == SlotState::Equipped
-            && let Some(level) = legal_level
+            && let Some(level) = legal_level.or(minimum.filter(|_| shown_level.is_none()))
             && let Some(detail) = catalog.skill_detail(group.gem())
         {
             let report = calc::damage::draft_with_weapon(
@@ -303,6 +306,9 @@ fn skill_result(
                     format!("{name}: {:.2}–{:.2} {scope}", part.minimum, part.maximum)
                 };
                 headline.append(&note(&values));
+                if let Some(cost) = part.mana_per_use {
+                    headline.append(&note(&format!("Mana/use subtotal: {cost:.0}")));
+                }
             }
             out.append(&headline);
             let details = vertical(3);
@@ -785,6 +791,18 @@ mod tests {
             .create("Screenshot case", "Shadow", "Assassin", false)
             .unwrap();
         let release = catalog::default_release();
+        let legacy = db
+            .create("Old gem draft", "Shadow", "Assassin", false)
+            .unwrap();
+        let legacy_ctrl = Controller::open(&legacy, &release, db.clone(), Rc::new(|_| {})).unwrap();
+        legacy_ctrl
+            .edit(|w, catalog| {
+                w.loadout =
+                    w.loadout
+                        .set_skill_group(0, "Metadata/Items/Gem/SkillGemEntangle", catalog)?;
+                Ok(())
+            })
+            .unwrap();
         let ctrl = Controller::open(&build, &release, db.clone(), Rc::new(|_| {})).unwrap();
         let context = gtk::glib::MainContext::default();
         let pane = vertical(5);
@@ -813,6 +831,11 @@ mod tests {
             }
             text(&find(root.upcast_ref(), name).unwrap_or_else(|| panic!("missing {name}")))
         };
+        let legacy_board = gem_board(legacy_ctrl);
+        assert!(node_text(&legacy_board, "draft-gem-level-0").contains("Level 1 preview"));
+        assert!(node_text(&legacy_board, "draft-gem-calculation-0").contains("Fissure"));
+        let (_, legacy_saved) = db.load_workspace(legacy.id, &release).unwrap().unwrap();
+        assert_eq!(legacy_saved.loadout.groups()[0].level(), None);
         let open = |button: &str, query: &str| {
             find(overview.upcast_ref(), button)
                 .unwrap()
