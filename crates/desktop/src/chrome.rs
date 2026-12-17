@@ -16,18 +16,14 @@ pub fn header(win: &gtk::ApplicationWindow) -> gtk::HeaderBar {
     let title = gtk::Label::new(Some(WINDOW_TITLE));
     title.add_css_class("planner-brand");
     let brand = gtk::Box::new(gtk::Orientation::Horizontal, 8);
-    let bytes =
-        gtk::glib::Bytes::from_static(include_bytes!("../../../assets/branding/planner.png"));
-    let stream = gtk::gio::MemoryInputStream::from_bytes(&bytes);
-    if let Ok(pixbuf) = gtk::gdk_pixbuf::Pixbuf::from_stream_at_scale(
-        &stream,
-        22,
-        22,
-        true,
-        gtk::gio::Cancellable::NONE,
+    if let Ok(pixbuf) = crate::image_assets::png(
+        include_bytes!("../../../assets/branding/planner.png"),
+        Some(22),
     ) {
         let texture = gtk::gdk::Texture::for_pixbuf(&pixbuf);
-        brand.append(&gtk::Image::from_paintable(Some(&texture)));
+        let logo = gtk::Image::from_paintable(Some(&texture));
+        logo.set_widget_name("planner-brand-logo");
+        brand.append(&logo);
     }
     brand.append(&title);
     banner.set_title_widget(Some(&brand));

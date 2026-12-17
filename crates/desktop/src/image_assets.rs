@@ -1,4 +1,4 @@
-//! Decode the original WebP assets without consulting GLib/GIO loader plugins.
+//! Decode the original WebP and PNG assets without consulting GLib/GIO loader plugins.
 use gtk4::{gdk_pixbuf as pixbuf, glib};
 use std::io::Read;
 use std::path::Path;
@@ -59,9 +59,14 @@ pub fn webp(bytes: &[u8], max_edge: Option<i32>) -> Result<pixbuf::Pixbuf, Strin
         height,
         stride,
     );
+    fit(pixels, max_edge)
+}
+
+fn fit(pixels: pixbuf::Pixbuf, max_edge: Option<i32>) -> Result<pixbuf::Pixbuf, String> {
     let Some(edge) = max_edge.filter(|&n| n > 0) else {
         return Ok(pixels);
     };
+    let (width, height) = (pixels.width(), pixels.height());
     let largest = width.max(height);
     if largest == edge {
         return Ok(pixels);
@@ -77,35 +82,60 @@ pub fn webp(bytes: &[u8], max_edge: Option<i32>) -> Result<pixbuf::Pixbuf, Strin
         .and_then(|n| n.checked_mul(4))
         .is_none_or(|n| n > MAX_RGBA)
     {
-        return Err("WebP image exceeds the scaled size limit".into());
+        return Err("image exceeds the scaled size limit".into());
     }
     pixels
         .scale_simple(w, h, pixbuf::InterpType::Bilinear)
-        .ok_or_else(|| "could not scale WebP pixels".into())
+        .ok_or_else(|| "could not scale image pixels".into())
+}
+
+pub fn png(bytes: &[u8], max_edge: Option<i32>) -> Result<pixbuf::Pixbuf, String> {
+    // Limit dimensions from IHDR before GDK's built-in PNG decoder allocates.
+    if bytes.get(..16) != Some(b"\x89PNG\r\n\x1a\n\0\0\0\x0dIHDR") {
+        return Err("invalid PNG header".into());
+    }
+    let dimension = |start| {
+        bytes
+            .get(start..start + 4)
+            .and_then(|b| <[u8; 4]>::try_from(b).ok())
+            .map(|b| u32::from_be_bytes(b) as usize)
+            .filter(|&n| n != 0)
+    };
+    let size = dimension(16)
+        .and_then(|w| w.checked_mul(dimension(20)?))
+        .and_then(|n| n.checked_mul(4));
+    if size.is_none_or(|n| n > MAX_RGBA) {
+        return Err("PNG image exceeds the decoded size limit".into());
+    }
+    let texture =
+        gtk4::gdk::Texture::from_bytes(&glib::Bytes::from(bytes)).map_err(|e| e.to_string())?;
+    let pixels =
+        gtk4::gdk::pixbuf_get_from_texture(&texture).ok_or("could not read original PNG pixels")?;
+    fit(pixels, max_edge)
 }
 
 pub fn pixbuf_from_path(path: &Path, max_edge: Option<i32>) -> Result<pixbuf::Pixbuf, String> {
-    if path
+    let ext = path
         .extension()
-        .is_some_and(|ext| ext.eq_ignore_ascii_case("webp"))
-    {
-        let mut bytes = Vec::new();
-        std::fs::File::open(path)
-            .map_err(|e| e.to_string())?
-            .take(MAX_FILE + 1)
-            .read_to_end(&mut bytes)
-            .map_err(|e| e.to_string())?;
-        if bytes.len() as u64 > MAX_FILE {
-            return Err("WebP file exceeds size limit".into());
-        }
-        return webp(&bytes, max_edge);
+        .and_then(|ext| ext.to_str())
+        .unwrap_or_default();
+    let decode = if ext.eq_ignore_ascii_case("webp") {
+        webp
+    } else if ext.eq_ignore_ascii_case("png") {
+        png
+    } else {
+        return Err("unsupported project artwork format".into());
+    };
+    let mut bytes = Vec::new();
+    std::fs::File::open(path)
+        .map_err(|e| e.to_string())?
+        .take(MAX_FILE + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|e| e.to_string())?;
+    if bytes.len() as u64 > MAX_FILE {
+        return Err("image file exceeds size limit".into());
     }
-    // Keep using the normal PNG/SVG path for assets that are not WebP.
-    match max_edge {
-        Some(edge) => pixbuf::Pixbuf::from_file_at_scale(path, edge, edge, true),
-        None => pixbuf::Pixbuf::from_file(path),
-    }
-    .map_err(|e| e.to_string())
+    decode(&bytes, max_edge)
 }
 
 #[cfg(test)]
@@ -123,5 +153,12 @@ mod tests {
         assert!(webp(sprite, Some(i32::MAX)).is_err());
         assert!(webp(b"not WebP", None).is_err());
         assert!(webp(&sprite[..32], None).is_err());
+    }
+    #[test]
+    fn native_png_decoder_loads_the_exact_header_and_rejects_bad_data() {
+        let logo = include_bytes!("../../../assets/branding/planner.png");
+        let p = png(logo, Some(22)).unwrap();
+        assert_eq!((p.width(), p.height()), (22, 22));
+        assert!(png(&logo[..24], None).is_err());
     }
 }
