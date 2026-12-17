@@ -1603,9 +1603,23 @@ mod session_tests {
             Some(db.clone()),
         );
         let gear_view = test_win.child().unwrap();
-        await_until(&|| shown(&gear_view, "periodic Life recovery"));
-        assert!(shown(&gear_view, "every 0.5"));
-        assert!(shown(&gear_view, "not included in continuous recovery"));
+        let stats = find(&gear_view, |widget| {
+            widget.widget_name() == "overview-character-stats"
+        })
+        .expect("saved custom Overview loaded");
+        let expander = find(&stats, |widget| {
+            widget.downcast_ref::<gtk::Expander>().is_some_and(|exp| {
+                exp.label().as_deref() == Some("Reservation and recovery sources")
+            })
+        })
+        .expect("recovery sources expander in saved custom Overview")
+        .downcast::<gtk::Expander>()
+        .unwrap();
+        expander.set_expanded(true);
+        settle();
+        assert!(shown(&stats, "periodic Life recovery"));
+        assert!(shown(&stats, "every 0.5"));
+        assert!(shown(&stats, "not included in continuous recovery"));
         assert_eq!(
             db.load_workspace(profile.id, &active)
                 .unwrap()
