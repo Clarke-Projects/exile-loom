@@ -730,7 +730,15 @@ fn window_session(
                                         ],
                                     ),
                                 );
-                                replace_page(&eq, &workspace_view::gear(controller.clone()));
+                                replace_page(
+                                    &eq,
+                                    &workspace_view::inline_equipment::page(
+                                        chosen.clone(),
+                                        controller.clone(),
+                                        None,
+                                        None,
+                                    ),
+                                );
                                 let skills = gtk::Notebook::new();
                                 skills.set_vexpand(true);
                                 skills.append_page(
@@ -980,10 +988,32 @@ fn window_session(
                         } else {
                             None
                         };
-                        replace_page(
-                            &eq,
-                            &equipment::page(&p, &model, persistent.then(|| store.clone()), edit),
-                        );
+                        let reference_tools =
+                            equipment::page(&p, &model, persistent.then(|| store.clone()), edit);
+                        if persistent
+                            && let Ok(controller) = workspace_view::Controller::open(
+                                &chosen,
+                                &p,
+                                store.clone(),
+                                Rc::new(|_| {}),
+                            )
+                        {
+                            let references = workspace_view::inline_equipment::References {
+                                plan: model.clone(),
+                                capture: (chosen.id == 0).then(|| (*capture).clone()),
+                            };
+                            replace_page(
+                                &eq,
+                                &workspace_view::inline_equipment::page(
+                                    chosen.clone(),
+                                    controller,
+                                    Some(references),
+                                    Some(reference_tools),
+                                ),
+                            );
+                        } else {
+                            replace_page(&eq, &reference_tools);
+                        }
                         if chosen.id == 0 {
                             replace_page(&diff, &gear_diff::page(&capture, &model));
                         } else {

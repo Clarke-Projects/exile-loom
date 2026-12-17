@@ -199,6 +199,9 @@ fn slot_name(s: Slot) -> &'static str {
         Slot::RingRight => "Right ring",
         Slot::LifeFlask => "Life flask",
         Slot::ManaFlask => "Mana flask",
+        Slot::Charm1 => "Charm 1",
+        Slot::Charm2 => "Charm 2",
+        Slot::Charm3 => "Charm 3",
     }
 }
 
@@ -309,6 +312,8 @@ fn draft_report(
 }
 
 mod draft_overview;
+pub mod inline_equipment;
+mod inline_rolls;
 mod item_editor;
 #[cfg(test)]
 use draft_overview::known_sheet;
@@ -404,6 +409,9 @@ fn armory_slot(slot: Slot) -> &'static str {
         Slot::RingRight => "ring2",
         Slot::LifeFlask => "life",
         Slot::ManaFlask => "mana",
+        Slot::Charm1 => "charm1",
+        Slot::Charm2 => "charm2",
+        Slot::Charm3 => "charm3",
     }
 }
 fn equipped_id(ctrl: &Controller, slot: Slot) -> Option<String> {
@@ -449,6 +457,7 @@ fn overview_item_actions(ctrl: &Controller, slot: Slot, after: Rc<dyn Fn()>) -> 
     Some(b)
 }
 
+#[cfg(test)]
 pub fn gear(ctrl: Controller) -> gtk::Box {
     let b = content();
     b.append(&heading("Equipment"));

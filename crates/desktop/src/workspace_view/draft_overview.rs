@@ -136,6 +136,12 @@ pub(super) fn known_sheet(build: &Build, ctrl: &Controller) -> gtk::Box {
             Some("Recorded item bases only"),
             &["evasion"][..],
         ),
+        (
+            "Runic Ward",
+            base(3),
+            Some("Recorded item bases only"),
+            &["ward"][..],
+        ),
     ] {
         let row = sourced_stat(name, &value, detail, "", &stat_lines(&r.sources, keys));
         if name == "Spirit" {

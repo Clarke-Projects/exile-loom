@@ -20,9 +20,12 @@ pub enum Slot {
     RingRight,
     LifeFlask,
     ManaFlask,
+    Charm1,
+    Charm2,
+    Charm3,
 }
 impl Slot {
-    pub const ALL: [Self; 12] = [
+    pub const ALL: [Self; 15] = [
         Self::MainHand,
         Self::OffHand,
         Self::Helmet,
@@ -35,6 +38,9 @@ impl Slot {
         Self::RingRight,
         Self::LifeFlask,
         Self::ManaFlask,
+        Self::Charm1,
+        Self::Charm2,
+        Self::Charm3,
     ];
     pub fn key(self) -> &'static str {
         match self {
@@ -50,6 +56,9 @@ impl Slot {
             Self::RingRight => "ringRight",
             Self::LifeFlask => "lifeFlask",
             Self::ManaFlask => "manaFlask",
+            Self::Charm1 => "charm1",
+            Self::Charm2 => "charm2",
+            Self::Charm3 => "charm3",
         }
     }
 }
@@ -80,6 +89,7 @@ pub enum GearClass {
     Ring,
     LifeFlask,
     ManaFlask,
+    Charm,
 }
 impl GearClass {
     /// Categories are the exact labels in the pinned base-items catalog. No
@@ -104,6 +114,7 @@ impl GearClass {
             "Rings" => Self::Ring,
             "Life Flasks" => Self::LifeFlask,
             "Mana Flasks" => Self::ManaFlask,
+            "Charms" => Self::Charm,
             _ => return None,
         })
     }
@@ -126,6 +137,7 @@ impl GearClass {
             Slot::RingLeft | Slot::RingRight => self == Self::Ring,
             Slot::LifeFlask => self == Self::LifeFlask,
             Slot::ManaFlask => self == Self::ManaFlask,
+            Slot::Charm1 | Slot::Charm2 | Slot::Charm3 => self == Self::Charm,
         }
     }
 }

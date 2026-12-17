@@ -2,7 +2,7 @@ use crate::{content, heading, label, scrolled, vertical};
 use gtk::prelude::*;
 use gtk4 as gtk;
 use serde_json::Value;
-use std::path::Path;
+use std::{path::Path, rc::Rc};
 
 pub fn install_theme(win: &impl IsA<gtk::Widget>) {
     win.add_css_class("planner-app");
@@ -142,11 +142,75 @@ fn mode_buttons(view: &gtk::Stack, choices: &[(&str, &str)], active: &str) -> gt
     }
     flow
 }
-fn inspector_column(sheet: &gtk::Box, detail: &gtk::Expander) -> gtk::Box {
-    let c = vertical(10);
-    c.append(sheet);
-    c.append(detail);
-    c
+/// The fixture remains immutable; clicking its inventory only changes the
+/// selected evidence card or opens that slot in the independent My loadout.
+fn reference_inventory(
+    items: &Value,
+    stats: &gtk::Box,
+    stack: &gtk::Stack,
+) -> (crate::armory::InventoryBoard, gtk::Box) {
+    let column = vertical(10);
+    let selected = vertical(8);
+    column.append(&selected);
+    column.append(stats);
+    let (items, selected, stack) = (items.clone(), selected.downgrade(), stack.downgrade());
+    let board = crate::armory::silhouette(
+        &items.clone(),
+        Some("main"),
+        Rc::new({
+            let items = items.clone();
+            let mut_ref = selected.clone();
+            move |slot| {
+                let (Some(target), Some(nav)) = (mut_ref.upgrade(), stack.upgrade()) else {
+                    return;
+                };
+                let names = [
+                    ("main", "Main hand"),
+                    ("off", "Off hand"),
+                    ("head", "Helmet"),
+                    ("body", "Body"),
+                    ("gloves", "Gloves"),
+                    ("boots", "Boots"),
+                    ("amulet", "Amulet"),
+                    ("belt", "Belt"),
+                    ("ring1", "Left ring"),
+                    ("ring2", "Right ring"),
+                    ("life", "Life flask"),
+                    ("mana", "Mana flask"),
+                    ("charm1", "Charm 1"),
+                    ("charm2", "Charm 2"),
+                    ("charm3", "Charm 3"),
+                ];
+                let slot_name = names
+                    .iter()
+                    .find(|(k, _)| *k == slot)
+                    .map_or(slot, |(_, n)| *n);
+                let card = vertical(8);
+                card.add_css_class("overview-inventory-panel");
+                card.append(&section(&format!("Selected slot: {slot_name}")));
+                let edit = gtk::Button::with_label("Edit this slot in My loadout");
+                edit.set_halign(gtk::Align::Start);
+                let (nav, slot_id) = (nav.downgrade(), slot.to_owned());
+                edit.connect_clicked(move |_| {
+                    if let Some(nav) = nav.upgrade() {
+                        crate::workspace_view::inline_equipment::edit_from_overview(&nav, &slot_id);
+                    }
+                });
+                card.append(&edit);
+                card.append(&crate::armory::selected_item_card(
+                    &items, slot, None, false,
+                ));
+                card.append(&note_line(
+                    "Read-only reference. My loadout is saved separately.",
+                ));
+                while let Some(w) = target.first_child() {
+                    target.remove(&w);
+                }
+                target.append(&card);
+            }
+        }),
+    );
+    (board, column)
 }
 pub(super) fn stat_lines(source: &[String], terms: &[&str]) -> Vec<String> {
     source
@@ -1158,9 +1222,6 @@ pub(super) fn captured_gear(release: &Path, source: &Value, plan: &Value, set: &
     let mut gear = crate::armory::capture_set(source, plan, set);
     if let Some(items) = gear.as_object_mut() {
         for item in items.values_mut() {
-            if item["art"].is_string() || item["catalog_art"].is_string() {
-                continue;
-            }
             let (module, exact) = if item["rarity"] == "Unique" {
                 (catalog::Module::Uniques, text(item, "name"))
             } else {
@@ -1185,12 +1246,25 @@ pub(super) fn captured_gear(release: &Path, source: &Value, plan: &Value, set: &
             } else {
                 None
             };
-            if let Some(row) = row
-                && let Ok(v) = serde_json::from_str::<Value>(&row.detail)
-                && let Some(binding) = v["art"].as_str()
-                && crate::catalog_art::relative_path(binding).is_some()
-            {
-                item["catalog_art"] = serde_json::json!(binding);
+            if let Some(row) = row {
+                // Add only catalog identity to the presentation. Recorded
+                // properties, quality, rolls, and socket evidence never change.
+                if module == catalog::Module::Bases {
+                    if text(item, "baseName").is_empty() {
+                        item["baseName"] = serde_json::json!(row.name);
+                    }
+                    if text(item, "category").is_empty() {
+                        item["category"] = serde_json::json!(row.category);
+                    }
+                }
+                if !item["art"].is_string()
+                    && !item["catalog_art"].is_string()
+                    && let Ok(v) = serde_json::from_str::<Value>(&row.detail)
+                    && let Some(binding) = v["art"].as_str()
+                    && crate::catalog_art::relative_path(binding).is_some()
+                {
+                    item["catalog_art"] = serde_json::json!(binding);
+                }
             }
         }
     }
@@ -1286,6 +1360,28 @@ pub(super) fn captured_sheet(source: &Value, set: &str) -> gtk::Box {
     c.append(&note_line(
         "Screenshot values only, not the HTML planner’s projections.",
     ));
+    c
+}
+
+pub(super) fn planned_reference_sheet(data: &Value) -> gtk::Box {
+    let c = gear_panel(
+        "Character Stats",
+        "Planned gear · reference only",
+        text(data, "ascendancy") == "Infernalist",
+    );
+    let defences = calc::defences::evaluate(data, calc::defences::Options::default()).ok();
+    if let Ok(verified) = calc::requirements::evaluate(data, calc::requirements::Options::default())
+    {
+        c.append(&character_sheet(&verified, defences.as_ref(), false));
+    }
+    if let Ok(res) = calc::recovery::evaluate_with_campaign(
+        data,
+        calc::recovery::RecoveryOptions::default(),
+        Default::default(),
+    ) {
+        c.append(&verified_resources(&res, defences.as_ref(), None));
+    }
+    c.append(&note_line("Reference values only. My loadout uses its own equipment; campaign bonuses are not assumed."));
     c
 }
 
@@ -1522,8 +1618,8 @@ pub fn overview_campaign(
         "{} planned items · active build · select a slot to inspect",
         plan.as_object().map_or(0, |m| m.len())
     )));
-    let (inventory, inspector) = crate::armory::overview_view(&plan);
-    board.append(&inventory);
+    let inventory_host = vertical(0);
+    board.append(&inventory_host);
     if let Ok(p) = &projected
         && !p.effects.is_empty()
     {
@@ -1570,12 +1666,10 @@ pub fn overview_campaign(
         }
         sheet.append(&ghazzy_sheet());
     }
-    let planned_columns = crate::overview_layout::Layout::columns(
-        &board,
-        &inspector_column(&sheet, &inspector),
-        790,
-        59,
-    );
+    let (inventory, planned_inspector) = reference_inventory(&plan, &sheet, stack);
+    inventory_host.append(&inventory);
+    let planned_columns =
+        crate::overview_layout::Layout::columns(&board, &planned_inspector, 790, 59);
     if data["workspace_id"].as_i64() == Some(0) {
         let captured: Value = serde_json::from_str(include_str!(
             "../../../assets/preview/in-game-equipment.json"
@@ -1618,16 +1712,11 @@ pub fn overview_campaign(
             }
             capture_board.append(&note_line(&line));
             capture_board.append(&mode_buttons(&sets, &set_i, set));
-            let (inventory, detail) = crate::armory::overview_view(&items);
-            capture_board.append(&inventory);
             let stats = captured_sheet(&captured, set);
+            let (inventory, inspector) = reference_inventory(&items, &stats, stack);
+            capture_board.append(&inventory);
             sets.add_named(
-                &crate::overview_layout::Layout::columns(
-                    &capture_board,
-                    &inspector_column(&stats, &detail),
-                    790,
-                    59,
-                ),
+                &crate::overview_layout::Layout::columns(&capture_board, &inspector, 790, 59),
                 Some(set),
             );
         }

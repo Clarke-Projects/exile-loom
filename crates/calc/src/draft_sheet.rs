@@ -14,7 +14,7 @@ pub struct Sheet {
     pub max_resistance_contributions: [i64; 4],
     /// Sums of selected ordinary item base Armour/Evasion/Energy Shield.
     /// These are not final character defences.
-    pub item_bases: [[i64; 2]; 3],
+    pub item_bases: [[i64; 2]; 4],
     pub sources: Vec<String>,
     pub omitted: Vec<String>,
 }
@@ -31,7 +31,7 @@ pub struct Input<'a> {
 const ATTR: [&str; 3] = ["strength", "dexterity", "intelligence"];
 const ELEMENT: [&str; 4] = ["fire", "cold", "lightning", "chaos"];
 const RESOURCE: [&str; 3] = ["maximum life", "maximum mana", "spirit"];
-const BASE_RATING: [&str; 3] = ["armour", "evasion", "energy_shield"];
+const BASE_RATING: [&str; 4] = ["armour", "evasion", "energy_shield", "ward"];
 #[derive(Default)]
 struct Mods {
     flat: [i64; 3],
@@ -260,7 +260,7 @@ pub fn evaluate(i: Input<'_>) -> Result<Sheet, &'static str> {
             }
         }
     }
-    let mut bases = [[0_i64; 2]; 3];
+    let mut bases = [[0_i64; 2]; 4];
     for item in i.gear {
         let name = item["name"].as_str().unwrap_or("Unnamed item");
         if item["rarity"] == "Unique" {
@@ -453,7 +453,7 @@ mod tests {
         assert_eq!(r.known_spirit, 156);
         assert_eq!(r.resistance_contributions, [0, 13, 0, 0]);
         assert_eq!(r.max_resistance_contributions, [2, 2, 2, 0]);
-        assert_eq!(r.item_bases, [[0, 0], [0, 0], [153, 153]]);
+        assert_eq!(r.item_bases, [[0, 0], [0, 0], [153, 153], [0, 0]]);
         assert_eq!(r.omitted.len(), 5);
     }
 }

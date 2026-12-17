@@ -100,6 +100,9 @@ impl<'a> Catalog<'a> {
             loadout::Slot::RingRight => "ring2",
             loadout::Slot::LifeFlask => "life",
             loadout::Slot::ManaFlask => "mana",
+            loadout::Slot::Charm1 => "charm1",
+            loadout::Slot::Charm2 => "charm2",
+            loadout::Slot::Charm3 => "charm3",
         };
         let (lines, rarity, evidence) = match kind {
             ItemKind::Unique => (
@@ -250,6 +253,43 @@ mod tests {
             Err(loadout::Error::DuplicateCategory(_))
         ));
         assert!(data.gem("Metadata/Items/Gem/SkillGemHeartOfIce").is_none());
+    }
+    #[test]
+    fn exact_charm_plan_positions_are_not_flask_slots() {
+        use loadout::Slot;
+        let root = catalog::default_release();
+        let data = Catalog::new(&root);
+        let mut w = Workspace::default();
+        for (slot, id) in [
+            (Slot::Charm1, "FourCharm6"),
+            (Slot::Charm2, "FourCharm1"),
+            (Slot::Charm3, "FourCharm2"),
+        ] {
+            assert_eq!(slot.key().parse::<Slot>().unwrap(), slot);
+            let id = format!("Metadata/Items/Flasks/{id}");
+            assert!(w.loadout.equip(Slot::ManaFlask, Some(&id), &data).is_err());
+            w.equip_base(slot, Some(&id), &data).unwrap();
+        }
+        assert!(
+            w.loadout
+                .equip(Slot::Charm1, Some("unique:392"), &data)
+                .is_err()
+        );
+        assert_eq!(Workspace::from_json(&w.to_json(), &root).unwrap(), w);
+        let items = w.items(&root);
+        assert!(
+            items
+                .iter()
+                .all(|i| i["category"] == "Charms" && i["stats"].is_null())
+        );
+        assert_eq!(
+            items
+                .iter()
+                .map(|i| i["slot"].as_str().unwrap())
+                .collect::<Vec<_>>(),
+            ["charm1", "charm2", "charm3"]
+        );
+        assert!(w.loadout.equipped(Slot::Belt).is_none());
     }
     #[test]
     fn exact_bow_quiver_talisman_and_unique_flask() {

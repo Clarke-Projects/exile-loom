@@ -382,6 +382,51 @@ fn codex_detail(e: &Entry, release: &Path) -> String {
     out += &format!("Game ID: {}", e.id);
     clean_game_text(&out)
 }
+/// Jump to the exact pinned database ID, never a same-name replica.
+pub(crate) fn open_item_from_widget(from: &gtk::Widget, id: &str) {
+    fn find(node: &gtk::Widget, name: &str) -> Option<gtk::Widget> {
+        if node.widget_name() == name {
+            return Some(node.clone());
+        }
+        let mut next = node.first_child();
+        while let Some(w) = next {
+            if let Some(found) = find(&w, name) {
+                return Some(found);
+            }
+            next = w.next_sibling();
+        }
+        None
+    }
+    let mut node = from.parent();
+    while let Some(parent) = node {
+        if let Some(stack) = parent.downcast_ref::<gtk::Stack>()
+            && let Some(page) = stack.child_by_name("codex")
+        {
+            stack.set_visible_child_name("codex");
+            if let Some(book) = page
+                .clone()
+                .downcast::<gtk::Notebook>()
+                .ok()
+                .or_else(|| page.first_child().and_downcast::<gtk::Notebook>())
+            {
+                book.set_current_page(Some(0));
+            }
+            if let Some(p) = find(&page, "codex-scope").and_downcast::<gtk::DropDown>() {
+                p.set_selected(if id.starts_with("unique:") { 2 } else { 1 });
+            }
+            if let Some(p) = find(&page, "codex-item-type").and_downcast::<gtk::DropDown>() {
+                p.set_selected(0);
+            }
+            if let Some(q) = find(&page, "codex-query").and_downcast::<gtk::SearchEntry>() {
+                q.set_text(id);
+                q.emit_by_name::<()>("activate", &[]);
+            }
+            return;
+        }
+        node = parent.parent();
+    }
+}
+
 pub(super) fn page(release: &Path) -> gtk::Box {
     let b = content();
     b.append(&heading("Codex"));
@@ -563,6 +608,10 @@ pub(super) fn page(release: &Path) -> gtk::Box {
     {
         let refresh = refresh.clone();
         entry.connect_search_changed(move |_| refresh());
+    }
+    {
+        let refresh = refresh.clone();
+        entry.connect_activate(move |_| refresh());
     }
     {
         let refresh = refresh.clone();

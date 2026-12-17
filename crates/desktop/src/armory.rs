@@ -173,6 +173,7 @@ pub(super) fn item_property(key: &str, v: &Value, base_units: bool) -> Option<(S
         ("spirit", _) => ("Base Spirit".into(), 1., ""),
         ("Spirit", _) => ("Displayed Spirit".into(), 1., ""),
         ("energy_shield", _) => ("Energy Shield".into(), 1., ""),
+        ("ward", _) => ("Runic Ward".into(), 1., ""),
         ("attack_time", true) => ("Base attack time".into(), 0.001, " s"),
         ("critical_strike_chance", true) => ("Base critical hit chance".into(), 0.01, "%"),
         ("duration", true) => ("Base duration".into(), 0.1, " s"),
@@ -268,7 +269,7 @@ fn item_rows(i: &Value) -> Vec<(DetailTone, String)> {
         ("intelligence", "Intelligence"),
     ] {
         if i["properties"].get(format!("Requires {name}")).is_none()
-            && let Some(n) = i["requirements"][key].as_u64()
+            && let Some(n) = i["requirements"][key].as_u64().filter(|n| *n != 0)
         {
             rows.push((DetailTone::Property, format!("Requires {name}: {n}")));
         }
@@ -476,10 +477,11 @@ fn item_card(slot: &Slot, item: &Value, selectable: bool) -> gtk::Box {
 
 /// A persistent read-only item tooltip. Optional actions are provided by the
 /// caller so viewing a captured item can never invoke planned item edit logic.
-pub(super) fn selected_slot_card(
+pub(super) fn selected_item_card(
     items: &Value,
     key: &str,
     actions: Option<&SocketPanel>,
+    show_heading: bool,
 ) -> gtk::Box {
     let pane = vertical(9);
     pane.set_widget_name("equipment-selected-slot");
@@ -488,9 +490,11 @@ pub(super) fn selected_slot_card(
         pane.append(&note("No known equipment slot was selected."));
         return pane;
     };
-    let title = label(&format!("Selected slot: {}", slot.label));
-    title.add_css_class("title-3");
-    pane.append(&title);
+    if show_heading {
+        let title = label(&format!("Selected slot: {}", slot.label));
+        title.add_css_class("title-3");
+        pane.append(&title);
+    }
     let card = item_card(slot, &items[slot.id], true);
     pane.append(&card);
     if let Some(action) = actions.and_then(|get| get(slot.id)) {
@@ -499,6 +503,10 @@ pub(super) fn selected_slot_card(
     pane
 }
 
+#[cfg(test)]
+fn selected_slot_card(items: &Value, key: &str, actions: Option<&SocketPanel>) -> gtk::Box {
+    selected_item_card(items, key, actions, true)
+}
 // GTK wraps custom content in a theme-owned tooltip. Scope the transparent
 // outer shell to this card while it is attached, then restore the shared shell
 // before GTK reuses it for an ordinary tooltip.
@@ -610,8 +618,27 @@ pub(super) fn socket_marks(item: &Value) -> Option<gtk::Box> {
     marks.set_halign(gtk::Align::End);
     marks.set_valign(gtk::Align::Start);
     marks.set_can_target(false);
-    for s in sockets.into_iter().take(6) {
-        if let Some(img) = s.id().and_then(|id| crate::equipment::socket_icon(id, 17)) {
+    for (index, s) in sockets.into_iter().take(6).enumerate() {
+        let detail = item["socket_details"].get(index);
+        let art = detail
+            .and_then(|d| d["art"].as_str())
+            .and_then(|path| {
+                crate::catalog_art::picture_scaled(
+                    path,
+                    detail
+                        .and_then(|d| d["name"].as_str())
+                        .unwrap_or("Socket augment"),
+                    17,
+                    34,
+                )
+            })
+            .map(|w| w.upcast::<gtk::Widget>())
+            .or_else(|| {
+                s.id()
+                    .and_then(|id| crate::equipment::socket_icon(id, 17))
+                    .map(|w| w.upcast())
+            });
+        if let Some(img) = art {
             img.set_can_target(false);
             marks.append(&img);
         } else {
@@ -632,6 +659,7 @@ pub fn view(items: &Value, sockets: Option<SocketPanel>) -> Refresh {
     view_inner(items, sockets, false, None, None)
 }
 pub(super) type SlotPick = Rc<dyn Fn(&str)>;
+#[cfg(test)]
 pub(super) fn view_pick(items: &Value, initial: &str, pick: SlotPick) -> Refresh {
     view_inner(items, None, false, Some(initial), Some(pick))
 }
@@ -726,6 +754,7 @@ gtk::glib::wrapper! {
         @extends gtk::Widget, @implements gtk::Accessible, gtk::Buildable, gtk::ConstraintTarget;
 }
 
+#[cfg(test)]
 pub(super) fn overview_view(items: &Value) -> (InventoryBoard, gtk::Expander) {
     overview_with_actions(items, None, None)
 }

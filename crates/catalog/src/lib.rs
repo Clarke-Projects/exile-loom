@@ -367,6 +367,26 @@ pub fn search(release: &Path, module: Module, query: &str) -> Result<Vec<Entry>>
         })?
         .collect::<rusqlite::Result<_>>()?)
 }
+/// Item identity and pinned details for the slot-aware Equipment picker.
+pub fn equipment_picker_entries(release: &Path, module: Module) -> Result<Vec<Entry>> {
+    if !matches!(module, Module::Bases | Module::Uniques) {
+        return Err("Base or unique catalog required.".into());
+    }
+    let c = read_only(&release.join(module.file()))?;
+    let mut q = c.prepare(
+        "SELECT id,name,category,detail_json FROM entries ORDER BY name COLLATE NOCASE,id",
+    )?;
+    Ok(q.query_map([], |r| {
+        Ok(Entry {
+            id: r.get(0)?,
+            name: r.get(1)?,
+            category: r.get(2)?,
+            detail: r.get(3)?,
+        })
+    })?
+    .collect::<rusqlite::Result<_>>()?)
+}
+
 #[derive(Clone, Debug)]
 pub struct GemMatch {
     pub id: String,

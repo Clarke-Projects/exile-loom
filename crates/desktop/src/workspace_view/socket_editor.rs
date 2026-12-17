@@ -19,7 +19,10 @@ pub fn inline(ctrl: Controller, slot: Slot, after: Rc<dyn Fn()>) -> gtk::Box {
         ));
         return body;
     };
-    body.append(&heading("Item sockets"));
+    body.add_css_class("overview-inventory-panel");
+    let title = label("Edit item sockets");
+    title.add_css_class("title-3");
+    body.append(&title);
     body.append(&note(&format!(
         "{} · pinned base ceiling: {}. This is not the number of sockets currently unlocked. Record the observed count or plan a different count.",
         plan.name, plan.limit,
