@@ -94,6 +94,11 @@ fn summary(
                 .map(|n| format!("Base gem level {n}"))
                 .unwrap_or_else(|| "Base gem level not recorded".into()),
         ));
+        for detail in catalog.patched_skill_lines(group.gem()) {
+            let caption = note(&detail);
+            caption.set_widget_name("draft-skill-patch-detail");
+            card.append(&caption);
+        }
         if slots.rows[i] != SlotState::Equipped {
             card.append(&note(match slots.rows[i] {
                 SlotState::Overflow => {
@@ -294,6 +299,12 @@ fn picker(
     level.set_widget_name("draft-socket-picker-level");
     b.append(&search);
     b.append(&result);
+    let skill_patch = note("");
+    skill_patch.set_widget_name("draft-picker-skill-patch-detail");
+    skill_patch.set_visible(false);
+    if main {
+        b.append(&skill_patch);
+    }
     if main {
         let row = gtk::Box::new(gtk::Orientation::Horizontal, 8);
         row.append(&label("Base level · 0 = not recorded"));
@@ -316,6 +327,30 @@ fn picker(
     b.append(&buttons);
     dlg.set_child(Some(&b));
     let ids = Rc::new(RefCell::new(Vec::<catalog::GemMatch>::new()));
+    let update_skill_patch: Rc<dyn Fn(u32)> = {
+        let widget = skill_patch.downgrade();
+        let ids = ids.clone();
+        let c = ctrl.clone();
+        Rc::new(move |selected| {
+            if let Some(widget) = widget.upgrade() {
+                let details = if main {
+                    ids.borrow()
+                        .get(selected as usize)
+                        .map(|entry| Catalog::new(c.release()).patched_skill_lines(&entry.id))
+                        .unwrap_or_default()
+                        .join("\n")
+                } else {
+                    String::new()
+                };
+                widget.set_visible(!details.is_empty());
+                widget.set_text(&details);
+            }
+        })
+    };
+    {
+        let update = update_skill_patch.clone();
+        result.connect_selected_notify(move |picker| update(picker.selected()));
+    }
     let refresh: Rc<dyn Fn()> = {
         let (s, r, a, msg, c, ids, current_id, level) = (
             search.downgrade(),
@@ -327,6 +362,7 @@ fn picker(
             current_id.clone(),
             level.downgrade(),
         );
+        let update_skill_patch = update_skill_patch.clone();
         Rc::new(move || {
             let (Some(s), Some(r), Some(a), Some(msg), Some(level)) = (
                 s.upgrade(),
@@ -359,6 +395,7 @@ fn picker(
                     msg.set_text(&e.to_string());
                     a.set_sensitive(false);
                     ids.borrow_mut().clear();
+                    update_skill_patch(gtk::INVALID_LIST_POSITION);
                     return;
                 }
             };
@@ -414,12 +451,14 @@ fn picker(
                 0
             };
             let names = rows.iter().map(|e| e.name.as_str()).collect::<Vec<_>>();
-            r.set_model(Some(&gtk::StringList::new(&names)));
-            r.set_selected(select);
+            let names = gtk::StringList::new(&names);
             if main && current_id.as_ref() != rows.first().map(|e| &e.id) {
                 level.set_value(0.);
             }
             ids.replace(rows);
+            r.set_model(Some(&names));
+            r.set_selected(select);
+            update_skill_patch(select);
         })
     };
     {

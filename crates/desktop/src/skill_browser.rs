@@ -295,6 +295,16 @@ fn chosen_inspector(
     }
     row.append(&words);
     panel.append(&row);
+    if source.kind == Source::Planned
+        && let Some(id) = group["id"].as_str()
+    {
+        let release = crate::build_view::overview_release();
+        for line in builds::drafts::Catalog::new(&release).patched_skill_lines(id) {
+            let caption = minor(&line);
+            caption.set_widget_name("planned-skill-patch-detail");
+            panel.append(&caption);
+        }
+    }
     if let Some(e) = group["evidence"].as_str() {
         panel.append(&minor(e));
     }

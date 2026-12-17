@@ -9,6 +9,7 @@ use std::{
 };
 
 pub mod item_sockets;
+pub mod patched_skill;
 pub mod rules;
 pub mod skill_slots;
 
@@ -231,6 +232,17 @@ impl<'a> Catalog<'a> {
         }
         self.gem(id).filter(|g| g.kind == GemKind::Skill)
     }
+    pub fn patched_skill_lines(&self, id: &str) -> Vec<String> {
+        self.skill_detail(id)
+            .map(|detail| patched_skill::lines(id, &detail))
+            .unwrap_or_default()
+    }
+
+    fn skill_detail(&self, id: &str) -> Option<Value> {
+        let entry = self.entry(Module::Skills, id)?;
+        serde_json::from_str(&entry.detail).ok()
+    }
+
     pub fn gem_label(&self, id: &str, support: bool) -> Option<String> {
         self.entry(
             if support {
@@ -273,6 +285,17 @@ impl Resolver for Catalog<'_> {
         rules::families(id)
     }
     fn compatibility(&self, skill: &GemSpec, support: &GemSpec) -> Compatibility {
+        if skill.kind == GemKind::Skill
+            && support.kind == GemKind::Support
+            && support.id == patched_skill::SPELL_CASCADE
+            && self
+                .skill_detail(&skill.id)
+                .is_some_and(|detail| patched_skill::spell_cascade(&skill.id, &detail))
+        {
+            return Compatibility::Verified;
+        }
+        // Keep the shipped exact 1.0.0c pinned rule as a fallback so older
+        // sessions and recorded layouts can still resolve the verified pair.
         // A small number of documented exceptions (e.g. observed Freeze links)
         // require trusting the reviewed actual native fixture first.
         static SEED: std::sync::LazyLock<Value> =

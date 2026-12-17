@@ -394,6 +394,10 @@ pub(super) fn codex_detail(e: &Entry, release: &Path) -> String {
             out += &format!("Tags\n{}\n\n", tags.join(" · "));
         }
     }
+    let skill_patch = builds::drafts::patched_skill::lines(&e.id, &v);
+    if !skill_patch.is_empty() {
+        out += &format!("Applied skill details\n{}\n\n", skill_patch.join("\n"));
+    }
     out += &format!("Game ID: {}", e.id);
     clean_game_text(&out)
 }
@@ -673,6 +677,26 @@ mod tests {
             assert!(shown.contains(present), "{shown}");
             assert!(absent.is_empty() || !shown.contains(absent), "{shown}");
         }
+    }
+
+    #[test]
+    fn approved_active_skill_quality_is_a_range_not_an_assumed_stat() {
+        let root = catalog::default_release();
+        let id = "Metadata/Items/Gem/SkillGemExplosiveShot";
+        let mut row = catalog::exact(&root, Module::Skills, id).unwrap().unwrap();
+        assert!(!codex_detail(&row, &root).contains("Quality bonus"));
+        let mut detail: serde_json::Value = serde_json::from_str(&row.detail).unwrap();
+        detail["patchSkill"] = serde_json::json!({"quality": {
+            "effect": "ExplosiveShotPlayer",
+            "before": "0–30% more Ignite Magnitude",
+            "after": "0–20% more Reload Speed"
+        }});
+        row.detail = detail.to_string();
+        let shown = codex_detail(&row, &root);
+        assert!(shown.contains("Quality bonus (official 1.0.0c range)"));
+        assert!(shown.contains("0–20% more Reload Speed"));
+        assert!(shown.contains("No quality value is assumed or calculated"));
+        assert!(!shown.contains("0–30% more Ignite Magnitude"));
     }
 
     #[test]
