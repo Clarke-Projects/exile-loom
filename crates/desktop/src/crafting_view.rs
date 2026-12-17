@@ -1354,7 +1354,10 @@ fn new_view(release: &Path) -> (gtk::Box, Rc<View>) {
     viewport.set_widget_name("craft-workbench-viewport");
     viewport.set_policy(gtk::PolicyType::Never, gtk::PolicyType::Automatic);
     viewport.set_propagate_natural_height(false);
-    viewport.set_min_content_height(180);
+    // 110, not 150+: the ring layout's fixed top content (~745px) plus the
+    // app footer must fit a 900px window; a taller minimum pushed the footer
+    // off-screen. The pane scrolls internally either way.
+    viewport.set_min_content_height(110);
     root.append(&viewport);
     let v = Rc::new(View {
         release: release.into(),
@@ -1611,7 +1614,7 @@ fn new_view(release: &Path) -> (gtk::Box, Rc<View>) {
              .craft-drop-bad { outline: 3px solid #ff7b72; outline-offset: 2px; }\n\
              #craft-item-card { background: rgba(255,255,255,0.045); border: 1px solid rgba(255,255,255,0.13); border-radius: 14px; padding: 14px 16px; }\n\
              .craft-stats-panel { background: rgba(255,255,255,0.03); border: 1px solid rgba(255,255,255,0.08); border-radius: 10px; padding: 10px 12px; }\n\
-             #craft-currency-tiles button { min-width: 104px; min-height: 98px; padding: 10px 6px; border-radius: 12px; }\n\
+             #craft-currency-tiles button { min-width: 104px; min-height: 86px; padding: 7px 6px; border-radius: 12px; }\n\
              #craft-currency-tiles button.suggested-action { outline: 2px solid #57e389; outline-offset: -2px; }\n\
              #craft-status-detail { font-size: smaller; }\n\
              #craft-candidates row { padding: 4px 8px; }\n",
@@ -1692,7 +1695,7 @@ fn build_tiles(v: &Rc<View>, ring: &gtk::Grid) {
         let col = vertical(5);
         match art
             .as_deref()
-            .and_then(|a| crate::catalog_art::picture_scaled(a, spec.full, 56, 56))
+            .and_then(|a| crate::catalog_art::picture_scaled(a, spec.full, 50, 50))
         {
             Some(pic) => col.append(&pic),
             None => {
