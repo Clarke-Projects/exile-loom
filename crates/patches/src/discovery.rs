@@ -43,7 +43,7 @@ impl fmt::Display for Error {
             Self::NotOfficialForum=>"The document does not identify the expected PoE2 Early Access forum.",
             Self::TopicMismatch=>"The fetched original topic does not match the discovered title, topic or author.",
             Self::MissingStaffPost=>"The original first post is not an identifiable staff post.",
-            Self::Transport=>"The explicit HTTPS fetch failed or returned a redirect, non-200 status, or non-HTML body.",
+            Self::Transport=>"The explicit HTTPS fetch failed or returned a redirect, non-200 status, or unexpected content type.",
         })
     }
 }
@@ -52,10 +52,10 @@ impl std::error::Error for Error {}
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Posted {
     pub display: Option<String>,
-    /// None for the legacy localized dates. Never infer timezone from device,
-    /// HTTP Date, forum locale, or relative web display.
+    /// Known only with an explicit ISO offset or a supported source-declared
+    /// timezone and locale. Never infer from device, locale alone, or HTTP Date.
     pub date_utc: Option<DateUtc>,
-    /// Literal datetime evidence, only when an unambiguous offset was present.
+    /// Source timestamp, with an unambiguous resolved UTC offset.
     pub explicit_datetime: Option<String>,
 }
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -173,6 +173,12 @@ impl Dom {
                 self.over_limit = true;
                 return;
             }
+            // Only inert locale/timezone assignments from a top-level inline script
+            // may be used. Never include a script in post text or follow its URLs.
+            if item.name == "script" && item.attr("src").is_none() {
+                top.children.push(item);
+                continue;
+            }
             if matches!(
                 item.name.as_str(),
                 "script"
@@ -276,7 +282,9 @@ impl TokenSink for Sink {
         match t {
             Token::TagToken(tag) if tag.kind == TagKind::StartTag => return d.start(tag),
             Token::TagToken(tag) => d.end(tag.name.as_ref()),
-            Token::CharacterTokens(text) if !d.raw_scope() => {
+            Token::CharacterTokens(text)
+                if !d.raw_scope() || d.stack.last().is_some_and(|n| n.name == "script") =>
+            {
                 d.stack.last_mut().unwrap().text.push_str(&text)
             }
             Token::NullCharacterToken => d.over_limit = true,
@@ -367,7 +375,7 @@ fn staff(e: &Node) -> Option<(String, String)> {
     let a = e.child(|n| n.name == "a")?;
     Some((plain(&a.text, MEDIUM)?, profile(a.attr("href")?)?))
 }
-fn iso_utc(s: &str) -> Option<DateUtc> {
+pub(crate) fn normalized_utc(s: &str) -> Option<(DateUtc, String)> {
     if !s.is_ascii()
         || s.len() < 20
         || s.as_bytes()[10] != b'T'
@@ -390,11 +398,13 @@ fn iso_utc(s: &str) -> Option<DateUtc> {
         return None;
     }
     let mut tail = &s[19..];
+    let mut fraction = 0u32;
     if let Some(f) = tail.strip_prefix('.') {
         let digits = f.bytes().take_while(|b| b.is_ascii_digit()).count();
         if digits == 0 || digits > 9 {
             return None;
         }
+        fraction = f[..digits].parse::<u32>().ok()? * 10u32.pow(9 - digits as u32);
         tail = &f[digits..];
     }
     let offset = if tail == "Z" {
@@ -448,25 +458,122 @@ fn iso_utc(s: &str) -> Option<DateUtc> {
             day.2 = 1;
         }
     }
-    Some(day)
+    let time = mins.rem_euclid(24 * 60);
+    Some((
+        day,
+        format!(
+            "{day}T{:02}:{:02}:{sec:02}.{fraction:09}Z",
+            time / 60,
+            time % 60
+        ),
+    ))
 }
-fn posted(e: &Node) -> Posted {
+fn iso_utc(s: &str) -> Option<DateUtc> {
+    normalized_utc(s).map(|(d, _)| d)
+}
+fn legacy_zone(root: &Node) -> Option<&str> {
+    let scripts = root.find(|n| n.name == "script");
+    let values = |prefix| {
+        scripts
+            .iter()
+            .flat_map(|node| node.text.lines())
+            .filter_map(move |line| line.trim().strip_prefix(prefix))
+            .collect::<BTreeSet<_>>()
+    };
+    if values("window.momentLocale = ") != BTreeSet::from(["'en_US';"]) {
+        return None;
+    }
+    let zones = values("window.momentTimezone = ");
+    if zones.len() != 1 {
+        return None;
+    }
+    match *zones.first()? {
+        "'UTC';" | "'Etc/UTC';" => Some("UTC"),
+        "'Europe/Berlin';" => Some("Europe/Berlin"),
+        _ => None,
+    }
+}
+fn local_to_iso(s: &str, zone: &str) -> Option<String> {
+    let (calendar, time) = s.rsplit_once(", ")?;
+    let (mmdd, year) = calendar.split_once(", ")?;
+    let (month_name, d) = mmdd.split_once(' ')?;
+    let year: u16 = year.parse().ok()?;
+    // This timezone adapter is confined to the actual PoE2 era and cannot
+    // extrapolate changes to regional time laws across arbitrary years.
+    if !(2024..=2099).contains(&year) {
+        return None;
+    }
+    let m = [
+        "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+    ]
+    .iter()
+    .position(|&n| n == month_name)? as u8
+        + 1;
+    let d: u8 = d.parse().ok()?;
+    let (clock, meridiem) = time.split_once(' ')?;
+    let mut parts = clock.split(':');
+    let hour: u8 = parts.next()?.parse().ok()?;
+    let minute: u8 = parts.next()?.parse().ok()?;
+    let second: u8 = parts.next()?.parse().ok()?;
+    if parts.next().is_some() || !(1..=12).contains(&hour) || minute > 59 || second > 59 {
+        return None;
+    }
+    let hour = hour % 12
+        + match meridiem {
+            "AM" => 0,
+            "PM" => 12,
+            _ => return None,
+        };
+    let parsed = format!("{year:04}-{m:02}-{d:02}").parse::<DateUtc>().ok()?;
+    let exact = match zone {
+        "UTC" => "+00:00",
+        "Europe/Berlin" => {
+            // Modern EU transitions happen at 01:00 UTC on the last Sundays
+            // of March and October. At local 02:xx the clock is skipped or
+            // repeated; the page supplies no offset to resolve that case.
+            let y = i32::from(year);
+            let jan_less = y - 1;
+            let sun = |month: u8| {
+                let offsets = [0, 3, 2, 5, 0, 3, 5, 1, 4, 6, 2, 4];
+                let y = if month < 3 { jan_less } else { y };
+                31 - ((y + y / 4 - y / 100 + y / 400 + offsets[month as usize - 1] + 31) % 7) as u8
+            };
+            let march = sun(3);
+            let oct = sun(10);
+            if hour == 2 && ((m, d) == (3, march) || (m, d) == (10, oct)) {
+                return None;
+            }
+            if ((3, march, 3)..(10, oct, 2)).contains(&(m, d, hour)) {
+                "+02:00"
+            } else {
+                "+01:00"
+            }
+        }
+        _ => return None,
+    };
+    Some(format!("{parsed}T{hour:02}:{minute:02}:{second:02}{exact}"))
+}
+fn posted(e: &Node, official_zone: Option<&str>) -> Posted {
     let Some(node) = e.child(|n| n.class("post_date")) else {
         return Posted::default();
     };
     let display = plain(node.text.trim().trim_start_matches(','), MEDIUM);
     let dates = node.find(|n| n.name == "time" && n.attr("datetime").is_some());
     let explicit = if dates.len() == 1 {
-        dates[0]
-            .attr("datetime")
-            .and_then(|s| Some((iso_utc(s)?, s)))
+        dates[0].attr("datetime").map(str::to_owned)
+    } else if dates.is_empty() {
+        display
+            .as_deref()
+            .zip(official_zone)
+            .and_then(|(text, zone)| local_to_iso(text, zone))
     } else {
         None
     };
+    let date_utc = explicit.as_deref().and_then(iso_utc);
     Posted {
         display,
-        date_utc: explicit.map(|(d, _)| d),
-        explicit_datetime: explicit.map(|(_, s)| s.to_owned()),
+        date_utc,
+        explicit_datetime: explicit.filter(|_| date_utc.is_some()),
     }
 }
 fn title_version(s: &str) -> Option<Version> {
@@ -520,6 +627,7 @@ pub fn parse_index(bytes: &[u8], page: u16) -> Result<IndexPage, Error> {
     if forum_label.len() != 1 || forum_control.is_empty() {
         return Err(Error::NotOfficialForum);
     }
+    let zone = legacy_zone(&root);
     let mut topics = Vec::new();
     let mut skipped_non_staff = 0;
     let mut ambiguous_rows = 0;
@@ -554,7 +662,7 @@ pub fn parse_index(bytes: &[u8], page: u16) -> Result<IndexPage, Error> {
             title,
             author,
             profile_path,
-            posted: posted(by),
+            posted: posted(by, zone),
         });
     }
     let page_controls = root.find(|n| n.name == "div" && n.class("forumControls"));
@@ -674,7 +782,7 @@ pub fn parse_topic(bytes: &[u8], expected: &DiscoveredTopic) -> Result<TopicPost
         topic: expected.topic,
         title: expected.title.clone(),
         author,
-        posted: posted(by),
+        posted: posted(by, legacy_zone(&root)),
         text,
         community_links,
     })
@@ -707,6 +815,7 @@ pub(crate) fn fetch_fixed(url: &str, content_type: &str) -> Result<Vec<u8>, Erro
             "--noproxy",
             "*",
             "--no-location",
+            "--globoff",
             "--max-redirs",
             "0",
             "--connect-timeout",
@@ -816,14 +925,15 @@ pub fn discover_index(max_pages: u16) -> Result<Discovery, Error> {
     discover_index_from(1, max_pages)
 }
 pub fn discover_index_from(start: u16, max_pages: u16) -> Result<Discovery, Error> {
-    scan(start, max_pages, |n| {
-        let url = if n == 1 {
-            OFFICIAL_INDEX.to_owned()
-        } else {
-            format!("{OFFICIAL_INDEX}/page/{n}")
-        };
-        parse_index(&fetch(&url)?, n)
-    })
+    scan(start, max_pages, fetch_index_page)
+}
+pub(crate) fn fetch_index_page(n: u16) -> Result<IndexPage, Error> {
+    let url = if n == 1 {
+        OFFICIAL_INDEX.to_owned()
+    } else {
+        format!("{OFFICIAL_INDEX}/page/{n}")
+    };
+    parse_index(&fetch(&url)?, n)
 }
 /// Explicitly fetch a previously discovered historical staff topic for review.
 pub fn fetch_topic(expected: &DiscoveredTopic) -> Result<TopicPost, Error> {
@@ -937,6 +1047,70 @@ mod tests {
         }
     }
 
+    #[test]
+    fn published_timezone_resolves_exact_legacy_dates_but_not_dst_ambiguity() {
+        let metadata = "<script>\nwindow.momentTimezone = 'Europe/Berlin';\nwindow.momentLocale = 'en_US';\n</script>";
+        let sample = format!("{HTML}{metadata}");
+        let verified = parse_index(sample.as_bytes(), 1).unwrap();
+        assert_eq!(
+            verified.topics[0].posted.explicit_datetime.as_deref(),
+            Some("2026-12-08T02:49:05+01:00")
+        );
+        let instant = normalized_utc(
+            verified.topics[0]
+                .posted
+                .explicit_datetime
+                .as_ref()
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(instant.1, "2026-12-08T01:49:05.000000000Z");
+        let body = format!(
+            "{}{metadata}",
+            TOPIC.replace(
+                r#"<time datetime="2026-12-08T00:01:35+02:00">Dec 8 appearance</time>"#,
+                "Oct 25, 2026, 2:30:00 AM"
+            )
+        );
+        let post = parse_topic(body.as_bytes(), &verified.topics[0]).unwrap();
+        assert_eq!(post.posted.date_utc, None);
+        assert!(local_to_iso("Mar 29, 2026, 2:30:00 AM", "Europe/Berlin").is_none());
+        assert_eq!(
+            local_to_iso("Apr 1, 2026, 2:30:00 AM", "Europe/Berlin").as_deref(),
+            Some("2026-04-01T02:30:00+02:00")
+        );
+        assert_eq!(
+            local_to_iso("Oct 25, 2026, 3:30:00 AM", "Europe/Berlin").as_deref(),
+            Some("2026-10-25T03:30:00+01:00")
+        );
+        let contradictory = sample + "<script>\nwindow.momentTimezone = 'UTC';\n</script>";
+        assert!(
+            parse_index(contradictory.as_bytes(), 1).unwrap().topics[0]
+                .posted
+                .date_utc
+                .is_none()
+        );
+    }
+
+    #[test]
+    #[ignore = "explicit anonymous request to the historical GGG archive"]
+    fn official_legacy_index_and_first_post_live() {
+        let page = fetch_index_page(1).unwrap();
+        assert!(page.pagination_verified);
+        assert_eq!(page.next_page, Some(2));
+        let topic = page
+            .topics
+            .iter()
+            .find(|t| t.topic == SourceTopic::LegacyForum(4023015))
+            .unwrap();
+        let post = fetch_topic(topic).unwrap();
+        assert_eq!(
+            post.posted.explicit_datetime,
+            topic.posted.explicit_datetime
+        );
+        assert_eq!(post.posted.date_utc.unwrap().to_string(), "2026-12-07");
+        assert!(!post.text.is_empty());
+    }
     #[test]
     fn bounds_urls_sampling_and_ambiguity_without_live_io() {
         assert_eq!(

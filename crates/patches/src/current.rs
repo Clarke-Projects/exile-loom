@@ -1,6 +1,8 @@
 //! Anonymous opt-in acquisition from the observed GGG frontend transport.
 //! A response is staged as plain read-only evidence, never applied as rules.
-use crate::{Note, SourceTopic};
+use crate::{Note, SourceTopic, Version};
+mod pull;
+pub use pull::{HistoryPull, HistoryScope, PulledNote, pull_history};
 use serde_json::Value;
 
 pub const OFFICIAL_100C_POST: u64 = 12865;
@@ -45,8 +47,38 @@ fn parse(post: u64, bytes: &[u8]) -> Result<Note, Error> {
         return Err(Error::UnexpectedPost);
     }
     let value: Value = serde_json::from_slice(bytes).map_err(|_| Error::UnexpectedPost)?;
-    let v = &value["data"];
-    if v["id"].as_u64() != Some(post)
+    parse_post(post, &value["data"]).map(|entry| entry.note)
+}
+
+fn title_version(title: &str) -> Option<(Version, Option<u16>)> {
+    if let Some(release) = title.strip_prefix("Content Update ") {
+        let (version, subtitle) = release
+            .split_once(" — ")
+            .or_else(|| release.split_once(" - "))?;
+        if subtitle.trim().is_empty() {
+            return None;
+        }
+        return Some((version.parse().ok()?, None));
+    }
+    let (version, kind) = title.split_once(' ')?;
+    let hotfix = match kind {
+        "Patch Notes" | "Patch Notes (restartless)" | "Patch Notes (Restartless)" => None,
+        "Hotfix" => Some(1),
+        _ => {
+            let suffix = kind.strip_prefix("Hotfix ")?;
+            let number: u16 = suffix.parse().ok()?;
+            if number == 0 || suffix != number.to_string() {
+                return None;
+            }
+            Some(number)
+        }
+    };
+    Some((version.parse().ok()?, hotfix))
+}
+
+fn parse_post(post: u64, v: &Value) -> Result<PulledNote, Error> {
+    if post == 0
+        || v["id"].as_u64() != Some(post)
         || v["locale"] != "en_US"
         || v["type"] != "patch_notes"
         || v["author"]["staff"] != true
@@ -54,37 +86,17 @@ fn parse(post: u64, bytes: &[u8]) -> Result<Note, Error> {
     {
         return Err(Error::UnexpectedPost);
     }
-    let version = v["title"]
-        .as_str()
-        .and_then(|s| s.strip_suffix(" Patch Notes"))
-        .and_then(|s| s.parse().ok())
-        .ok_or(Error::UnexpectedPost)?;
-    let date = v["createTime"]
-        .as_str()
-        .and_then(|stamp| {
-            let (date, utc) = stamp.split_once('T')?;
-            let time = utc
-                .strip_suffix("+00:00")
-                .or_else(|| utc.strip_suffix('Z'))?;
-            let b = time.as_bytes();
-            if b.len() != 8 || b[2] != b':' || b[5] != b':' {
-                return None;
-            }
-            if [(&b[..2], 23), (&b[3..5], 59), (&b[6..], 59)]
-                .into_iter()
-                .any(|(digits, max)| {
-                    !digits.iter().all(u8::is_ascii_digit)
-                        || (digits[0] - b'0') * 10 + digits[1] - b'0' > max
-                })
-            {
-                return None;
-            }
-            date.parse().ok()
-        })
-        .ok_or(Error::UnexpectedPost)?;
+    let title = v["title"].as_str().ok_or(Error::UnexpectedPost)?;
+    let (version, hotfix_number) = title_version(title).ok_or(Error::UnexpectedPost)?;
+    let stamp = v["createTime"].as_str().ok_or(Error::UnexpectedPost)?;
+    if !(stamp.ends_with("+00:00") || stamp.ends_with('Z')) {
+        return Err(Error::UnexpectedPost);
+    }
+    let (date, published_at) =
+        crate::discovery::normalized_utc(stamp).ok_or(Error::UnexpectedPost)?;
     let mut out = String::new();
     render(&v["content"], &mut out, 0)?;
-    Note::new(
+    let note = Note::new(
         version,
         date,
         SourceTopic::PoE2Community {
@@ -93,7 +105,13 @@ fn parse(post: u64, bytes: &[u8]) -> Result<Note, Error> {
         },
         &out,
     )
-    .map_err(|_| Error::UnsupportedBody)
+    .map_err(|_| Error::UnsupportedBody)?;
+    Ok(PulledNote {
+        note,
+        published_at,
+        title: title.into(),
+        hotfix_number,
+    })
 }
 
 fn render(v: &Value, out: &mut String, depth: u8) -> Result<(), Error> {
@@ -111,7 +129,20 @@ fn render(v: &Value, out: &mut String, depth: u8) -> Result<(), Error> {
             return Ok(());
         }
         "listItem" => out.push_str("- "),
-        "doc" | "heading" | "paragraph" | "bulletList" => {}
+        "image" => {
+            // Patch art is evidence of an image, not a balance-data payload.
+            // Keep optional alt text only; never fetch or embed the URL.
+            out.push_str("[Image");
+            if let Some(alt) = v["attrs"]["alt"].as_str().filter(|s| !s.is_empty()) {
+                out.push_str(": ");
+                out.push_str(alt);
+            }
+            out.push_str("]\n");
+            return Ok(());
+        }
+        "spoiler" => out.push_str("[Spoiler]\n"),
+        "doc" | "heading" | "paragraph" | "bulletList" | "orderedList" | "bold" | "italic"
+        | "link" | "blockquote" => {}
         _ => return Err(Error::UnsupportedBody),
     }
     if let Some(children) = v["content"].as_array() {

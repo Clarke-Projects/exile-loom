@@ -3,12 +3,17 @@ use gtk::prelude::*;
 use gtk4 as gtk;
 use patches::{
     DateUtc, Note, Stage,
+    current::{HistoryPull, HistoryScope, pull_history},
     discovery::{DiscoveredTopic, Discovery, TopicPost, discover_index_from, fetch_topic},
 };
 use std::{
     cell::{Cell, RefCell},
     rc::Rc,
-    sync::mpsc,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+        mpsc,
+    },
     time::Duration,
 };
 
@@ -17,8 +22,8 @@ fn note(s: &str) -> gtk::Label {
     l.add_css_class("planner-note");
     l
 }
-fn task<T: Send + 'static>(
-    request: impl FnOnce() -> Result<T, patches::discovery::Error> + Send + 'static,
+fn task<T: Send + 'static, E: std::fmt::Display>(
+    request: impl FnOnce() -> Result<T, E> + Send + 'static,
     done: impl FnOnce(Result<T, String>) + 'static,
 ) {
     let (tx, rx) = mpsc::sync_channel(1);
@@ -61,8 +66,18 @@ pub fn open(win: &gtk::ApplicationWindow, db: Rc<patches::store::Store>, refresh
         .build();
     d.add_css_class("planner-app");
     let ui = content();
-    ui.append(&heading("Historical GGG patch notes"));
-    ui.append(&note("This sends an explicit, read-only request to the old public PoE2 forum. The first 1.0 entry there points to the new site; the old index is not evidence that every current patch was found. Discovery never changes the active catalogue."));
+    ui.append(&heading("Official GGG patch notes"));
+    ui.append(&note("Pull the current feed or the full official archive in batches, or inspect a specific historical first post below. Acquiring evidence never changes the active catalogue."));
+    let bulk = gtk::Button::with_label("Open patch history pull…");
+    {
+        let (w, db, refresh) = (d.downgrade(), db.clone(), refresh.clone());
+        bulk.connect_clicked(move |_| {
+            if let Some(window) = w.upgrade() {
+                open_history(&window, db.clone(), refresh.clone());
+            }
+        });
+    }
+    ui.append(&bulk);
     let row = gtk::Box::new(gtk::Orientation::Horizontal, 7);
     let primary = gtk::LinkButton::with_label(
         "https://pathofexile2.com/community/post/683",
@@ -109,7 +124,7 @@ pub fn open(win: &gtk::ApplicationWindow, db: Rc<patches::store::Store>, refresh
     out.append(&date);
     out.append(&stage);
     ui.append(&out);
-    ui.append(&note("The legacy site displays localized dates without an offset. Only enter a UTC date you can verify. Staging is not approval; use the archive review to confirm the evidence."));
+    ui.append(&note("The legacy site displays localized times. A UTC date is prefilled only when the official page identifies an unambiguous offset or supported timezone. Staging is not approval."));
     d.set_child(Some(&ui));
     let topics = Rc::new(RefCell::new(Vec::<DiscoveredTopic>::new()));
     let fetched = Rc::new(RefCell::new(None::<(DiscoveredTopic, TopicPost)>));
@@ -244,4 +259,168 @@ pub fn open(win: &gtk::ApplicationWindow, db: Rc<patches::store::Store>, refresh
         });
     }
     d.present();
+}
+fn history_preview(report: &HistoryPull) -> String {
+    let mut out = String::new();
+    if !report.gaps.is_empty() {
+        out.push_str("Coverage gaps (no rules will be applied):\n");
+        for gap in &report.gaps {
+            out.push_str(&format!("• {gap}\n"));
+        }
+        out.push('\n');
+    }
+    out.push_str("Official publication order (oldest first):\n");
+    for entry in &report.notes {
+        out.push_str(&format!(
+            "{}  ·  {}\n{}\n\n",
+            entry.published_at.replace(".000000000Z", "Z"),
+            entry.title,
+            entry.note.source(),
+        ));
+    }
+    out
+}
+
+pub(crate) fn open_history(
+    parent: &impl IsA<gtk::Window>,
+    db: Rc<patches::store::Store>,
+    refresh: Rc<dyn Fn()>,
+) {
+    let window = gtk::Window::builder()
+        .transient_for(parent)
+        .title("Pull official PoE2 patch history")
+        .modal(true)
+        .default_width(850)
+        .default_height(650)
+        .build();
+    window.add_css_class("planner-app");
+    let ui = content();
+    ui.append(&heading("Pull official PoE2 patch notes"));
+    ui.append(&note(
+        "Pull English staff notes from Grinding Gear Games. Current covers the new site starting at 1.0; full history also reads the paginated Early Access forum and its staff posts. Full history can take a few minutes. Missing or unverifiable notes are listed explicitly. Pulling and staging do not change game data.",
+    ));
+    let row = gtk::Box::new(gtk::Orientation::Horizontal, 7);
+    let current = gtk::Button::with_label("Pull 1.0 onward");
+    let full = gtk::Button::with_label("Pull full history");
+    let cancel = gtk::Button::with_label("Cancel pull");
+    let stage = gtk::Button::with_label("Stage verified notes for review");
+    cancel.set_sensitive(false);
+    stage.set_sensitive(false);
+    row.append(&current);
+    row.append(&full);
+    row.append(&cancel);
+    row.append(&stage);
+    ui.append(&row);
+    let status = note("Nothing has been pulled yet.");
+    ui.append(&status);
+    let preview = gtk::TextView::builder()
+        .wrap_mode(gtk::WrapMode::WordChar)
+        .editable(false)
+        .monospace(true)
+        .left_margin(10)
+        .top_margin(8)
+        .build();
+    preview.update_property(&[gtk::accessible::Property::Label(
+        "Patch pull coverage and publication order",
+    )]);
+    ui.append(&scrolled(&preview));
+    window.set_child(Some(&ui));
+    let state = Rc::new(RefCell::new(None::<HistoryPull>));
+    let stop = Arc::new(AtomicBool::new(false));
+    {
+        let c = stop.clone();
+        let s = status.clone();
+        cancel.connect_clicked(move |b| {
+            c.store(true, Ordering::Relaxed);
+            b.set_sensitive(false);
+            s.set_text("Stopping after the current request…");
+        });
+        let c = stop.clone();
+        window.connect_close_request(move |_| {
+            c.store(true, Ordering::Relaxed);
+            gtk::glib::Propagation::Proceed
+        });
+    }
+    for (button, scope) in [
+        (&current, HistoryScope::Current),
+        (&full, HistoryScope::All),
+    ] {
+        let (w, c, f, x, st, s, p, a, stop) = (
+            window.downgrade(),
+            current.downgrade(),
+            full.downgrade(),
+            cancel.downgrade(),
+            stage.downgrade(),
+            status.clone(),
+            preview.clone(),
+            state.clone(),
+            stop.clone(),
+        );
+        button.connect_clicked(move |_| {
+            let (Some(c), Some(f), Some(x), Some(st)) = (c.upgrade(), f.upgrade(), x.upgrade(), st.upgrade()) else { return };
+            c.set_sensitive(false);
+            f.set_sensitive(false);
+            x.set_sensitive(true);
+            st.set_sensitive(false);
+            stop.store(false, Ordering::Relaxed);
+            a.take();
+            p.buffer().set_text("");
+            s.set_text(if scope == HistoryScope::All { "Reading both official archives… This can take a few minutes." } else { "Reading the current official patch feed…" });
+            let request_stop = stop.clone();
+            let (w, s, p, a) = (w.clone(), s.clone(), p.clone(), a.clone());
+            task(move || Ok::<_, String>(pull_history(scope, || request_stop.load(Ordering::Relaxed))), move |result| {
+                if w.upgrade().is_none() { return; }
+                c.set_sensitive(true);
+                f.set_sensitive(true);
+                x.set_sensitive(false);
+                match result {
+                    Ok(report) if report.cancelled => s.set_text("Pull canceled. No notes were staged."),
+                    Ok(report) => {
+                        let description = format!(
+                            "{} verified notes · {} current and {} historical page(s) · {} reported gap(s). {}",
+                            report.notes.len(), report.current_pages, report.legacy_pages, report.gaps.len(),
+                            if report.clean_indexes() { "Requested official indexes reached their verified ends." } else { "Coverage is partial; check the report." },
+                        );
+                        s.set_text(&description);
+                        p.buffer().set_text(&history_preview(&report));
+                        st.set_sensitive(!report.notes.is_empty());
+                        a.replace(Some(report));
+                    }
+                    Err(e) => s.set_text(&e),
+                }
+            });
+        });
+    }
+    stage.connect_clicked(move |button| {
+        let snapshot = state.borrow();
+        let Some(report) = snapshot.as_ref() else { return };
+        match db.stage_pull(report.notes.clone()) {
+            Ok(outcomes) => {
+                let staged = outcomes.iter().filter(|s| matches!(s, Stage::Staged(_))).count();
+                let duplicates = outcomes.iter().filter(|s| matches!(s, Stage::Duplicate(_))).count();
+                let conflicts = outcomes.len().saturating_sub(staged + duplicates);
+                status.set_text(&format!("Staged {staged}; already archived {duplicates}; conflicting originals {conflicts}. Game data unchanged."));
+                button.set_sensitive(false);
+                refresh();
+            }
+            Err(e) => status.set_text(&format!("Nothing was staged: {e}")),
+        }
+    });
+    window.present();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn history_preview_explicit_gap_and_no_application_claim() {
+        let pulled = HistoryPull {
+            gaps: vec!["Historical index page 2 failed.".into()],
+            ..HistoryPull::default()
+        };
+        let text = history_preview(&pulled);
+        assert!(text.contains("Coverage gaps"));
+        assert!(text.contains("Historical index page 2 failed."));
+        assert!(text.contains("oldest first"));
+    }
 }
