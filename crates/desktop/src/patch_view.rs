@@ -346,7 +346,7 @@ pub fn page(win: &gtk::ApplicationWindow, data: &Path) -> gtk::Box {
                 let (Some(b),Some(s))=(button.upgrade(),status.upgrade()) else {return ControlFlow::Break;};
                 match recv.try_recv() {
                     Ok(Ok(path))=>{
-                        s.set_text(&format!("Staged four reviewed rows. Active data is unchanged. Open this directory in Catalog audit:\n{}",path.display()));
+                        s.set_text(&format!("Staged {} reviewed rows. Active data is unchanged. Open this directory in Catalog audit:\n{}",crate::patch_recipe::REVIEWED_ROWS,path.display()));
                         s.set_selectable(true);
                     }
                     Ok(Err(err))=>s.set_text(&err),

@@ -1,6 +1,6 @@
 //! Reviewed PoE2 1.0 mappings from official notes. Deliberately separate from
 //! the active data source. Unknown notes/fields do not become catalog changes.
-use catalog::candidate::{PatchRow, stage_patch_rows};
+use catalog::candidate::{PatchRow, RuneAvailability, stage_patch_rows};
 use patches::{
     Archive, Note, SourceTopic, hash_hex,
     replay::{self, Batch, Domain, Edit, Key, Point, State},
@@ -30,13 +30,42 @@ const CHANGES: [(&str, &str, &str); 3] = [
 const IGNIFERIS: &str = "unique:140";
 const PINNED_LINE: &str =
     "Every 4 seconds, Recover 4 Life for every 0.2 Life Recovery per second from Regeneration";
-pub const REQUIRED: [(u64, &str, u16, &str); 3] = [
+const RUNES: [(&str, &str, RuneAvailability); 5] = [
+    (
+        "Metadata/Items/SoulCores/RuneAccuracy",
+        "Vision Rune",
+        RuneAvailability::NoLongerObtainable,
+    ),
+    (
+        "Metadata/Items/SoulCores/RuneAccuracyLesser",
+        "Lesser Vision Rune",
+        RuneAvailability::NoLongerObtainable,
+    ),
+    (
+        "Metadata/Items/SoulCores/RuneAccuracyGreater",
+        "Greater Vision Rune",
+        RuneAvailability::NoLongerObtainable,
+    ),
+    (
+        "Metadata/Items/SoulCores/RuneAccuracyPerfect",
+        "Perfect Vision Rune",
+        RuneAvailability::NoLongerObtainable,
+    ),
+    (
+        "Metadata/Items/SoulCores/RuneOlrothsLegacyKingsguard",
+        "Legacy of Kingsguard",
+        RuneAvailability::DisabledForNew,
+    ),
+];
+pub const REVIEWED_ROWS: usize = 1 + CHANGES.len() + RUNES.len();
+pub const REQUIRED: [(u64, &str, u16, &str); 4] = [
+    (683, "1.0.0", 0, "2026-12-08"),
     (2941, "1.0.0", 5, "2026-12-12"),
     (8442, "1.0.0b", 0, "2026-12-14"),
     (12865, "1.0.0c", 0, "2026-12-17"),
 ];
 pub fn instructions() -> &'static str {
-    "Review these official posts first: 1.0.0 Hotfix 5 (2941), 1.0.0b (8442), and 1.0.0c (12865). This recipe replays only the mapped Igniferis and Reforging currency changes. It records 1.0.0b as a checkpoint without mapping its fixes. It does not activate the candidate or update the offline HTML planner."
+    "Review these official posts first: 1.0 launch (683), Hotfix 5 (2941), 1.0.0b (8442), and 1.0.0c (12865). This recipe replays the mapped rune availability, Igniferis and Reforging currency changes. It records 1.0.0b as a checkpoint without mapping its fixes. It does not activate the candidate or update the offline HTML planner."
 }
 fn version(v: &str, hotfix: u16) -> Point {
     Point {
@@ -51,6 +80,11 @@ fn exact_claims(note: &Note, id: u64) -> bool {
     let text = note.body().to_lowercase();
     let has = |s: &str| text.contains(s);
     match id {
+        683 => {
+            has("vision runes can no longer be obtained")
+                && has("legacy of kingsguard rune has been disabled")
+                && has("existing items are unaffected")
+        }
         2941 => has("igniferis") && has("1 life for every 0.2") && has("4 life every 0.2"),
         8442 => has("crimson amulets") && has("forge hammer") && has("atsak"),
         12865 => {
@@ -65,12 +99,14 @@ fn exact_claims(note: &Note, id: u64) -> bool {
     }
 }
 fn preview(archive: &Archive) -> Result<(Vec<PatchRow>, Value)> {
-    let anchor = version("1.0.0", 0);
+    let anchor = version("0.5.5h", 0);
     let mut before = BTreeMap::new();
     let ign = Key(Domain::Items, IGNIFERIS.into());
-    before.insert(ign.clone(), State::Live(gain(4, 2)));
-    for (id, name, _) in CHANGES {
-        before.insert(Key(Domain::Currency, id.into()), State::Live(json!(name)));
+    for (id, _, _) in RUNES {
+        before.insert(
+            Key(Domain::Runes, id.into()),
+            State::Live(json!({"new_acquisition":true})),
+        );
     }
 
     let mut plan = Vec::new();
@@ -97,6 +133,27 @@ fn preview(archive: &Archive) -> Result<(Vec<PatchRow>, Value)> {
         }
         let mut edits = Vec::new();
         let coverage = match id {
+            683 => {
+                for (id, _, _) in RUNES {
+                    edits.push(Edit::Remove {
+                        key: Key(Domain::Runes, id.into()),
+                        before: json!({"new_acquisition":true}),
+                    });
+                }
+                // Launch state comes from the immutable seed and the follow-up
+                // hotfix's correction of the actually deployed Igniferis value.
+                edits.push(Edit::Add {
+                    key: ign.clone(),
+                    value: gain(4, 2),
+                });
+                for (id, name, _) in CHANGES {
+                    edits.push(Edit::Add {
+                        key: Key(Domain::Currency, id.into()),
+                        value: json!(name),
+                    });
+                }
+                "Tombstoned acquisition for the four Vision Rune IDs and disabled Legacy of Kingsguard for new use; existing item records are preserved."
+            }
             2941 => {
                 edits.push(Edit::Replace {
                     key: ign.clone(),
@@ -170,11 +227,23 @@ fn preview(archive: &Archive) -> Result<(Vec<PatchRow>, Value)> {
             after: value.as_str().ok_or("Currency name missing.")?.into(),
         });
     }
+    for (id, name, effect) in RUNES {
+        let key = Key(Domain::Runes, id.into());
+        if !matches!(out.snapshot.get(&key), Some(State::Removed{at,..}) if *at==version("1.0.0",0))
+        {
+            return Err("A reviewed launch removal did not survive replay.".into());
+        }
+        rows.push(PatchRow::RuneAvailability {
+            id: id.into(),
+            name: name.into(),
+            effect,
+        });
+    }
     Ok((
         rows,
         json!({
             "replay_sha256":out.manifest_sha256,"scope":"reviewed records only; not a full game patch or an activation",
-            "target":out.point.to_string(),"baseline_anchor":"1.0.0 observed launch rows in the pinned seed; not a complete historical snapshot",
+            "target":out.point.to_string(),"baseline_anchor":"Reviewed pre-launch rune availability plus observed launch records from the pinned seed; not a complete historical snapshot",
             "ordered_patches":trace,"remaining":["Replacement currency artwork","Ambiguous alternate quest currency IDs","Unmapped notes, passives, skills, affixes and other mechanics","All hotfixes after 1.0.0c"],
         }),
     ))
@@ -192,6 +261,9 @@ pub(crate) mod tests {
         let mut a = Archive::default();
         for (id, v, _, date) in REQUIRED.into_iter().rev() {
             let body = match id {
+                683 => {
+                    "Vision Runes can no longer be obtained. Legacy of Kingsguard Rune has been disabled; existing items are unaffected."
+                }
                 2941 => {
                     "Igniferis: temporary 1 Life for every 0.2; launched with 4 Life every 0.2."
                 }
@@ -229,13 +301,14 @@ pub(crate) mod tests {
     fn recipe_checks_three_posts_and_final_values_and_refuses_missing_review() {
         assert!(preview(&Archive::default()).is_err());
         let (r, p) = preview(&archive()).unwrap();
-        assert_eq!(r.len(), 4);
+        assert_eq!(r.len(), REVIEWED_ROWS);
         assert!(
             matches!(&r[0],PatchRow::UniqueTemplateLine{after,..} if after.contains("4 Life for every 0.5"))
         );
-        assert_eq!(p["ordered_patches"][0]["point"], "1.0.0 Hotfix 5");
-        assert_eq!(p["ordered_patches"][1]["point"], "1.0.0b");
-        assert_eq!(p["ordered_patches"][2]["point"], "1.0.0c");
+        assert_eq!(p["ordered_patches"][0]["point"], "1.0.0");
+        assert_eq!(p["ordered_patches"][1]["point"], "1.0.0 Hotfix 5");
+        assert_eq!(p["ordered_patches"][2]["point"], "1.0.0b");
+        assert_eq!(p["ordered_patches"][3]["point"], "1.0.0c");
     }
     #[test]
     fn staged_candidate_preserves_pin_and_updates_only_expected_rows() {
@@ -261,6 +334,41 @@ pub(crate) mod tests {
         let found = catalog::search(&dest, catalog::Module::Uniques, "Igniferis").unwrap();
         assert_eq!(found.len(), 1);
         assert!(found[0].detail.contains("4 Life for every 0.5"));
+        let old_picker = catalog::released_augments(&pin).unwrap();
+        let new_picker = catalog::released_augments(&dest).unwrap();
+        for (id, name, effect) in RUNES {
+            assert!(old_picker.iter().any(|a| a.id == id));
+            assert!(!new_picker.iter().any(|a| a.id == id));
+            let after = catalog::search(&dest, catalog::Module::Augments, name)
+                .unwrap()
+                .into_iter()
+                .find(|r| r.id == id)
+                .unwrap();
+            let original = catalog::search(&pin, catalog::Module::Augments, name)
+                .unwrap()
+                .into_iter()
+                .find(|r| r.id == id)
+                .unwrap();
+            let changed: Value = serde_json::from_str(&after.detail).unwrap();
+            let mut reconstructed = changed.clone();
+            reconstructed["state"] = json!("released");
+            reconstructed
+                .as_object_mut()
+                .unwrap()
+                .remove("patchAvailability");
+            assert_eq!(
+                reconstructed,
+                serde_json::from_str::<Value>(&original.detail).unwrap()
+            );
+            assert_eq!(changed["patchAvailability"]["newAcquisition"], false);
+            assert_eq!(
+                changed["state"],
+                match effect {
+                    RuneAvailability::NoLongerObtainable => "no_longer_obtainable",
+                    RuneAvailability::DisabledForNew => "disabled_for_new",
+                }
+            );
+        }
         assert!(
             catalog::search(&pin, catalog::Module::Bases, "Sanguar Resin")
                 .unwrap()
@@ -297,7 +405,7 @@ pub(crate) mod tests {
             .unwrap();
         }
         let (changes, provenance) = preview(&db.read().unwrap()).unwrap();
-        assert_eq!(changes.len(), 4);
+        assert_eq!(changes.len(), REVIEWED_ROWS);
         assert!(
             matches!(&changes[0],PatchRow::UniqueTemplateLine{after,..} if after.contains("4 Life for every 0.5"))
         );
@@ -312,7 +420,7 @@ pub(crate) mod tests {
             println!("Verified real-source candidate: {}", path.display());
         }
         println!(
-            "Verified real official notes 2941, 8442, 12865, pulled in reverse and mapped in explicit deployment order."
+            "Verified real official notes 683, 2941, 8442, 12865, pulled in reverse and mapped in explicit deployment order."
         );
     }
 }

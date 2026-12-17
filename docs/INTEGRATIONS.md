@@ -100,7 +100,8 @@ Removed IDs remain tombstones. Only an explicit restoration referring to the
 removing patch can revive one; an old update or add cannot. Source publication
 timestamps are not a substitute for verified rollout order.
 
-The built-in recipe takes the pinned 1.0 launch values for its matched records:
+The built-in recipe uses the pinned catalog and reviewed launch facts for its matched records:
+- [1.0 launch](https://pathofexile2.com/en/community/post/683): prevent new acquisition of the four Vision Rune IDs and disable Legacy of Kingsguard for new use, without deleting their existing item records.
 - [1.0.0 Hotfix 5](https://pathofexile2.com/en/community/post/2941): apply the temporary Igniferis recovery result to the replay.
 - [1.0.0b](https://pathofexile2.com/en/community/post/8442): verified checkpoint; this recipe does not model its fixes.
 - [1.0.0c](https://pathofexile2.com/en/community/post/12865): replace that temporary Igniferis value, and rename three exact Reforging currency IDs. The new artwork is unresolved, so the candidate does not present the old icons as the new ones. Other same-name quest IDs are not changed without an exact mapping.

@@ -1336,7 +1336,7 @@ mod session_tests {
                     .is_some_and(|l| l.text().starts_with(prefix))
             })
         };
-        while status("Staged four reviewed rows").is_none() {
+        while status("Staged 9 reviewed rows").is_none() {
             settle();
             assert!(
                 std::time::Instant::now() < deadline,

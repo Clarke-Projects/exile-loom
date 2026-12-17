@@ -824,7 +824,18 @@ pub enum PatchRow {
         before: String,
         after: String,
     },
+    RuneAvailability {
+        id: String,
+        name: String,
+        effect: RuneAvailability,
+    },
 }
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum RuneAvailability {
+    NoLongerObtainable,
+    DisabledForNew,
+}
+
 pub fn stage_patch_rows(
     baseline: &Path,
     parent: &Path,
@@ -853,16 +864,40 @@ pub fn stage_patch_rows(
         }
         let base = Connection::open(temp.join(Module::Bases.file()))?;
         let unique = Connection::open(temp.join(Module::Uniques.file()))?;
+        let augments = Connection::open(temp.join(Module::Augments.file()))?;
         let mut used = BTreeSet::new();
         for change in changes {
             let (module, key) = match change {
                 PatchRow::BaseName { id, .. } => (Module::Bases, id),
                 PatchRow::UniqueTemplateLine { id, .. } => (Module::Uniques, id),
+                PatchRow::RuneAvailability { id, .. } => (Module::Augments, id),
             };
             if !used.insert((module.file(), key)) {
                 return Err("Duplicate reviewed candidate row.".into());
             }
             match change {
+                PatchRow::RuneAvailability { id, name, effect } => {
+                    let before: String = augments.query_row(
+                        "SELECT detail_json FROM entries WHERE id=?1 AND name=?2",
+                        [id, name],
+                        |r| r.get(0),
+                    )?;
+                    let mut raw: Value = serde_json::from_str(&before)?;
+                    if raw["state"] != "released" || !raw["patchAvailability"].is_null() {
+                        return Err(
+                            "Prior rune availability does not match the pinned record.".into()
+                        );
+                    }
+                    let state = match effect {
+                        RuneAvailability::NoLongerObtainable => "no_longer_obtainable",
+                        RuneAvailability::DisabledForNew => "disabled_for_new",
+                    };
+                    raw["state"] = Value::String(state.into());
+                    raw["patchAvailability"] = serde_json::json!({"newAcquisition":false,"existingItemRecordPreserved":true});
+                    if augments.execute("UPDATE entries SET detail_json=?1 WHERE id=?2 AND name=?3 AND detail_json=?4",rusqlite::params![serde_json::to_string(&raw)?,id,name,before])? != 1 {
+                        return Err("Rune availability did not match exactly one row.".into());
+                    }
+                }
                 PatchRow::BaseName { id, before, after } => {
                     let allowed = |s: &str| {
                         !s.trim().is_empty() && s.len() <= 150 && !s.chars().any(|c| c.is_control())
@@ -940,7 +975,7 @@ pub fn stage_patch_rows(
                 }
             }
         }
-        drop((base, unique));
+        drop((base, unique, augments));
         let mut manifest: Value = serde_json::from_slice(&read_bounded(
             &baseline.join("manifest.json"),
             MAX_MANIFEST,
