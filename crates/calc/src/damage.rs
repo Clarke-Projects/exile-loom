@@ -3,6 +3,8 @@
 use crate::{minions, spell_parts};
 use serde_json::Value;
 use std::sync::LazyLock;
+#[path = "weapon_attacks.rs"]
+mod weapon_attacks;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Actor {
@@ -353,6 +355,9 @@ fn draft_calculation(
     }
     if skill_id == BLADE_PLUNGE {
         return blade_plunge_draft(level, supports, catalog_detail, main_hand);
+    }
+    if let Some(attack) = weapon_attacks::curve(skill_id) {
+        return weapon_attacks::evaluate(attack, level, supports, main_hand, equipment);
     }
     if skill_id != ENTANGLE {
         let mut r = base_reference(skill_id, level)

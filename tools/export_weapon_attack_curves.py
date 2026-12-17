@@ -1,0 +1,214 @@
+#!/usr/bin/env python3
+"""Extract conservative weapon-base hit components from pinned PoB2 + RePoE.
+
+Generated data does not claim attack activation, conversion, local rolls,
+overlap, cadence, stance/charge effects or damage dealt to a target.
+"""
+import argparse
+import hashlib
+import json
+import re
+import sqlite3
+import tarfile
+from decimal import Decimal
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+SKILLS = ("act_str.lua", "act_dex.lua", "act_int.lua", "other.lua")
+SUPPORTED_TYPES = {
+    "Bow": "Bows", "Claw": "Claws", "Crossbow": "Crossbows", "Dagger": "Daggers",
+    "Flail": "Flails", "One Hand Axe": "One Hand Axes", "One Hand Mace": "One Hand Maces",
+    "One Hand Sword": "One Hand Swords", "Spear": "Spears",
+    # Pinned PoB2 Bases/staff.lua classifies melee Quarterstaves as Staff.
+    # Spell Staves have no weapon-base Physical damage in the RePoE catalog.
+    "Staff": "Quarterstaves",
+    "Two Hand Axe": "Two Hand Axes", "Two Hand Mace": "Two Hand Maces",
+    "Two Hand Sword": "Two Hand Swords",
+}
+UNMODELED_ACTION = {
+    "DualWieldOnly", "OnlyGrantedFromOffhand", "UsedByProxy", "UsedByTotem", "SummonsTotem",
+    "Minion", "Shapeshift", "Triggered", "InbuiltTrigger", "SkillGrantedBySupport", "Meta",
+    "HasReservation", "SingleLevelSkill", "ShieldAttack", "RequiresShield",
+}
+NO_HIT = re.compile(
+    r'"(?:base_deal_no_damage|display_statset_no_hit_damage|base_[a-z]+_damage_to_deal_per_minute)"'
+)
+KEYED_SKILL = re.compile(r'^skills\["([a-zA-Z0-9_]+)"\] = \{', re.M)
+LEVEL = re.compile(r"^\s*\[(\d+)\] = \{\s*(.*?)\s*\},\s*$", re.M)
+COEFFICIENT = re.compile(r"(?:^|,\s*)baseMultiplier = (\d+(?:\.\d+)?),")
+WEAPON_TYPE = re.compile(r'^\s*\["([^"]+)"\] = (true|false),\s*$', re.M)
+PART = re.compile(r"^\t\t\[(\d+)\] = \{", re.M)
+
+
+def block_after(source, open_at):
+    """Balanced generated Lua table: do not mistake quoted braces for syntax."""
+    quote = None
+    depth = 0
+    i = open_at
+    while i < len(source):
+        c = source[i]
+        if quote:
+            if c == "\\":
+                i += 2
+                continue
+            if c == quote:
+                quote = None
+        elif c in "\"'":
+            quote = c
+        elif source.startswith("--", i):
+            end = source.find("\n", i)
+            if end < 0:
+                break
+            i = end
+        elif c == "{":
+            depth += 1
+        elif c == "}":
+            depth -= 1
+            if depth == 0:
+                return source[open_at + 1:i]
+        i += 1
+    raise ValueError("unbalanced generated Lua table")
+
+
+def direct_table(source, indent, field):
+    starts = list(re.finditer(r"^" + "\t" * indent + field + r" = \{", source, re.M))
+    return block_after(source, starts[0].end() - 1) if len(starts) == 1 else None
+
+
+def coeffs(levels):
+    if levels is None:
+        return {}
+    values = {}
+    seen = set()
+    for match in LEVEL.finditer(levels):
+        level = int(match[1])
+        if level in seen:
+            return {}
+        seen.add(level)
+        found = list(COEFFICIENT.finditer(match[2]))
+        if len(found) != 1:
+            continue
+        bps = Decimal(found[0][1]) * 10000
+        # Exact under the stored scale: no rounding or interpolation.
+        if bps == bps.to_integral_value() and 0 < bps <= 1_000_000 and 1 <= level <= 40:
+            values[level] = int(bps)
+    return values
+
+
+def supported_levels(values):
+    steps = []
+    for level in range(1, 41):
+        if level not in values:
+            break
+        steps.append(values[level])
+    return steps if len(steps) >= 20 else None
+
+
+def po_actions(archive):
+    actions, hashes = {}, {}
+    with tarfile.open(archive, "r:gz") as src:
+        for name in SKILLS:
+            file = "pob/src/Data/Skills/" + name
+            data = src.extractfile(file).read()
+            hashes[file] = hashlib.sha256(data).hexdigest()
+            lua = data.decode("utf-8")
+            for m in KEYED_SKILL.finditer(lua):
+                if m[1] in actions:
+                    raise ValueError("ambiguous PoB effect ID: " + m[1])
+                actions[m[1]] = (file, block_after(lua, m.end() - 1))
+    return actions, hashes
+
+
+def reviewed_parts(body):
+    statsets = direct_table(body, 1, "statSets")
+    if statsets is None:
+        return [], []
+    primary = coeffs(direct_table(body, 1, "levels"))
+    parts, omitted = [], []
+    for match in PART.finditer(statsets):
+        pos = int(match[1])
+        part = block_after(statsets, match.end() - 1)
+        label = re.search(r'^\t\t\tlabel = "([^"\\]+)",', part, re.M)
+        if not label:
+            continue
+        label = label[1]
+        flags = direct_table(part, 3, "baseFlags") or ""
+        if NO_HIT.search(part) or (pos != 1 and not re.search(r"^\s*attack = true,", flags, re.M)):
+            omitted.append(label)
+            continue
+        local = coeffs(direct_table(part, 3, "levels"))
+        # Only the direct first stat set may inherit the main skill table.
+        # Secondary components need their own explicit ranked coefficients.
+        values = {**primary, **local} if pos == 1 else local
+        levels = supported_levels(values)
+        if not levels:
+            omitted.append(label)
+            continue
+        parts.append({"label": label, "levels_bps": levels})
+    return parts, omitted
+
+
+def export(catalog, archive):
+    actions, hashes = po_actions(archive)
+    db_file = catalog / "skill-gems.sqlite"
+    manifest = json.loads((catalog / "manifest.json").read_text())
+    source_hash = hashlib.sha256(db_file.read_bytes()).hexdigest()
+    if source_hash != manifest["files"]["skill-gems.sqlite"]:
+        raise ValueError("ordered catalog checksum mismatch")
+    out = {}
+    with sqlite3.connect(db_file.resolve().as_uri() + "?mode=ro&immutable=1", uri=True) as db:
+        for gem_id, name, detail_json in db.execute("SELECT id,name,detail_json FROM entries ORDER BY id"):
+            detail = json.loads(detail_json)
+            kind = (detail.get("state"), gem_id.split("/")[-1])
+            if kind[0] != "released" or not kind[1].startswith("SkillGem"):
+                continue
+            # One unambiguous active action. Inbuilt triggers, proxy, minion,
+            # dual-only and shapeshift contexts are not silently reclassified.
+            effects = []
+            for effect in detail.get("effects", []):
+                types = set(effect.get("types", []))
+                if {"Attack", "Hit"} <= types and not types & UNMODELED_ACTION:
+                    effects.append(effect)
+            if len(effects) != 1:
+                continue
+            effect = effects[0]
+            key = effect["id"]
+            if key not in actions:
+                continue
+            file, body = actions[key]
+            raw_weapons = direct_table(body, 1, "weaponTypes")
+            if raw_weapons is None:
+                continue
+            weapons = {w for w, flag in WEAPON_TYPE.findall(raw_weapons) if flag == "true"}
+            supported = sorted({SUPPORTED_TYPES[w] for w in weapons & SUPPORTED_TYPES.keys()})
+            if not supported:
+                continue
+            parts, omitted = reviewed_parts(body)
+            if not parts or len({p["label"] for p in parts}) != len(parts):
+                continue
+            out[gem_id] = {
+                "name": name, "effect_id": key, "file": file, "weapon_categories": supported,
+                "skill_types": sorted(set(effect["types"])), "parts": parts, "omitted_parts": omitted,
+                "weapon_hint": "Select a verified main-hand weapon in the active set: " + ", ".join(supported) + ".",
+            }
+    return {
+        "schema": 1, "source": "PathOfBuilding-PoE2 v0.26.0 + pinned RePoE 1.0.0.4 skills",
+        "skills_sqlite_sha256": source_hash, "pob_sha256": hashes, "rows": out,
+    }
+
+
+parser = argparse.ArgumentParser(description=__doc__)
+parser.add_argument("--pob-archive", type=Path, default=ROOT.parent / "My build/skill-editor/pob-skill-sources.tar.gz")
+parser.add_argument("--catalog", type=Path, default=ROOT / "data/poe2-1.0.0.4-native-seed-v1")
+parser.add_argument("--check", action="store_true")
+if __name__ == "__main__":
+    args = parser.parse_args()
+    result = export(args.catalog, args.pob_archive)
+    dest = ROOT / "crates/calc/src/weapon-attack-data.json"
+    raw = json.dumps(result, sort_keys=True, ensure_ascii=False, separators=(",", ":")) + "\n"
+    if args.check:
+        if dest.read_text() != raw:
+            raise SystemExit("weapon attack catalog differs from pinned input replay")
+    else:
+        dest.write_text(raw)
+    print(f"{len(result['rows'])} exact gems · {sum(len(v['parts']) for v in result['rows'].values())} verified hit components")
