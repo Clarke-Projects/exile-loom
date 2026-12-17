@@ -265,6 +265,10 @@
       "sha256": "850506cd53323a97a689e668598b9f008c5ab074b7e551dadff11fb4b98a3b71",
       "source": "https://repoe-fork.github.io/poe2/Art/2DItems/Currency/Breach/BreachCatalystAttack.webp"
     },
+    "poe2-codex/0c90c67d873053f36bf4.webp": {
+      "sha256": "0bc0169ef526a8b4bd9bd55e6ccf2b04b551e53ba500c38926a0fb03190014da",
+      "source": "https://repoe-fork.github.io/poe2/Art/2DItems/Gems/UncutSkillGemBuff.webp"
+    },
     "poe2-codex/0cc795642c7a1a026b4b.webp": {
       "sha256": "5ac272ab32bb51f233cd13d18d815ab8607b0570fcc58a937483324863d712ab",
       "source": "https://repoe-fork.github.io/poe2/Art/2DItems/Currency/DistilledEmotions/TimelostDistilledDisgust.webp"
@@ -460,6 +464,10 @@
     "poe2-codex/15cf6468592f534c9f95.webp": {
       "sha256": "f27df47dcd9587c8a036aa2c6a89e769a60395589029af4b1c19932b2be0b217",
       "source": "https://repoe-fork.github.io/poe2/Art/2DItems/Currency/Omens/OmenOnPerfectEssenceSuffix.webp"
+    },
+    "poe2-codex/160a989ec94d83556ff8.webp": {
+      "sha256": "c0aea35cf78de75fbe1033d2ec01414925a89e17c090eda27443ec6ba0eae24e",
+      "source": "https://repoe-fork.github.io/poe2/Art/2DItems/Gems/UncutSupportGem.webp"
     },
     "poe2-codex/162cde161a8cf89bbdb9.webp": {
       "sha256": "8119307468da15115e48eb7f397d86e083bf69b208e70bb2f06e308d015b4e1f",
@@ -4996,6 +5004,10 @@
     "poe2-codex/e9910f02d5c328c66681.webp": {
       "sha256": "8ec6ee6cd68fd80caf1913cccd77f979299fb1afe33751178bbde9a2f0e18171",
       "source": "https://repoe-fork.github.io/poe2/Art/2DItems/Currency/SoulCores/NewSoulCoreCurses2.webp"
+    },
+    "poe2-codex/e9d1e4a44fede8e61b88.webp": {
+      "sha256": "35de07f88e193d19e25245cc4ff495cbe632774e8cec723a361871dd8ae4de15",
+      "source": "https://repoe-fork.github.io/poe2/Art/2DItems/Gems/UncutSkillGem.webp"
     },
     "poe2-codex/ea1db9be8c7cd835c344.webp": {
       "sha256": "dd1a0c71caabecd56764545d7d75c9233d6640226de7deaee28d9c4397f59310",

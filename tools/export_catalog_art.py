@@ -10,7 +10,7 @@ art_url='https://repoe-fork.github.io/poe2/'
 name_regex=re.compile(r'assets/(poe2-(?:gear|gems|codex))/([a-f0-9]{19,20}\.webp)\Z')
 files={}
 missing=0
-for db_name in ('base-items.sqlite','uniques.sqlite','skill-gems.sqlite','support-gems.sqlite','augments.sqlite'):
+for db_name in ('base-items.sqlite','uniques.sqlite','skill-gems.sqlite','support-gems.sqlite','augments.sqlite','reference.sqlite'):
     with sqlite3.connect((release/db_name).resolve().as_uri()+'?mode=ro&immutable=1',uri=True) as db:
         for i,j in db.execute('SELECT id,detail_json FROM entries'):
             d=json.loads(j)
