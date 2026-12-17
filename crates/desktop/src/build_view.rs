@@ -914,8 +914,10 @@ fn native_overview_one_page_navigation() {
     let boots = slot("boots");
     let marks = named(boots.upcast_ref(), "overview-sockets-boots")
         .expect("occupied socket evidence preserved");
+    let unknown = named(&marks, "item-socket-1").expect("independent socket frame");
+    assert!(unknown.has_css_class("armory-socket-unknown"));
     assert_eq!(
-        marks
+        unknown
             .first_child()
             .unwrap()
             .downcast::<gtk::Label>()
