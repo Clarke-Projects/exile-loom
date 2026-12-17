@@ -3,7 +3,7 @@ use builds::{
     Build, Store,
     drafts::{Catalog, Workspace},
 };
-use catalog::{Entry, Module};
+use catalog::Module;
 use gtk::prelude::*;
 use gtk4 as gtk;
 use loadout::{Compatibility, GemKind, Resolver, Slot};
@@ -519,7 +519,7 @@ pub fn gear(ctrl: Controller) -> gtk::Box {
     let board = vertical(6);
     board.set_vexpand(true);
     b.append(&board);
-    let entries = Rc::new(RefCell::new(Vec::<Entry>::new()));
+    let entries = Rc::new(RefCell::new(Vec::<catalog::Entry>::new()));
     let repaint_slot: Rc<dyn Fn()> = {
         let (ctrl, slots, edit_item, edit_sockets) = (
             ctrl.clone(),
