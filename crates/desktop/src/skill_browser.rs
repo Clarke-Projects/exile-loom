@@ -78,19 +78,24 @@ fn pict(g: &Value, edge: i32) -> gtk::Widget {
         w.update_property(&[gtk::accessible::Property::Label(alt)]);
         w
     } else {
-        let w = gtk::Overlay::new();
-        w.add_css_class("skill-browser-unknown-icon");
-        w.set_size_request(edge, edge);
-        // Keep the glyph out of the ring's measurement. Otherwise themed
-        // text metrics can make small empty sockets taller than wide.
-        let mark = gtk::Label::new(Some(if g.is_null() { "+" } else { "?" }));
-        mark.set_halign(gtk::Align::Center);
-        mark.set_valign(gtk::Align::Center);
-        mark.set_can_target(false);
-        w.add_overlay(&mark);
-        w.update_property(&[gtk::accessible::Property::Label(alt)]);
-        w.upcast()
+        empty_socket(g.is_null(), alt, edge)
     }
+}
+/// CSS rounds a square; center both axes so wrapped labels cannot stretch
+/// the badge to the height of the text beside it.
+pub(super) fn empty_socket(empty: bool, label: &str, edge: i32) -> gtk::Widget {
+    let w = gtk::Overlay::new();
+    w.add_css_class("skill-browser-unknown-icon");
+    w.set_size_request(edge, edge);
+    w.set_halign(gtk::Align::Center);
+    w.set_valign(gtk::Align::Center);
+    let mark = gtk::Label::new(Some(if empty { "+" } else { "?" }));
+    mark.set_halign(gtk::Align::Center);
+    mark.set_valign(gtk::Align::Center);
+    mark.set_can_target(false);
+    w.add_overlay(&mark);
+    w.update_property(&[gtk::accessible::Property::Label(label)]);
+    w.upcast()
 }
 fn kind(g: &Value) -> &'static str {
     match t(g, "origin") {
@@ -638,19 +643,13 @@ fn socket_button(s: Option<&Value>, title: &str, compact: bool) -> gtk::Button {
         b.set_halign(gtk::Align::Center);
         b.set_valign(gtk::Align::Center);
     }
-    let row = gtk::Box::new(gtk::Orientation::Horizontal, 5);
-    let unknown = serde_json::json!({"name":"Unobserved socket"});
-    let badge = pict(s.unwrap_or(&unknown), if compact { 20 } else { 22 });
-    badge.set_widget_name("skill-socket-badge");
-    // A wrapped support name may take two lines; the badge must not take
-    // the height of the whole button along with it.
-    badge.set_halign(gtk::Align::Center);
-    badge.set_valign(gtk::Align::Center);
-    row.append(&badge);
-    if !compact {
-        row.append(&label(title));
-    }
-    b.set_child(Some(&row));
+    let edge = if compact { 20 } else { 22 };
+    let art = s.map_or_else(
+        || empty_socket(false, "Unobserved socket", edge),
+        |gem| pict(gem, edge),
+    );
+    art.set_widget_name("skill-socket-badge");
+    b.set_child(Some(&socket_row(&art, (!compact).then_some(title))));
     b.update_property(&[gtk::accessible::Property::Label(title)]);
     let tooltip = s.map(crate::build_view::gem_details).unwrap_or_default();
     b.set_tooltip_text(Some(
@@ -662,6 +661,17 @@ fn socket_button(s: Option<&Value>, title: &str, compact: bool) -> gtk::Button {
         .as_str(),
     ));
     b
+}
+
+pub(super) fn socket_row(art: &impl IsA<gtk::Widget>, title: Option<&str>) -> gtk::Box {
+    let row = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+    art.set_halign(gtk::Align::Center);
+    art.set_valign(gtk::Align::Center);
+    row.append(art);
+    if let Some(title) = title {
+        row.append(&label(title));
+    }
+    row
 }
 
 fn mode_choice(labels: &[&str], help: &str) -> gtk::DropDown {
@@ -828,8 +838,16 @@ impl CaptureEdit {
         &self.sets[usize::from(set == WeaponSet::II)]
     }
 }
+#[derive(Default)]
+pub(super) struct ViewState {
+    group: Rc<Cell<(usize, usize)>>,
+    socket: Rc<Cell<Option<usize>>>,
+    compact: Rc<Cell<bool>>,
+}
+
 #[derive(Clone)]
 pub(super) struct GemEdit {
+    pub(super) view: Rc<ViewState>,
     pub(super) save: Rc<SaveGem>,
     pub(super) capture: Option<CaptureEdit>,
 }
@@ -1353,9 +1371,20 @@ pub(super) fn page(
     order_box.append(&order);
     left.append(&order_box);
     box_.append(&grid_with_inspector(&left, &selection));
-    let state = Rc::new(Cell::new((0usize, 0usize)));
-    let chosen_slot = Rc::new(Cell::new(None::<usize>));
-    let compact = Rc::new(Cell::new(false));
+    let view = gem_editor
+        .as_ref()
+        .map(|editor| editor.view.clone())
+        .unwrap_or_default();
+    let (state, chosen_slot, compact) = (
+        view.group.clone(),
+        view.socket.clone(),
+        view.compact.clone(),
+    );
+    collapse.set_label(if compact.get() {
+        "Expand skills"
+    } else {
+        "Collapse skills"
+    });
     let socket_decks: Rc<RefCell<Vec<gtk::glib::WeakRef<gtk::Stack>>>> =
         Rc::new(RefCell::new(Vec::new()));
     collapse.connect_clicked({
@@ -1439,6 +1468,7 @@ pub(super) fn page(
             .map(|b| b.downgrade())
             .collect::<Vec<_>>();
         let cap_indices = captures.clone();
+        let ref_indices = refs.clone();
         Rc::new(move |index| {
             if busy.replace(true) {
                 return;
@@ -1458,8 +1488,16 @@ pub(super) fn page(
                 busy.set(false);
                 return;
             };
-            state.set((index, 0));
-            chosen_slot.set(None);
+            let (prior_view, prior_group) = state.get();
+            let index_in_view = if index == prior_view {
+                prior_group.min(v.groups.len().saturating_sub(1))
+            } else {
+                0
+            };
+            if index != prior_view || index_in_view != prior_group {
+                chosen_slot.set(None);
+            }
+            state.set((index, index_in_view));
             if v.kind == Source::Planned {
                 planned.add_css_class("active-build");
             } else {
@@ -1472,10 +1510,9 @@ pub(super) fn page(
                     b.remove_css_class("active-build");
                 }
             }
-            if v.kind != Source::Reference
-                && let Some(r) = references.upgrade()
-            {
-                r.set_selected(0);
+            if let Some(r) = references.upgrade() {
+                let position = ref_indices.iter().position(|&i| i == index);
+                r.set_selected(position.map_or(0, |i| (i + 1) as u32));
             }
             cap.set_visible(v.kind == Source::Captured);
             if let Some(ix) = cap_indices.iter().position(|&x| x == index)
@@ -1542,8 +1579,8 @@ pub(super) fn page(
                     button.set_group(Some(lead));
                 } else {
                     first = Some(button.clone());
-                    button.set_active(true);
                 }
+                button.set_active(i == index_in_view);
                 button.connect_toggled({
                     let (state, slot, draw) =
                         (state.clone(), chosen_slot.clone(), update_inspector.clone());
@@ -1753,15 +1790,29 @@ pub(super) fn page(
             }
         }
     });
-    reload(
-        resume
-            .and_then(|set| {
-                views
-                    .iter()
-                    .position(|v| v.kind == Source::Captured && v.set == set.label())
-            })
-            .unwrap_or(0),
-    );
+    let index = resume
+        .and_then(|set| {
+            views
+                .iter()
+                .position(|v| v.kind == Source::Captured && v.set == set.label())
+        })
+        .unwrap_or_else(|| state.get().0.min(views.len().saturating_sub(1)));
+    reload(index);
+    box_.connect_map({
+        let collapse = collapse.downgrade();
+        let state = state.clone();
+        let compact = compact.clone();
+        move |_| {
+            if let Some(collapse) = collapse.upgrade() {
+                collapse.set_label(if compact.get() {
+                    "Expand skills"
+                } else {
+                    "Collapse skills"
+                });
+            }
+            reload(state.get().0);
+        }
+    });
     box_.append(&damage_calculator(data, &reports));
     box_
 }
@@ -1796,9 +1847,15 @@ mod socket_geometry_tests {
             for compact in [false, true] {
                 let b = socket_button(gem, "A long support name\nwrapped onto line two", compact);
                 body.append(&b);
-                cases.push((b, compact));
+                cases.push((b, compact, if compact { 20 } else { 22 }));
             }
         }
+        let draft_button = gtk::Button::new();
+        let badge = empty_socket(true, "Empty support socket", 21);
+        draft_button.add_css_class("skill-browser-socket");
+        draft_button.set_child(Some(&socket_row(&badge, Some("Empty support\nsocket"))));
+        cases.push((draft_button.clone(), false, 21));
+        body.append(&draft_button);
         w.set_child(Some(&body));
         w.present();
         let cx = gtk::glib::MainContext::default();
@@ -1806,16 +1863,19 @@ mod socket_geometry_tests {
             while cx.pending() {
                 cx.iteration(false);
             }
-            if cases.iter().all(|(b, _)| b.width() > 0) {
+            if cases.iter().all(|(b, _, _)| b.width() > 0) {
                 break;
             }
             std::thread::sleep(std::time::Duration::from_millis(10));
         }
-        for (b, compact) in cases {
+        for (b, compact, edge) in cases {
             let badge = b.child().unwrap().first_child().unwrap();
-            let edge = if compact { 20 } else { 22 };
             assert_eq!(badge.width(), badge.height(), "socket badge must be square");
-            assert!((edge - 2..=edge).contains(&badge.width()));
+            assert!(
+                (edge - 2..=edge).contains(&badge.width()),
+                "expected {edge}px badge, allocated {}px",
+                badge.width()
+            );
             if compact {
                 assert_eq!(b.width(), b.height(), "compact socket hit target is round");
             } else {

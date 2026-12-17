@@ -1918,6 +1918,48 @@ mod tests {
         assert_eq!(db.load_workspace(sibling.id, &data).unwrap(), Some((1, w)));
     }
     #[test]
+    fn exact_spectre_binding_is_validated_scoped_and_portable() {
+        let db = Store::memory().unwrap();
+        let data = catalog::default_release();
+        let r = drafts::Catalog::new(&data);
+        let source = db
+            .create("Monster plan", "Ranger", "Pathfinder", false)
+            .unwrap();
+        let other = db.create("Unbound", "Witch", "Infernalist", false).unwrap();
+        let beasts = catalog::spectres::load().unwrap();
+        let row = beasts.search("Plague Harvester", None, catalog::spectres::Order::Name)[0];
+        let other_row = beasts.search("Sea-tribe Caster", None, catalog::spectres::Order::Name)[0];
+        let mut w = drafts::Workspace::default();
+        assert!(w.set_bound_spectre(Some(&row.id)).is_err());
+        w.place_skill(0, drafts::BIND_SPECTRE, &r).unwrap();
+        assert!(w.set_bound_spectre(Some(&row.name)).is_err());
+        assert_eq!(w.to_json()["schema"], 1);
+        w.set_bound_spectre(Some(&row.id)).unwrap();
+        assert_eq!(w.to_json()["schema"], 6);
+        assert!(w.to_json()["item_sockets"].as_array().unwrap().is_empty());
+        assert_eq!(db.save_workspace(source.id, 0, &w, &data).unwrap(), 1);
+        let raw = db.export_backup(source.id).unwrap();
+        let imported = db.import_backup_at(&raw, &data).unwrap();
+        assert_eq!(db.load_workspace(imported.id, &data).unwrap().unwrap().1, w);
+        let mut forged = w.to_json();
+        forged["bound_spectre"] = json!("Made up");
+        assert!(drafts::Workspace::from_json(&forged, &data).is_err());
+        let mut orphan = w.to_json();
+        orphan["loadout"] = loadout::Draft::default().to_json();
+        assert!(drafts::Workspace::from_json(&orphan, &data).is_err());
+        w.set_bound_spectre(Some(&other_row.id)).unwrap();
+        assert_eq!(w.bound_spectre(), Some(other_row.id.as_str()));
+        w.place_skill(0, "Metadata/Items/Gem/SkillGemEntangle", &r)
+            .unwrap();
+        assert_eq!(w.bound_spectre(), None);
+        w.place_skill(0, drafts::BIND_SPECTRE, &r).unwrap();
+        w.set_bound_spectre(Some(&row.id)).unwrap();
+        w.remove_skill(0, &r).unwrap();
+        assert_eq!(w.bound_spectre(), None);
+        assert_eq!(db.load_workspace(other.id, &data).unwrap(), None);
+    }
+
+    #[test]
     fn exact_workspace_backup_and_duplicate_do_not_overwrite_existing() {
         let db = Store::memory().unwrap();
         let data = catalog::default_release();

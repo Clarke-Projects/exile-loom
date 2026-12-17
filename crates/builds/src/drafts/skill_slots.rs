@@ -119,6 +119,7 @@ impl Workspace {
         }
         let next = self.loadout.set_skill_group(index, &gem.id, catalog)?;
         self.loadout = next.set_gem_level(index, catalog.planned_gem_minimum(&gem.id), catalog)?;
+        self.clear_orphan_spectre();
         Ok(())
     }
 

@@ -9,36 +9,28 @@ enum Socket {
     Support(usize, usize),
 }
 
-pub fn gem_board(ctrl: Controller) -> gtk::Box {
-    board(ctrl, Rc::new(|| {}))
+#[derive(Default)]
+pub(super) struct ViewState {
+    selected: RefCell<Option<String>>,
+    compact: Cell<bool>,
 }
 
-pub(super) fn board(ctrl: Controller, after_save: Rc<dyn Fn()>) -> gtk::Box {
+pub fn gem_board(ctrl: Controller) -> gtk::Box {
     let board = vertical(8);
+    board.set_widget_name("active-skill-editor");
+    board.append(&super::skill_list(ctrl.clone()));
+    let deck = vertical(0);
+    board.append(&deck);
     let redraw: Rc<dyn Fn()> = {
-        let board = board.downgrade();
+        let deck = deck.downgrade();
         let ctrl = ctrl.clone();
-        let refresh: BoardRefresh = Rc::new(RefCell::new(None));
-        let redraw: Rc<dyn Fn()> = {
-            let refresh = refresh.clone();
-            Rc::new(move || {
-                let (Some(board), Some(redraw)) = (
-                    board.upgrade(),
-                    refresh.borrow().as_ref().and_then(Weak::upgrade),
-                ) else {
-                    return;
-                };
-                let draft = ctrl.snapshot();
-                let catalog = Catalog::new(ctrl.release());
-                let slots = draft.skill_slots(&catalog);
-                super::replace(
-                    &board,
-                    &summary(&ctrl, draft, slots, redraw, after_save.clone()),
-                );
-            })
-        };
-        *refresh.borrow_mut() = Some(Rc::downgrade(&redraw));
-        redraw
+        Rc::new(move || {
+            let Some(deck) = deck.upgrade() else { return };
+            let draft = ctrl.snapshot();
+            let catalog = Catalog::new(ctrl.release());
+            let slots = draft.skill_slots(&catalog);
+            super::replace(&deck, &summary(&ctrl, draft, slots));
+        })
     };
     redraw();
     ctrl.on_workspace_edit(&redraw);
@@ -50,8 +42,6 @@ fn summary(
     ctrl: &Controller,
     draft: Workspace,
     slots: builds::drafts::skill_slots::SkillSlots,
-    redraw: Rc<dyn Fn()>,
-    after_save: Rc<dyn Fn()>,
 ) -> gtk::Box {
     use builds::drafts::skill_slots::SlotState;
     let catalog = Catalog::new(ctrl.release());
@@ -88,18 +78,22 @@ fn summary(
     order_box.append(&ui::style("GEM ORDER", "kicker"));
     order_box.append(&order);
     left.append(&order_box);
-    let compact = Rc::new(Cell::new(false));
+    let view = ctrl.gem_view.clone();
     let decks = Rc::new(RefCell::new(Vec::<gtk::glib::WeakRef<gtk::Stack>>::new()));
-    let collapse = gtk::Button::with_label("Collapse skills");
+    let collapse = gtk::Button::with_label(if view.compact.get() {
+        "Expand skills"
+    } else {
+        "Collapse skills"
+    });
     collapse.set_halign(gtk::Align::Start);
     collapse.set_widget_name("skill-collapse");
     collapse.add_css_class("skill-browser-action");
     collapse.connect_clicked({
-        let compact = compact.clone();
+        let view = view.clone();
         let decks = decks.clone();
         move |button| {
-            let short = !compact.get();
-            compact.set(short);
+            let short = !view.compact.get();
+            view.compact.set(short);
             button.set_label(if short {
                 "Expand skills"
             } else {
@@ -113,6 +107,12 @@ fn summary(
     card_deck.append(&collapse);
     let selected = Selection::default();
     let groups = draft.loadout.groups();
+    let selected_index = view
+        .selected
+        .borrow()
+        .as_ref()
+        .and_then(|id| groups.iter().position(|g| g.gem() == id))
+        .unwrap_or(0);
     let diagnostics = draft.loadout.validate(&catalog);
     let items = if groups.is_empty() {
         Vec::new()
@@ -136,15 +136,16 @@ fn summary(
         let name = catalog
             .gem_label(group.gem(), false)
             .unwrap_or_else(|| group.gem().into());
-        let main = socket_button(
-            ctrl,
-            Socket::Main(i),
-            Some((group.gem(), &name)),
-            None,
-            redraw.clone(),
-            after_save.clone(),
-        );
-        if i == 0 {
+        let target = GemSelection {
+            id: group.gem().into(),
+            index: i,
+            view: view.clone(),
+        };
+        let is_bind = group.gem() == builds::drafts::BIND_SPECTRE;
+        let bound = is_bind.then(|| draft.bound_spectre()).flatten();
+        let monster = bound.and_then(|id| catalog::spectres::load().ok()?.lookup(id));
+        let main = socket_button(ctrl, Socket::Main(i), Some((group.gem(), &name)), None);
+        if i == selected_index {
             main.add_css_class("active-build");
             *selected.borrow_mut() = main.downgrade();
         }
@@ -225,18 +226,11 @@ fn summary(
                 .zip(name.as_ref())
                 .map(|(id, name)| (id.as_str(), name.as_str()));
             for compact in [false, true] {
-                let b = socket_button(
-                    ctrl,
-                    Socket::Support(i, j),
-                    gem,
-                    why,
-                    redraw.clone(),
-                    after_save.clone(),
-                );
+                let b = socket_button(ctrl, Socket::Support(i, j), gem, why);
                 b.set_sensitive(
                     id.is_some() || (j == count && slots.rows[i] == SlotState::Equipped),
                 );
-                on_select(&b, &selection, &selected, &main, i);
+                on_select(&b, &selection, &selected, &main, &target);
                 if compact {
                     b.set_widget_name("");
                     b.add_css_class("skill-browser-socket-compact");
@@ -253,9 +247,22 @@ fn summary(
         }
         socket_deck.add_named(&expanded, Some("expanded"));
         socket_deck.add_named(&icons, Some("compact"));
+        socket_deck.set_visible_child_name(if view.compact.get() {
+            "compact"
+        } else {
+            "expanded"
+        });
         decks.borrow_mut().push(socket_deck.downgrade());
         card.append(&socket_deck);
         let mut damage = None;
+        if is_bind {
+            panel.append(&spectre_panel(
+                ctrl,
+                &draft,
+                slots.rows[i] == SlotState::Equipped,
+            ));
+            damage = monster.map(|row| row.name.clone());
+        }
         if slots.rows[i] == SlotState::Equipped
             && let Some(level) = legal_level.or(minimum.filter(|_| shown_level.is_none()))
             && let Some(detail) = catalog.skill_detail(group.gem())
@@ -289,44 +296,48 @@ fn summary(
                 links: links_verified.then_some(links.as_slice()),
                 passives,
             });
-            let verified_ids = if links_verified {
-                group.supports()
+            if is_bind {
+                panel.append(&skill_numbers(i, &detail, level, &projected.resources));
             } else {
-                &[]
-            };
-            let report = calc::damage::draft_with_build_effects(
-                group.gem(),
-                Some(u64::from(level)),
-                verified_ids,
-                Some(&detail),
-                &items,
-                calc::damage::DraftEffects {
-                    passive_hits: passives,
-                    rank: Some(&projected.rank),
-                },
-            );
-            let calc = ui::card("skill-browser-calc");
-            calc.append(&ui::title(
-                if report
-                    .as_ref()
-                    .is_ok_and(|r| r.actor != calc::damage::Actor::Player)
-                {
-                    "Calculated minion damage"
+                let verified_ids = if links_verified {
+                    group.supports()
                 } else {
-                    "Skill damage"
-                },
-            ));
-            damage = report.as_ref().ok().and_then(ui::damage_headline);
-            if !links_verified {
-                calc.append(&note(
-                    "Unverified support links are excluded from this calculation.",
+                    &[]
+                };
+                let report = calc::damage::draft_with_build_effects(
+                    group.gem(),
+                    Some(u64::from(level)),
+                    verified_ids,
+                    Some(&detail),
+                    &items,
+                    calc::damage::DraftEffects {
+                        passive_hits: passives,
+                        rank: Some(&projected.rank),
+                    },
+                );
+                let calc = ui::card("skill-browser-calc");
+                calc.append(&ui::title(
+                    if report
+                        .as_ref()
+                        .is_ok_and(|r| r.actor != calc::damage::Actor::Player)
+                    {
+                        "Calculated minion damage"
+                    } else {
+                        "Skill damage"
+                    },
                 ));
+                damage = report.as_ref().ok().and_then(ui::damage_headline);
+                if !links_verified {
+                    calc.append(&note(
+                        "Unverified support links are excluded from this calculation.",
+                    ));
+                }
+                calc.append(&skill_result(
+                    i, &detail, level, report, &projected, passives,
+                ));
+                panel.append(&calc);
             }
-            calc.append(&skill_result(
-                i, &detail, level, report, &projected, passives,
-            ));
-            panel.append(&calc);
-        } else {
+        } else if !is_bind {
             let calc = ui::card("skill-browser-calc");
             calc.append(&ui::title("Skill damage"));
             calc.append(&note(
@@ -347,15 +358,19 @@ fn summary(
             damage.as_deref(),
         )));
         selection.add_named(&panel, Some(&i.to_string()));
-        on_select(&main, &selection, &selected, &main, i);
+        on_select(&main, &selection, &selected, &main, &target);
         let jump = gtk::Button::new();
         jump.add_css_class("skill-browser-socket");
+        jump.set_widget_name(&format!("draft-gem-order-{i}"));
         jump.set_child(Some(&badge(Some(group.gem()), &name, 23)));
         jump.set_tooltip_text(Some(&name));
         jump.update_property(&[gtk::accessible::Property::Label(&name)]);
-        on_select(&jump, &selection, &selected, &main, i);
+        on_select(&jump, &selection, &selected, &main, &target);
         order.add(&jump);
         flow.add(&card);
+    }
+    if !groups.is_empty() {
+        selection.set_visible_child_name(&selected_index.to_string());
     }
     if groups.is_empty() {
         order_box.set_visible(false);
@@ -368,14 +383,7 @@ fn summary(
     }
     for i in 0..slots.capacity.saturating_sub(slots.used) {
         let card = ui::card("skill-browser-tile");
-        let b = socket_button(
-            ctrl,
-            Socket::Main(groups.len()),
-            None,
-            None,
-            redraw.clone(),
-            after_save.clone(),
-        );
+        let b = socket_button(ctrl, Socket::Main(groups.len()), None, None);
         b.set_widget_name(&format!("draft-empty-main-{i}"));
         card.append(&b);
         flow.add(&card);
@@ -385,19 +393,27 @@ fn summary(
 }
 
 type Selection = Rc<RefCell<gtk::glib::WeakRef<gtk::Button>>>;
+#[derive(Clone)]
+struct GemSelection {
+    id: String,
+    index: usize,
+    view: Rc<ViewState>,
+}
 
 fn on_select(
     b: &gtk::Button,
     stack: &gtk::Stack,
     selected: &Selection,
     main: &gtk::Button,
-    index: usize,
+    target: &GemSelection,
 ) {
+    let target = target.clone();
     let (stack, main) = (stack.downgrade(), main.downgrade());
     let selected = selected.clone();
     b.connect_clicked(move |_| {
         if let (Some(stack), Some(main)) = (stack.upgrade(), main.upgrade()) {
-            stack.set_visible_child_name(&index.to_string());
+            target.view.selected.replace(Some(target.id.clone()));
+            stack.set_visible_child_name(&target.index.to_string());
             if let Some(previous) = selected.borrow().upgrade() {
                 previous.remove_css_class("active-build");
             }
@@ -721,15 +737,7 @@ fn badge(id: Option<&str>, name: &str, edge: i32) -> gtk::Widget {
             return crate::catalog_art::contained(p, edge).upcast();
         }
     }
-    let ring = gtk::Overlay::new();
-    ring.add_css_class("skill-browser-unknown-icon");
-    ring.set_size_request(edge, edge);
-    let glyph = gtk::Label::new(Some(if id.is_none() { "+" } else { "?" }));
-    glyph.set_halign(gtk::Align::Center);
-    glyph.set_valign(gtk::Align::Center);
-    glyph.set_can_target(false);
-    ring.add_overlay(&glyph);
-    ring.upcast()
+    ui::empty_socket(id.is_none(), name, edge)
 }
 
 fn socket_button(
@@ -737,8 +745,6 @@ fn socket_button(
     socket: Socket,
     gem: Option<(&str, &str)>,
     why: Option<&str>,
-    redraw: Rc<dyn Fn()>,
-    after_save: Rc<dyn Fn()>,
 ) -> gtk::Button {
     let b = gtk::Button::new();
     let is_main = matches!(socket, Socket::Main(_));
@@ -757,37 +763,249 @@ fn socket_button(
         Socket::Support(i, j) => b.set_widget_name(&format!("draft-gem-socket-{i}-{j}")),
     }
     b.update_property(&[gtk::accessible::Property::Label(name)]);
-    let row = gtk::Box::new(gtk::Orientation::Horizontal, 7);
-    row.append(&badge(
-        gem.map(|(id, _)| id),
-        name,
-        if is_main { 28 } else { 21 },
-    ));
-    row.append(&label(name));
-    b.set_child(Some(&row));
+    let art = badge(gem.map(|(id, _)| id), name, if is_main { 28 } else { 21 });
+    b.set_child(Some(&ui::socket_row(&art, Some(name))));
     b.set_tooltip_text(why.or(Some(name)));
     let ctrl = ctrl.clone();
     b.connect_clicked(move |b| {
         if let Some(host) = b.root().and_downcast::<gtk::Window>() {
-            picker(
-                &host,
-                ctrl.clone(),
-                socket,
-                redraw.clone(),
-                after_save.clone(),
-            );
+            picker(&host, ctrl.clone(), socket);
         }
     });
     b
 }
 
-fn picker(
-    host: &gtk::Window,
-    ctrl: Controller,
-    socket: Socket,
-    redraw: Rc<dyn Fn()>,
-    after_save: Rc<dyn Fn()>,
-) {
+fn spectre_panel(ctrl: &Controller, draft: &Workspace, equipped: bool) -> gtk::Box {
+    let panel = ui::card("skill-browser-calc");
+    panel.append(&ui::title("Bound Spectre"));
+    let data = match catalog::spectres::load() {
+        Ok(data) => data,
+        Err(error) => {
+            panel.append(&note(error));
+            return panel;
+        }
+    };
+    if let Some(row) = draft.bound_spectre().and_then(|id| data.lookup(id)) {
+        let caption = ui::style(
+            &format!("{} · {} base Spirit", row.name, row.spirit),
+            "skill-browser-result",
+        );
+        caption.set_widget_name("bound-spectre-summary");
+        panel.append(&caption);
+        let details = gtk::Expander::new(Some("Spectre details and recorded actions"));
+        details.set_child(Some(&note(&crate::spectre_view::render_detail(data, row))));
+        panel.append(&details);
+    } else {
+        let caption = note("No monster bound. Choose which Spectre this gem summons.");
+        caption.set_widget_name("bound-spectre-summary");
+        panel.append(&caption);
+    }
+    let choose = gtk::Button::with_label(if draft.bound_spectre().is_some() {
+        "Change Spectre…"
+    } else {
+        "Choose Spectre…"
+    });
+    choose.set_widget_name("choose-bound-spectre");
+    choose.set_halign(gtk::Align::Start);
+    choose.set_sensitive(equipped);
+    let ctrl = ctrl.clone();
+    choose.connect_clicked(move |b| {
+        if let Some(host) = b.root().and_downcast::<gtk::Window>() {
+            spectre_picker(&host, ctrl.clone());
+        }
+    });
+    panel.append(&choose);
+    panel
+}
+
+fn spectre_picker(host: &gtk::Window, ctrl: Controller) {
+    use catalog::spectres::{Order, Spectre};
+    let Ok(data) = catalog::spectres::load() else {
+        return;
+    };
+    let old = ctrl.snapshot().bound_spectre().map(str::to_owned);
+    let dialog = gtk::Window::builder()
+        .transient_for(host)
+        .modal(true)
+        .title("Choose Spectre")
+        .default_width(620)
+        .default_height(420)
+        .build();
+    dialog.set_widget_name("bind-spectre-picker");
+    dialog.add_css_class("planner-app");
+    let body = content();
+    body.append(&heading("Choose Spectre"));
+    body.append(&note("Search the pinned monster catalogue. This changes only this build’s planned Bind Spectre gem."));
+    let search = gtk::SearchEntry::builder()
+        .placeholder_text("Search name, family, location or ID")
+        .build();
+    search.set_widget_name("bind-spectre-query");
+    body.append(&search);
+    let results = gtk::DropDown::from_strings(&[]);
+    results.set_widget_name("bind-spectre-results");
+    results.update_property(&[gtk::accessible::Property::Label("Matching Spectres")]);
+    let factory = gtk::SignalListItemFactory::new();
+    factory.connect_setup(|_, object| {
+        if let Some(item) = object.downcast_ref::<gtk::ListItem>() {
+            let text = gtk::Label::new(None);
+            text.set_ellipsize(gtk::pango::EllipsizeMode::End);
+            text.set_max_width_chars(55);
+            text.set_xalign(0.0);
+            item.set_child(Some(&text));
+        }
+    });
+    factory.connect_bind(|_, object| {
+        if let Some(item) = object.downcast_ref::<gtk::ListItem>()
+            && let Some(text) = item.child().and_downcast::<gtk::Label>()
+            && let Some(value) = item.item().and_downcast::<gtk::StringObject>()
+        {
+            text.set_text(&value.string());
+        }
+    });
+    results.set_factory(Some(&factory));
+    results.set_list_factory(Some(&factory));
+    body.append(&results);
+    let tally = note("");
+    tally.set_widget_name("bind-spectre-count");
+    body.append(&tally);
+    let preview = note("");
+    preview.set_widget_name("bind-spectre-preview");
+    body.append(&preview);
+    let status = note("");
+    body.append(&status);
+    let row = crate::skill_layout::Rows::wrap(false);
+    let save = gtk::Button::with_label("Bind selected Spectre");
+    save.set_widget_name("bind-spectre-save");
+    save.add_css_class("suggested-action");
+    row.add(&save);
+    let clear = gtk::Button::with_label("Clear binding");
+    clear.set_widget_name("bind-spectre-clear");
+    clear.set_visible(old.is_some());
+    row.add(&clear);
+    let cancel = gtk::Button::with_label("Cancel");
+    row.add(&cancel);
+    body.append(&row);
+
+    let choices = Rc::new(RefCell::new(Vec::<&'static Spectre>::new()));
+    let shown = Rc::new(Cell::new(false));
+    let refresh_preview: Rc<dyn Fn()> = {
+        let (results, preview, save, choices, shown) = (
+            results.downgrade(),
+            preview.downgrade(),
+            save.downgrade(),
+            choices.clone(),
+            shown.clone(),
+        );
+        Rc::new(move || {
+            if shown.get() {
+                return;
+            }
+            if let (Some(results), Some(preview), Some(save)) =
+                (results.upgrade(), preview.upgrade(), save.upgrade())
+            {
+                let hits = choices.borrow();
+                let picked = hits.get(results.selected() as usize);
+                save.set_sensitive(picked.is_some());
+                preview.set_text(
+                    &picked
+                        .map(|row| {
+                            format!(
+                                "{} · {} base Spirit\n{}\n{}",
+                                row.name,
+                                row.spirit,
+                                row.locations.join(" · "),
+                                row.id
+                            )
+                        })
+                        .unwrap_or_else(|| "No matching monster selected.".into()),
+                );
+            }
+        })
+    };
+    results.connect_selected_notify({
+        let refresh = refresh_preview.clone();
+        move |_| refresh()
+    });
+    let update = {
+        let (results, tally, choices) = (results.downgrade(), tally.downgrade(), choices.clone());
+        let refresh = refresh_preview.clone();
+        move |query: &gtk::SearchEntry| {
+            let (Some(results), Some(tally)) = (results.upgrade(), tally.upgrade()) else {
+                return;
+            };
+            let text = query.text();
+            let hits = data.search(&text, None, Order::Name);
+            let labels = hits
+                .iter()
+                .map(|r| {
+                    format!(
+                        "{} · {} Spirit · {}",
+                        r.name,
+                        r.spirit,
+                        r.id.rsplit('/').next().unwrap_or(&r.id)
+                    )
+                })
+                .collect::<Vec<_>>();
+            let preferred = if text.trim().is_empty() {
+                old.as_ref()
+                    .and_then(|id| hits.iter().position(|r| &r.id == id))
+                    .map_or(gtk::INVALID_LIST_POSITION, |i| i as u32)
+            } else if hits.is_empty() {
+                gtk::INVALID_LIST_POSITION
+            } else {
+                0
+            };
+            shown.set(true);
+            tally.set_text(&format!("{} matching Spectres", hits.len()));
+            choices.replace(hits);
+            results.set_model(Some(&gtk::StringList::new(
+                &labels.iter().map(String::as_str).collect::<Vec<_>>(),
+            )));
+            results.set_selected(preferred);
+            shown.set(false);
+            refresh();
+        }
+    };
+    update(&search);
+    search.connect_changed(update);
+    for (button, removing) in [(&save, false), (&clear, true)] {
+        let (ctrl, results, choices, dialog, status) = (
+            ctrl.clone(),
+            results.clone(),
+            choices.clone(),
+            dialog.downgrade(),
+            status.clone(),
+        );
+        button.connect_clicked(move |_| {
+            let id = choices
+                .borrow()
+                .get(results.selected() as usize)
+                .map(|row| row.id.as_str());
+            if !removing && id.is_none() {
+                return;
+            }
+            match ctrl.edit(|w, _| w.set_bound_spectre(if removing { None } else { id })) {
+                Ok(()) => {
+                    if let Some(dialog) = dialog.upgrade() {
+                        dialog.close();
+                    }
+                }
+                Err(error) => status.set_text(&error.to_string()),
+            }
+        });
+    }
+    let weak = dialog.downgrade();
+    cancel.connect_clicked(move |_| {
+        if let Some(dialog) = weak.upgrade() {
+            dialog.close()
+        }
+    });
+    dialog.set_child(Some(&scrolled(&body)));
+    dialog.present();
+    search.grab_focus();
+}
+
+fn picker(host: &gtk::Window, ctrl: Controller, socket: Socket) {
     let (main, group, link) = match socket {
         Socket::Main(group) => (true, group, None),
         Socket::Support(group, link) => (false, group, Some(link)),
@@ -865,6 +1083,17 @@ fn picker(
     let clear = gtk::Button::with_label("Clear socket");
     clear.set_widget_name("draft-socket-picker-clear");
     clear.set_visible(current_id.is_some());
+    if main && current_id.as_deref() == Some(builds::drafts::BIND_SPECTRE) {
+        let choose = gtk::Button::with_label("Choose Spectre…");
+        let (original, host, ctrl) = (dlg.downgrade(), host.downgrade(), ctrl.clone());
+        choose.connect_clicked(move |_| {
+            if let (Some(original), Some(host)) = (original.upgrade(), host.upgrade()) {
+                original.close();
+                spectre_picker(&host, ctrl.clone());
+            }
+        });
+        buttons.append(&choose);
+    }
     let cancel = gtk::Button::with_label("Cancel");
     buttons.append(&apply);
     buttons.append(&clear);
@@ -1065,15 +1294,13 @@ fn picker(
     });
     dlg.add_controller(escape);
     for (button, removing) in [(&apply, false), (&clear, true)] {
-        let (d, ctrl, ids, result, status, level, redraw, after_save) = (
+        let (d, ctrl, ids, result, status, level) = (
             dlg.downgrade(),
             ctrl.clone(),
             ids.clone(),
             result.clone(),
             status.clone(),
             level.clone(),
-            redraw.clone(),
-            after_save.clone(),
         );
         button.connect_clicked(move |_| {
             let picked = ids
@@ -1107,7 +1334,7 @@ fn picker(
                         w.loadout.add_support(group, picked.as_ref().unwrap(), r)?
                     };
                 } else if removing {
-                    w.loadout = w.loadout.remove_skill_group(group, r)?;
+                    w.remove_skill(group, r)?;
                 } else {
                     w.place_skill(group, picked.as_ref().unwrap(), r)?;
                     w.set_planned_gem_level(group, (n != 0).then_some(n), r)?;
@@ -1119,8 +1346,9 @@ fn picker(
                     if let Some(d) = d.upgrade() {
                         d.close();
                     }
-                    redraw();
-                    after_save();
+                    if main && !removing {
+                        ctrl.gem_view.selected.replace(picked);
+                    }
                 }
                 Err(e) => status.set_text(&e.to_string()),
             }

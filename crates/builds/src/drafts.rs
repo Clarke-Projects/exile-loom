@@ -543,6 +543,10 @@ fn equip_scope(slot: loadout::Slot, active: u8) -> u8 {
         0
     }
 }
+/// Exact current cuttable Bind Spectre gem. The captured/reference skill is
+/// separate; a workspace binding always belongs to this planned gem.
+pub const BIND_SPECTRE: &str = "Metadata/Items/Gems/SkillGemBindSpectre";
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Workspace {
     pub level: Option<u8>,
@@ -556,6 +560,7 @@ pub struct Workspace {
     pub scope_attributes: Option<BTreeMap<String, passives::Attribute>>,
     pub(crate) ordinary_items: Vec<EquippedOrdinary>,
     pub(crate) item_sockets: Vec<item_sockets::Record>,
+    pub(crate) bound_spectre: Option<String>,
 }
 impl Default for Workspace {
     fn default() -> Self {
@@ -569,6 +574,7 @@ impl Default for Workspace {
             scope_attributes: None,
             ordinary_items: Vec::new(),
             item_sockets: Vec::new(),
+            bound_spectre: None,
         }
     }
 }
@@ -576,7 +582,8 @@ impl Workspace {
     /// Snapshot My loadout stores independently validated equipment and level.
     /// No part of this draft is substituted into the protected calculations.
     pub(super) fn validate_snapshot_equipment(&self) -> super::Result<()> {
-        if self.weapon_scope.is_some()
+        if self.bound_spectre.is_some()
+            || self.weapon_scope.is_some()
             || self.jewels.is_some()
             || self.scope_attributes.is_some()
             || !self.loadout.groups().is_empty()
@@ -593,13 +600,14 @@ impl Workspace {
         if !self.ordinary_items.is_empty()
             || self.scope_attributes.is_some()
             || !self.item_sockets.is_empty()
+            || self.bound_spectre.is_some()
         {
             let mut doc = json!({"schema":4,"level":self.level,"loadout":self.loadout.to_json(),
             "scope_attributes":self.scope_attributes.as_ref().map(|attrs|attrs.iter().map(|(id,a)|(id,a.name())).collect::<BTreeMap<_,_>>()),
             "weapon_scope":self.weapon_scope,"weapon_view":self.weapon_view.max(1),
             "swap_gear":self.swap_gear.as_ref().map(Draft::to_json),"jewels":self.jewels,
             "ordinary_items":self.ordinary_items.iter().map(|r|json!({"slot":r.slot.key(),"set":r.set,"item":r.document})).collect::<Vec<_>>()});
-            if !self.item_sockets.is_empty() {
+            if !self.item_sockets.is_empty() || self.bound_spectre.is_some() {
                 doc["schema"] = json!(5);
                 doc["item_sockets"] = json!(
                     self.item_sockets
@@ -607,6 +615,10 @@ impl Workspace {
                         .map(item_sockets::Record::to_json)
                         .collect::<Vec<_>>()
                 );
+            }
+            if let Some(id) = &self.bound_spectre {
+                doc["schema"] = json!(6);
+                doc["bound_spectre"] = json!(id);
             }
             return doc;
         }
@@ -629,6 +641,7 @@ impl Workspace {
             3 => 7,
             4 => 9,
             5 => 10,
+            6 => 11,
             _ => return Err("Invalid loadout schema.".into()),
         };
         let keys = [
@@ -642,6 +655,7 @@ impl Workspace {
             "ordinary_items",
             "scope_attributes",
             "item_sockets",
+            "bound_spectre",
         ];
         if v.as_object()
             .is_none_or(|o| o.len() != fields || keys[..fields].iter().any(|k| !o.contains_key(*k)))
@@ -817,11 +831,12 @@ impl Workspace {
             scope_attributes,
             ordinary_items,
             item_sockets: Vec::new(),
+            bound_spectre: None,
         };
-        if schema == 5 {
+        if schema >= 5 {
             let rows = v["item_sockets"]
                 .as_array()
-                .filter(|rows| (1..=9).contains(&rows.len()))
+                .filter(|rows| rows.len() <= 9 && (schema >= 6 || !rows.is_empty()))
                 .ok_or("Malformed saved item socket groups.")?
                 .iter()
                 .map(item_sockets::Record::parse)
@@ -829,7 +844,49 @@ impl Workspace {
             workspace.validate_item_sockets(&rows, &Catalog::new(p))?;
             workspace.item_sockets = rows;
         }
+        if schema == 6 {
+            let id = v["bound_spectre"]
+                .as_str()
+                .ok_or("Malformed bound Spectre ID.")?;
+            workspace.set_bound_spectre(Some(id))?;
+        }
         Ok(workspace)
+    }
+    pub fn bound_spectre(&self) -> Option<&str> {
+        self.bound_spectre.as_deref()
+    }
+    pub fn set_bound_spectre(&mut self, candidate: Option<&str>) -> super::Result<()> {
+        if let Some(id) = candidate {
+            if !self
+                .loadout
+                .groups()
+                .iter()
+                .any(|g| g.gem() == BIND_SPECTRE)
+            {
+                return Err("Place a Bind Spectre gem before binding a monster.".into());
+            }
+            if catalog::spectres::load()?.lookup(id).is_none() {
+                return Err("This exact monster ID is not in the pinned Spectre catalogue.".into());
+            }
+        }
+        self.bound_spectre = candidate.map(str::to_owned);
+        Ok(())
+    }
+    pub fn remove_skill(&mut self, index: usize, r: &Catalog<'_>) -> super::Result<()> {
+        self.loadout = self.loadout.remove_skill_group(index, r)?;
+        self.clear_orphan_spectre();
+        Ok(())
+    }
+    fn clear_orphan_spectre(&mut self) {
+        if self.bound_spectre.is_some()
+            && !self
+                .loadout
+                .groups()
+                .iter()
+                .any(|g| g.gem() == BIND_SPECTRE)
+        {
+            self.bound_spectre = None;
+        }
     }
     pub fn equipped_craft(&self, slot: loadout::Slot, set: u8) -> Option<&Value> {
         let set = equip_scope(slot, set);

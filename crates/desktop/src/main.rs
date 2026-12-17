@@ -710,6 +710,10 @@ fn render_window(
                 let campaign_target = campaign_target.clone();
                 let keep_tree = keep_tree.clone();
                 let deferred_tree_refresh = deferred_tree_refresh.clone();
+                let snapshot_skill_views = Rc::new(RefCell::new(std::collections::BTreeMap::<
+                    i64,
+                    Rc<skill_browser::ViewState>,
+                >::new()));
                 let captured_resume = Rc::new(Cell::new(None::<builds::captured_gems::WeaponSet>));
                 let p = p.to_owned();
                 let stack = stack.downgrade();
@@ -917,7 +921,7 @@ fn render_window(
                                 skills.set_vexpand(true);
                                 skills.append_page(
                                     &workspace_view::skills(controller.clone()),
-                                    Some(&gtk::Label::new(Some("Skill draft"))),
+                                    Some(&gtk::Label::new(Some("Skill Gems"))),
                                 );
                                 skills.append_page(
                                     &reading_view::page(store.clone(), chosen.id, persistent),
@@ -978,6 +982,7 @@ fn render_window(
                     ));
                     let live_model = Rc::new(RefCell::new(model.clone()));
                     let gem_editor = {
+                        let snapshot_skill_views = snapshot_skill_views.clone();
                         let (store, dispatch) = (store.clone(), dispatch.clone());
                         let captured_resume = captured_resume.clone();
                         let selected_capture = captured_resume.take();
@@ -1038,6 +1043,11 @@ fn render_window(
                                 })
                             };
                             Some(skill_browser::GemEdit {
+                                view: snapshot_skill_views
+                                    .borrow_mut()
+                                    .entry(source.id)
+                                    .or_default()
+                                    .clone(),
                                 capture,
                                 save: Rc::new(move |target, id, level| {
                                     let change = dispatch
@@ -3627,6 +3637,161 @@ mod session_tests {
         assert_eq!(
             db.load_workspace(build.id, &release).unwrap().unwrap().1,
             draft
+        );
+        window.close();
+        settle();
+    }
+
+    #[test]
+    #[ignore = "requires a local GTK display"]
+    fn native_overview_and_skill_gems_share_editor_state_and_spectre_binding() {
+        gtk::init().unwrap();
+        let db = Rc::new(builds::Store::memory().unwrap());
+        let ranger = db
+            .create("Gem parity", "Ranger", "Pathfinder", false)
+            .unwrap();
+        let other = db
+            .create("Unbound witch", "Witch", "Infernalist", false)
+            .unwrap();
+        let release = catalog::default_release();
+        let repo = builds::drafts::Catalog::new(&release);
+        let mut draft = builds::drafts::Workspace::default();
+        for (i, name) in ["Volcano", "Detonate"].into_iter().enumerate() {
+            let item = catalog::search_gems(&release, catalog::Module::Skills, name)
+                .unwrap()
+                .into_iter()
+                .find(|row| row.name == name && repo.socketable_skill(&row.id).is_some())
+                .unwrap();
+            draft.place_skill(i, &item.id, &repo).unwrap();
+        }
+        draft
+            .place_skill(2, builds::drafts::BIND_SPECTRE, &repo)
+            .unwrap();
+        assert_eq!(draft.loadout.groups()[2].level(), Some(7));
+        db.save_workspace(ranger.id, 0, &draft, &release).unwrap();
+        db.select(ranger.id).unwrap();
+        let app = gtk::Application::builder()
+            .application_id("io.github.demonmagus.PlannerSkillParityQA")
+            .flags(gtk::gio::ApplicationFlags::NON_UNIQUE)
+            .build();
+        app.register(None::<&gtk::gio::Cancellable>).unwrap();
+        window_session(
+            &app,
+            &release,
+            false,
+            Some("overview"),
+            false,
+            Some(db.clone()),
+        );
+        let window = app.active_window().unwrap();
+        window.add_css_class("planner-app");
+        let root = window.child().unwrap();
+        settle();
+        let active = |name: &str| {
+            find(&root, |w| w.is_mapped() && w.widget_name() == name)
+                .unwrap_or_else(|| panic!("missing active {name}"))
+        };
+        let select = |page: &str| {
+            active(&format!("nav-{page}"))
+                .downcast::<gtk::ToggleButton>()
+                .unwrap()
+                .emit_clicked();
+            settle();
+        };
+        let chosen = || {
+            active("skill-inspector")
+                .downcast::<gtk::Stack>()
+                .unwrap()
+                .visible_child_name()
+        };
+        let button = |name: &str| active(name).downcast::<gtk::Button>().unwrap();
+        assert_eq!(chosen().as_deref(), Some("0"));
+        button("draft-gem-order-2").emit_clicked();
+        assert_eq!(chosen().as_deref(), Some("2"));
+        button("skill-collapse").emit_clicked();
+        select("skills");
+        assert_eq!(chosen().as_deref(), Some("2"));
+        assert_eq!(
+            button("skill-collapse").label().as_deref(),
+            Some("Expand skills")
+        );
+        button("choose-bound-spectre").emit_clicked();
+        settle();
+        let picker = gtk::Window::list_toplevels()
+            .into_iter()
+            .find(|w| w.is_mapped() && w.widget_name() == "bind-spectre-picker")
+            .unwrap();
+        let field = |name| find(&picker, |w| w.widget_name() == name).unwrap();
+        assert_eq!(
+            field("bind-spectre-count")
+                .downcast::<gtk::Label>()
+                .unwrap()
+                .text(),
+            "609 matching Spectres"
+        );
+        let query = field("bind-spectre-query")
+            .downcast::<gtk::SearchEntry>()
+            .unwrap();
+        query.set_text("zz-no-such-spectre-416d");
+        let save = field("bind-spectre-save")
+            .downcast::<gtk::Button>()
+            .unwrap();
+        assert!(!save.is_sensitive());
+        let pin = catalog::spectres::load().unwrap();
+        let expected = pin.search("Plague Harvester", None, catalog::spectres::Order::Name)[0];
+        query.set_text(&expected.id);
+        assert!(save.is_sensitive());
+        assert!(
+            field("bind-spectre-preview")
+                .downcast::<gtk::Label>()
+                .unwrap()
+                .text()
+                .contains(&expected.id)
+        );
+        save.emit_clicked();
+        settle();
+        assert!(!picker.is_visible());
+        select("overview");
+        assert_eq!(chosen().as_deref(), Some("2"));
+        let shown = active("bound-spectre-summary")
+            .downcast::<gtk::Label>()
+            .unwrap()
+            .text();
+        assert_eq!(
+            shown,
+            format!("{} · {} base Spirit", expected.name, expected.spirit)
+        );
+        let (_, saved) = db.load_workspace(ranger.id, &release).unwrap().unwrap();
+        assert_eq!(saved.bound_spectre(), Some(expected.id.as_str()));
+        assert_eq!(saved.loadout, draft.loadout);
+        assert_eq!(db.load_workspace(other.id, &release).unwrap(), None);
+        button("choose-bound-spectre").emit_clicked();
+        let picker = gtk::Window::list_toplevels()
+            .into_iter()
+            .find(|w| w.is_visible() && w.widget_name() == "bind-spectre-picker")
+            .unwrap();
+        find(&picker, |w| w.widget_name() == "bind-spectre-clear")
+            .unwrap()
+            .downcast::<gtk::Button>()
+            .unwrap()
+            .emit_clicked();
+        settle();
+        assert!(
+            db.load_workspace(ranger.id, &release)
+                .unwrap()
+                .unwrap()
+                .1
+                .bound_spectre()
+                .is_none()
+        );
+        select("skills");
+        assert_eq!(chosen().as_deref(), Some("2"));
+        assert!(
+            active("bound-spectre-summary")
+                .downcast::<gtk::Label>()
+                .unwrap()
+                .text()
+                .starts_with("No monster bound")
         );
         window.close();
         settle();

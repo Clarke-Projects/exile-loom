@@ -10,7 +10,7 @@ use std::rc::Rc;
 
 const PAGE_SIZE: usize = 96;
 
-fn render_detail(catalog: &Catalog, row: &Spectre) -> String {
+pub(super) fn render_detail(catalog: &Catalog, row: &Spectre) -> String {
     let optional = |v: Option<f64>, f: &dyn Fn(f64) -> String| {
         v.map(f)
             .unwrap_or_else(|| "Not supplied by pinned source".into())

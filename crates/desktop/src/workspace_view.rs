@@ -19,7 +19,6 @@ pub mod socket_editor;
 pub use gem_board::gem_board;
 type Changed = Rc<dyn Fn(&Workspace)>;
 type WorkspaceListeners = Rc<RefCell<Vec<Weak<dyn Fn()>>>>;
-type BoardRefresh = Rc<RefCell<Option<Weak<dyn Fn()>>>>;
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
 thread_local! {
@@ -56,6 +55,7 @@ pub struct Controller {
     id: i64,
     changed: Changed,
     workspace_listeners: WorkspaceListeners,
+    gem_view: Rc<gem_board::ViewState>,
 }
 impl Controller {
     pub fn open(build: &Build, release: &Path, store: Rc<Store>, changed: Changed) -> Result<Self> {
@@ -71,6 +71,7 @@ impl Controller {
             id: build.id,
             changed,
             workspace_listeners: Default::default(),
+            gem_view: Default::default(),
         })
     }
     pub(crate) fn edit(
@@ -898,10 +899,16 @@ pub fn gear(ctrl: Controller) -> gtk::Box {
 
 pub fn skills(ctrl: Controller) -> gtk::Box {
     let b = content();
-    b.append(&heading("Skill gem draft"));
-    b.append(&note(
-        "Click a skill gem or support socket to edit the current build.",
-    ));
+    b.append(&heading("Skill Gems"));
+    b.append(&gem_board(ctrl));
+    let panel = vertical(0);
+    panel.append(&scrolled(&b));
+    panel
+}
+
+/// An alternate control for the same workspace board, embedded identically
+/// on both surfaces. It never mounts or rebuilds a separate board.
+fn skill_list(ctrl: Controller) -> gtk::Expander {
     let advanced = gtk::Expander::new(Some("List editor"));
     advanced.set_widget_name("draft-list-editor");
     let fields = vertical(7);
@@ -968,10 +975,6 @@ pub fn skills(ctrl: Controller) -> gtk::Box {
     fields.append(&matches_status);
     let status = note("");
     fields.append(&status);
-    let deck = vertical(0);
-    b.append(&advanced);
-    b.append(&deck);
-    let board_after: BoardRefresh = Rc::new(RefCell::new(None));
     let entries = Rc::new(RefCell::new(Vec::<catalog::GemMatch>::new()));
     let paint_links: Rc<dyn Fn()> = {
         let (g, w, c, a, ll, button) = (
@@ -1020,16 +1023,14 @@ pub fn skills(ctrl: Controller) -> gtk::Box {
         })
     };
     let repaint: Rc<dyn Fn()> = {
-        let (g, d, c, after, rm, board_after) = (
+        let (g, c, after, rm) = (
             groups.downgrade(),
-            deck.downgrade(),
             ctrl.clone(),
             paint_links.clone(),
             remove_group.downgrade(),
-            board_after.clone(),
         );
         Rc::new(move || {
-            let (Some(g), Some(d), Some(rm)) = (g.upgrade(), d.upgrade(), rm.upgrade()) else {
+            let (Some(g), Some(rm)) = (g.upgrade(), rm.upgrade()) else {
                 return;
             };
             let w = c.snapshot();
@@ -1060,15 +1061,6 @@ pub fn skills(ctrl: Controller) -> gtk::Box {
                 index.min(tags.len() - 1) as u32
             });
             rm.set_sensitive(!tags.is_empty());
-            let notify = {
-                let weak = board_after.clone();
-                Rc::new(move || {
-                    if let Some(update) = weak.borrow().as_ref().and_then(Weak::upgrade) {
-                        update();
-                    }
-                })
-            };
-            replace(&d, &gem_board::board(c.clone(), notify));
             after();
         })
     };
@@ -1282,10 +1274,7 @@ pub fn skills(ctrl: Controller) -> gtk::Box {
             repaint.clone(),
         );
         remove_group.connect_clicked(move |_| {
-            let result = c.edit(|w, r| {
-                w.loadout = w.loadout.remove_skill_group(g.selected() as usize, r)?;
-                Ok(())
-            });
+            let result = c.edit(|w, r| w.remove_skill(g.selected() as usize, r));
             success(&s, result, || rf());
         });
     }
@@ -1327,15 +1316,13 @@ pub fn skills(ctrl: Controller) -> gtk::Box {
             success(&s, next, || repaint());
         });
     }
-    *board_after.borrow_mut() = Some(Rc::downgrade(&repaint));
+    ctrl.on_workspace_edit(&repaint);
     repaint();
-    b.connect_map(move |_| {
+    advanced.connect_map(move |_| {
         repaint();
         search_gems();
     });
-    let panel = vertical(0);
-    panel.append(&scrolled(&b));
-    panel
+    advanced
 }
 
 #[cfg(test)]
