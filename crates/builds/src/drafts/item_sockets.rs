@@ -12,6 +12,8 @@ use std::{
 };
 
 const AUGMENT_PREFIX: &str = "Metadata/Items/SoulCores/";
+const RUNEFORGED_RINGMAIL_GAUNTLETS: &str =
+    "Metadata/Items/Armours/Gloves/FourGlovesStrDex1Verisium";
 const MAX_SOCKETS: usize = 6;
 static CAPS: LazyLock<Value> = LazyLock::new(|| {
     serde_json::from_str(include_str!(
@@ -394,7 +396,12 @@ impl Workspace {
                         Some(amount),
                         Some(level),
                     ) if self.level.is_some_and(|actual| u64::from(actual) >= level)
-                        && !item.runeforged
+                        && (!item.runeforged
+                            // Independently replayed in the offline planner:
+                            // only this ordinary first-slot effect is verified.
+                            || (record.item == RUNEFORGED_RINGMAIL_GAUNTLETS
+                                && i == 0
+                                && id == "RuneFireGreater"))
                         && i < item.modeled_limit
                         && effect["local"] == false
                         && a.lines.iter().any(|line| effect["label"] == *line) =>
@@ -533,6 +540,50 @@ mod tests {
             "+18% to Cold Resistance"
         );
         assert_eq!(item["socket_stats"], json!([])); // bonded state has not been verified
+    }
+
+    #[test]
+    fn runeforged_desert_rune_counts_only_verified_first_socket() {
+        let path = catalog::default_release();
+        let c = Catalog::new(&path);
+        let mut w = Workspace::default();
+        w.equip_base(Slot::Gloves, Some(RUNEFORGED_RINGMAIL_GAUNTLETS), &c)
+            .unwrap();
+        let fire = Socket::Filled("RuneFireGreater".into());
+        w.set_item_sockets(
+            Slot::Gloves,
+            Some(vec![fire.clone(), Socket::Empty, fire]),
+            &c,
+        )
+        .unwrap();
+        w.level = Some(29);
+        assert_eq!(w.items(&path)[0]["socket_stats"], json!([]));
+        w.level = Some(30);
+        let items = w.items(&path);
+        assert_eq!(
+            items[0]["socket_stats"],
+            json!([[
+                "base_fire_damage_resistance_%",
+                18,
+                "Greater Desert Rune · socket 1"
+            ]])
+        );
+        assert_eq!(
+            items[0]["socket_details"][2]["effects"][0],
+            "+18% to Fire Resistance"
+        );
+        assert!(
+            !items[0]["socket_details"][0]["bonded_effects"]
+                .as_array()
+                .unwrap()
+                .is_empty()
+        );
+        assert!(
+            items[0]["socket_notes"][0]
+                .as_str()
+                .unwrap()
+                .contains("Socket 3")
+        );
     }
 
     #[test]

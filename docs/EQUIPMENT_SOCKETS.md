@@ -57,7 +57,9 @@ positions.
 The editor shows exact artwork, required levels, ordinary effect lines and
 separately labelled bonded effects. The draft sheet only applies its checked,
 level-eligible ordinary Fire/Cold Resistance rune effects; effects on
-Runeforged bases and positions beyond the checked ordinary capacity are shown,
-not counted. Unique/special/corrupted and socket-bonded rules are not inferred.
+Runeforged bases and positions beyond the checked ordinary capacity are generally
+shown, not counted. The independently verified exception is the ordinary +18%
+Fire Resistance from a level-eligible Greater Desert Rune in the first socket
+of Runeforged Ringmail Gauntlets; bonded bonuses are not applied. Unique/special/corrupted and socket-bonded rules are not inferred.
 Reproduce the ceiling table using `tools/export_item_socket_caps.py` with
 the offline planner HTML and the destination JSON path.
