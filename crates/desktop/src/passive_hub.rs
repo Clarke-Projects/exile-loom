@@ -92,7 +92,7 @@ pub(super) struct Hub {
     portrait: Texture,
     socket: Option<Texture>,
     lit_socket: Option<Texture>,
-    quest_icons: [rewards::Icons; campaign::HUB_SLOTS],
+    quest_icons: [Option<Texture>; campaign::HUB_SLOTS],
     access: Option<HubAccess>,
     states: Rc<Cell<[Marker; campaign::HUB_SLOTS]>>,
     choices: Rc<Cell<[u8; campaign::HUB_SLOTS]>>,
@@ -118,7 +118,7 @@ impl Hub {
             portrait,
             socket: socket("frame:AscendancyFrameNotableUnallocated"),
             lit_socket: socket("frame:AscendancyFrameNotableAllocated"),
-            quest_icons: std::array::from_fn(|slot| rewards::Icons::load(release, slot)),
+            quest_icons: std::array::from_fn(|slot| rewards::texture(release, slot)),
             access,
             states: Rc::new(Cell::new([Marker::Unmatched; campaign::HUB_SLOTS])),
             choices: Default::default(),
@@ -331,7 +331,7 @@ impl Hub {
                 t.append_texture(socket, &rect);
             }
             let selected = self.choices.get()[i];
-            let icon = self.quest_icons[i].choose(selected);
+            let icon = self.quest_icons[i].as_ref();
             if let Some(icon) = icon {
                 let edge = (r * 1.48).min(f64::from(icon.width().max(icon.height())));
                 let scale = edge / f64::from(icon.width().max(icon.height()));
