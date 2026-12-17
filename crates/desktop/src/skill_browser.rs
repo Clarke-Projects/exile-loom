@@ -932,15 +932,15 @@ fn open_gem_picker(
         let recorded = capture.is_some();
         let shown_id = RefCell::new(existing_id.clone());
         Rc::new(move |selected| {
+            if recorded {
+                return;
+            }
             let Some(level) = level.upgrade() else { return };
             let hits = hits.borrow();
             let id = hits.get(selected as usize).map(|row| &row.id);
-            let min = if recorded {
-                1.
-            } else {
-                id.and_then(|id| gem_picker::planned_minimum(id))
-                    .map_or(1., f64::from)
-            };
+            let min = id
+                .and_then(|id| gem_picker::planned_minimum(id))
+                .map_or(1., f64::from);
             level.set_range(min, highest);
             if shown_id.borrow().as_ref() != id {
                 let restored = if existing_id.as_ref() == id {
