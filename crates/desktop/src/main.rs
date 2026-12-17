@@ -1420,6 +1420,164 @@ mod session_tests {
         window.close();
         settle();
     }
+    #[test]
+    #[ignore = "requires a local GTK display"]
+    fn native_fresh_overview_all_gear_slots_and_both_weapon_sets() {
+        use loadout::Slot;
+        gtk::init().unwrap();
+        let db = Rc::new(builds::Store::memory().unwrap());
+        let release = catalog::default_release();
+        let build = db
+            .create("All gear slots QA", "Huntress", "Amazon", false)
+            .unwrap();
+        db.select(build.id).unwrap();
+        let app = gtk::Application::builder()
+            .application_id("io.github.demonmagus.AllEquipmentQA")
+            .flags(gtk::gio::ApplicationFlags::NON_UNIQUE)
+            .build();
+        app.register(None::<&gtk::gio::Cancellable>).unwrap();
+        window_session(
+            &app,
+            &release,
+            false,
+            Some("overview"),
+            false,
+            Some(db.clone()),
+        );
+        let window = app.active_window().unwrap();
+        let root = window.child().unwrap();
+        let wait = |name: &str| -> gtk::Widget {
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+            loop {
+                settle();
+                if let Some(w) = find(&root, |w| w.is_mapped() && w.widget_name() == name) {
+                    return w;
+                }
+                assert!(
+                    std::time::Instant::now() < deadline,
+                    "missing visible {name}"
+                );
+            }
+        };
+        let open = |name: &str| {
+            wait(name)
+                .downcast::<gtk::ToggleButton>()
+                .unwrap()
+                .emit_clicked()
+        };
+        let fill = |key: &str, label: &str| {
+            open("nav-overview");
+            open(&format!("overview-slot-{key}"));
+            let e = wait("inline-item-search")
+                .downcast::<gtk::SearchEntry>()
+                .unwrap();
+            e.set_text(label);
+            e.emit_by_name::<()>("activate", &[]);
+            let use_item = wait("inline-use-item").downcast::<gtk::Button>().unwrap();
+            assert!(use_item.is_sensitive(), "{key}: {label} must be selectable");
+            use_item.emit_clicked();
+            wait("inline-clear-slot");
+            let board = wait("overview-inventory");
+            let exact = find(&board, |w| {
+                w.widget_name() == format!("overview-slot-{key}")
+            })
+            .unwrap();
+            assert!(
+                find(&exact, |w| w
+                    .downcast_ref::<gtk::Label>()
+                    .is_some_and(|l| l.text() == label))
+                .is_some(),
+                "The {key} slot must now display {label}"
+            );
+        };
+        let cases = [
+            (Slot::MainHand, "main", "Hardwood Spear", "FourSpear1"),
+            (Slot::OffHand, "off", "Leather Buckler", "FourShieldDex1"),
+            (Slot::Helmet, "head", "Shabby Hood", "FourHelmetDex1"),
+            (Slot::Body, "body", "Leather Vest", "FourBodyDex1"),
+            (Slot::Gloves, "gloves", "Suede Bracers", "FourGlovesDex1"),
+            (Slot::Boots, "boots", "Rawhide Boots", "FourBootsDex1"),
+            (Slot::Amulet, "amulet", "Amber Amulet", "FourAmulet3"),
+            (Slot::Belt, "belt", "Rawhide Belt", "FourBelt1"),
+            (Slot::RingLeft, "ring1", "Ruby Ring", "FourRing3"),
+            (Slot::RingRight, "ring2", "Sapphire Ring", "FourRing4"),
+            (
+                Slot::LifeFlask,
+                "life",
+                "Lesser Life Flask",
+                "FourFlaskLife1",
+            ),
+            (
+                Slot::ManaFlask,
+                "mana",
+                "Lesser Mana Flask",
+                "FourFlaskMana1",
+            ),
+            (Slot::Charm1, "charm1", "Stone Charm", "FourCharm6"),
+            (Slot::Charm2, "charm2", "Thawing Charm", "FourCharm1"),
+            (Slot::Charm3, "charm3", "Staunching Charm", "FourCharm2"),
+        ];
+        for (slot, key, label, _) in cases {
+            fill(key, label);
+            if !matches!(
+                slot,
+                Slot::LifeFlask | Slot::ManaFlask | Slot::Charm1 | Slot::Charm2 | Slot::Charm3
+            ) {
+                let item_level = wait("inline-item-level")
+                    .downcast::<gtk::SpinButton>()
+                    .unwrap();
+                item_level.set_value(68.);
+                wait("inline-apply-item")
+                    .downcast::<gtk::Button>()
+                    .unwrap()
+                    .emit_clicked();
+                settle();
+            }
+            eprintln!("Verified Set I {key}: {label}");
+        }
+        let board = wait("inline-equipment");
+        find(&board, |w| {
+            w.downcast_ref::<gtk::ToggleButton>()
+                .is_some_and(|b| b.label().as_deref() == Some("Set II"))
+        })
+        .unwrap()
+        .downcast::<gtk::ToggleButton>()
+        .unwrap()
+        .set_active(true);
+        fill("main", "Attuned Wand");
+        fill("off", "Clasped Sceptre");
+
+        let (_, workspace) = db.load_workspace(build.id, &release).unwrap().unwrap();
+        assert_eq!(workspace.weapon_view, 2);
+        for (slot, _, label, suffix) in cases {
+            assert!(
+                workspace.loadout.equipped(slot).unwrap().ends_with(suffix),
+                "{label} persisted in the wrong slot"
+            );
+            if let Some(doc) = workspace.equipped_craft(slot, 1) {
+                assert_eq!(doc["item"]["itemLevel"], 68, "{label} edit did not save");
+            } else {
+                assert!(matches!(
+                    slot,
+                    Slot::LifeFlask | Slot::ManaFlask | Slot::Charm1 | Slot::Charm2 | Slot::Charm3
+                ));
+            }
+        }
+        let alt = workspace.swap_gear.unwrap();
+        assert!(
+            alt.equipped(Slot::MainHand)
+                .unwrap()
+                .ends_with("/FourWand3")
+        );
+        assert!(
+            alt.equipped(Slot::OffHand)
+                .unwrap()
+                .ends_with("/FourSceptre8")
+        );
+        assert_eq!(db.active().unwrap(), build.id);
+        window.close();
+        settle();
+    }
     fn rss_kib() -> u64 {
         std::fs::read_to_string("/proc/self/status")
             .unwrap()
