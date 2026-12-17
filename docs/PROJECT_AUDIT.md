@@ -21,19 +21,50 @@ native matrix, so it avoids running the same headless tests twice.
 
 ## BugStalker and the native UI
 
-Use **BugStalker** (`bs`) on a disposable process, never the running app with
-an owner's profile. For a known source-frame smoke:
+BugStalker (`bs`) is a **manual debugger check**, not one of the automated
+`project_audit.sh` results. A native release should record its own debugger
+evidence for the changed path; this headless fixture only verifies that the
+debugger can stop and unwind a real Exile Loom test. Do not attach to the
+owner's running app or use the owner's save profile.
 
-1. Build the patch tests with source info: `cargo test --locked --offline -p patches --no-run`.
-2. Run `bs TEST_EXECUTABLE -- --exact current::pull::tests::archive_surfaces_missing_and_mislabeled_pages`.
-3. Break on the regression's first source line in `pull.rs`, run, get a
-   backtrace, then continue. Verify both the expected breakpoint and a passing
-   test. An attach blocked by the OS is not a pass.
+From the Linux app directory, build an offline, debug-symbol-enabled test
+binary and select it from Cargo's output (not by taking the newest executable
+in a shared target directory). This fixture uses no network or save profile.
 
-For UI changes, run the focused GTK tests and recheck through the packaged
-launcher on an isolated XDG profile. Hashes, linters and unit tests cannot
-verify a click or rendered layout.
+```bash
+set -euo pipefail
+out=$(mktemp -d "${TMPDIR:-/tmp}/exile-bugstalker.XXXXXX")
+git rev-parse HEAD > "$out/source-revision.txt"
+bs --version > "$out/bugstalker-version.txt"
+export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$out/target}"
+export CARGO_INCREMENTAL=0 CARGO_PROFILE_TEST_DEBUG=0
+cargo --config 'profile.test.package.patches.debug=1' test \
+  --locked --offline -p patches --lib --no-run --message-format=json > "$out/build.json"
+exe=$(jq -er 'select(.reason=="compiler-artifact" and .target.name=="patches" and
+  .profile.test and .executable!=null) | .executable' "$out/build.json")
+printf '%s\n' "$exe" > "$out/executable.txt"
+rg -nF 'walk_current(&mut report, |_| Ok(response(first.clone' crates/patches/src/current/pull.rs
+script --quiet --return --flush \
+  --command "bs '$exe' -- --exact current::pull::tests::archive_surfaces_missing_and_mislabeled_pages --nocapture" \
+  "$out/bugstalker.log"
+```
 
+At the `(bs)` prompt, use `break pull.rs:479` (use the line printed above if
+it moves), then `run`, `backtrace`, `continue`, and `quit`. The breakpoint
+must actually be hit, the backtrace must resolve the named regression source
+frame, exactly one test must pass, and the debuggee must exit 0. An OS-denied
+trace, unresolved frame, or zero tests run is not a pass. Inspect the
+debuggee's exit in the transcript: `script --return` reports the debugger's
+exit, not necessarily the debuggee's.
+
+Use the same method for a focused Rust test of the affected native module,
+then recheck UI changes separately through `Run Exile Loom` in an isolated
+XDG profile. Hashes, linters and unit tests cannot verify a click or rendered
+layout. Preserve the revision, tool version and transcript in the release's
+`coordination/native-linux-verification-YYYY-MM-DD/<task>/` evidence folder
+(one level above the Linux app checkout); do not report an earlier transcript
+as a check of a later release. The round-socket source-frame example is
+`native-linux-verification-2026-12-17/round-sockets-and-app-audit/bugstalker-pass.log`.
 
 For decoder regressions, repeat the packaged GTK smoke under the restricted
 `XDG_DATA_DIRS` that previously hid the desktop WebP plugin. The exact hub

@@ -29,7 +29,6 @@ mod patch_artwork;
 mod patch_discovery_view;
 mod patch_recipe;
 mod patch_view;
-mod planned_skill_editor;
 mod reading_view;
 mod skill_browser;
 mod skill_layout;
@@ -1153,15 +1152,6 @@ fn render_window(
                                 }
                                 Ok(())
                             });
-                            let edit_panel = planned_skill_editor::page(
-                                store.clone(),
-                                shared.clone(),
-                                updated.clone(),
-                            );
-                            deck.append_page(
-                                &scrolled(&edit_panel),
-                                Some(&gtk::Label::new(Some("Edit Entangle"))),
-                            );
                             Some(gear_roll_editor::Edit {
                                 store: store.clone(),
                                 build: shared,
@@ -3300,6 +3290,104 @@ mod session_tests {
         );
         assert!(summary.contains("1 campaign reward"), "{summary}");
         assert_eq!(db.load_route(0).unwrap().unwrap().1, saved.to_json());
+        window.close();
+    }
+
+    #[test]
+    #[ignore = "requires a local GTK display and the pinned catalog"]
+    fn native_snapshot_has_one_skill_editor_and_keeps_reference_rolls() {
+        gtk::init().unwrap();
+        let db = Rc::new(builds::Store::memory().unwrap());
+        let build = db
+            .create("Shared editor QA", "Witch", "Infernalist", true)
+            .unwrap();
+        db.select(build.id).unwrap();
+        let backup = db.export_backup(build.id).unwrap();
+        let app = gtk::Application::builder()
+            .application_id("io.github.demonmagus.SharedEditorQA")
+            .flags(gtk::gio::ApplicationFlags::NON_UNIQUE)
+            .build();
+        app.register(None::<&gtk::gio::Cancellable>).unwrap();
+        window_session(
+            &app,
+            &catalog::default_release(),
+            false,
+            Some("skills"),
+            false,
+            Some(db.clone()),
+        );
+        let window = app.active_window().unwrap();
+        let root = window.child().unwrap();
+        settle();
+        let has_label = |text: &str| {
+            find(&root, |w| {
+                w.downcast_ref::<gtk::Label>()
+                    .is_some_and(|l| l.text() == text)
+            })
+        };
+        assert!(has_label("Edit Entangle").is_none());
+        assert!(
+            find(&root, |w| w.is_mapped()
+                && w.widget_name() == "skill-group-0")
+            .is_some()
+        );
+        let stack = find(&root, |w| {
+            w.downcast_ref::<gtk::Stack>()
+                .is_some_and(|s| s.child_by_name("equipment").is_some())
+        })
+        .and_downcast::<gtk::Stack>()
+        .unwrap();
+        stack.set_visible_child_name("equipment");
+        settle();
+        let click = |text: &str| {
+            let button = find(&root, |w| {
+                w.is_mapped()
+                    && w.downcast_ref::<gtk::Button>()
+                        .is_some_and(|b| b.label().as_deref() == Some(text))
+            })
+            .and_downcast::<gtk::Button>()
+            .unwrap_or_else(|| panic!("missing button: {text}"));
+            assert!(button.is_sensitive(), "disabled button: {text}");
+            button.emit_clicked();
+            settle();
+            button
+        };
+        click("Reference tools");
+        let roll_tab = has_label("Edit rolls").unwrap();
+        let notebook = roll_tab
+            .ancestor(gtk::Notebook::static_type())
+            .and_downcast::<gtk::Notebook>()
+            .unwrap();
+        let page = (0..notebook.n_pages())
+            .find(|&i| {
+                notebook
+                    .nth_page(Some(i))
+                    .is_some_and(|p| notebook.tab_label(&p).as_ref() == Some(&roll_tab))
+            })
+            .unwrap();
+        notebook.set_current_page(Some(page));
+        settle();
+        let spin = find(&notebook.nth_page(Some(page)).unwrap(), |w| {
+            w.is_mapped() && w.is::<gtk::SpinButton>()
+        })
+        .and_downcast::<gtk::SpinButton>()
+        .unwrap();
+        let initial = spin.value();
+        let adj = spin.adjustment();
+        let new_roll = if initial > adj.lower() {
+            adj.lower()
+        } else {
+            adj.upper()
+        };
+        assert_ne!(new_roll, initial);
+        spin.set_value(new_roll);
+        click("Save roll");
+        assert!(has_label("Roll saved. Overview and Gear Diff now use the new input.").is_some());
+        assert_ne!(db.export_backup(build.id).unwrap(), backup);
+        click("Undo last gear roll");
+        assert!(has_label("Previous gear roll restored.").is_some());
+        assert_eq!(spin.value(), initial);
+        assert_eq!(db.active().unwrap(), build.id);
         window.close();
     }
 
