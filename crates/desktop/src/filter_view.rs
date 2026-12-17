@@ -142,9 +142,16 @@ fn count_fmt(all: &[filters::Diagnostic]) -> (usize, usize) {
     (errors, all.len() - errors)
 }
 fn lint(text: &str, names: &BTreeSet<String>, info: &gtk::Label, log: &gtk::TextView) -> bool {
+    if text.trim().is_empty() {
+        info.set_text("No filter rules entered.");
+        log.buffer()
+            .set_text("Nothing to check yet. Open a filter, add build bases, or type a rule.");
+        return false;
+    }
     if text.len() > MAX_BYTES {
         info.set_text("Filter exceeds the 2 MB local editor limit.");
-        log.buffer().set_text("");
+        log.buffer()
+            .set_text("No diagnostics generated for an oversized filter.");
         return false;
     }
     let document = Document::parse(text);
@@ -178,7 +185,12 @@ fn lint(text: &str, names: &BTreeSet<String>, info: &gtk::Label, log: &gtk::Text
         };
         lines.push(format!("Warning · lines {loc}{more}: {m}"));
     }
-    log.buffer().set_text(&lines.join("\n"));
+    if lines.is_empty() {
+        log.buffer()
+            .set_text("No local diagnostics. Verify the filter in game before using it.");
+    } else {
+        log.buffer().set_text(&lines.join("\n"));
+    }
     errors == 0
 }
 fn buffer_text(v: &gtk::TextView) -> String {
@@ -244,7 +256,23 @@ pub fn page(win: &gtk::ApplicationWindow, release: &Path, active: Active) -> gtk
         .wide_handle(true)
         .vexpand(true)
         .build();
-    split.set_start_child(Some(&scrolled(&editor)));
+    let source_panel = gtk::Overlay::new();
+    source_panel.set_child(Some(&scrolled(&editor)));
+    let empty = label(
+        "No filter loaded. Open a .filter file, add build bases, or click here to type a rule.",
+    );
+    empty.set_widget_name("filter-empty-source");
+    empty.set_halign(gtk::Align::Center);
+    empty.set_valign(gtk::Align::Center);
+    empty.set_max_width_chars(40);
+    empty.set_margin_start(12);
+    empty.set_margin_end(12);
+    empty.add_css_class("planner-note");
+    empty.set_can_target(false);
+    source_panel.add_overlay(&empty);
+    split.set_start_child(Some(&source_panel));
+    log.buffer()
+        .set_text("No diagnostics yet. Use Check rules after opening or editing a filter.");
     split.set_end_child(Some(&detail));
     split.set_shrink_start_child(false);
     split.set_shrink_end_child(false);
@@ -261,12 +289,16 @@ pub fn page(win: &gtk::ApplicationWindow, release: &Path, active: Active) -> gtk
         let update = update.clone();
         let restore = restore.clone();
         let status = status.clone();
-        editor.buffer().connect_changed(move |_| {
+        let log = log.clone();
+        editor.buffer().connect_changed(move |buffer| {
+            empty.set_visible(buffer.char_count() == 0);
             if !update.get() {
                 manual.set(true);
                 dirty.set(true);
                 restore.set_sensitive(true);
                 status.set_text("Edited · check rules before exporting.");
+                log.buffer()
+                    .set_text("Rules changed. Run Check rules to view current diagnostics.");
             }
         });
     }
@@ -470,6 +502,61 @@ mod tests {
         assert!(out.contains("PlayEffect Cyan") && !out.contains("ItemLevel"));
         assert!(derive(BEGIN, &names).is_err());
     }
+    #[test]
+    #[ignore = "requires a local GTK display"]
+    fn native_loot_filter_editor_and_diagnostics_report_empty_states() {
+        gtk::init().unwrap();
+        fn widgets(w: &gtk::Widget) -> Vec<gtk::Widget> {
+            let mut out = vec![w.clone()];
+            let mut child = w.first_child();
+            while let Some(c) = child {
+                out.extend(widgets(&c));
+                child = c.next_sibling();
+            }
+            out
+        }
+        let win = gtk::ApplicationWindow::builder()
+            .default_width(1076)
+            .default_height(766)
+            .build();
+        let view = page(
+            &win,
+            &catalog::default_release(),
+            Rc::new(RefCell::new(Value::Null)),
+        );
+        win.set_child(Some(&view));
+        win.present();
+        let all = widgets(view.upcast_ref());
+        let placeholder = all
+            .iter()
+            .find(|w| w.widget_name() == "filter-empty-source")
+            .unwrap();
+        let mut boxes = all.iter().filter_map(|w| w.downcast_ref::<gtk::TextView>());
+        let source = boxes.next().unwrap();
+        let log = boxes.next().unwrap();
+        let check = all
+            .iter()
+            .filter_map(|w| w.downcast_ref::<gtk::Button>())
+            .find(|b| b.label().as_deref() == Some("Check rules"))
+            .unwrap();
+        assert!(placeholder.is_visible());
+        assert!(buffer_text(log).contains("No diagnostics yet"));
+        check.emit_clicked();
+        assert!(buffer_text(log).contains("Nothing to check yet"));
+        source.buffer().set_text("Hide\n    Rarity Normal\n");
+        assert!(!placeholder.is_visible());
+        assert!(buffer_text(log).contains("Rules changed."));
+        check.emit_clicked();
+        assert!(buffer_text(log).contains("No local diagnostics."));
+        source.buffer().set_text("");
+        assert!(placeholder.is_visible());
+        assert!(
+            buffer_text(source).is_empty(),
+            "the hint is never filter source"
+        );
+        win.close();
+    }
+
     #[test]
     fn canonical_no_unique_duplicates_or_flasks() {
         let names = catalog::base_names(&catalog::default_release()).unwrap();

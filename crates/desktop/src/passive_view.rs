@@ -186,6 +186,42 @@ impl Art {
         true
     }
 }
+// Keep Inspector art at or below its crop's device-pixel dimensions. A
+// snapshot preserves the original atlas pixels; only the declared logical
+// display size changes when the window moves between display scales.
+fn inspector_size(width: i32, height: i32, scale: f64) -> (i32, i32) {
+    let factor = (1. / scale.max(1.)).min(63. / f64::from(width.max(height).max(1)));
+    (
+        (f64::from(width) * factor).floor() as i32,
+        (f64::from(height) * factor).floor() as i32,
+    )
+}
+fn inspector_scale(picture: &gtk::Picture) -> f64 {
+    // Use fractional scale on runtimes that expose it (GDK ≥ 4.12), without
+    // raising Exile Loom's existing 4.10 minimum.
+    picture
+        .native()
+        .and_then(|native| native.surface())
+        .filter(|surface| surface.find_property("scale").is_some())
+        .map_or_else(
+            || f64::from(picture.scale_factor()),
+            |s| s.property::<f64>("scale"),
+        )
+}
+fn paint_inspector(picture: &gtk::Picture, texture: Option<&gtk::gdk::Texture>) {
+    let paintable = texture.and_then(|texture| {
+        let (w, h) = inspector_size(texture.width(), texture.height(), inspector_scale(picture));
+        if w <= 0 || h <= 0 {
+            return None;
+        }
+        let (w, h) = (w as f32, h as f32);
+        let snap = gtk::Snapshot::new();
+        snap.append_texture(texture, &gtk::graphene::Rect::new(0., 0., w, h));
+        snap.to_paintable(Some(&gtk::graphene::Size::new(w, h)))
+    });
+    picture.set_paintable(paintable.as_ref());
+    picture.set_visible(paintable.is_some());
+}
 fn str_val<'a>(v: &'a Value, field: &str) -> &'a str {
     v[field].as_str().unwrap_or("")
 }
@@ -906,7 +942,46 @@ fn page_inner(
     let side = vertical(6);
     side.set_size_request(205, 0);
     let portrait = gtk::Picture::new();
-    portrait.set_height_request(63);
+    portrait.set_widget_name("passive-inspector-art");
+    portrait.set_can_shrink(false);
+    let inspect_texture = Rc::new(RefCell::new(None::<gtk::gdk::Texture>));
+    portrait.connect_scale_factor_notify({
+        let texture = inspect_texture.clone();
+        move |p| paint_inspector(p, texture.borrow().as_ref())
+    });
+    // The inspector picture is initially hidden. Connect on its containing
+    // sidebar's map so the surface subscription doesn't depend on a selection.
+    let scale_subscription = Rc::new(RefCell::new(
+        None::<(gtk::gdk::Surface, gtk::glib::SignalHandlerId)>,
+    ));
+    side.connect_map({
+        let (picture, texture, subscription) = (
+            portrait.downgrade(),
+            inspect_texture.clone(),
+            scale_subscription.clone(),
+        );
+        move |side| {
+            let Some(p) = picture.upgrade() else { return };
+            paint_inspector(&p, texture.borrow().as_ref());
+            let Some(surface) = side.native().and_then(|native| native.surface()) else {
+                return;
+            };
+            if surface.find_property("scale").is_some() && subscription.borrow().is_none() {
+                let (picture, texture) = (picture.clone(), texture.clone());
+                let handler = surface.connect_notify_local(Some("scale"), move |_, _| {
+                    if let Some(p) = picture.upgrade() {
+                        paint_inspector(&p, texture.borrow().as_ref());
+                    }
+                });
+                subscription.replace(Some((surface, handler)));
+            }
+        }
+    });
+    side.connect_unmap(move |_| {
+        if let Some((surface, handler)) = scale_subscription.borrow_mut().take() {
+            surface.disconnect(handler);
+        }
+    });
     portrait.set_halign(gtk::Align::Start);
     portrait.set_visible(false);
     side.append(&portrait);
@@ -1622,8 +1697,8 @@ fn page_inner(
             picked.set(Some(i));
             title.set_text(&n.name);
             let texture = art.picture(d, on);
-            portrait.set_paintable(texture.as_ref());
-            portrait.set_visible(texture.is_some());
+            inspect_texture.replace(texture);
+            paint_inspector(&portrait, inspect_texture.borrow().as_ref());
             let mut tags = vec![
                 format!("#{} · {}", n.id, n.kind),
                 if on {
@@ -2715,6 +2790,17 @@ mod tests {
         );
     }
     #[test]
+    fn inspector_crops_never_expand_beyond_device_pixels() {
+        for (src, sizes) in [(34, [34, 22, 17]), (49, [49, 32, 24]), (1500, [63; 3])] {
+            for (scale, want) in [1., 1.5, 2.].into_iter().zip(sizes) {
+                let (w, h) = inspector_size(src, src, scale);
+                assert_eq!((w, h), (want, want));
+                assert!(f64::from(w.max(h)) * scale <= f64::from(src));
+            }
+        }
+        assert_eq!(inspector_size(49, 32, 1.5), (32, 21));
+    }
+    #[test]
     fn canvas_alloc_gate_matches_html_frontier_contract() {
         // The canvas click-to-allocate contract (HTML: "Click an adjacent
         // node to allocate it"): only unallocated frontier nodes allocate on
@@ -2796,6 +2882,104 @@ mod gtk_tests {
         }
         out
     }
+    #[test]
+    #[ignore = "requires a local GTK display"]
+    fn native_inspector_art_respects_source_pixels() {
+        gtk::init().unwrap();
+        let db = catalog::default_release();
+        let tree = catalog::tree(&db).unwrap();
+        let art = PINNED_ART.with(Clone::clone);
+        let index = tree
+            .nodes
+            .iter()
+            .map(|n| detail(n, &art, "Witch", &serde_json::from_str(&n.raw).unwrap()))
+            .collect::<Vec<_>>();
+        let mut cases = vec![("4739", true), ("46972", false)];
+        for kind in ["keystone", "mastery"] {
+            let representative = tree
+                .nodes
+                .iter()
+                .zip(&index)
+                .find(|(n, d)| {
+                    n.kind == kind && n.ascendancy.is_none() && art.picture(d, false).is_some()
+                })
+                .map(|(n, _)| n.id.as_str())
+                .unwrap();
+            cases.push((representative, false));
+        }
+        let doc = serde_json::json!({"character_class":"Witch","name":"QA","tree":[{"id":"4739"}]});
+        let view = page(&db, &doc);
+        let win = gtk::Window::builder()
+            .child(&view)
+            .default_width(1230)
+            .default_height(770)
+            .build();
+        crate::build_view::install_theme(&win);
+        win.present();
+        let all = widgets(view.upcast_ref());
+        let search = all
+            .iter()
+            .find(|w| w.widget_name() == "passive-node-search")
+            .unwrap()
+            .downcast_ref::<gtk::SearchEntry>()
+            .unwrap();
+        let picture = all
+            .iter()
+            .find(|w| w.widget_name() == "passive-inspector-art")
+            .unwrap()
+            .downcast_ref::<gtk::Picture>()
+            .unwrap();
+        for (id, on) in cases {
+            search.set_text(id);
+            search.emit_by_name::<()>("search-changed", &[]);
+            search.emit_by_name::<()>("activate", &[]);
+            let context = gtk::glib::MainContext::default();
+            while context.iteration(false) {}
+            let d = &index[tree.nodes.iter().position(|n| n.id == id).unwrap()];
+            let original = art.picture(d, on).unwrap();
+            let scale = inspector_scale(picture);
+            let want = inspector_size(original.width(), original.height(), scale);
+            if let Ok(scale_requested) = std::env::var("EXILE_EXPECT_INSPECTOR_SCALE") {
+                assert!(
+                    (scale - scale_requested.parse::<f64>().unwrap()).abs() < 0.01,
+                    "actual GTK scale {scale}"
+                );
+            }
+            eprintln!(
+                "{id} · {} @ {scale}× · source {}×{} → {}×{} logical",
+                if on { "allocated" } else { "unallocated" },
+                original.width(),
+                original.height(),
+                want.0,
+                want.1
+            );
+            let displayed = picture.paintable().expect(id);
+            assert_eq!(
+                (displayed.intrinsic_width(), displayed.intrinsic_height()),
+                want,
+                "{id} @ {scale}×"
+            );
+            assert!(scale * f64::from(want.0) <= f64::from(original.width()));
+            assert!(scale * f64::from(want.1) <= f64::from(original.height()));
+            if let Ok(directory) = std::env::var("EXILE_INSPECTOR_QA_CAPTURES") {
+                // Capture the real paintable at physical size, with a GTK renderer;
+                // do not resize a raster screenshot after the fact.
+                let snap = gtk::Snapshot::new();
+                displayed.snapshot(&snap, f64::from(want.0) * scale, f64::from(want.1) * scale);
+                let node = snap.to_node().unwrap();
+                win.renderer()
+                    .unwrap()
+                    .render_texture(&node, None::<&gtk::graphene::Rect>)
+                    .save_to_png(std::path::Path::new(&directory).join(format!(
+                        "{id}-{}-at-{scale}.png",
+                        if on { "allocated" } else { "unallocated" }
+                    )))
+                    .unwrap();
+            }
+        }
+        win.close();
+    }
+
     #[test]
     #[ignore = "requires a local GTK display"]
     fn native_passive_widgets() {

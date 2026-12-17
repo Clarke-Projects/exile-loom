@@ -887,6 +887,7 @@ fn new_view(release: &Path) -> (gtk::Box, Rc<View>) {
     change.set_selectable(true);
     root.append(&change);
     let left = vertical(7);
+    left.set_widget_name("craft-existing-pane");
     left.append(&label("Existing exact affixes"));
     let existing_list = gtk::ListBox::new();
     existing_list.set_widget_name("craft-existing-list");
@@ -919,6 +920,7 @@ fn new_view(release: &Path) -> (gtk::Box, Rc<View>) {
     record.set_sensitive(false);
     left.append(&record);
     let right = vertical(7);
+    right.set_widget_name("craft-outcomes-pane");
     let result_query = gtk::SearchEntry::builder()
         .placeholder_text("Filter candidate text or blocked reasons")
         .hexpand(true)
@@ -950,15 +952,17 @@ fn new_view(release: &Path) -> (gtk::Box, Rc<View>) {
     choose.append(&use_max);
     choose.append(&apply);
     right.append(&choose);
-    let split = gtk::Paned::builder()
-        .orientation(gtk::Orientation::Horizontal)
-        .position(315)
-        .wide_handle(true)
-        .vexpand(true)
-        .build();
-    split.set_start_child(Some(&left));
-    split.set_end_child(Some(&right));
-    root.append(&split);
+    // A wide workbench keeps the two editors side-by-side; narrow
+    // windows stack them once both measured minima cannot fit. A single
+    // workbench viewport keeps all controls reachable even when stacked.
+    let layout = crate::overview_layout::Layout::columns(&left, &right, 890, 38);
+    layout.set_widget_name("craft-workbench-columns");
+    let viewport = scrolled(&layout);
+    viewport.set_widget_name("craft-workbench-viewport");
+    viewport.set_policy(gtk::PolicyType::Never, gtk::PolicyType::Automatic);
+    viewport.set_propagate_natural_height(false);
+    viewport.set_min_content_height(180);
+    root.append(&viewport);
     let v = Rc::new(View {
         release: release.into(),
         pool: RefCell::new(None),
@@ -1140,6 +1144,45 @@ mod gtk_tests {
             std::thread::sleep(Duration::from_millis(12));
         }
     }
+    #[test]
+    #[ignore = "requires a local GTK display"]
+    fn native_craft_workbench_keeps_both_panes_inside_viewport() {
+        gtk::init().unwrap();
+        for (width, height) in [(1500, 1000), (1076, 766), (810, 720)] {
+            let view = page(&catalog::default_release());
+            let win = gtk::Window::builder()
+                .child(&view)
+                .default_width(width)
+                .default_height(height)
+                .build();
+            crate::build_view::install_theme(&win);
+            win.present();
+            let all = widgets(view.upcast_ref());
+            let find = |name| all.iter().find(|w| w.widget_name() == name).unwrap();
+            let viewport = find("craft-workbench-viewport");
+            let a = find("craft-existing-pane");
+            let b = find("craft-outcomes-pane");
+            wait_for(|| a.width() > 0 && b.width() > 0);
+            let ab = a.compute_bounds(viewport).unwrap();
+            let bb = b.compute_bounds(viewport).unwrap();
+            for bounds in [ab, bb] {
+                assert!(
+                    bounds.x() >= 0. && bounds.x() + bounds.width() <= viewport.width() as f32,
+                    "clipped at {width}×{height}: {bounds:?}"
+                );
+            }
+            if width == 810 {
+                assert!(bb.y() >= ab.y() + ab.height(), "narrow panes stack");
+            } else {
+                assert!(
+                    bb.x() >= ab.x() + ab.width(),
+                    "wide panes are separate columns"
+                );
+            }
+            win.close();
+        }
+    }
+
     #[test]
     #[ignore = "requires a local GTK display"]
     fn native_workbench_transmute_annul_and_restore() {
