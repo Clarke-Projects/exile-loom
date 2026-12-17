@@ -201,6 +201,8 @@ const HEFT: &str = "Metadata/Items/Gem/SupportGemHeft";
 const COLD_ATTUNEMENT: &str = "Metadata/Items/Gems/SupportGemColdInfusion";
 const ACCELERATED_GROWTH: &str = "Metadata/Items/Gems/SupportGemExplosiveGrowth";
 
+const PHYSICAL_MASTERY: &str = "Metadata/Items/Gems/SupportGemPhysicalMastery";
+
 fn draft_effect<'a>(detail: Option<&'a Value>, exact_id: &str) -> Option<&'a Value> {
     let detail = detail.filter(|d| d["state"] == "released")?;
     let mut effects = detail["effects"]
@@ -212,7 +214,7 @@ fn draft_effect<'a>(detail: Option<&'a Value>, exact_id: &str) -> Option<&'a Val
 }
 
 fn note_sources(report: &mut SkillReport, supports: &[String], allowed: &[&str]) {
-    report.sources.push("Draft projection only: character modifiers, rolled or socketed gear, passives, mitigation and encounter uptime are not included.".into());
+    report.sources.push("Draft projection only: only the sources listed as applied are included. Other equipment effects, passives, mitigation and encounter uptime are not included.".into());
     report.sources.extend(
         supports
             .iter()
@@ -244,6 +246,103 @@ pub fn draft_with_weapon(
     catalog_detail: Option<&Value>,
     main_hand: Option<&Value>,
 ) -> Result<SkillReport, &'static str> {
+    draft_calculation(
+        skill_id,
+        base_level,
+        supports,
+        catalog_detail,
+        main_hand,
+        &[],
+    )
+}
+
+/// Whole active-set equipment projection from a validated native workspace.
+/// Only two typed Entangle level stats are modeled, and only on exact base
+/// implicit or checked equipped ordinary-roll inputs. No prose or unique
+/// template range is promoted to an actual roll.
+pub fn draft_from_equipment(
+    skill_id: &str,
+    base_level: Option<u64>,
+    supports: &[String],
+    catalog_detail: Option<&Value>,
+    equipment: &[Value],
+) -> Result<SkillReport, &'static str> {
+    let mut slots = std::collections::BTreeSet::new();
+    if equipment
+        .iter()
+        .filter_map(|row| row["slot"].as_str())
+        .any(|slot| !slots.insert(slot))
+    {
+        return Err("Skill input must contain only one equipment record per active slot.");
+    }
+    let main_hand = equipment.iter().find(|row| row["slot"] == "main");
+    draft_calculation(
+        skill_id,
+        base_level,
+        supports,
+        catalog_detail,
+        main_hand,
+        equipment,
+    )
+}
+
+fn entangle_gear_levels(equipment: &[Value]) -> (u64, Vec<String>) {
+    let mut levels = 0;
+    let mut sources = Vec::new();
+    for item in equipment {
+        if item["catalog_base_units"] != true
+            || !matches!(
+                item["slot"].as_str(),
+                Some(
+                    "main"
+                        | "off"
+                        | "head"
+                        | "body"
+                        | "gloves"
+                        | "boots"
+                        | "belt"
+                        | "amulet"
+                        | "ring1"
+                        | "ring2"
+                )
+            )
+        {
+            continue;
+        }
+        let name = item["name"].as_str().unwrap_or("Equipped item");
+        for (field, evidence) in [
+            ("craft_stats", "exact ordinary roll"),
+            ("fixed_implicit_stats", "fixed base implicit"),
+        ] {
+            if field == "craft_stats" && item["craft_exact"] != true {
+                continue;
+            }
+            for stat in item[field].as_array().into_iter().flatten() {
+                let stat_name = match stat[0].as_str() {
+                    Some("spell_skill_gem_level_+") => "all Spell Skills",
+                    Some("physical_spell_skill_gem_level_+") => "all Physical Spell Skills",
+                    _ => continue,
+                };
+                if let Some(value) = stat[1].as_u64().filter(|v| (1..=20).contains(v)) {
+                    levels += value;
+                    sources.push(format!(
+                        "{name}: +{value} to Level of {stat_name} · {evidence}."
+                    ));
+                }
+            }
+        }
+    }
+    (levels, sources)
+}
+
+fn draft_calculation(
+    skill_id: &str,
+    base_level: Option<u64>,
+    supports: &[String],
+    catalog_detail: Option<&Value>,
+    main_hand: Option<&Value>,
+    equipment: &[Value],
+) -> Result<SkillReport, &'static str> {
     let level = base_level.ok_or("Record this skill’s base gem level to calculate a result.")?;
     if !(1..=20).contains(&level) {
         return Err("Base gem level must be from 1 to 20.");
@@ -255,16 +354,25 @@ pub fn draft_with_weapon(
     if skill_id == BLADE_PLUNGE {
         return blade_plunge_draft(level, supports, catalog_detail, main_hand);
     }
-    let mut r = base_reference(skill_id, level)
-        .ok_or("No checked damage curve is available for this exact skill and level.")?;
     if skill_id != ENTANGLE {
+        let mut r = base_reference(skill_id, level)
+            .ok_or("No checked damage curve is available for this exact skill and level.")?;
         note_sources(&mut r, supports, &[]);
         return Ok(r);
+    }
+    let (gear_levels, gear_sources) = entangle_gear_levels(equipment);
+    let mastery = seen.contains(PHYSICAL_MASTERY);
+    let effective = level + gear_levels + u64::from(mastery);
+    let mut r = base_reference(ENTANGLE, effective)
+        .ok_or("No checked Entangle damage curve is available at the resulting effective level.")?;
+    r.sources.extend(gear_sources);
+    if mastery {
+        r.sources.push("Physical Mastery: +1 to Level of Supported Physical Skills (pinned RePoE 1.0.0.4 and PoB2 v0.26.0).".into());
     }
     let heft = seen.contains(HEFT);
     let cold = seen.contains(COLD_ATTUNEMENT);
     let growth = seen.contains(ACCELERATED_GROWTH);
-    let recognized = [HEFT, COLD_ATTUNEMENT, ACCELERATED_GROWTH];
+    let recognized = [HEFT, COLD_ATTUNEMENT, ACCELERATED_GROWTH, PHYSICAL_MASTERY];
     note_sources(&mut r, supports, &recognized);
     if heft {
         r.sources.push("Heft: 30% more maximum Physical Hit Damage only; no extra minimum damage or direct increase to the cold component. 120% base cost multiplier.".into());
@@ -275,13 +383,16 @@ pub fn draft_with_weapon(
     if growth {
         r.sources.push("Accelerated Growth: separate triggered skill when a plant Overgrows; not modeled as part of these individual Entangle hits.".into());
     }
+    if !supports.is_empty() && supports.iter().all(|id| recognized.contains(&id.as_str())) {
+        r.sources.push("Support cost multipliers verified in RePoE 1.0.0.4 and PoB2 v0.26.0: Heft 120%; Cold Attunement, Accelerated Growth and Physical Mastery 100%.".into());
+    }
     let cost_is_known = supports.iter().all(|id| recognized.contains(&id.as_str()));
     let mana = draft_effect(catalog_detail, "EntanglePlayer")
-        .and_then(|e| e["levels"][level.to_string()]["costs"]["Mana"].as_u64())
+        .and_then(|e| e["levels"][effective.to_string()]["costs"]["Mana"].as_u64())
         .filter(|&n| n <= 10_000);
     if let Some(base_mana) = mana {
         r.sources.push(format!(
-            "Pinned RePoE Entangle base cost at level {level}: {base_mana} Mana."
+            "Pinned RePoE Entangle base cost at effective level {effective}: {base_mana} Mana."
         ));
     }
     if !cost_is_known {
@@ -290,7 +401,7 @@ pub fn draft_with_weapon(
     for p in &mut r.parts {
         let phys_min = p.minimum;
         let phys_max = p.maximum;
-        if heft || cold {
+        if heft || cold || effective != level {
             let maximum = if heft {
                 (phys_max * 1.3).round()
             } else {
@@ -303,7 +414,7 @@ pub fn draft_with_weapon(
             p.average = Some((p.minimum + p.maximum) / 2.);
             p.kind = Basis::DraftSubtotal;
             p.note = Some(format!(
-                "Before crit or mitigation: Physical {phys_min}–{maximum}{}; no gear, passives, unmodeled supports or overlap.",
+                "Before crit or mitigation: Physical {phys_min}–{maximum}{}; no other gear effects, passives, unmodeled supports or overlap.",
                 if cold {
                     format!(" + Cold {cold_min}–{cold_max}")
                 } else {
@@ -559,6 +670,68 @@ pub fn evaluate(b: &Value, options: minions::MinionOptions) -> Vec<SkillReport> 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn exact_selected_spell_level_roll_and_physical_mastery_change_entangle_curve() {
+        let set_1 = [
+            serde_json::json!({"name":"Attuned Wand","slot":"main","catalog_base_units":true,"craft_exact":true,
+                "craft_stats":[["spell_skill_gem_level_+",3,"Exact spell level"],["cold_spell_skill_gem_level_+",5,"Cold only"]]}),
+            serde_json::json!({"name":"Amulet","slot":"amulet","catalog_base_units":true,
+                "fixed_implicit_stats":[["physical_spell_skill_gem_level_+",1,"Fixed base implicit"]]}),
+        ];
+        let set_2 = [
+            serde_json::json!({"name":"Another Wand","slot":"main","catalog_base_units":true,
+                "craft_stats":[["spell_skill_gem_level_+",3,"Unverified; not a checked roll"]],
+                "verified_template_lines":["+3 to Level of all Spell Skills"]}),
+            set_1[1].clone(),
+        ];
+        let detail = serde_json::json!({"state":"released","effects":[{"id":"EntanglePlayer",
+            "levels":{"22":{"costs":{"Mana":116}},"25":{"costs":{"Mana":154}}}}]});
+        let supports = [PHYSICAL_MASTERY.into()];
+        let lvl_25 =
+            draft_from_equipment(ENTANGLE, Some(20), &supports, Some(&detail), &set_1).unwrap();
+        let lvl_22 =
+            draft_from_equipment(ENTANGLE, Some(20), &supports, Some(&detail), &set_2).unwrap();
+        assert_eq!(lvl_25.effective_level, 25);
+        assert_eq!(lvl_22.effective_level, 22);
+        assert_eq!(
+            (lvl_25.parts[0].minimum, lvl_25.parts[0].maximum),
+            (211., 317.)
+        );
+        assert_eq!(
+            (lvl_22.parts[0].minimum, lvl_22.parts[0].maximum),
+            (144., 216.)
+        );
+        assert_eq!(
+            (lvl_25.parts[0].mana_per_use, lvl_22.parts[0].mana_per_use),
+            (Some(154.), Some(116.))
+        );
+        assert_eq!(lvl_25.parts[0].kind, Basis::DraftSubtotal);
+        assert!(
+            lvl_25
+                .sources
+                .iter()
+                .any(|s| s.contains("Attuned Wand: +3"))
+        );
+        assert!(
+            lvl_25
+                .sources
+                .iter()
+                .any(|s| s.contains("Physical Mastery: +1"))
+        );
+        assert!(lvl_22.sources.iter().all(|s| !s.contains("Another Wand")));
+        assert!(draft_from_equipment(ENTANGLE, None, &supports, None, &set_1).is_err());
+        assert!(
+            draft_from_equipment(
+                ENTANGLE,
+                Some(20),
+                &supports,
+                None,
+                &[set_1[0].clone(), set_2[0].clone()]
+            )
+            .is_err()
+        );
+    }
+
     #[test]
     fn new_build_does_not_infer_levels_or_hide_linked_entangle_subtotals() {
         let detail = serde_json::json!({"state":"released","effects":[{"id":"EntanglePlayer",
