@@ -5,14 +5,13 @@ Obtain v0.26.0 src/Data/Gems.lua from PathOfBuildingCommunity/PathOfBuilding-PoE
 and pass its path. No network is needed by this script.
 """
 import argparse
-from collections import Counter, defaultdict
 import hashlib
 import json
-from pathlib import Path
 import re
 import sqlite3
 import tarfile
-
+from collections import Counter, defaultdict
+from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 LEGACY = ROOT.parent / "My build"
@@ -50,14 +49,14 @@ def load_curves():
         for stem, sha in POB_FILES.items():
             text = member(archive, f"pob/src/Data/Skills/{stem}.lua", sha).decode()
             for effect, block in re.findall(
-                r'^skills\["([^"]+)"\]\s*=\s*\{(.*?)^\}', text, re.S | re.M
+                r'^skills\["([^"]+)"\]\s*=\s*\{(.*?)^\}', text, re.DOTALL | re.MULTILINE
             ):
-                levels = re.search(r"^\tlevels = \{(.*?)^\t\}", block, re.S | re.M)
+                levels = re.search(r"^\tlevels = \{(.*?)^\t\}", block, re.DOTALL | re.MULTILINE)
                 if levels:
                     pairs = re.findall(
                         r"^\s*\[(\d+)\] = \{[^\n]*?levelRequirement = (\d+),",
                         levels[1],
-                        re.M,
+                        re.MULTILINE,
                     )
                     assert len({gem for gem, _ in pairs}) == len(pairs), effect
                     found = {int(gem): int(char) for gem, char in pairs}
@@ -74,10 +73,10 @@ def main():
     args = parser.parse_args()
     text = checked(args.pob_gems.read_bytes(), GEMS_SHA).decode()
     pob = defaultdict(list)
-    for _, block in re.findall(r'^\t\["([^"]+)"\] = \{(.*?)^\t\},', text, re.S | re.M):
+    for _, block in re.findall(r'^\t\["([^"]+)"\] = \{(.*?)^\t\},', text, re.DOTALL | re.MULTILINE):
         fields = dict(re.findall(
             r'^\t\t(gameId|grantedEffectId|reqStr|reqDex|reqInt|Tier|naturalMaxLevel)\s*=\s*(".*?"|\d+),',
-            block, re.M,
+            block, re.MULTILINE,
         ))
         if "gameId" in fields:
             pob[fields["gameId"].strip('"')].append(fields)
@@ -86,9 +85,10 @@ def main():
         raw = json.loads(member(archive, "rep-skill_gems.min.json", RAW_SHA))
     effects = load_curves()
     curves = []
+    entries: dict[str, dict[str, list[int | str | list[int]]]] = {"skills": {}, "supports": {}}
     output = {"schema": 1, "catalog": "1.0.0.4", "pob": "v0.26.0",
               "source_sha256": {"Gems.lua": GEMS_SHA, "rep-skill_gems.min.json": RAW_SHA, **POB_FILES},
-              "curves": curves, "skills": {}, "supports": {}}
+              "curves": curves, **entries}
     coverage = Counter()
     for module, target in [("skill-gems", "skills"), ("support-gems", "supports")]:
         with sqlite3.connect((RELEASE / f"{module}.sqlite").resolve().as_uri() + "?mode=ro", uri=True) as db:
@@ -123,7 +123,7 @@ def main():
                 coverage[target + " verified"] += 1
                 if levels not in curves:
                     curves.append(levels)
-                output[target][gem_id] = [first, natural_max, curves.index(levels), weights, effect]
+                entries[target][gem_id] = [first, natural_max, curves.index(levels), weights, effect]
     result = json.dumps(output, sort_keys=True, separators=(",", ":"), ensure_ascii=False) + "\n"
     if args.check:
         assert OUT.read_text() == result, "requirement export changed"
