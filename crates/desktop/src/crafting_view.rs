@@ -191,6 +191,7 @@ struct View {
     use_max: gtk::Button,
     selection: gtk::Label,
     status: gtk::Label,
+    status_detail: gtk::Label,
     detail: gtk::Label,
     change: gtk::Label,
     card: gtk::Box,
@@ -700,13 +701,21 @@ impl View {
                 } else {
                     String::new()
                 };
-                self.status.set_text(&format!("{} · {} prefixes / {} suffixes · {} eligible additions · {} excluded · {} · pool {}{next} · server odds unavailable",
-                    p.provenance.currency.name,counts[0],counts[1],p.candidates.len(),p.excluded.len(),p.provenance.ruleset,p.provenance.native_pool_id));
+                // The main status keeps the actionable summary; provenance
+                // (ruleset id, pool id) moves to a dim detail line so the
+                // primary line stays scannable.
+                self.status.set_text(&format!("{} · {} prefixes / {} suffixes · {} eligible additions · {} excluded{next} · server odds unavailable",
+                    p.provenance.currency.name,counts[0],counts[1],p.candidates.len(),p.excluded.len()));
+                self.status_detail.set_text(&format!(
+                    "Ruleset {} · pool {}",
+                    p.provenance.ruleset, p.provenance.native_pool_id
+                ));
                 self.cached.replace(Some(p));
             }
             Err(e) => {
                 self.cached.take();
                 self.status.set_text(&format!("Operation blocked: {e}"));
+                self.status_detail.set_text("");
             }
         }
         self.rebuild_results();
@@ -750,6 +759,25 @@ impl View {
                 self.candidates.append(&label(&s));
             }
             self.shown_results.replace(items);
+        }
+        // An empty list never reads as a broken panel: explain the state.
+        if self.shown_results.borrow().is_empty() {
+            let hint = if self.item.borrow().is_some() {
+                "No matching outcomes — adjust the filter or pick another currency."
+            } else {
+                "Open a base above to see eligible outcomes."
+            };
+            let l = label(hint);
+            l.add_css_class("dim-label");
+            l.set_wrap(true);
+            l.set_xalign(0.0);
+            l.set_margin_top(10);
+            l.set_margin_bottom(10);
+            l.set_margin_start(10);
+            let row = gtk::ListBoxRow::new();
+            row.set_selectable(false);
+            row.set_child(Some(&l));
+            self.candidates.append(&row);
         }
         self.select_result();
         self.preselect_first_result();
@@ -969,7 +997,7 @@ impl View {
         if let Some(entry) = rows.iter().find(|r| r.name == pool.base_name)
             && let Ok(detail) = serde_json::from_str::<serde_json::Value>(&entry.detail)
             && let Some(art) = detail["art"].as_str()
-            && let Some(pic) = crate::catalog_art::picture_scaled(art, &pool.base_name, 64, 64)
+            && let Some(pic) = crate::catalog_art::picture_scaled(art, &pool.base_name, 88, 88)
         {
             self.card_art.append(&pic);
         }
@@ -1073,7 +1101,7 @@ fn new_view(release: &Path) -> (gtk::Box, Rc<View>) {
     // The "Currency workbench" sub-tab titles the page and the item card
     // hint plus tile tooltips teach the drag/click interaction, so the page
     // opens straight into the picker to keep the workbench above the fold.
-    root.set_spacing(5);
+    root.set_spacing(8);
     let filter = gtk::SearchEntry::builder()
         .placeholder_text("Find an ordinary base by name or ID")
         .hexpand(true)
@@ -1099,16 +1127,19 @@ fn new_view(release: &Path) -> (gtk::Box, Rc<View>) {
     scratch_files.append(&save_scratch);
     // Item card: the drop target. Art, rarity color and state come from the
     // pinned catalog only; nothing here asserts game mechanics.
-    let card = gtk::Box::new(gtk::Orientation::Horizontal, 12);
+    let card = gtk::Box::new(gtk::Orientation::Horizontal, 14);
     card.set_widget_name("craft-item-card");
     card.add_css_class("boxed-list");
+    card.set_margin_top(4);
+    card.set_margin_bottom(2);
     let card_art = vertical(0);
     card_art.set_valign(gtk::Align::Center);
     card.append(&card_art);
-    let card_text = vertical(3);
+    let card_text = vertical(5);
     card_text.set_hexpand(true);
     card_text.set_valign(gtk::Align::Center);
     let card_title = label("");
+    card_title.add_css_class("title-2");
     card_title.set_wrap(true);
     card_title.set_xalign(0.0);
     let card_meta = label("");
@@ -1135,8 +1166,9 @@ fn new_view(release: &Path) -> (gtk::Box, Rc<View>) {
     tiles.set_homogeneous(true);
     tiles.set_min_children_per_line(3);
     tiles.set_max_children_per_line(9);
-    tiles.set_column_spacing(6);
-    tiles.set_row_spacing(6);
+    tiles.set_column_spacing(10);
+    tiles.set_row_spacing(10);
+    tiles.set_margin_top(2);
     root.append(&tiles);
     let item_level = gtk::SpinButton::with_range(1., 100., 1.);
     item_level.set_value(80.);
@@ -1160,6 +1192,7 @@ fn new_view(release: &Path) -> (gtk::Box, Rc<View>) {
     let mirror = gtk::CheckButton::with_label("Mirrored");
     let special = gtk::CheckButton::with_label("Special / unverified state");
     let item_controls = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+    item_controls.add_css_class("craft-controls-strip");
     item_controls.append(&label("Item level"));
     item_controls.append(&item_level);
     item_controls.append(&label("Rarity"));
@@ -1177,27 +1210,39 @@ fn new_view(release: &Path) -> (gtk::Box, Rc<View>) {
     status.set_widget_name("craft-status");
     status.set_selectable(true);
     root.append(&status);
+    let status_detail = label("");
+    status_detail.set_widget_name("craft-status-detail");
+    status_detail.add_css_class("dim-label");
+    status_detail.set_wrap(true);
+    status_detail.set_xalign(0.0);
+    status_detail.set_selectable(true);
+    root.append(&status_detail);
     let change = label("");
     change.set_widget_name("craft-changed");
     change.set_selectable(true);
     root.append(&change);
-    let left = vertical(5);
+    let left = vertical(8);
     left.set_widget_name("craft-existing-pane");
-    left.append(&label("Existing exact affixes"));
+    let left_heading = label("Existing exact affixes");
+    left_heading.add_css_class("title-4");
+    left.append(&left_heading);
     let existing_list = gtk::ListBox::new();
     existing_list.set_widget_name("craft-existing-list");
     existing_list.add_css_class("boxed-list");
     let existing_scroll = scrolled(&existing_list);
-    existing_scroll.set_min_content_height(65);
+    existing_scroll.set_min_content_height(90);
     existing_scroll.set_vexpand(true);
     left.append(&existing_scroll);
     let remove = gtk::Button::with_label("Remove selected scratch entry");
     remove.set_sensitive(false);
+    remove.set_hexpand(true);
     let undo = gtk::Button::with_label("Undo scratch edit");
     undo.set_sensitive(false);
+    undo.set_hexpand(true);
     let redo = gtk::Button::with_label("Redo scratch edit");
     redo.set_widget_name("craft-redo");
     redo.set_sensitive(false);
+    redo.set_hexpand(true);
     redo.set_tooltip_text(Some("Ctrl+Shift+Z"));
     let buttons = gtk::Box::new(gtk::Orientation::Horizontal, 6);
     buttons.append(&remove);
@@ -1207,6 +1252,7 @@ fn new_view(release: &Path) -> (gtk::Box, Rc<View>) {
     let choose_remove = gtk::Button::with_label("Choose selected modifier as currency removal");
     choose_remove.set_visible(false);
     choose_remove.set_sensitive(false);
+    choose_remove.set_hexpand(true);
     left.append(&choose_remove);
     let existing_pick = gtk::DropDown::from_strings(&[]);
     existing_pick.set_widget_name("craft-existing-picker");
@@ -1218,8 +1264,9 @@ fn new_view(release: &Path) -> (gtk::Box, Rc<View>) {
     left.append(&existing_form);
     let record = gtk::Button::with_label("Record existing modifier");
     record.set_sensitive(false);
+    record.set_hexpand(true);
     left.append(&record);
-    let right = vertical(5);
+    let right = vertical(8);
     right.set_widget_name("craft-outcomes-pane");
     let result_query = gtk::SearchEntry::builder()
         .placeholder_text("Filter candidate text or blocked reasons")
@@ -1235,6 +1282,7 @@ fn new_view(release: &Path) -> (gtk::Box, Rc<View>) {
     let use_min = gtk::Button::with_label("Use minimum");
     let use_max = gtk::Button::with_label("Use maximum");
     let apply = gtk::Button::with_label("Apply chosen branch to scratch");
+    apply.add_css_class("suggested-action");
     let choose = gtk::Box::new(gtk::Orientation::Horizontal, 6);
     choose.append(&use_min);
     choose.append(&use_max);
@@ -1263,7 +1311,7 @@ fn new_view(release: &Path) -> (gtk::Box, Rc<View>) {
     candidates.set_widget_name("craft-candidates");
     candidates.add_css_class("boxed-list");
     let results_scroll = scrolled(&candidates);
-    results_scroll.set_min_content_height(60);
+    results_scroll.set_min_content_height(120);
     results_scroll.set_vexpand(true);
     right.append(&results_scroll);
     // A wide workbench keeps the two editors side-by-side; narrow
@@ -1315,6 +1363,7 @@ fn new_view(release: &Path) -> (gtk::Box, Rc<View>) {
         use_max,
         selection,
         status,
+        status_detail,
         detail,
         change,
         card,
@@ -1527,7 +1576,15 @@ fn new_view(release: &Path) -> (gtk::Box, Rc<View>) {
     {
         let css = gtk::CssProvider::new();
         css.load_from_data(
-            ".craft-drop-ok { outline: 3px solid #57e389; outline-offset: 2px; }\n.craft-drop-bad { outline: 3px solid #ff7b72; outline-offset: 2px; }",
+            ".craft-drop-ok { outline: 3px solid #57e389; outline-offset: 2px; }\n\
+             .craft-drop-bad { outline: 3px solid #ff7b72; outline-offset: 2px; }\n\
+             #craft-item-card { background: rgba(255,255,255,0.045); border: 1px solid rgba(255,255,255,0.13); border-radius: 14px; padding: 14px 16px; }\n\
+             #craft-item-card button { background: rgba(255,255,255,0.06); border-radius: 9px; }\n\
+             .craft-controls-strip { background: rgba(255,255,255,0.03); border: 1px solid rgba(255,255,255,0.08); border-radius: 10px; padding: 8px 12px; }\n\
+             #craft-currency-tiles button { min-width: 104px; min-height: 98px; padding: 10px 6px; border-radius: 12px; }\n\
+             #craft-currency-tiles button.suggested-action { outline: 2px solid #57e389; outline-offset: -2px; }\n\
+             #craft-status-detail { font-size: smaller; }\n\
+             #craft-candidates row { padding: 4px 8px; }\n",
         );
         if let Some(display) = gtk::gdk::Display::default() {
             gtk::style_context_add_provider_for_display(
@@ -1585,10 +1642,10 @@ fn build_tiles(v: &Rc<View>, grid: &gtk::FlowBox) {
         tile.set_widget_name(&format!("craft-tile-{}", spec.idx));
         tile.set_tooltip_text(Some(&tip));
         tile.set_hexpand(true);
-        let col = vertical(3);
+        let col = vertical(5);
         match art
             .as_deref()
-            .and_then(|a| crate::catalog_art::picture_scaled(a, spec.full, 40, 40))
+            .and_then(|a| crate::catalog_art::picture_scaled(a, spec.full, 56, 56))
         {
             Some(pic) => col.append(&pic),
             None => {
@@ -1613,8 +1670,8 @@ fn build_tiles(v: &Rc<View>, grid: &gtk::FlowBox) {
         if !spec.hazard {
             let ds = gtk::DragSource::new();
             ds.set_actions(gtk::gdk::DragAction::COPY);
-            if let Some(tex) = art.as_deref().and_then(|a| orb_texture(a, 48)) {
-                ds.set_icon(Some(&tex), 24, 24);
+            if let Some(tex) = art.as_deref().and_then(|a| orb_texture(a, 64)) {
+                ds.set_icon(Some(&tex), 32, 32);
             }
             {
                 let idx = spec.idx;
