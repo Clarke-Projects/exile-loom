@@ -1,7 +1,7 @@
 //! Central portrait furniture, separate from the allocatable passive graph.
 use super::{Art, Projection};
 use calc::campaign::{self, State};
-use gtk::cairo::{Context, FontSlant, FontWeight, LinearGradient};
+use gtk::cairo::{FontSlant, FontWeight, LinearGradient};
 use gtk::gdk::Texture;
 use gtk::prelude::*;
 use gtk4 as gtk;
@@ -92,7 +92,7 @@ pub(super) struct Hub {
     portrait: Texture,
     socket: Option<Texture>,
     lit_socket: Option<Texture>,
-    quest_icons: [Option<Texture>; campaign::HUB_SLOTS],
+    quest_icons: [rewards::SocketArt; campaign::HUB_SLOTS],
     clan_icons: [Option<Texture>; 2],
     access: Option<HubAccess>,
     states: Rc<Cell<[Marker; campaign::HUB_SLOTS]>>,
@@ -119,7 +119,7 @@ impl Hub {
             portrait,
             socket: socket("frame:AscendancyFrameNotableUnallocated"),
             lit_socket: socket("frame:AscendancyFrameNotableAllocated"),
-            quest_icons: std::array::from_fn(|slot| rewards::texture(release, slot)),
+            quest_icons: rewards::socket_textures(),
             clan_icons: rewards::clan_textures(release),
             access,
             states: Rc::new(Cell::new([Marker::Unmatched; campaign::HUB_SLOTS])),
@@ -338,35 +338,10 @@ impl Hub {
                 t.append_texture(socket, &rect);
             }
             let selected = self.choices.get()[i];
-            let icon = self.quest_icons[i].as_ref();
-            if clan {
-                for (n, texture) in self.clan_icons.iter().enumerate() {
-                    let Some(texture) = texture else { continue };
-                    let at = x + if n == 0 { -r * 0.41 } else { r * 0.41 };
-                    let active = usize::from(selected) == n + 1;
-                    if active {
-                        t.append_color(
-                            &gtk::gdk::RGBA::new(0.9, 0.69, 0.3, 0.32),
-                            &Self::rect(at, y, r * 0.39),
-                        );
-                    }
-                    t.push_opacity(if active { 1. } else { 0.56 });
-                    t.append_texture(texture, &Self::rect(at, y, r * 0.39));
-                    t.pop();
-                }
-            } else if let Some(icon) = icon {
-                let edge = (r * 1.48).min(f64::from(icon.width().max(icon.height())));
-                let scale = edge / f64::from(icon.width().max(icon.height()));
-                let width = f64::from(icon.width()) * scale;
-                let height = f64::from(icon.height()) * scale;
-                let bounds = gtk::graphene::Rect::new(
-                    (x - width / 2.) as f32,
-                    (y - height / 2.) as f32,
-                    width as f32,
-                    height as f32,
-                );
-                t.append_texture(icon, &bounds);
-            }
+            let icon = self.quest_icons[i].texture(claimed, selected);
+            // The original 168px sprites contain their own transparent margins.
+            // Keep the entire canvas at the game's proportions.
+            t.append_texture(icon, &rect);
             t.pop();
             let c = t.append_cairo(&Self::rect(x, y, r + 3.));
             if highlight {
@@ -375,72 +350,29 @@ impl Hub {
                 c.arc(x, y, r + 1.4, 0., TAU);
                 let _ = c.stroke();
             }
-            let choice_number = selected.to_string();
-            let glyph = if clan {
-                ""
-            } else if campaign::hub_reward(i).is_some() {
-                if selected == 0 {
-                    ""
-                } else {
-                    choice_number.as_str()
-                }
-            } else {
-                SLOTS[i].2
-            };
-            if glyph.is_empty() && icon.is_none() && !clan {
-                let tone = match states[i] {
-                    Marker::Unmatched => (0.53, 0.46, 0.34),
-                    Marker::Unclaimed => (0.46, 0.42, 0.34),
-                    Marker::Unrecorded => (0.64, 0.78, 0.74),
-                    Marker::Claimed => (0.99, 0.84, 0.47),
-                };
-                gem(&c, x, y, r, tone);
-            } else if !glyph.is_empty() {
+            if !clan && selected > 0 {
                 // A recorded choice remains legible without covering the art.
-                let (gx, gy) = if icon.is_some() {
-                    let bx = x + r * 0.49;
-                    let by = y + r * 0.49;
-                    c.arc(bx, by, (r * 0.34).max(4.), 0., TAU);
-                    c.set_source_rgb(0.09, 0.07, 0.04);
-                    let _ = c.fill_preserve();
-                    c.set_source_rgb(0.74, 0.58, 0.30);
-                    c.set_line_width(0.8);
-                    let _ = c.stroke();
-                    (bx, by)
-                } else {
-                    (x, y)
-                };
+                let bx = x + r * 0.49;
+                let by = y + r * 0.49;
+                c.arc(bx, by, (r * 0.34).max(4.), 0., TAU);
+                c.set_source_rgb(0.09, 0.07, 0.04);
+                let _ = c.fill_preserve();
+                c.set_source_rgb(0.74, 0.58, 0.30);
+                c.set_line_width(0.8);
+                let _ = c.stroke();
+                let glyph = selected.to_string();
                 c.select_font_face("Serif", FontSlant::Normal, FontWeight::Bold);
-                c.set_font_size(if icon.is_some() {
-                    (r * 0.52).max(7.)
-                } else {
-                    r * 1.12
-                });
-                if let Ok(e) = c.text_extents(glyph) {
-                    let gx = gx - e.width() / 2. - e.x_bearing();
-                    let gy = gy - e.height() / 2. - e.y_bearing();
-                    c.move_to(gx + 0.6, gy + 0.8);
-                    c.set_source_rgb(0.08, 0.06, 0.035);
-                    let _ = c.show_text(glyph);
+                c.set_font_size((r * 0.52).max(7.));
+                if let Ok(e) = c.text_extents(&glyph) {
+                    let gx = bx - e.width() / 2. - e.x_bearing();
+                    let gy = by - e.height() / 2. - e.y_bearing();
                     c.move_to(gx, gy);
                     c.set_source_rgb(0.91, 0.81, 0.60);
-                    let _ = c.show_text(glyph);
+                    let _ = c.show_text(&glyph);
                 }
             }
         }
     }
-}
-fn gem(c: &Context, x: f64, y: f64, r: f64, (red, g, b): (f64, f64, f64)) {
-    c.move_to(x, y - r * 0.37);
-    c.line_to(x + r * 0.26, y);
-    c.line_to(x, y + r * 0.36);
-    c.line_to(x - r * 0.26, y);
-    c.close_path();
-    c.set_source_rgb(red, g, b);
-    let _ = c.fill_preserve();
-    c.set_line_width(0.85);
-    c.set_source_rgb(red * 0.58, g * 0.58, b * 0.58);
-    let _ = c.stroke();
 }
 
 fn choice_name(id: &str) -> Option<&'static str> {

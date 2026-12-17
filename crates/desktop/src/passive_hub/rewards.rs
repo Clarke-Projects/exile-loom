@@ -12,25 +12,6 @@ pub(super) const CLANS: [(&str, &str, &str); 2] = [
 pub(super) fn clan_textures(release: &Path) -> [Option<Texture>; 2] {
     CLANS.map(|(_, _, key)| crate::catalog_art::bound_texture(&catalog_binding(release, key)?))
 }
-fn key(reward: &str) -> Option<&'static str> {
-    Some(match reward {
-        "beira" => "Act1/CroneDrop",
-        "gembloom" => "Act1/SpiritDraught1",
-        "candlemass" => "Act1/ManorGargoyleDrop",
-        "clans" => "Act2/MedallionCombined",
-        // The socket shows the cluster even when choice 3 is selected.
-        "draught" => "Act3/SnakeLadyPotion",
-        "flame" => "Act3/SoulCoreConsumable",
-        "gemrot" => "Act2/SpiritDraught2",
-        "lesson" => "Act4/RakiataTotem",
-        "tawhoa" => "Act4/Tattoo1_2",
-        "tasalio" => "Act4/Tattoo2_2",
-        "ngamahu" => "Act4/Tattoo3_2",
-        "vial" => "Act5/WaterWheelVial",
-        "gemcrust" => "Act3/SpiritDraught3",
-        _ => return None,
-    })
-}
 fn catalog_binding(release: &Path, key: &str) -> Option<String> {
     let id = format!("Metadata/Items/QuestItems/Gallows/{key}");
     let row = catalog::exact(release, catalog::Module::Bases, &id).ok()??;
@@ -42,48 +23,12 @@ fn catalog_binding(release: &Path, key: &str) -> Option<String> {
     crate::catalog_art::relative_path(art)?;
     Some(art.to_owned())
 }
-pub(super) fn texture(release: &Path, slot: usize) -> Option<Texture> {
-    let source = key(&campaign::hub_reward(slot)?.id)?;
-    crate::catalog_art::bound_texture(&catalog_binding(release, source)?)
-}
 #[cfg(test)]
 mod tests {
     use super::*;
     #[test]
-    fn exact_hub_bindings_reuse_codex_quest_art() {
+    fn exact_clan_inspector_parts_match_the_codex() {
         let release = catalog::default_release();
-        let mut keys = campaign::verified_hub_rewards()
-            .iter()
-            .filter_map(|r| key(&r.id))
-            .collect::<Vec<_>>();
-        // Independently assert the artwork binding even when testing this
-        // change without the companion campaign metadata commit.
-        let vial = key("vial").unwrap();
-        if !keys.contains(&vial) {
-            keys.push(vial);
-        }
-        assert_eq!(keys.len(), 13);
-        for path in keys {
-            assert!(catalog_binding(&release, path).is_some(), "{path}");
-        }
-        let bound = |id| catalog_binding(&release, key(id).unwrap()).unwrap();
-        assert_eq!(
-            bound("beira"),
-            "assets/poe2-codex/f89fffbf6e3279468323.webp"
-        );
-        assert_eq!(
-            bound("gembloom"),
-            "assets/poe2-codex/a27fad1b827673a44493.webp"
-        );
-        assert_eq!(
-            bound("gemcrust"),
-            "assets/poe2-codex/1de83da3741c257df1b2.webp"
-        );
-        assert_eq!(
-            bound("draught"),
-            "assets/poe2-codex/2694bba0f60cbf9119c5.webp"
-        );
-        assert_eq!(bound("vial"), "assets/poe2-codex/88838a941f0af6250ba7.webp");
         for ((id, _, key), hash) in CLANS
             .into_iter()
             .zip(["ddb09b250071691ee8c1", "dad3c2aea3ef04b4e518"])
@@ -100,10 +45,128 @@ mod tests {
                 format!("assets/poe2-codex/{hash}.webp")
             );
         }
-        assert_eq!(campaign::hub_reward(15).unwrap().id, "gemcrust");
-        assert_eq!(campaign::hub_reward(4).unwrap().id, "garukhan");
-        assert!(key("navali").is_none());
-        assert!(key("justice").is_none());
-        assert!(catalog_binding(&release, "Act3/NOT_A_QUEST").is_none());
+    }
+}
+
+// These are the game's original Passive Tree sprites, not inventory icons.
+// The previous Codex bindings intentionally remain only for the two item
+// illustrations shown beside the Clan radio choices in the inspector.
+type ArtBytes = &'static [u8];
+struct NativeReward {
+    reward: &'static str,
+    active: ArtBytes,
+    inactive: ArtBytes,
+    variants: &'static [ArtBytes],
+}
+macro_rules! sprite {
+    ($name:literal) => {
+        include_bytes!(concat!(
+            "../../../../assets/passive-tree/bonus/",
+            $name,
+            ".webp"
+        )) as ArtBytes
+    };
+}
+macro_rules! icon {
+    ($id:literal, $on:literal, $off:literal $(, $variant:literal)*) => {
+        NativeReward {
+            reward: $id,
+            active: sprite!($on),
+            inactive: sprite!($off),
+            variants: &[$(sprite!($variant)),*],
+        }
+    };
+}
+// Same order as the independently verified ring geometry and campaign metadata.
+const NATIVE: [NativeReward; campaign::HUB_SLOTS] = [
+    icon!("beira", "a1wolfhead", "a1wolfheadunallocated"),
+    icon!("gembloom", "a1skull", "a1skullunallocated"),
+    icon!("candlemass", "a1candlemass", "a1candlemassunallocated"),
+    icon!(
+        "clans",
+        "a2altar",
+        "a2altarunallocated",
+        "a2altarleft",
+        "a2altarright"
+    ),
+    // The supplied game capture shows a question mark in this position.
+    // Keep that published sprite; coordinates verify identity, not a shrine image.
+    icon!("garukhan", "unknown", "unknown"),
+    icon!(
+        "draught",
+        "a3potion",
+        "a3potionunallocated",
+        "a3potionred",
+        "a3potiongreen",
+        "a3potionblue"
+    ),
+    icon!("flame", "a3flamecore", "a3flamecoreunallocated"),
+    icon!("gemrot", "a3skull", "a3skullunallocated"),
+    icon!(
+        "justice",
+        "a4goddess",
+        "a4goddessunallocated",
+        "a4goddessleft",
+        "a4goddessright"
+    ),
+    icon!("lesson", "a4sharkfin", "a4sharkfinunallocated"),
+    icon!("navali", "a4hinekora", "a4hinekoraunallocated"),
+    icon!("tawhoa", "a4tattoodex", "a4tattoodexunallocated"),
+    icon!("tasalio", "a4tattooint", "a4tattoointunallocated"),
+    icon!("ngamahu", "a4tattoostr", "a4tattoostrunallocated"),
+    icon!("vial", "a5vial", "a5vialunallocated"),
+    icon!("gemcrust", "a5skull", "a5skullunallocated"),
+];
+
+#[derive(Clone)]
+pub(super) struct SocketArt {
+    active: Texture,
+    inactive: Texture,
+    variants: Vec<Texture>,
+}
+impl SocketArt {
+    pub(super) fn texture(&self, claimed: bool, choice: u8) -> &Texture {
+        if claimed {
+            choice
+                .checked_sub(1)
+                .and_then(|i| self.variants.get(usize::from(i)))
+                .unwrap_or(&self.active)
+        } else {
+            &self.inactive
+        }
+    }
+}
+thread_local! {
+    static NATIVE_TEXTURES: [SocketArt; campaign::HUB_SLOTS] = NATIVE.map(|row| {
+        let load = |bytes| super::texture(bytes, 168);
+        SocketArt {
+            active: load(row.active),
+            inactive: load(row.inactive),
+            variants: row.variants.iter().map(|bytes| load(bytes)).collect(),
+        }
+    });
+}
+pub(super) fn socket_textures() -> [SocketArt; campaign::HUB_SLOTS] {
+    // All embedded rows are bound to the exact ruleset for this ring.
+    debug_assert!((0..campaign::HUB_SLOTS).all(|slot| {
+        campaign::hub_reward(slot).is_some_and(|row| row.id == NATIVE[slot].reward)
+    }));
+    NATIVE_TEXTURES.with(Clone::clone)
+}
+#[cfg(test)]
+mod native_asset_tests {
+    use super::*;
+    #[test]
+    fn embedded_native_art_covers_every_verified_slot_in_order() {
+        for (i, art) in NATIVE.iter().enumerate() {
+            let reward = campaign::hub_reward(i).unwrap();
+            assert_eq!(art.reward, reward.id);
+            assert!(art.variants.is_empty() || art.variants.len() == reward.options.len());
+        }
+        let eye = &NATIVE[10];
+        assert_eq!(eye.reward, "navali");
+        assert_ne!(eye.active, eye.inactive);
+        assert_ne!(NATIVE[3].variants[0], NATIVE[3].variants[1]);
+        assert_eq!(NATIVE[5].variants.len(), 3);
     }
 }

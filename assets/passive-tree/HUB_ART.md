@@ -13,3 +13,13 @@ These byte-for-byte copies are from the game's published, extracted WebP centre 
 Both 4008px rim sheets keep their native size ratio to the 3000-world-unit portrait. Runtime decoding is capped at 2200px per rim for bounded memory. The 1500px portraits retain their original resolution. The 10 class portraits and 27 ascendancy portraits match the pinned build choices by their stable IDs, with per-file attribution and hashes in [hub-portraits.json](hub-portraits.json). Classes without a selected ascendancy use their own verified class portrait; an unknown/excluded class is not assigned substitute art. Reward positions follow the supplied 1.0 game screenshot, but unmapped rewards remain neutral rather than guessing which rewards the screenshot shows.
 
 The reward ring resolves matching quest items from the packaged Codex by game ID (no new image files or network fetches). A recorded choice adds a number in the corner without replacing the socket’s artwork. The supplied Gemcrust Skull screenshot identifies the upper west socket (+40 Spirit); making that identity visible does not record a claim. Non-item emblems and uncertain positions retain a neutral marker rather than borrowing a quest item.
+
+### Original quest reward sprites
+
+The ring uses original 168px transparent GGG bonus sprites extracted read-only
+from the current Steam client (build 27464856). They were decoded losslessly
+from the client DDS textures to WebP. The [manifest](bonus/manifest.json) records
+the client namespace and per-file hashes. No network request or game files
+are needed at runtime. The native grey, claimed and mutually exclusive
+left/right or colour variants reflect only explicitly recorded claims.
+Eye of Hinekora uses the actual eye texture, never the Tattoo icon.

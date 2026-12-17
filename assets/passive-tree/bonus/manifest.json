@@ -1,0 +1,159 @@
+{
+  "schema": 1,
+  "source_build": "Steam 27464856",
+  "source_dir": "art/textures/interface/2d/2dart/uiimages/ingame/passivetree/bonusicons",
+  "entries": {
+    "a1candlemass.webp": {
+      "sha256": "ae7f49ff49161786069a1d70cc576e22e0ad55687ecad4f724b757277b05a539",
+      "asset": "a1candlemass.dds"
+    },
+    "a1candlemassunallocated.webp": {
+      "sha256": "d7d04aa3527d6833badcbe2cf2ee16ec3199acaeb76af22d2ca6a648ba0201a6",
+      "asset": "a1candlemassunallocated.dds"
+    },
+    "a1skull.webp": {
+      "sha256": "182487349473530126d29709b6bc796dae917f7c6abcaa77d1daa232d0ca9d27",
+      "asset": "a1skull.dds"
+    },
+    "a1skullunallocated.webp": {
+      "sha256": "0bbbccad88e81f12283ea2220a9388743d711fa2c6691318d8ea8ca5bc8b7f0e",
+      "asset": "a1skullunallocated.dds"
+    },
+    "a1wolfhead.webp": {
+      "sha256": "fc5432fee96af01a68e157c9d11c8bba9f2923e510b992896f2b1b9e46f1fd3c",
+      "asset": "a1wolfhead.dds"
+    },
+    "a1wolfheadunallocated.webp": {
+      "sha256": "65b5e2f428716d5abd55ea952eefc75ee92b63c61ce2d69c1fe99c1fb121ed30",
+      "asset": "a1wolfheadunallocated.dds"
+    },
+    "a2altar.webp": {
+      "sha256": "45612074a94a286b4f71b5054eaa08b3537bb6fb00bf04c24e091e3bd62ca6cd",
+      "asset": "a2altar.dds"
+    },
+    "a2altarleft.webp": {
+      "sha256": "78330a0d31a265e1cb8c8502b208b61a37d91bb301b677cf6612ae6683353823",
+      "asset": "a2altarleft.dds"
+    },
+    "a2altarright.webp": {
+      "sha256": "5242f0ecda5c11684841d6e2f5224a2e7262ebae42e8aba775b120afd001f03c",
+      "asset": "a2altarright.dds"
+    },
+    "a2altarunallocated.webp": {
+      "sha256": "bfdf880c8c64760444547c8c7d6a58725cd8b818051b1bdecfd2985ca6336445",
+      "asset": "a2altarunallocated.dds"
+    },
+    "a3flamecore.webp": {
+      "sha256": "565034941b50ffe12f312881a860d22811435af3ff742574cd8732b19df5566d",
+      "asset": "a3flamecore.dds"
+    },
+    "a3flamecoreunallocated.webp": {
+      "sha256": "f78003c6a465818e98b7efb7d3ba6144b391f5e3d931f96fa5051579de9df81f",
+      "asset": "a3flamecoreunallocated.dds"
+    },
+    "a3potion.webp": {
+      "sha256": "55e9da50db0513fda66f6b3ab6b53f92d45df2335753925a3f16d1c600d61672",
+      "asset": "a3potion.dds"
+    },
+    "a3potionblue.webp": {
+      "sha256": "b5c0c682bc8c3b12491a3e73bde1989b0614f26d633e119de3f613ea30099e67",
+      "asset": "a3potionblue.dds"
+    },
+    "a3potiongreen.webp": {
+      "sha256": "5dda76af670bc60e160d72a854ad162eb7349c6673ca0d12a59650d1f4a33309",
+      "asset": "a3potiongreen.dds"
+    },
+    "a3potionred.webp": {
+      "sha256": "c6bbdb3a0b8327ead1e07f40dbac8a40645a955cf98fb275fc323b7587bd0887",
+      "asset": "a3potionred.dds"
+    },
+    "a3potionunallocated.webp": {
+      "sha256": "bd65745aba5f63061816fadeb65c6d09e16fc2eba3ad60686f4cdbd92f4092ba",
+      "asset": "a3potionunallocated.dds"
+    },
+    "a3skull.webp": {
+      "sha256": "455ddc863527f6505d0129e3dfc0c33e314674a4a5164c17301d9f234cb6ebaa",
+      "asset": "a3skull.dds"
+    },
+    "a3skullunallocated.webp": {
+      "sha256": "b65d9b3bed87a96812a998d3d9f4f018ff92035295d09bc0691683bd9466cf4d",
+      "asset": "a3skullunallocated.dds"
+    },
+    "a4goddess.webp": {
+      "sha256": "23f787d0c4038d97a8253e059fc9a10555e09dfe0131a0cffa9f4162c9da8e34",
+      "asset": "a4goddess.dds"
+    },
+    "a4goddessleft.webp": {
+      "sha256": "c9d0a233c5354aca9f13dce4c5df69cf49f1b1760ae843ad666f3a08f35a786f",
+      "asset": "a4goddessleft.dds"
+    },
+    "a4goddessright.webp": {
+      "sha256": "6cd20ede70bd8fe2ec837e7f085b9c781e8be87b9e5095bdb93482e4ff96b7fe",
+      "asset": "a4goddessright.dds"
+    },
+    "a4goddessunallocated.webp": {
+      "sha256": "ced56bab5aee2be0c2658a7e4e6c60b964e1843abf7b8342c0fd59597262ff72",
+      "asset": "a4goddessunallocated.dds"
+    },
+    "a4hinekora.webp": {
+      "sha256": "17571ab7d25248b50af19d892955771e03e460982f7abadea452eb767dff5045",
+      "asset": "a4hinekora.dds"
+    },
+    "a4hinekoraunallocated.webp": {
+      "sha256": "5599fc865d6670454bf26b7111f3bf5fb92856d8f6a233b3372de39643b47c97",
+      "asset": "a4hinekoraunallocated.dds"
+    },
+    "a4sharkfin.webp": {
+      "sha256": "bc29556f348a7012c8e5d5f173aee33556fa0bd79825a58609fad08711c6ba61",
+      "asset": "a4sharkfin.dds"
+    },
+    "a4sharkfinunallocated.webp": {
+      "sha256": "023763c93f219043eae611e3586572e71d6768a117565913df0a5c863f924fd2",
+      "asset": "a4sharkfinunallocated.dds"
+    },
+    "a4tattoodex.webp": {
+      "sha256": "f548cf5ec35b311fadfc5bda396d20cccf4c81fcaaaeb4a8a92028471dd6dd52",
+      "asset": "a4tattoodex.dds"
+    },
+    "a4tattoodexunallocated.webp": {
+      "sha256": "5b86be263e9c54c97ae5101c181e4428bc02187a28ee8bfbc6c1a6f5b2f8a722",
+      "asset": "a4tattoodexunallocated.dds"
+    },
+    "a4tattooint.webp": {
+      "sha256": "9e029d3ec9a4396e7dadfa3733cc860ec65dc2d057ed634c5f2d2d1070afc0b3",
+      "asset": "a4tattooint.dds"
+    },
+    "a4tattoointunallocated.webp": {
+      "sha256": "d9dfea2bbdaa82148ade6a27899c6043770b8fb8162396d31d3e62ceb87f52e6",
+      "asset": "a4tattoointunallocated.dds"
+    },
+    "a4tattoostr.webp": {
+      "sha256": "b919017314beb55c40f3402a09155211e6fb08309974994831a83a887fdfa36b",
+      "asset": "a4tattoostr.dds"
+    },
+    "a4tattoostrunallocated.webp": {
+      "sha256": "35a7a261076fdc14d08a45089597b31e24a157d79b633a7217d0ad5114a92634",
+      "asset": "a4tattoostrunallocated.dds"
+    },
+    "a5skull.webp": {
+      "sha256": "f4b8428f266ace86d4a16640a929063a5a909910d0eee5e54eb894ea45dcc97f",
+      "asset": "a5skull.dds"
+    },
+    "a5skullunallocated.webp": {
+      "sha256": "6279b836c84a81d8626e29e71ce5e808a5622d5a3c1dc7bec19d31e6c794e0c1",
+      "asset": "a5skullunallocated.dds"
+    },
+    "a5vial.webp": {
+      "sha256": "5c9d022738115e3c3c9d62a42efa72988615d6fc7f8829a2af36bc1278cb3335",
+      "asset": "a5vial.dds"
+    },
+    "a5vialunallocated.webp": {
+      "sha256": "0206c3c85d59002d066788f04cf3497e3b20b4f16d166d77f78c2f12f1ab3abb",
+      "asset": "a5vialunallocated.dds"
+    },
+    "unknown.webp": {
+      "sha256": "c35b8497d02f09ddbe9f6058997183ce51319b5e8b95c3e7b9bc71eeb015920c",
+      "asset": "unknown.dds"
+    }
+  }
+}
