@@ -6,7 +6,11 @@ use builds::{
 use gtk::prelude::*;
 use gtk4 as gtk;
 use std::{cell::RefCell, rc::Rc};
-pub fn page(store: Rc<Store>, shared: Rc<RefCell<Build>>, on: Rc<dyn Fn(Build)>) -> gtk::Box {
+pub fn page(
+    store: Rc<Store>,
+    shared: Rc<RefCell<Build>>,
+    on: crate::gear_roll_editor::Recalculate,
+) -> gtk::Box {
     let b = content();
     b.append(&heading("Edit planned Entangle"));
     b.append(&label("This edits the actual selected copy. Change Entangle's base level or its verified fifth support. Other supports, Magus sockets and passive allocations stay fixed."));
@@ -86,10 +90,9 @@ pub fn page(store: Rc<Store>, shared: Rc<RefCell<Build>>, on: Rc<dyn Fn(Build)>)
             match result {
                 Ok(next) => {
                     shared.replace(next.clone());
-                    on(next);
-                    status.set_text(
-                        "Skill saved. The same build now uses the new hit and mana inputs.",
-                    );
+                    status.set_text(&on(next).err().unwrap_or_else(|| {
+                        "Skill saved. The same build now uses the new hit and mana inputs.".into()
+                    }));
                 }
                 Err(e) => status.set_text(&e.to_string()),
             }
@@ -111,8 +114,9 @@ pub fn page(store: Rc<Store>, shared: Rc<RefCell<Build>>, on: Rc<dyn Fn(Build)>)
                     });
                 }
                 shared.replace(next.clone());
-                on(next);
-                status.set_text("Skill restored. Gear and campaign changes were preserved.");
+                status.set_text(&on(next).err().unwrap_or_else(|| {
+                    "Skill restored. Gear and campaign changes were preserved.".into()
+                }));
             }
             Err(e) => status.set_text(&e.to_string()),
         }

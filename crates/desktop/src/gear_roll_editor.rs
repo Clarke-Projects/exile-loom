@@ -5,10 +5,12 @@ use gtk4 as gtk;
 use std::cell::RefCell;
 use std::rc::Rc;
 
+pub type Recalculate = Rc<dyn Fn(Build) -> Result<(), String>>;
+
 pub struct Edit {
     pub store: Rc<Store>,
     pub build: Rc<RefCell<Build>>,
-    pub updated: Rc<dyn Fn(Build)>,
+    pub updated: Recalculate,
 }
 
 pub fn page(edit: Edit) -> gtk::Box {
@@ -140,9 +142,11 @@ pub fn page(edit: Edit) -> gtk::Box {
             match result {
                 Ok(next) => {
                     build.replace(next.clone());
-                    updated(next);
+                    let report = updated(next);
                     refresh();
-                    status.set_text("Roll saved. Overview and Gear Diff now use the new input.");
+                    status.set_text(&report.err().unwrap_or_else(|| {
+                        "Roll saved. Overview and Gear Diff now use the new input.".into()
+                    }));
                 }
                 Err(e) => status.set_text(&e.to_string()),
             }
@@ -156,9 +160,13 @@ pub fn page(edit: Edit) -> gtk::Box {
             match result {
                 Ok(next) => {
                     build.replace(next.clone());
-                    updated(next);
+                    let report = updated(next);
                     refresh();
-                    status.set_text("Previous gear roll restored.");
+                    status.set_text(
+                        &report
+                            .err()
+                            .unwrap_or_else(|| "Previous gear roll restored.".into()),
+                    );
                 }
                 Err(e) => status.set_text(&e.to_string()),
             }

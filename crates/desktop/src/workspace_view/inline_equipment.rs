@@ -909,11 +909,47 @@ pub(crate) fn edit_from_overview(stack: &gtk::Stack, slot: &str) {
         }
         None
     }
-    if let Some(page) = stack.child_by_name("equipment") {
-        stack.set_visible_child_name("equipment");
-        if let Some(deck) = find(&page) {
-            let _ = deck.activate_action("equipment.edit-slot", Some(&slot.to_variant()));
+    let open = || -> Result<(), String> {
+        if slot_key(slot).is_none() {
+            return Err("This gear slot has no matching loadout editor.".into());
         }
+        let deck = stack
+            .child_by_name("equipment")
+            .as_ref()
+            .and_then(find)
+            .ok_or("My loadout could not be opened for this build.")?;
+        let previous = stack.visible_child_name();
+        stack.set_visible_child_name("equipment");
+        if let Err(e) = deck.activate_action("equipment.edit-slot", Some(&slot.to_variant())) {
+            if let Some(name) = previous {
+                stack.set_visible_child_name(&name);
+            }
+            return Err(format!("The slot editor could not open: {e}"));
+        }
+        Ok(())
+    };
+    if let Err(reason) = open() {
+        let w = gtk::Window::builder()
+            .title("Equipment editor unavailable")
+            .modal(true)
+            .default_width(400)
+            .build();
+        if let Some(root) = stack.root().and_downcast::<gtk::Window>() {
+            w.set_transient_for(Some(&root));
+            w.set_destroy_with_parent(true);
+        }
+        let body = crate::content();
+        body.append(&crate::label(&reason));
+        let done = gtk::Button::with_label("Done");
+        let window = w.downgrade();
+        done.connect_clicked(move |_| {
+            if let Some(w) = window.upgrade() {
+                w.close();
+            }
+        });
+        body.append(&done);
+        w.set_child(Some(&body));
+        w.present();
     }
 }
 

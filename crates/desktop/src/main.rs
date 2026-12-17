@@ -1095,10 +1095,13 @@ fn render_window(
                             let progress = progress_host.downgrade();
                             let editor = gem_editor.clone();
                             let (projection_store, release) = (store.clone(), p.clone());
-                            let updated: Rc<dyn Fn(builds::Build)> = Rc::new(move |changed| {
+                            let updated: gear_roll_editor::Recalculate = Rc::new(move |changed| {
                                 let mut v = changed.model(calc::planned());
-                                let _ =
-                                    projection_store.overlay_passives(&changed, &release, &mut v);
+                                projection_store
+                                    .overlay_passives(&changed, &release, &mut v)
+                                    .map_err(|e| {
+                                        format!("Saved, but calculations were not refreshed: {e}")
+                                    })?;
                                 let gem_action = editor(&changed);
                                 campaign_ui.model.replace(v.clone());
                                 campaign_ui.gems.replace(gem_action.clone());
@@ -1128,6 +1131,7 @@ fn render_window(
                                         ),
                                     );
                                 }
+                                Ok(())
                             });
                             let edit_panel = planned_skill_editor::page(
                                 store.clone(),
