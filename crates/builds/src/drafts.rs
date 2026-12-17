@@ -272,7 +272,7 @@ impl<'a> Catalog<'a> {
             .unwrap_or_default()
     }
 
-    fn skill_detail(&self, id: &str) -> Option<Value> {
+    pub fn skill_detail(&self, id: &str) -> Option<Value> {
         let entry = self.entry(Module::Skills, id)?;
         serde_json::from_str(&entry.detail).ok()
     }

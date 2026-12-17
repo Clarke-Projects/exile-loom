@@ -54,6 +54,7 @@ pub struct Controller {
     tree: Rc<WorkspaceTree>,
     id: i64,
     changed: Changed,
+    workspace_listeners: Rc<RefCell<Vec<Weak<dyn Fn()>>>>,
 }
 impl Controller {
     pub fn open(build: &Build, release: &Path, store: Rc<Store>, changed: Changed) -> Result<Self> {
@@ -68,6 +69,7 @@ impl Controller {
             tree: Rc::new(WorkspaceTree::default()),
             id: build.id,
             changed,
+            workspace_listeners: Default::default(),
         })
     }
     pub(crate) fn edit(
@@ -83,7 +85,25 @@ impl Controller {
         self.revision.set(rev);
         self.workspace.replace(next);
         (self.changed)(&self.workspace.borrow());
+        let mut listeners = self.workspace_listeners.borrow_mut();
+        listeners.retain(|listener| {
+            if listener.strong_count() == 0 {
+                return false;
+            }
+            let listener = listener.clone();
+            gtk::glib::idle_add_local_once(move || {
+                if let Some(redraw) = listener.upgrade() {
+                    redraw();
+                }
+            });
+            true
+        });
         Ok(())
+    }
+    fn on_workspace_edit(&self, refresh: &Rc<dyn Fn()>) {
+        let mut listeners = self.workspace_listeners.borrow_mut();
+        listeners.retain(|listener| listener.strong_count() != 0);
+        listeners.push(Rc::downgrade(refresh));
     }
     pub fn release(&self) -> &Path {
         &self.release
@@ -1257,10 +1277,7 @@ pub fn skills(ctrl: Controller) -> gtk::Box {
             level.update();
             let n = level.value_as_int() as u8;
             let next = c.edit(|w, r| {
-                w.loadout =
-                    w.loadout
-                        .set_gem_level(g.selected() as usize, (n > 0).then_some(n), r)?;
-                Ok(())
+                w.set_planned_gem_level(g.selected() as usize, (n > 0).then_some(n), r)
             });
             success(&s, next, || repaint());
         });

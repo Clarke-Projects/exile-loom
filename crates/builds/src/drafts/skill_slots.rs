@@ -25,6 +25,27 @@ pub struct SkillSlots {
     pub rows: Vec<SlotState>,
 }
 
+impl Catalog<'_> {
+    /// Start a new planned gem at its pinned cutting tier, not the
+    /// character's level. A raw level table alone can include levels below
+    /// the first cuttable gem and is not sufficient evidence for the tier.
+    pub fn planned_gem_minimum(&self, id: &str) -> Option<u8> {
+        self.socketable_skill(id)?;
+        let detail = self.skill_detail(id)?;
+        let tier = u8::try_from(detail["tier"].as_u64()?).ok()?;
+        if detail["cutting"].as_array()?.is_empty() {
+            return None;
+        }
+        let key = tier.to_string();
+        ((1..=20).contains(&tier)
+            && detail["effects"]
+                .as_array()?
+                .iter()
+                .any(|e| e["levels"][&key].is_object()))
+        .then_some(tier)
+    }
+}
+
 impl Workspace {
     pub fn skill_slots(&self, catalog: &Catalog<'_>) -> SkillSlots {
         // Both IDs have a verified +1 implicit. Ordinary workbench rolls
@@ -91,7 +112,29 @@ impl Workspace {
             )
             .into());
         }
-        self.loadout = self.loadout.set_skill_group(index, &gem.id, catalog)?;
+        let next = self.loadout.set_skill_group(index, &gem.id, catalog)?;
+        self.loadout = next.set_gem_level(index, catalog.planned_gem_minimum(&gem.id), catalog)?;
+        Ok(())
+    }
+
+    /// Check new level edits without rewriting any pre-existing save.
+    pub fn set_planned_gem_level(
+        &mut self,
+        index: usize,
+        level: Option<u8>,
+        catalog: &Catalog<'_>,
+    ) -> crate::Result<()> {
+        let group = self
+            .loadout
+            .groups()
+            .get(index)
+            .ok_or("Select a gem first.")?;
+        if let (Some(level), Some(min)) = (level, catalog.planned_gem_minimum(group.gem()))
+            && level < min
+        {
+            return Err(format!("This gem's minimum base level is {min}.").into());
+        }
+        self.loadout = self.loadout.set_gem_level(index, level, catalog)?;
         Ok(())
     }
 }
@@ -100,6 +143,20 @@ impl Workspace {
 mod tests {
     use super::*;
     use loadout::Draft;
+
+    #[test]
+    fn new_gems_record_the_pinned_cutting_level() {
+        let root = catalog::default_release();
+        let c = Catalog::new(&root);
+        let mut w = Workspace::default();
+        for (index, id, expected) in [
+            (0, "Metadata/Items/Gem/SkillGemEntangle", 1),
+            (1, "Metadata/Items/Gems/SkillGemBladePlunge", 5),
+        ] {
+            w.place_skill(index, id, &c).unwrap();
+            assert_eq!(w.loadout.groups()[index].level(), Some(expected), "{id}");
+        }
+    }
 
     #[test]
     fn exact_ring_capacity_and_legacy_rows_survive_reload() {

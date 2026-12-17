@@ -1,5 +1,5 @@
 //! Click-to-edit skill draft slots. GTK is only a projection of Workspace's
-//! verified capacity and loadout mutations; no slots enter damage here.
+//! verified capacity, planned gem levels, and sourced skill reports.
 use super::*;
 
 #[derive(Clone, Copy)]
@@ -16,6 +16,7 @@ pub(super) fn board(ctrl: Controller, after_save: Rc<dyn Fn()>) -> gtk::Box {
     let board = vertical(8);
     let redraw: Rc<dyn Fn()> = {
         let board = board.downgrade();
+        let ctrl = ctrl.clone();
         let refresh: BoardRefresh = Rc::new(RefCell::new(None));
         let redraw: Rc<dyn Fn()> = {
             let refresh = refresh.clone();
@@ -39,6 +40,7 @@ pub(super) fn board(ctrl: Controller, after_save: Rc<dyn Fn()>) -> gtk::Box {
         redraw
     };
     redraw();
+    ctrl.on_workspace_edit(&redraw);
     board.connect_map(move |_| redraw());
     board
 }
@@ -59,6 +61,13 @@ fn summary(
     ));
     cap.set_widget_name("draft-gem-capacity");
     card_deck.append(&cap);
+    if slots.used > 0 {
+        card_deck.append(&note(if draft.weapon_view == 2 {
+            "Skill calculations · Weapon Set II"
+        } else {
+            "Skill calculations · Weapon Set I"
+        }));
+    }
     if slots.used == 0 {
         card_deck.append(&note("No skill groups selected."));
     }
@@ -74,6 +83,12 @@ fn summary(
         .build();
     let groups = draft.loadout.groups();
     let diagnostics = draft.loadout.validate(&catalog);
+    let items = if groups.is_empty() {
+        Vec::new()
+    } else {
+        draft.calculation_items(ctrl.release())
+    };
+    let weapon = items.iter().find(|item| item["slot"] == "main");
     for (i, group) in groups.iter().enumerate() {
         let card = vertical(5);
         card.add_css_class("plan-card");
@@ -88,12 +103,19 @@ fn summary(
             redraw.clone(),
             after_save.clone(),
         ));
-        card.append(&note(
-            &group
-                .level()
-                .map(|n| format!("Base gem level {n}"))
-                .unwrap_or_else(|| "Base gem level not recorded".into()),
-        ));
+        let minimum = catalog.planned_gem_minimum(group.gem());
+        let shown_level = group.level();
+        let legal_level = shown_level.filter(|&n| minimum.is_none_or(|min| n >= min));
+        let level_text = match (shown_level, minimum, legal_level) {
+            (Some(n), _, Some(_)) => format!("Base gem level {n}"),
+            (Some(n), Some(min), None) => {
+                format!("Base gem level {n} is below minimum {min} · edit gem")
+            }
+            _ => "Base gem level not recorded · click the gem to set it".into(),
+        };
+        let level_caption = note(&level_text);
+        level_caption.set_widget_name(&format!("draft-gem-level-{i}"));
+        card.append(&level_caption);
         for detail in catalog.patched_skill_lines(group.gem()) {
             let caption = note(&detail);
             caption.set_widget_name("draft-skill-patch-detail");
@@ -142,6 +164,19 @@ fn summary(
             b.set_sensitive(id.is_some() || (j == count && slots.rows[i] == SlotState::Equipped));
             card.append(&b);
         }
+        if slots.rows[i] == SlotState::Equipped
+            && let Some(level) = legal_level
+            && let Some(detail) = catalog.skill_detail(group.gem())
+        {
+            let report = calc::damage::draft_with_weapon(
+                group.gem(),
+                Some(u64::from(level)),
+                group.supports(),
+                Some(&detail),
+                weapon,
+            );
+            card.append(&skill_result(i, &detail, level, report));
+        }
         flow.append(&card);
     }
     for i in 0..slots.capacity.saturating_sub(slots.used) {
@@ -161,6 +196,152 @@ fn summary(
     }
     card_deck.append(&flow);
     card_deck
+}
+
+// Keep each in-game component distinct (e.g. Blade Plunge's Blood Ground
+// damage is damage over time, not an ordinary weapon hit or encounter DPS).
+fn skill_numbers(index: usize, detail: &Value, level: u8) -> gtk::Box {
+    let source = vertical(4);
+    let list = vertical(4);
+    let rows = gtk::Expander::new(Some("Pinned gem stats"));
+    rows.set_child(Some(&list));
+    let key = level.to_string();
+    let mut displayed = false;
+    for effect in detail["effects"].as_array().into_iter().flatten() {
+        let row = &effect["levels"][&key];
+        if !row.is_object() {
+            continue;
+        }
+        let mut lines = Vec::new();
+        for (resource, suffix) in [
+            ("Mana", "Mana"),
+            ("ManaPerMinute", "Mana/min"),
+            ("Life", "Life"),
+            ("Ward", "Runic Ward"),
+            ("WardPerMinute", "Runic Ward/min"),
+            ("ES", "Energy Shield"),
+        ] {
+            if let Some(cost) = row["costs"][resource].as_f64() {
+                let text = if let Some(unit) = suffix.strip_suffix("/min") {
+                    format!("Base cost: {cost:.0} {unit}/min ({:.2}/s)", cost / 60.)
+                } else {
+                    format!("Base cost: {cost} {suffix}")
+                };
+                lines.push(text);
+            }
+        }
+        if let Some(spirit) = row["reservations"]["spirit"].as_f64() {
+            lines.push(format!("Base Spirit reservation: {spirit}"));
+        }
+        if let Some(text) = lines.first().filter(|_| !displayed) {
+            let caption = note(text);
+            caption.set_widget_name(&format!("draft-gem-base-cost-{index}"));
+            source.append(&caption);
+        }
+        for sub in row["effects"].as_array().into_iter().flatten() {
+            let text = sub["lines"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_str)
+                .filter(|s| !s.trim().is_empty())
+                .map(crate::clean_game_text)
+                .collect::<Vec<_>>();
+            if !text.is_empty() {
+                if let Some(name) = sub["set"].as_str().filter(|s| !s.is_empty()) {
+                    lines.push(format!("{}: {}", title_component(name), text.join(" · ")));
+                } else {
+                    lines.extend(text);
+                }
+            }
+        }
+        if !lines.is_empty() {
+            displayed = true;
+            if let Some(name) = effect["name"].as_str() {
+                list.append(&label(name));
+            }
+            for line in lines {
+                list.append(&note(&line));
+            }
+        }
+    }
+    if displayed {
+        let provenance = note(&format!(
+            "Game data at base level {level} · before modifiers"
+        ));
+        provenance.set_widget_name(&format!("draft-gem-base-source-{index}"));
+        list.prepend(&provenance);
+        source.append(&rows);
+    }
+    source
+}
+
+fn skill_result(
+    index: usize,
+    detail: &Value,
+    level: u8,
+    report: std::result::Result<calc::damage::SkillReport, &'static str>,
+) -> gtk::Box {
+    use calc::damage::{Basis, DpsKind};
+    let out = vertical(5);
+    match report {
+        Ok(report) => {
+            let headline = vertical(3);
+            headline.set_widget_name(&format!("draft-gem-calculation-{index}"));
+            for part in &report.parts {
+                let name = &part.name;
+                let values = if part.dps_kind == Some(DpsKind::BaseDamageOverTime) {
+                    part.dps
+                        .map(|damage| format!("{name}: {damage:.2} base damage/s"))
+                        .unwrap_or_else(|| format!("{name}: base damage/s not available"))
+                } else {
+                    let scope = match part.kind {
+                        Basis::DraftSubtotal => "hit subtotal",
+                        Basis::BaseReference => "base damage/hit",
+                        Basis::Modeled => "modeled damage/hit",
+                    };
+                    format!("{name}: {:.2}–{:.2} {scope}", part.minimum, part.maximum)
+                };
+                headline.append(&note(&values));
+            }
+            out.append(&headline);
+            let details = vertical(3);
+            for part in report.parts {
+                if let Some(note_text) = part.note {
+                    details.append(&note(&note_text));
+                }
+            }
+            for text in report.sources {
+                details.append(&note(&text));
+            }
+            let exp = gtk::Expander::new(Some("Calculation scope and sources"));
+            exp.set_child(Some(&details));
+            out.append(&note(
+                "Not full build DPS. Unmodeled modifiers are not included.",
+            ));
+            out.append(&exp);
+        }
+        Err(reason) => {
+            let status = note(reason);
+            status.set_widget_name(&format!("draft-gem-calculation-unavailable-{index}"));
+            out.append(&status);
+        }
+    }
+    out.append(&skill_numbers(index, detail, level));
+    out
+}
+
+fn title_component(raw: &str) -> String {
+    let mut title = String::new();
+    let mut lower = false;
+    for ch in raw.chars() {
+        if lower && ch.is_ascii_uppercase() {
+            title.push(' ');
+        }
+        title.push(ch);
+        lower = ch.is_ascii_lowercase();
+    }
+    title
 }
 
 fn badge(id: Option<&str>, name: &str, edge: i32) -> gtk::Widget {
@@ -285,7 +466,7 @@ fn picker(
         }
     }
     if main && old.is_some() {
-        b.append(&note("Replacing the skill clears its existing supports. Keeping it only updates its recorded level."));
+        b.append(&note("Replacing the skill clears its existing supports. Keeping it only updates its base level."));
     }
     let search = gtk::SearchEntry::builder()
         .placeholder_text("Search exact catalogue names")
@@ -295,7 +476,7 @@ fn picker(
     result.set_widget_name("draft-socket-picker-results");
     result.update_property(&[gtk::accessible::Property::Label("Matching catalogue gems")]);
     let level = gtk::SpinButton::with_range(0., 20., 1.);
-    level.set_value(old.and_then(|g| g.level()).unwrap_or_default() as f64);
+    level.set_numeric(true);
     level.set_widget_name("draft-socket-picker-level");
     b.append(&search);
     b.append(&result);
@@ -307,7 +488,7 @@ fn picker(
     }
     if main {
         let row = gtk::Box::new(gtk::Orientation::Horizontal, 8);
-        row.append(&label("Base level · 0 = not recorded"));
+        row.append(&label("Planned base level"));
         row.append(&level);
         b.append(&row);
     }
@@ -327,32 +508,57 @@ fn picker(
     b.append(&buttons);
     dlg.set_child(Some(&b));
     let ids = Rc::new(RefCell::new(Vec::<catalog::GemMatch>::new()));
-    let update_skill_patch: Rc<dyn Fn(u32)> = {
+    let updating_search = Rc::new(Cell::new(false));
+    let refresh_pick: Rc<dyn Fn(u32)> = {
         let widget = skill_patch.downgrade();
+        let level = level.downgrade();
         let ids = ids.clone();
         let c = ctrl.clone();
+        let current_id = current_id.clone();
+        let current_level = old.and_then(|g| g.level());
+        let shown_id = RefCell::new(None::<String>);
         Rc::new(move |selected| {
-            if let Some(widget) = widget.upgrade() {
-                let details = if main {
-                    ids.borrow()
-                        .get(selected as usize)
-                        .map(|entry| Catalog::new(c.release()).patched_skill_lines(&entry.id))
-                        .unwrap_or_default()
-                        .join("\n")
-                } else {
-                    String::new()
-                };
-                widget.set_visible(!details.is_empty());
-                widget.set_text(&details);
+            if !main {
+                return;
+            }
+            let (Some(widget), Some(level)) = (widget.upgrade(), level.upgrade()) else {
+                return;
+            };
+            let ids = ids.borrow();
+            let id = ids.get(selected as usize).map(|row| &row.id);
+            let catalog = Catalog::new(c.release());
+            let details = id
+                .map(|id| catalog.patched_skill_lines(id))
+                .unwrap_or_default()
+                .join("\n");
+            widget.set_visible(!details.is_empty());
+            widget.set_text(&details);
+            level.set_sensitive(id.is_some());
+            if shown_id.borrow().as_ref() != id {
+                let min = id.and_then(|id| catalog.planned_gem_minimum(id));
+                let saved = (id.is_some() && current_id.as_ref() == id)
+                    .then_some(current_level)
+                    .flatten();
+                // Keep old/invalid saves unchanged until this editor is saved.
+                // New choices open at the verified minimum, never a stale level
+                // from the last selection.
+                level.set_range(f64::from(min.unwrap_or(0)), 20.);
+                level.set_value(f64::from(saved.or(min).unwrap_or(0)));
+                shown_id.replace(id.cloned());
             }
         })
     };
     {
-        let update = update_skill_patch.clone();
-        result.connect_selected_notify(move |picker| update(picker.selected()));
+        let refresh = refresh_pick.clone();
+        let updating_search = updating_search.clone();
+        result.connect_selected_notify(move |picker| {
+            if !updating_search.get() {
+                refresh(picker.selected());
+            }
+        });
     }
     let refresh: Rc<dyn Fn()> = {
-        let (s, r, a, msg, c, ids, current_id, level) = (
+        let (s, r, a, msg, c, ids, current_id) = (
             search.downgrade(),
             result.downgrade(),
             apply.downgrade(),
@@ -360,17 +566,12 @@ fn picker(
             ctrl.clone(),
             ids.clone(),
             current_id.clone(),
-            level.downgrade(),
         );
-        let update_skill_patch = update_skill_patch.clone();
+        let refresh_pick = refresh_pick.clone();
         Rc::new(move || {
-            let (Some(s), Some(r), Some(a), Some(msg), Some(level)) = (
-                s.upgrade(),
-                r.upgrade(),
-                a.upgrade(),
-                msg.upgrade(),
-                level.upgrade(),
-            ) else {
+            let (Some(s), Some(r), Some(a), Some(msg)) =
+                (s.upgrade(), r.upgrade(), a.upgrade(), msg.upgrade())
+            else {
                 return;
             };
             let q = s.text();
@@ -395,7 +596,7 @@ fn picker(
                     msg.set_text(&e.to_string());
                     a.set_sensitive(false);
                     ids.borrow_mut().clear();
-                    update_skill_patch(gtk::INVALID_LIST_POSITION);
+                    refresh_pick(gtk::INVALID_LIST_POSITION);
                     return;
                 }
             };
@@ -452,13 +653,12 @@ fn picker(
             };
             let names = rows.iter().map(|e| e.name.as_str()).collect::<Vec<_>>();
             let names = gtk::StringList::new(&names);
-            if main && current_id.as_ref() != rows.first().map(|e| &e.id) {
-                level.set_value(0.);
-            }
+            updating_search.set(true);
             ids.replace(rows);
             r.set_model(Some(&names));
             r.set_selected(select);
-            update_skill_patch(select);
+            updating_search.set(false);
+            refresh_pick(select);
         })
     };
     {
@@ -537,7 +737,7 @@ fn picker(
                     w.loadout = w.loadout.remove_skill_group(group, r)?;
                 } else {
                     w.place_skill(group, picked.as_ref().unwrap(), r)?;
-                    w.loadout = w.loadout.set_gem_level(group, (n != 0).then_some(n), r)?;
+                    w.set_planned_gem_level(group, (n != 0).then_some(n), r)?;
                 }
                 Ok(())
             });
@@ -574,6 +774,149 @@ mod tests {
             next = w.next_sibling();
         }
         None
+    }
+
+    #[test]
+    #[ignore = "requires a local GTK display"]
+    fn native_draft_skill_levels_refresh_combat_subtotals_on_both_boards() {
+        gtk::init().unwrap();
+        let db = Rc::new(Store::memory().unwrap());
+        let build = db
+            .create("Screenshot case", "Shadow", "Assassin", false)
+            .unwrap();
+        let release = catalog::default_release();
+        let ctrl = Controller::open(&build, &release, db.clone(), Rc::new(|_| {})).unwrap();
+        let context = gtk::glib::MainContext::default();
+        let pane = vertical(5);
+        let overview = gem_board(ctrl.clone());
+        let skill_page = gem_board(ctrl.clone());
+        pane.append(&overview);
+        pane.append(&skill_page);
+        let win = gtk::Window::builder()
+            .default_width(1030)
+            .default_height(720)
+            .build();
+        win.set_child(Some(&scrolled(&pane)));
+        win.present();
+        let node_text = |root: &gtk::Box, name: &str| {
+            fn text(node: &gtk::Widget) -> String {
+                if let Some(label) = node.downcast_ref::<gtk::Label>() {
+                    return label.text().to_string();
+                }
+                let mut lines = Vec::new();
+                let mut child = node.first_child();
+                while let Some(w) = child {
+                    lines.push(text(&w));
+                    child = w.next_sibling();
+                }
+                lines.join(" ")
+            }
+            text(&find(root.upcast_ref(), name).unwrap_or_else(|| panic!("missing {name}")))
+        };
+        let open = |button: &str, query: &str| {
+            find(overview.upcast_ref(), button)
+                .unwrap()
+                .downcast::<gtk::Button>()
+                .unwrap()
+                .emit_clicked();
+            let d = gtk::Window::list_toplevels()
+                .into_iter()
+                .find(|w| w.is_visible() && w.widget_name() == "draft-socket-picker")
+                .unwrap();
+            let search = find(&d, "draft-socket-picker-search")
+                .unwrap()
+                .downcast::<gtk::SearchEntry>()
+                .unwrap();
+            search.set_text(query);
+            search.emit_by_name::<()>("activate", &[]);
+            d
+        };
+        let save = |d: &gtk::Window| {
+            find(d, "draft-socket-picker-save")
+                .unwrap()
+                .downcast::<gtk::Button>()
+                .unwrap()
+                .emit_clicked();
+            assert!(!d.is_visible(), "gem must save to this build");
+            while context.iteration(false) {}
+        };
+        for (i, query, expected) in [(0, "Entangle", 1), (1, "Blade Plunge", 5)] {
+            let d = open(&format!("draft-empty-main-{i}"), query);
+            let level = find(&d, "draft-socket-picker-level")
+                .unwrap()
+                .downcast::<gtk::SpinButton>()
+                .unwrap();
+            assert_eq!(level.value_as_int(), expected);
+            assert_eq!(level.adjustment().lower(), f64::from(expected));
+            save(&d);
+        }
+        // Mirror the user's linked Entangle setup.
+        for (i, query) in ["Accelerated Growth", "Cold Attunement", "Heft"]
+            .into_iter()
+            .enumerate()
+        {
+            let d = open(&format!("draft-gem-socket-0-{i}"), query);
+            save(&d);
+        }
+        for root in [&overview, &skill_page] {
+            assert_eq!(node_text(root, "draft-gem-level-1"), "Base gem level 5");
+            assert!(node_text(root, "draft-gem-base-cost-0").contains("9 Mana"));
+            assert!(node_text(root, "draft-gem-base-cost-1").contains("806 Mana/min"));
+            let e = node_text(root, "draft-gem-calculation-0");
+            assert!(e.contains("Fissure") && e.contains("Vine"), "{e}");
+            let blade = node_text(root, "draft-gem-calculation-1");
+            assert!(
+                blade.contains("34.80 base damage/s") && !blade.contains("hit subtotal"),
+                "{blade}"
+            );
+        }
+        let d = open("draft-main-gem-0", "Entangle");
+        find(&d, "draft-socket-picker-level")
+            .unwrap()
+            .downcast::<gtk::SpinButton>()
+            .unwrap()
+            .set_value(10.);
+        save(&d);
+        for root in [&overview, &skill_page] {
+            assert_eq!(node_text(root, "draft-gem-level-0"), "Base gem level 10");
+            assert!(!node_text(root, "draft-gem-base-cost-0").contains("9 Mana"));
+        }
+        // The sword lives in Set II; it must not affect Set I calculations.
+        ctrl.edit(|w, r| {
+            w.weapon_view = 2;
+            w.equip_base(
+                Slot::MainHand,
+                Some("Metadata/Items/Weapons/TwoHandWeapons/TwoHandSwords/FourTwoHandSword1"),
+                r,
+            )
+        })
+        .unwrap();
+        while context.iteration(false) {}
+        for root in [&overview, &skill_page] {
+            assert!(node_text(root, "draft-gem-calculation-1").contains("hit subtotal"));
+        }
+        ctrl.edit(|w, _| {
+            w.weapon_view = 1;
+            Ok(())
+        })
+        .unwrap();
+        while context.iteration(false) {}
+        for root in [&overview, &skill_page] {
+            assert!(!node_text(root, "draft-gem-calculation-1").contains("hit subtotal"));
+        }
+        let (_, workspace) = db.load_workspace(build.id, &release).unwrap().unwrap();
+        assert_eq!(workspace.loadout.groups()[0].supports().len(), 3);
+        assert_eq!(workspace.loadout.groups()[0].level(), Some(10));
+        assert_eq!(workspace.loadout.groups()[1].level(), Some(5));
+        assert_eq!(
+            db.list()
+                .unwrap()
+                .iter()
+                .filter(|b| b.name == "Screenshot case")
+                .count(),
+            1
+        );
+        win.close();
     }
 
     #[test]
