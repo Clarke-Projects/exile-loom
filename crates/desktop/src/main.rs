@@ -471,23 +471,7 @@ fn replace_page(page: &gtk::Box, new: &impl IsA<gtk::Widget>) {
     }
     page.append(new);
 }
-fn window(
-    app: &gtk::Application,
-    p: &Path,
-    smoke_mode: bool,
-    preview_page: Option<&str>,
-    gamepad_enabled: bool,
-) {
-    window_session(app, p, smoke_mode, preview_page, gamepad_enabled, None);
-}
-fn window_session(
-    app: &gtk::Application,
-    p: &Path,
-    smoke_mode: bool,
-    preview_page: Option<&str>,
-    gamepad_enabled: bool,
-    store_for_test: Option<Rc<builds::Store>>,
-) {
+fn planner_window(app: &gtk::Application) -> gtk::ApplicationWindow {
     let win = gtk::ApplicationWindow::builder()
         .application(app)
         .title(chrome::WINDOW_TITLE)
@@ -505,14 +489,67 @@ fn window_session(
     options.set_widget_name("open-planner-options");
     options.set_tooltip_text(Some("Application settings and local MCP setup"));
     let target = win.downgrade();
-    let release = p.to_owned();
     options.connect_clicked(move |_| {
         if let Some(win) = target.upgrade() {
-            options_view::show(&win, &release);
+            options_view::show(&win, &build_view::overview_release());
         }
     });
     header.pack_start(&options);
     win.set_titlebar(Some(&header));
+    win
+}
+fn window(
+    app: &gtk::Application,
+    baseline: &Path,
+    smoke_mode: bool,
+    preview_page: Option<&str>,
+    gamepad_enabled: bool,
+) {
+    let active = if smoke_mode {
+        baseline.into()
+    } else {
+        patch_recipe::active_for(baseline)
+    };
+    render_window(
+        &planner_window(app),
+        &active,
+        baseline,
+        smoke_mode,
+        preview_page,
+        gamepad_enabled,
+        None,
+    );
+}
+#[cfg(test)]
+fn window_session(
+    app: &gtk::Application,
+    p: &Path,
+    smoke_mode: bool,
+    preview_page: Option<&str>,
+    gamepad_enabled: bool,
+    store_for_test: Option<Rc<builds::Store>>,
+) {
+    render_window(
+        &planner_window(app),
+        p,
+        p,
+        smoke_mode,
+        preview_page,
+        gamepad_enabled,
+        store_for_test,
+    );
+}
+
+fn render_window(
+    win: &gtk::ApplicationWindow,
+    p: &Path,
+    baseline: &Path,
+    smoke_mode: bool,
+    preview_page: Option<&str>,
+    gamepad_enabled: bool,
+    existing_store: Option<Rc<builds::Store>>,
+) {
+    build_view::set_overview_release(p);
     let outer = vertical(0);
     let stack = gtk::Stack::builder()
         .vexpand(true)
@@ -522,7 +559,7 @@ fn window_session(
     outer.append(&stack);
     match catalog::verify(p) {
         Ok(()) => {
-            let (store, persistent, warning) = if let Some(store) = store_for_test {
+            let (store, persistent, warning) = if let Some(store) = existing_store {
                 (store, true, String::new())
             } else {
                 match builds::path()
@@ -1104,7 +1141,7 @@ fn window_session(
             }
 
             stack.add_titled(
-                &build_home::page(&win, p, store, persistent, &warning, change.clone()),
+                &build_home::page(&win, p, store.clone(), persistent, &warning, change.clone()),
                 Some("builds"),
                 "Builds",
             );
@@ -1119,12 +1156,33 @@ fn window_session(
                 &codex_view::page(p),
                 Some(&gtk::Label::new(Some("Game data"))),
             );
+            let activated: Rc<dyn Fn(PathBuf)> = {
+                let w = win.downgrade();
+                let baseline = baseline.to_owned();
+                let store = persistent.then(|| store.clone());
+                Rc::new(move |installed| {
+                    let (w, baseline, store) = (w.clone(), baseline.clone(), store.clone());
+                    gtk::glib::idle_add_local_once(move || {
+                        if let Some(w) = w.upgrade() {
+                            render_window(
+                                &w,
+                                &installed,
+                                &baseline,
+                                false,
+                                Some("patch-archive"),
+                                gamepad_enabled,
+                                store,
+                            );
+                        }
+                    });
+                })
+            };
             codex_tabs.append_page(
-                &scrolled(&patch_view::page(&win, p)),
+                &scrolled(&patch_view::page(win, p, baseline, activated)),
                 Some(&gtk::Label::new(Some("Patch archive"))),
             );
             codex_tabs.append_page(
-                &data_audit_view::page(&win, p),
+                &data_audit_view::page(win, baseline),
                 Some(&gtk::Label::new(Some("Catalog audit"))),
             );
             codex_tabs.append_page(
@@ -1136,6 +1194,9 @@ fn window_session(
                 Some(&gtk::Label::new(Some("Spectres"))),
             );
             stack.add_titled(&codex_tabs, Some("codex"), "Codex");
+            if preview_page == Some("patch-archive") {
+                codex_tabs.set_current_page(Some(1));
+            }
             stack.add_titled(&tree_slot, Some("tree"), "Passive Tree");
             let crafting = gtk::Notebook::new();
             crafting.set_vexpand(true);
@@ -1168,10 +1229,17 @@ fn window_session(
     }
     let nav = navigation::page(&stack);
     outer.prepend(&nav);
-    navigation::keyboard(&win, &stack);
+    navigation::keyboard(&outer, &stack);
     if gamepad_enabled {
         outer.append(&navigation::gamepad(&win, &stack));
     }
+    let preview_page = preview_page.map(|page| {
+        if page == "patch-archive" {
+            "codex"
+        } else {
+            page
+        }
+    });
     if let Some(page) = preview_page.filter(|p| stack.child_by_name(p).is_some()) {
         stack.set_visible_child_name(page);
     }
@@ -1179,6 +1247,7 @@ fn window_session(
     win.present();
     if smoke_mode {
         let step = Rc::new(Cell::new(0));
+        let win = win.clone();
         gtk::glib::timeout_add_local(std::time::Duration::from_millis(330), move || {
             let pages = [
                 "builds",
@@ -1283,83 +1352,137 @@ mod session_tests {
     }
     #[test]
     #[ignore = "requires a local GTK display and disposable XDG_DATA_HOME"]
-    fn native_reviewed_patch_button_stages_without_activation() {
+    fn native_patch_update_is_inline_and_installs_active_catalog() {
         gtk::init().unwrap();
-        let data = std::path::PathBuf::from(
-            std::env::var_os("XDG_DATA_HOME").expect("disposable XDG_DATA_HOME"),
-        );
+        let data =
+            PathBuf::from(std::env::var_os("XDG_DATA_HOME").expect("disposable XDG_DATA_HOME"));
         assert!(data.starts_with(std::env::temp_dir()));
-        let path = patches::store::path().unwrap();
-        assert!(!path.exists(), "Use a fresh disposable archive");
-        let archive = patches::store::Store::open(&path).unwrap();
-        for (hash, entry) in crate::patch_recipe::tests::archive().entries() {
-            archive.stage(entry.note.clone()).unwrap();
-            archive.review(hash, entry.review.clone().unwrap()).unwrap();
-        }
+        let archive = patches::store::path().unwrap();
+        assert!(!archive.exists(), "Use a fresh disposable archive");
         let app = gtk::Application::builder()
             .application_id("io.github.demonmagus.PatchRecipeQA")
             .flags(gtk::gio::ApplicationFlags::NON_UNIQUE)
             .build();
         app.register(None::<&gtk::gio::Cancellable>).unwrap();
-        let window = gtk::ApplicationWindow::builder()
-            .application(&app)
-            .default_width(850)
-            .default_height(720)
-            .build();
-        let pinned = catalog::default_release();
-        build_view::install_theme(&window);
-        let panel = crate::patch_view::page(&window, &pinned);
-        window.set_child(Some(&scrolled(&panel)));
-        window.present();
-        let expander = find(&panel.clone().upcast(), |w| {
-            w.downcast_ref::<gtk::Expander>()
-                .is_some_and(|p| p.label().as_deref() == Some("Apply reviewed 1.0 changes"))
-        })
-        .unwrap()
-        .downcast::<gtk::Expander>()
-        .unwrap();
-        expander.set_expanded(true);
-        settle();
-        let button = find(&panel.clone().upcast(), |w| {
-            w.downcast_ref::<gtk::Button>()
-                .is_some_and(|p| p.label().as_deref() == Some("Build reviewed 1.0.0c candidate"))
-        })
-        .unwrap()
-        .downcast::<gtk::Button>()
-        .unwrap();
-        assert!(button.is_mapped() && button.is_sensitive());
-        button.emit_clicked();
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
-        let status = |prefix: &str| {
+        let win = planner_window(&app);
+        let pin = catalog::default_release();
+        let applied = Rc::new(RefCell::new(None::<PathBuf>));
+        let active_path = applied.clone();
+        let weak = win.downgrade();
+        let baseline = pin.clone();
+        let panel = crate::patch_view::page_with_pull(
+            &win,
+            &pin,
+            &pin,
+            Rc::new(move |installed| {
+                active_path.replace(Some(installed.clone()));
+                let baseline = baseline.clone();
+                let weak = weak.clone();
+                gtk::glib::idle_add_local_once(move || {
+                    let win = weak.upgrade().unwrap();
+                    render_window(
+                        &win,
+                        &installed,
+                        &baseline,
+                        false,
+                        Some("patch-archive"),
+                        false,
+                        Some(Rc::new(builds::Store::memory().unwrap())),
+                    );
+                });
+            }),
+            |scope, _| {
+                assert_eq!(scope, patches::current::HistoryScope::All);
+                patches::current::HistoryPull {
+                    current_pages: 2,
+                    current_index_end: true,
+                    legacy_index_end: Some(false),
+                    gaps: vec!["Historical index page 11 is empty.".into()],
+                    notes: crate::patch_recipe::tests::pulled_fixture(),
+                    ..Default::default()
+                }
+            },
+        );
+        win.set_child(Some(&scrolled(&panel)));
+        win.present();
+        let button = |label: &str| {
             find(&panel.clone().upcast(), |w| {
-                w.downcast_ref::<gtk::Label>()
-                    .is_some_and(|l| l.text().starts_with(prefix))
+                w.downcast_ref::<gtk::Button>()
+                    .is_some_and(|p| p.label().as_deref() == Some(label))
             })
+            .unwrap()
+            .downcast::<gtk::Button>()
+            .unwrap()
         };
-        while status("Staged 9 reviewed rows").is_none() {
-            settle();
-            assert!(
-                std::time::Instant::now() < deadline,
-                "no audited candidate confirmation"
-            );
-        }
-        let dir = path.parent().unwrap().join("patch-candidates");
-        let mut candidates = std::fs::read_dir(dir).unwrap();
-        let candidate = candidates.next().unwrap().unwrap().path();
-        assert!(candidates.next().is_none());
+        let pull = button("Pull patch notes");
+        let apply = button("Apply");
+        assert!(!apply.is_sensitive());
+        pull.emit_clicked();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+        let await_until = |f: &dyn Fn() -> bool| {
+            while !f() {
+                settle();
+                assert!(std::time::Instant::now() < deadline);
+            }
+        };
+        await_until(&|| apply.is_sensitive());
+        assert_eq!(app.windows().len(), 1);
+        assert_eq!(crate::patch_recipe::active_for(&pin), pin);
+        let archive_db = patches::store::Store::open(&archive).unwrap();
+        assert_eq!(archive_db.publications().unwrap().len(), 4);
+        assert!(
+            archive_db
+                .read()
+                .unwrap()
+                .entries()
+                .all(|(_, e)| e.review.is_none())
+        );
+        apply.emit_clicked();
+        await_until(&|| {
+            let root = win.child().unwrap();
+            find(&root, |w| {
+                w.downcast_ref::<gtk::Label>()
+                    .is_some_and(|l| l.text().contains("Active catalog: 1.0.0c"))
+            })
+            .is_some()
+        });
+        assert_eq!(app.windows().len(), 1);
+        let active = applied.borrow().clone().unwrap();
+        assert_eq!(crate::patch_recipe::active_for(&pin), active);
+        assert!(catalog::verify_base(&active).is_err());
         assert_eq!(
-            catalog::search(&candidate, catalog::Module::Bases, "Sanguar Thread")
+            catalog::search(&active, catalog::Module::Bases, "Sanguar Thread")
                 .unwrap()
                 .len(),
             1
         );
         assert!(
-            catalog::search(&pinned, catalog::Module::Bases, "Sanguar Thread")
+            catalog::search(&pin, catalog::Module::Bases, "Sanguar Thread")
                 .unwrap()
                 .is_empty()
         );
+        assert!(
+            catalog::released_augments(&pin)
+                .unwrap()
+                .iter()
+                .any(|e| e.name == "Vision Rune")
+        );
+        assert!(
+            !catalog::released_augments(&active)
+                .unwrap()
+                .iter()
+                .any(|e| e.name.contains("Vision Rune"))
+        );
+        let prepared =
+            crate::patch_recipe::prepare_official(&crate::patch_recipe::tests::pulled_fixture())
+                .unwrap();
+        assert!(
+            !crate::patch_recipe::install(prepared, &pin)
+                .unwrap()
+                .changed
+        );
         assert!(!data.join("demon-magus/builds-v1.sqlite").exists());
-        window.close();
+        win.close();
     }
 
     #[test]

@@ -1225,7 +1225,16 @@ fn mount_overview_tree(
     });
 }
 
-fn overview_release() -> std::path::PathBuf {
+thread_local! {
+    static OVERVIEW_RELEASE: std::cell::RefCell<Option<std::path::PathBuf>> = const { std::cell::RefCell::new(None) };
+}
+pub(crate) fn set_overview_release(path: &Path) {
+    OVERVIEW_RELEASE.with(|p| p.replace(Some(path.into())));
+}
+pub(crate) fn overview_release() -> std::path::PathBuf {
+    if let Some(path) = OVERVIEW_RELEASE.with(|p| p.borrow().clone()) {
+        return path;
+    }
     std::env::var_os("DEMON_DATA_DIR")
         .map(std::path::PathBuf::from)
         .unwrap_or_else(catalog::default_release)

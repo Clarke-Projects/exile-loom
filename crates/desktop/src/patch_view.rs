@@ -1,8 +1,22 @@
 use crate::{content, heading, label, scrolled, vertical};
 use gtk::prelude::*;
 use gtk4 as gtk;
-use patches::{Archive, CoveragePlan, Decision, Expected, Hash, Note, Review, Stage, hash_hex};
-use std::{cell::RefCell, io::Read, path::Path, rc::Rc};
+use patches::current::{HistoryPull, HistoryScope, pull_history};
+use patches::{
+    Archive, CoveragePlan, Decision, Expected, Hash, Note, Review, SourceTopic, Stage, hash_hex,
+};
+use std::{
+    cell::RefCell,
+    io::Read,
+    path::{Path, PathBuf},
+    rc::Rc,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+        mpsc,
+    },
+    time::Duration,
+};
 
 type Rows = Vec<(Hash, patches::Entry)>;
 fn note_label(text: &str) -> gtk::Label {
@@ -262,16 +276,340 @@ fn current_note_preview(
     win.present();
 }
 
-pub fn page(win: &gtk::ApplicationWindow, data: &Path) -> gtk::Box {
+type PullFn = Arc<dyn Fn(HistoryScope, Arc<AtomicBool>) -> HistoryPull + Send + Sync>;
+
+fn work<T: Send + 'static>(
+    request: impl FnOnce() -> T + Send + 'static,
+    done: impl FnOnce(Result<T, ()>) + 'static,
+) {
+    let (sender, receiver) = mpsc::sync_channel(1);
+    std::thread::spawn(move || {
+        let _ = sender.send(request());
+    });
+    let mut done = Some(done);
+    gtk::glib::timeout_add_local(Duration::from_millis(70), move || {
+        use gtk::glib::ControlFlow;
+        let result = match receiver.try_recv() {
+            Ok(value) => Ok(value),
+            Err(mpsc::TryRecvError::Disconnected) => Err(()),
+            Err(mpsc::TryRecvError::Empty) => return ControlFlow::Continue,
+        };
+        if let Some(done) = done.take() {
+            done(result);
+        }
+        ControlFlow::Break
+    });
+}
+impl PatchUpdate {
+    fn new(active: bool) -> Self {
+        let root = vertical(10);
+        root.append(&heading("Patch updates"));
+        let actions = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+        let pull = gtk::Button::with_label("Pull patch notes");
+        let apply = gtk::Button::with_label("Apply");
+        let cancel = gtk::Button::with_label("Cancel pull");
+        pull.add_css_class("suggested-action");
+        apply.add_css_class("suggested-action");
+        apply.update_property(&[gtk::accessible::Property::Description(
+            "Apply supported official patch changes to the active catalog.",
+        )]);
+        apply.set_sensitive(false);
+        cancel.set_visible(false);
+        for button in [&pull, &apply, &cancel] {
+            actions.append(button);
+        }
+        root.append(&actions);
+        let status = note_label(&if active {
+            format!("Active catalog: {}.", crate::patch_recipe::ACTIVE_LABEL)
+        } else {
+            "Pull the official notes, then Apply updates the supported game data.".into()
+        });
+        status.set_selectable(true);
+        root.append(&status);
+        let scope = note_label(&format!(
+            "Available update: {}. Unmapped item, skill, passive and other notes are kept as history only. Saved builds are not changed.",
+            crate::patch_recipe::ACTIVE_LABEL
+        ));
+        root.append(&scope);
+        let details = gtk::Expander::new(Some("Pull options and details"));
+        let inner = vertical(8);
+        let full = gtk::CheckButton::with_label("Include full Early Access history");
+        inner.append(&full);
+        inner.append(&note_label("Your first pull includes Early Access by default and can take a few minutes. Later pulls can check just the current official feed."));
+        let report = editor();
+        report.set_editable(false);
+        report.update_property(&[gtk::accessible::Property::Label("Patch pull coverage")]);
+        let report_scroll = scrolled(&report);
+        report_scroll.set_min_content_height(120);
+        inner.append(&report_scroll);
+        details.set_child(Some(&inner));
+        root.append(&details);
+        Self {
+            root,
+            pull,
+            apply,
+            cancel,
+            status,
+            full,
+            report,
+            active_at_open: active,
+        }
+    }
+
+    fn connect(
+        self,
+        db: Rc<patches::store::Store>,
+        baseline: PathBuf,
+        activated: Rc<dyn Fn(PathBuf)>,
+        source: PullFn,
+        refresh: Rc<dyn Fn()>,
+    ) {
+        use crate::patch_recipe::{PreparedPatch, install, prepare_official};
+        let Self {
+            root,
+            pull,
+            apply,
+            cancel,
+            status,
+            full,
+            report,
+            active_at_open,
+        } = self;
+        let has_early = |archive: Archive| {
+            archive
+                .entries()
+                .any(|(_, e)| e.note.source() == SourceTopic::LegacyForum(3594952))
+        };
+        full.set_active(!db.read().is_ok_and(has_early));
+        let stop = Arc::new(AtomicBool::new(false));
+        {
+            let (stop, status) = (stop.clone(), status.downgrade());
+            cancel.connect_clicked(move |b| {
+                stop.store(true, Ordering::Relaxed);
+                b.set_sensitive(false);
+                if let Some(s) = status.upgrade() {
+                    s.set_text("Canceling after the current request…");
+                }
+            });
+        }
+        {
+            let stop = stop.clone();
+            root.connect_destroy(move |_| {
+                stop.store(true, Ordering::Relaxed);
+            });
+        }
+        let ready = Rc::new(RefCell::new(None::<PreparedPatch>));
+        {
+            let (apply, cancel, status, full, report, ready) = (
+                apply.downgrade(),
+                cancel.downgrade(),
+                status.downgrade(),
+                full.downgrade(),
+                report.downgrade(),
+                ready.clone(),
+            );
+            pull.connect_clicked(move |b| {
+                let (Some(a), Some(c), Some(s), Some(f), Some(t)) =
+                    (apply.upgrade(), cancel.upgrade(), status.upgrade(), full.upgrade(), report.upgrade())
+                    else { return };
+                let scope = if f.is_active() { HistoryScope::All } else { HistoryScope::Current };
+                ready.take();
+                stop.store(false, Ordering::Relaxed);
+                b.set_sensitive(false);
+                a.set_sensitive(false);
+                f.set_sensitive(false);
+                c.set_sensitive(true);
+                c.set_visible(true);
+                t.buffer().set_text("");
+                s.set_text(if scope == HistoryScope::All {
+                    "Pulling current and Early Access notes from GGG. This can take a few minutes."
+                } else { "Pulling the current official patch notes…" });
+                let (stop, source, db, refresh, ready) =
+                    (stop.clone(), source.clone(), db.clone(), refresh.clone(), ready.clone());
+                let (b, a, c, s, f, t) = (b.downgrade(), a.downgrade(), c.downgrade(), s.downgrade(), f.downgrade(), t.downgrade());
+                let live_cancel = stop.clone();
+                work(
+                    move || {
+                        let report = source(scope, stop.clone());
+                        let preparatory = if stop.load(Ordering::Relaxed) || !report.verified_current() {
+                            Err("The current official feed could not be verified.".to_owned())
+                        } else {
+                            let current = report.notes.iter().filter(|row| matches!(
+                                row.note.source(), SourceTopic::PoE2Community { comment: None, .. }
+                            )).cloned().collect::<Vec<_>>();
+                            prepare_official(&current).map_err(|e| e.to_string())
+                        };
+                        (report, preparatory, stop.load(Ordering::Relaxed))
+                    },
+                    move |response| {
+                        let (Some(b), Some(a), Some(c), Some(s), Some(f), Some(t)) =
+                            (b.upgrade(), a.upgrade(), c.upgrade(), s.upgrade(), f.upgrade(), t.upgrade())
+                            else { return };
+                        b.set_sensitive(true);
+                        f.set_sensitive(true);
+                        c.set_visible(false);
+                        let Ok((report, prepared, canceled)) = response else {
+                            s.set_text("The patch pull stopped unexpectedly. Nothing was archived or applied.");
+                            return;
+                        };
+                        if canceled || report.cancelled || live_cancel.load(Ordering::Relaxed) {
+                            s.set_text("Pull canceled. Nothing was archived or applied.");
+                            return;
+                        }
+                        let mut report_text = format!(
+                            "{} pulled notes · {} current and {} historical pages.\nArchive chronology: official publication times; apply order: verified release and hotfix sequence.\n",
+                            report.notes.len(), report.current_pages, report.legacy_pages
+                        );
+                        if !report.gaps.is_empty() {
+                            report_text.push_str("Source notes and coverage gaps:\n");
+                            for gap in &report.gaps {
+                                report_text.push_str(&format!("• {gap}\n"));
+                            }
+                        }
+                        if !report.notes.is_empty() {
+                            report_text.push_str("\nOfficial publication order (oldest first):\n");
+                        }
+                        for row in &report.notes {
+                            report_text.push_str(&format!("{} · {} · {}\n", row.published_at, row.title, row.note.source()));
+                        }
+                        t.buffer().set_text(&report_text);
+                        let count = report.notes.len();
+                        let historical_gap = report.legacy_index_end == Some(false);
+                        let result = if count == 0 { Ok(Vec::new()) } else { db.stage_pull(report.notes) };
+                        match result {
+                            Ok(outcomes) => {
+                                let newly_staged = outcomes.iter().filter(|o| matches!(o, Stage::Staged(_))).count();
+                                let duplicates = outcomes.iter().filter(|o| matches!(o, Stage::Duplicate(_))).count();
+                                let conflicts = outcomes.len().saturating_sub(newly_staged + duplicates);
+                                if count > 0 { refresh(); }
+                                if scope == HistoryScope::All && db.read().is_ok_and(has_early) { f.set_active(false); }
+                                let mut summary = format!(
+                                    "{count} official notes pulled: {newly_staged} archived, {duplicates} already present, {conflicts} conflicts."
+                                );
+                                if historical_gap { summary.push_str(" Historical coverage has a gap; see details."); }
+                                match prepared {
+                                    Ok(_) if active_at_open => {
+                                        summary.push_str(" The supported update is already active. Nothing to apply.");
+                                    }
+                                    Ok(p) => {
+                                        ready.replace(Some(p));
+                                        a.set_sensitive(true);
+                                        summary.push_str(" The supported update is ready to apply.");
+                                    }
+                                    Err(e) => {
+                                        summary.push_str(&format!(" Apply unavailable: {e}"));
+                                    }
+                                }
+                                s.set_text(&summary);
+                            }
+                            Err(e) => s.set_text(&format!("Patch archive rejected the pull. Nothing was applied: {e}")),
+                        }
+                    }
+                );
+            });
+        }
+        {
+            let (pull, status, full) = (pull.downgrade(), status.downgrade(), full.downgrade());
+            apply.connect_clicked(move |button| {
+                let (Some(pull_button), Some(s), Some(f)) =
+                    (pull.upgrade(), status.upgrade(), full.upgrade())
+                else {
+                    return;
+                };
+                let Some(prepared) = ready.take() else { return };
+                button.set_sensitive(false);
+                pull_button.set_sensitive(false);
+                f.set_sensitive(false);
+                s.set_text("Applying the verified changes in release order…");
+                let (baseline, activated) = (baseline.clone(), activated.clone());
+                let (p, s, f) = (pull_button.downgrade(), s.downgrade(), f.downgrade());
+                work(
+                    move || install(prepared, &baseline).map_err(|e| e.to_string()),
+                    move |response| {
+                        if let Some(p) = p.upgrade() { p.set_sensitive(true); }
+                        if let Some(f) = f.upgrade() { f.set_sensitive(true); }
+                        let status = s.upgrade();
+                        match response {
+                            Ok(Ok(outcome)) if outcome.changed || !active_at_open => {
+                                if let Some(s) = &status {
+                                    s.set_text(&format!("Active catalog: {}.", crate::patch_recipe::ACTIVE_LABEL));
+                                }
+                                // Apply can finish after navigating elsewhere. The
+                                // window should still reload the installed data.
+                                activated(outcome.path);
+                            }
+                            other => if let Some(s) = status {
+                                match other {
+                                    Ok(Ok(_)) => s.set_text("The supported catalog update is already active. Nothing changed."),
+                                    Ok(Err(e)) => s.set_text(&format!("Nothing was applied: {e}. Pull again to retry.")),
+                                    Err(()) => s.set_text("The patch worker stopped without a result. Pull again to retry."),
+                                }
+                            },
+                        }
+                    },
+                );
+            });
+        }
+    }
+}
+
+struct PatchUpdate {
+    root: gtk::Box,
+    pull: gtk::Button,
+    apply: gtk::Button,
+    cancel: gtk::Button,
+    status: gtk::Label,
+    full: gtk::CheckButton,
+    report: gtk::TextView,
+    active_at_open: bool,
+}
+
+pub fn page(
+    win: &gtk::ApplicationWindow,
+    data: &Path,
+    baseline: &Path,
+    activated: Rc<dyn Fn(PathBuf)>,
+) -> gtk::Box {
+    page_with_worker(
+        win,
+        data,
+        baseline,
+        activated,
+        Arc::new(|scope, stop| pull_history(scope, || stop.load(Ordering::Relaxed))),
+    )
+}
+
+#[cfg(test)]
+pub(crate) fn page_with_pull(
+    win: &gtk::ApplicationWindow,
+    data: &Path,
+    baseline: &Path,
+    activated: Rc<dyn Fn(PathBuf)>,
+    pull: impl Fn(HistoryScope, Arc<AtomicBool>) -> HistoryPull + Send + Sync + 'static,
+) -> gtk::Box {
+    page_with_worker(win, data, baseline, activated, Arc::new(pull))
+}
+
+fn page_with_worker(
+    win: &gtk::ApplicationWindow,
+    data: &Path,
+    baseline: &Path,
+    activated: Rc<dyn Fn(PathBuf)>,
+    source: PullFn,
+) -> gtk::Box {
     let b = content();
-    b.append(&heading("Patch archive and coverage"));
-    b.append(&note_label("Local notes are staged for review. Their prose does not modify item rules, passives, calculations or the active dataset."));
+    let update = PatchUpdate::new(data != baseline);
+    b.append(&update.root);
+    let more = gtk::Expander::new(Some("Advanced patch archive"));
+    let advanced = vertical(8);
+    more.set_child(Some(&advanced));
+    b.append(&more);
+    advanced.append(&note_label("Inspect or import archived evidence. Reviews below are for provenance audits and are not required for Pull → Apply."));
     let buttons = gtk::Box::new(gtk::Orientation::Horizontal, 7);
     let idx = gtk::LinkButton::with_label(patches::OFFICIAL_INDEX, "Official GGG patch-note index");
     let file = gtk::Button::with_label("Import local note");
     let review = gtk::Button::with_label("Review selected");
     let discover = gtk::Button::with_label("Inspect historical posts");
-    let pull = gtk::Button::with_label("Pull official patch history…");
     for w in [
         idx.upcast_ref::<gtk::Widget>(),
         file.upcast_ref(),
@@ -280,8 +618,7 @@ pub fn page(win: &gtk::ApplicationWindow, data: &Path) -> gtk::Box {
     ] {
         buttons.append(w);
     }
-    b.append(&buttons);
-    b.append(&pull);
+    advanced.append(&buttons);
     let current = gtk::Box::new(gtk::Orientation::Horizontal, 7);
     let post = gtk::Entry::builder()
         .text(patches::current::OFFICIAL_100C_POST.to_string())
@@ -296,12 +633,12 @@ pub fn page(win: &gtk::ApplicationWindow, data: &Path) -> gtk::Box {
     current.append(&label("Current-site post ID"));
     current.append(&post);
     current.append(&fetch);
-    b.append(&current);
-    b.append(&note_label("Fetch makes one anonymous request to GGG and opens a preview. Nothing is archived until you choose Stage for review."));
+    advanced.append(&current);
+    advanced.append(&note_label("Fetch makes one anonymous request to GGG and opens a preview. Nothing is archived until you choose Stage for review."));
 
-    b.append(&note_label("Local UTF-8 note format: poe2-patch-note-v1 on the first line; Version:, Date-UTC: and Source: on the following lines; blank line; exact note body."));
+    advanced.append(&note_label("Local UTF-8 note format: poe2-patch-note-v1 on the first line; Version:, Date-UTC: and Source: on the following lines; blank line; exact note body."));
     let msg = note_label("");
-    b.append(&msg);
+    advanced.append(&msg);
     let db = match patches::store::path()
         .ok_or_else(|| "No data location for patch archive.".into())
         .and_then(|p| patches::store::Store::open(&p))
@@ -312,56 +649,18 @@ pub fn page(win: &gtk::ApplicationWindow, data: &Path) -> gtk::Box {
             file.set_sensitive(false);
             review.set_sensitive(false);
             discover.set_sensitive(false);
-            pull.set_sensitive(false);
+            update
+                .status
+                .set_text(&format!("Patch archive unavailable: {e}"));
+            update.pull.set_sensitive(false);
             fetch.set_sensitive(false);
             return b;
         }
     };
-    let candidate = gtk::Button::with_label("Build reviewed 1.0.0c candidate");
-    let recipe = gtk::Expander::new(Some("Apply reviewed 1.0 changes"));
-    let recipe_details = vertical(8);
-    recipe_details.append(&note_label(crate::patch_recipe::instructions()));
-    recipe_details.append(&candidate);
-    recipe.set_child(Some(&recipe_details));
-    b.append(&recipe);
-    {
-        let (db, data, status) = (db.clone(), data.to_path_buf(), msg.downgrade());
-        candidate.connect_clicked(move |button| {
-            let Some(status_widget) = status.upgrade() else { return; };
-            let archive = match db.read() { Ok(v)=>v, Err(e)=>{status_widget.set_text(&e.to_string()); return;} };
-            let Some(parent) = patches::store::path().and_then(|p| p.parent().map(|directory|directory.join("patch-candidates"))) else {
-                status_widget.set_text("No candidate directory available."); return;
-            };
-            button.set_sensitive(false);
-            status_widget.set_text("Replaying reviewed changes against the immutable baseline…");
-            let (send,recv)=std::sync::mpsc::channel();
-            let data=data.clone();
-            std::thread::spawn(move || {
-                let r = crate::patch_recipe::create_candidate(&archive,&data,&parent).map_err(|e|e.to_string());
-                let _ = send.send(r);
-            });
-            let (button,status)=(button.downgrade(),status.clone());
-            gtk::glib::timeout_add_local(std::time::Duration::from_millis(100),move || {
-                use gtk::glib::ControlFlow;
-                let (Some(b),Some(s))=(button.upgrade(),status.upgrade()) else {return ControlFlow::Break;};
-                match recv.try_recv() {
-                    Ok(Ok(path))=>{
-                        s.set_text(&format!("Staged {} reviewed rows. Active data is unchanged. Open this directory in Catalog audit:\n{}",crate::patch_recipe::REVIEWED_ROWS,path.display()));
-                        s.set_selectable(true);
-                    }
-                    Ok(Err(err))=>s.set_text(&err),
-                    Err(std::sync::mpsc::TryRecvError::Empty)=>return ControlFlow::Continue,
-                    Err(std::sync::mpsc::TryRecvError::Disconnected)=>s.set_text("The patch candidate worker stopped without a result."),
-                }
-                b.set_sensitive(true);
-                ControlFlow::Break
-            });
-        });
-    }
     let select = gtk::DropDown::from_strings(&[]);
     select.set_hexpand(true);
     select.update_property(&[gtk::accessible::Property::Label("Archived patch note")]);
-    b.append(&select);
+    advanced.append(&select);
     let logs = editor();
     logs.set_editable(false);
     logs.update_property(&[gtk::accessible::Property::Label(
@@ -369,7 +668,7 @@ pub fn page(win: &gtk::ApplicationWindow, data: &Path) -> gtk::Box {
     )]);
     let show = scrolled(&logs);
     show.set_min_content_height(125);
-    b.append(&show);
+    advanced.append(&show);
     let all = Rc::new(RefCell::new(Rows::new()));
     let refresh: Rc<dyn Fn()> = {
         let (all, s, m, db, l, rv) = (
@@ -532,14 +831,6 @@ pub fn page(win: &gtk::ApplicationWindow, data: &Path) -> gtk::Box {
     }
     {
         let (w, db, r) = (win.downgrade(), db.clone(), refresh.clone());
-        pull.connect_clicked(move |_| {
-            if let Some(w) = w.upgrade() {
-                crate::patch_discovery_view::open_history(&w, db.clone(), r.clone());
-            }
-        });
-    }
-    {
-        let (w, db, r) = (win.downgrade(), db.clone(), refresh.clone());
         discover.connect_clicked(move |_| {
             if let Some(w) = w.upgrade() {
                 crate::patch_discovery_view::open(&w, db.clone(), r.clone());
@@ -616,6 +907,7 @@ pub fn page(win: &gtk::ApplicationWindow, data: &Path) -> gtk::Box {
     report.set_min_content_height(100);
     area.append(&report);
     {
+        let db = db.clone();
         run.connect_clicked(move |_| {
             let output = plan(&text(&steps)).and_then(|p| db.read().map(|a| coverage(&a, &p)));
             result
@@ -624,7 +916,8 @@ pub fn page(win: &gtk::ApplicationWindow, data: &Path) -> gtk::Box {
         });
     }
     d.set_child(Some(&area));
-    b.append(&d);
+    advanced.append(&d);
     refresh();
+    update.connect(db, baseline.to_path_buf(), activated, source, refresh);
     b
 }

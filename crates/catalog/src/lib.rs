@@ -250,7 +250,33 @@ fn write_tree(stage: &Path, tree: &Value) -> Result<()> {
     t.commit()?;
     Ok(())
 }
+/// Immutable snapshot identity for the nine supported 1.0 changes. A version
+/// label alone never authorizes different game data.
+pub const PATCH_100C_SNAPSHOT: &str = "poe2-1.0.0.4-supported-1.0.0c-v1";
+const PATCH_100C_FINGERPRINTS: [(&str, &str); 3] = [
+    (
+        "base-items.sqlite",
+        "f76605f677c2c8541994692e5ae34c590aad893acb3113e66dffbd6b98855a24",
+    ),
+    (
+        "uniques.sqlite",
+        "d9433d316f9424a8f3507d16d37b245fd7b3c98651081c4b6a5f6e9fe10c52d1",
+    ),
+    (
+        "augments.sqlite",
+        "62fd476bd82b968e2807796f537a58d4f319874838a0376077fc0a2964db1f47",
+    ),
+];
 pub fn verify(release: &Path) -> Result<()> {
+    verify_snapshot(release, None)
+}
+pub fn verify_base(release: &Path) -> Result<()> {
+    verify_snapshot(release, Some(DATASET))
+}
+pub fn verify_supported_100c(release: &Path) -> Result<()> {
+    verify_snapshot(release, Some(PATCH_100C_SNAPSHOT))
+}
+fn verify_snapshot(release: &Path, required: Option<&str>) -> Result<()> {
     let mut metadata = Vec::new();
     fs::File::open(release.join("manifest.json"))?
         .take(65_537)
@@ -259,8 +285,10 @@ pub fn verify(release: &Path) -> Result<()> {
         return Err("Seed release manifest is too large.".into());
     }
     let m: Value = serde_json::from_slice(&metadata)?;
+    let id = m["id"].as_str().unwrap_or_default();
     if m["schema"] != 1
-        || m["id"] != DATASET
+        || ![DATASET, PATCH_100C_SNAPSHOT].contains(&id)
+        || required.is_some_and(|required| required != id)
         || m["catalog_sha256"] != CATALOG_SHA
         || m["tree_content_sha256"] != TREE_SHA
     {
@@ -310,8 +338,13 @@ pub fn verify(release: &Path) -> Result<()> {
     {
         return Err("release does not match the baseline count contract".into());
     }
-    let anchor: BTreeMap<String, String> =
+    let mut anchor: BTreeMap<String, String> =
         serde_json::from_str(include_str!("../../../sources/seed-row-fingerprints.json"))?;
+    if id == PATCH_100C_SNAPSHOT {
+        for (file, hash) in PATCH_100C_FINGERPRINTS {
+            anchor.insert(file.into(), hash.into());
+        }
+    }
     let actual = semantic::fingerprints(release)?;
     for (name, value) in &actual {
         if anchor.get(name) != Some(value) {

@@ -1,8 +1,10 @@
 //! Reviewed PoE2 1.0 mappings from official notes. Deliberately separate from
-//! the active data source. Unknown notes/fields do not become catalog changes.
-use catalog::candidate::{PatchRow, RuneAvailability, stage_patch_rows};
+//! the base data source. Unknown notes/fields do not become catalog changes.
+use catalog::candidate::{PatchRow, RuneAvailability};
 use patches::{
-    Archive, Note, SourceTopic, hash_hex,
+    Archive, Decision, Note, Review, SourceTopic,
+    current::PulledNote,
+    hash_hex,
     replay::{self, Batch, Domain, Edit, Key, Point, State},
 };
 use serde_json::{Value, json};
@@ -57,16 +59,13 @@ const RUNES: [(&str, &str, RuneAvailability); 5] = [
         RuneAvailability::DisabledForNew,
     ),
 ];
-pub const REVIEWED_ROWS: usize = 1 + CHANGES.len() + RUNES.len();
+const REVIEWED_ROWS: usize = 1 + CHANGES.len() + RUNES.len();
 pub const REQUIRED: [(u64, &str, u16, &str); 4] = [
     (683, "1.0.0", 0, "2026-12-08"),
     (2941, "1.0.0", 5, "2026-12-12"),
     (8442, "1.0.0b", 0, "2026-12-14"),
     (12865, "1.0.0c", 0, "2026-12-17"),
 ];
-pub fn instructions() -> &'static str {
-    "Review these official posts first: 1.0 launch (683), Hotfix 5 (2941), 1.0.0b (8442), and 1.0.0c (12865). This recipe replays the mapped rune availability, Igniferis and Reforging currency changes. It records 1.0.0b as a checkpoint without mapping its fixes. It does not activate the candidate or update the offline HTML planner."
-}
 fn version(v: &str, hotfix: u16) -> Point {
     Point {
         version: v.parse().expect("fixed official version"),
@@ -248,15 +247,117 @@ fn preview(archive: &Archive) -> Result<(Vec<PatchRow>, Value)> {
         }),
     ))
 }
-pub fn create_candidate(archive: &Archive, baseline: &Path, parent: &Path) -> Result<PathBuf> {
+#[cfg(test)]
+fn create_candidate(archive: &Archive, baseline: &Path, parent: &Path) -> Result<PathBuf> {
     let (rows, provenance) = preview(archive)?;
-    stage_patch_rows(baseline, parent, &provenance, &rows)
+    catalog::candidate::stage_patch_rows(baseline, parent, &provenance, &rows)
+}
+
+pub const ACTIVE_LABEL: &str = "1.0.0c · 9 supported catalog changes";
+pub struct PreparedPatch {
+    rows: Vec<PatchRow>,
+    provenance: Value,
+}
+pub struct InstallResult {
+    pub path: PathBuf,
+    pub changed: bool,
+}
+
+/// Only consume notes produced by the official pull. Archive imports and
+/// manually approved transcripts remain useful for audit, not installation.
+pub fn prepare_official(notes: &[PulledNote]) -> Result<PreparedPatch> {
+    let mut verified = Archive::default();
+    let mut last_time = None;
+    for (post, version, hotfix, date) in REQUIRED {
+        let source = SourceTopic::PoE2Community {
+            post,
+            comment: None,
+        };
+        let mut matches = notes.iter().filter(|n| n.note.source() == source);
+        let entry = matches
+            .next()
+            .ok_or_else(|| format!("Official {version} evidence (post {post}) is missing."))?;
+        if matches.next().is_some()
+            || entry.note.version().to_string() != version
+            || entry.note.date().to_string() != date
+            || entry.hotfix_number != (hotfix != 0).then_some(hotfix)
+            || last_time.is_some_and(|t: &str| t >= entry.published_at.as_str())
+            || !exact_claims(&entry.note, post)
+        {
+            return Err(format!("Official {version} evidence (post {post}) conflicts with the supported update. Game data was not changed.").into());
+        }
+        last_time = Some(&entry.published_at);
+        verified.stage(entry.note.clone())?;
+        verified.review(&entry.note.canonical_hash(), Review {
+            decision: Decision::Accept,
+            reviewer: "Exile Loom's built-in source validation".into(),
+            rationale: "Official source, version, hotfix, publication order and supported patch claims matched.".into(),
+            reviewed_on: entry.note.date(),
+        })?;
+    }
+    let endpoint = last_time.expect("nonempty recipe");
+    for newer in notes.iter().filter(|n| n.published_at.as_str() > endpoint) {
+        let SourceTopic::PoE2Community { post, .. } = newer.note.source() else {
+            continue;
+        };
+        let text = newer.note.body().to_lowercase();
+        if ["igniferis", "vision rune", "legacy of kingsguard"]
+            .iter()
+            .any(|key| text.contains(key))
+            || CHANGES.iter().any(|(_, old, new)| {
+                text.contains(&old.to_lowercase()) || text.contains(&new.to_lowercase())
+            })
+        {
+            return Err(format!("Newer official post {post} mentions a record in this update. Exile Loom cannot safely apply the older value.").into());
+        }
+    }
+    let (rows, mut provenance) = preview(&verified)?;
+    provenance["scope"] = json!("Supported 1.0 changes; not a full game patch");
+    if rows.len() != REVIEWED_ROWS {
+        return Err("Not all supported catalog changes were verified.".into());
+    }
+    Ok(PreparedPatch { rows, provenance })
+}
+fn install_parent() -> Result<PathBuf> {
+    patches::store::path()
+        .and_then(|p| {
+            p.parent()
+                .map(|directory| directory.join("active-game-data"))
+        })
+        .ok_or_else(|| "No local game-data directory available.".into())
+}
+pub fn active_for(baseline: &Path) -> PathBuf {
+    let Ok(parent) = install_parent() else {
+        return baseline.into();
+    };
+    let path = parent.join(catalog::PATCH_100C_SNAPSHOT);
+    if !path.exists() {
+        return baseline.into();
+    }
+    match catalog::verify_base(baseline).and_then(|_| catalog::verify_supported_100c(&path)) {
+        Ok(()) => path,
+        Err(e) => {
+            eprintln!("Installed patch data not loaded; using packaged catalog: {e}");
+            baseline.into()
+        }
+    }
+}
+pub fn install(prepared: PreparedPatch, baseline: &Path) -> Result<InstallResult> {
+    install_at(prepared, baseline, &install_parent()?)
+}
+fn install_at(prepared: PreparedPatch, baseline: &Path, parent: &Path) -> Result<InstallResult> {
+    let (path, changed) = catalog::candidate::install_supported_100c(
+        baseline,
+        parent,
+        &prepared.provenance,
+        &prepared.rows,
+    )?;
+    Ok(InstallResult { path, changed })
 }
 
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
-    use patches::{Decision, Review};
     pub(crate) fn archive() -> Archive {
         let mut a = Archive::default();
         for (id, v, _, date) in REQUIRED.into_iter().rev() {
@@ -296,6 +397,73 @@ pub(crate) mod tests {
             .unwrap();
         }
         a
+    }
+    pub(crate) fn pulled_fixture() -> Vec<PulledNote> {
+        archive()
+            .entries()
+            .map(|(_, entry)| {
+                let post = entry.note.source();
+                let hotfix = REQUIRED
+                    .iter()
+                    .find(|(id, ..)| {
+                        post == SourceTopic::PoE2Community {
+                            post: *id,
+                            comment: None,
+                        }
+                    })
+                    .unwrap()
+                    .2;
+                PulledNote {
+                    published_at: format!("{}T12:00:00.000000000Z", entry.note.date()),
+                    title: entry.note.version().to_string(),
+                    hotfix_number: (hotfix != 0).then_some(hotfix),
+                    note: entry.note.clone(),
+                }
+            })
+            .collect()
+    }
+    #[test]
+    fn automatic_extract_refuses_missing_historical_checkpoint_wrong_hotfix_and_newer_overlap() {
+        let fixtures = pulled_fixture();
+        let mut no_launch = fixtures.clone();
+        no_launch.retain(|p| {
+            p.note.source()
+                != (SourceTopic::PoE2Community {
+                    post: 683,
+                    comment: None,
+                })
+        });
+        assert!(prepare_official(&no_launch).is_err());
+        let mut mistimed = fixtures.clone();
+        mistimed
+            .iter_mut()
+            .find(|e| e.hotfix_number == Some(5))
+            .unwrap()
+            .hotfix_number = Some(6);
+        assert!(prepare_official(&mistimed).is_err());
+        let mut overlapping = fixtures.clone();
+        overlapping.push(PulledNote {
+            note: Note::new(
+                "1.0.0d".parse().unwrap(),
+                "2026-12-18".parse().unwrap(),
+                SourceTopic::PoE2Community {
+                    post: 19_000,
+                    comment: None,
+                },
+                "Changed Igniferis again.".into(),
+            )
+            .unwrap(),
+            published_at: "2026-12-18T12:00:00.000000000Z".into(),
+            title: "Future patch".into(),
+            hotfix_number: None,
+        });
+        assert!(prepare_official(&overlapping).is_err());
+        let p = prepare_official(&fixtures).unwrap();
+        assert_eq!(p.rows.len(), REVIEWED_ROWS);
+        assert_eq!(
+            p.provenance["ordered_patches"][1]["point"],
+            "1.0.0 Hotfix 5"
+        );
     }
     #[test]
     fn recipe_checks_three_posts_and_final_values_and_refuses_missing_review() {
@@ -378,6 +546,28 @@ pub(crate) mod tests {
         assert!(
             catalog::verify(&dest).is_err(),
             "candidate must not be a pinned active release"
+        );
+    }
+    #[test]
+    #[ignore = "requires anonymous live HTTPS to GGG and a disposable output directory"]
+    fn official_pull_installs_supported_active_catalog() {
+        let report =
+            patches::current::pull_history(patches::current::HistoryScope::Current, || false);
+        assert!(report.verified_current(), "{:?}", report.gaps);
+        assert!(report.notes.len() >= 18, "{}", report.notes.len());
+        let root = PathBuf::from(
+            std::env::var_os("EXILE_LIVE_PATCH_TEST_DIR").expect("disposable test directory"),
+        );
+        assert!(root.starts_with(std::env::temp_dir()));
+        let pin = catalog::default_release();
+        let prepared = prepare_official(&report.notes).unwrap();
+        let result = install_at(prepared, &pin, &root).unwrap();
+        assert!(result.changed);
+        catalog::verify_supported_100c(&result.path).unwrap();
+        assert!(catalog::verify_base(&pin).is_ok());
+        println!(
+            "{} official notes; 9 changes installed and checked in a disposable catalog.",
+            report.notes.len()
         );
     }
     #[test]

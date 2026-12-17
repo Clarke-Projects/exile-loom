@@ -208,7 +208,7 @@ pub fn gamepad(win: &gtk::ApplicationWindow, stack: &gtk::Stack) -> gtk::Label {
     status
 }
 
-pub fn keyboard(win: &gtk::ApplicationWindow, stack: &gtk::Stack) {
+pub fn keyboard(view: &impl IsA<gtk::Widget>, stack: &gtk::Stack) {
     let ctrl = gtk::EventControllerKey::new();
     let stack = stack.downgrade();
     ctrl.connect_key_pressed(move |_, key, _, mods| {
@@ -228,7 +228,7 @@ pub fn keyboard(win: &gtk::ApplicationWindow, stack: &gtk::Stack) {
         }
         gtk::glib::Propagation::Proceed
     });
-    win.add_controller(ctrl);
+    view.add_controller(ctrl);
 }
 
 #[cfg(test)]

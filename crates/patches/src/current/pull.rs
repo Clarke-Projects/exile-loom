@@ -37,11 +37,18 @@ pub struct HistoryPull {
     pub current_pages: u16,
     pub legacy_pages: u16,
     pub current_index_end: bool,
+    pub current_gap_count: usize,
     pub legacy_index_end: Option<bool>,
     pub cancelled: bool,
 }
 
 impl HistoryPull {
+    /// An incomplete Early Access forum does not invalidate the verified
+    /// modern feed used by the 1.0 updater.
+    pub fn verified_current(&self) -> bool {
+        !self.cancelled && self.current_index_end && self.current_gap_count == 0
+    }
+
     fn gap(&mut self, message: impl Into<String>) {
         if self.gaps.len() < MAX_GAPS {
             self.gaps.push(message.into());
@@ -386,6 +393,7 @@ pub fn pull_history(scope: HistoryScope, cancel: impl Fn() -> bool) -> HistoryPu
         discovery::fetch_fixed(&url, "application/json").map_err(|error| error.to_string())
     };
     walk_current(&mut report, page, &cancel);
+    report.current_gap_count = report.gaps.len();
     if scope == HistoryScope::All && !report.cancelled {
         let pause = || std::thread::sleep(std::time::Duration::from_millis(160));
         walk_legacy(

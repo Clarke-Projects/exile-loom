@@ -842,6 +842,40 @@ pub fn stage_patch_rows(
     provenance: &Value,
     changes: &[PatchRow],
 ) -> Result<std::path::PathBuf> {
+    write_patch_snapshot(baseline, parent, provenance, changes, false)
+}
+
+/// Install only the embedded, exact 1.0.0c transition. A candidate or edited
+/// manifest does not authorize an active snapshot.
+pub fn install_supported_100c(
+    baseline: &Path,
+    parent: &Path,
+    provenance: &Value,
+    changes: &[PatchRow],
+) -> Result<(std::path::PathBuf, bool)> {
+    let path = parent.join(super::PATCH_100C_SNAPSHOT);
+    super::verify_base(baseline)?;
+    if path.exists() {
+        super::verify_supported_100c(&path)?;
+        return Ok((path, false));
+    }
+    match write_patch_snapshot(baseline, parent, provenance, changes, true) {
+        Ok(path) => Ok((path, true)),
+        Err(_) if path.exists() => {
+            // Another instance may have finished the exact same transaction.
+            super::verify_supported_100c(&path)?;
+            Ok((path, false))
+        }
+        Err(e) => Err(e),
+    }
+}
+fn write_patch_snapshot(
+    baseline: &Path,
+    parent: &Path,
+    provenance: &Value,
+    changes: &[PatchRow],
+    activate: bool,
+) -> Result<std::path::PathBuf> {
     let replay = provenance["replay_sha256"]
         .as_str()
         .filter(|s| is_hash(s))
@@ -849,14 +883,19 @@ pub fn stage_patch_rows(
     if changes.is_empty() || changes.len() > 128 {
         return Err("Invalid candidate row count.".into());
     }
-    verify(baseline)?;
+    super::verify_base(baseline)?;
     fs::create_dir_all(parent)?;
     let timestamp = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)?
         .as_nanos();
     let id = format!("poe2-reviewed-patch-preview-{}-{timestamp}", &replay[..12]);
-    let temp = parent.join(format!(".{id}.staging"));
-    let out = parent.join(&id);
+    let temp = parent.join(format!(".{id}-{}.staging", std::process::id()));
+    let final_id = if activate {
+        super::PATCH_100C_SNAPSHOT
+    } else {
+        id.as_str()
+    };
+    let out = parent.join(final_id);
     fs::create_dir(&temp)?;
     let result = (|| -> Result<()> {
         for (file, _) in files() {
@@ -980,7 +1019,7 @@ pub fn stage_patch_rows(
             &baseline.join("manifest.json"),
             MAX_MANIFEST,
         )?)?;
-        manifest["id"] = Value::String(id);
+        manifest["id"] = Value::String(final_id.into());
         for (file, _) in files() {
             manifest["files"][file] = Value::String(hash_file(&temp.join(file))?);
         }
@@ -1003,10 +1042,22 @@ pub fn stage_patch_rows(
             )
             .into());
         }
+        if activate {
+            super::verify_supported_100c(&temp)?;
+            for item in fs::read_dir(&temp)? {
+                fs::File::open(item?.path())?.sync_all()?;
+            }
+            fs::File::open(&temp)?.sync_all()?;
+            // Check that the parent supports directory sync before committing.
+            fs::File::open(parent)?.sync_all()?;
+        }
         if out.exists() {
             return Err("Candidate already exists.".into());
         }
         fs::rename(&temp, &out)?;
+        if activate && let Err(e) = fs::File::open(parent).and_then(|d| d.sync_all()) {
+            eprintln!("Catalog installed, but directory sync failed: {e}");
+        }
         Ok(())
     })();
     if result.is_err() {
