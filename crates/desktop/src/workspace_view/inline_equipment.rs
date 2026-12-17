@@ -1044,16 +1044,19 @@ fn bind_picker(
             p.status.downgrade(),
         );
         let has_bow = e.upgrade().is_some_and(|s| s.has_bow());
+        let off_occupied = slot == Slot::OffHand && current.is_some();
         p.results.connect_row_selected(move |_, row| {
             let item = row.and_then(|r| shown.borrow().get(r.index() as usize).cloned());
             let needs_bow = slot == Slot::OffHand
                 && !has_bow
                 && item.as_ref().is_some_and(|i| i.class == GearClass::Quiver);
             if let Some(c) = choose.upgrade() {
-                c.set_visible(needs_bow);
+                c.set_visible(needs_bow && !off_occupied);
             }
             if let Some(status) = status.upgrade() {
-                status.set_text(if needs_bow {
+                status.set_text(if needs_bow && off_occupied {
+                    "A quiver needs a bow in this set. Clear the current off-hand item first."
+                } else if needs_bow {
                     "A quiver needs a bow in this weapon set."
                 } else {
                     ""
@@ -1122,10 +1125,15 @@ fn bind_picker(
     }
     {
         let (e, status) = (e.clone(), p.status.downgrade());
+        let query = p.query.downgrade();
         p.clear.connect_clicked(move |_| {
             if let Some(s) = e.upgrade() {
                 match s.ctrl.edit(|w, r| w.equip_base(slot, None, r)) {
-                    Ok(()) => s.redraw(),
+                    Ok(()) => {
+                        s.search_hint
+                            .replace(query.upgrade().map(|q| q.text().to_string()));
+                        s.redraw();
+                    }
                     Err(error) => {
                         if let Some(status) = status.upgrade() {
                             status.set_text(&error.to_string());
