@@ -33,7 +33,7 @@ impl fmt::Display for Error {
             Self::Header=>"Expected a poe2-patch-note-v1 header, Version, Date-UTC, Source and an empty separator line.",
             Self::InvalidVersion=>"Expected three or four numeric patch components, optionally followed by a lowercase hotfix letter.",
             Self::InvalidDate=>"Expected a valid Gregorian UTC date written YYYY-MM-DD.",
-            Self::InvalidTopic=>"Expected an HTTPS Path of Exile forum topic URL without query or fragment.",
+            Self::InvalidTopic=>"Expected an HTTPS official PoE forum or English PoE2 community post URL without query or fragment.",
             Self::EmptyBody=>"The local patch note has no body.",
             Self::BadCharacters=>"The note contains a control character other than a newline or tab.",
             Self::UnknownHash=>"No staged note has this canonical hash.",
@@ -141,28 +141,55 @@ impl fmt::Display for Version {
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd, Hash)]
-pub struct SourceTopic(u64);
+pub enum SourceTopic {
+    LegacyForum(u64),
+    PoE2Community { post: u64, comment: Option<u64> },
+}
 impl FromStr for SourceTopic {
     type Err = Error;
     fn from_str(s: &str) -> Result<Self, Error> {
-        let path = s
+        fn id(s: &str) -> Result<u64, Error> {
+            if s.starts_with('0') || s.is_empty() || !s.bytes().all(|c| c.is_ascii_digit()) {
+                return Err(Error::InvalidTopic);
+            }
+            s.parse().map_err(|_| Error::InvalidTopic)
+        }
+        let s = s.strip_suffix('/').unwrap_or(s);
+        if let Some(path) = s
             .strip_prefix("https://www.pathofexile.com/forum/view-thread/")
             .or_else(|| s.strip_prefix("https://pathofexile.com/forum/view-thread/"))
-            .ok_or(Error::InvalidTopic)?;
-        let id = path.strip_suffix('/').unwrap_or(path);
-        if id.starts_with('0') || id.is_empty() || !id.bytes().all(|c| c.is_ascii_digit()) {
-            return Err(Error::InvalidTopic);
+        {
+            return Ok(Self::LegacyForum(id(path)?));
         }
-        Ok(Self(id.parse().map_err(|_| Error::InvalidTopic)?))
+        let path = s
+            .strip_prefix("https://pathofexile2.com/")
+            .or_else(|| s.strip_prefix("https://www.pathofexile2.com/"))
+            .ok_or(Error::InvalidTopic)?;
+        let path = path.strip_prefix("en/").unwrap_or(path);
+        let path = path
+            .strip_prefix("community/post/")
+            .ok_or(Error::InvalidTopic)?;
+        let (post, comment) = match path.split_once("/comment/") {
+            Some((post, comment)) => (id(post)?, Some(id(comment)?)),
+            None => (id(path)?, None),
+        };
+        Ok(Self::PoE2Community { post, comment })
     }
 }
 impl fmt::Display for SourceTopic {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(
-            f,
-            "https://www.pathofexile.com/forum/view-thread/{}",
-            self.0
-        )
+        match self {
+            Self::LegacyForum(id) => {
+                write!(f, "https://www.pathofexile.com/forum/view-thread/{id}")
+            }
+            Self::PoE2Community { post, comment } => {
+                write!(f, "https://pathofexile2.com/en/community/post/{post}")?;
+                if let Some(comment) = comment {
+                    write!(f, "/comment/{comment}")?;
+                }
+                Ok(())
+            }
+        }
     }
 }
 pub type Hash = [u8; 32];
@@ -586,6 +613,49 @@ mod tests {
         }
     }
     #[test]
+    fn current_official_community_note_stages_without_colliding_with_legacy() {
+        let local = |source: &str| {
+            format!(
+                "poe2-patch-note-v1\nVersion: 1.0.0c\nDate-UTC: 2026-12-17\nSource: {source}\n\nFixture body"
+            )
+        };
+        let canonical = "https://pathofexile2.com/en/community/post/12865";
+        let a = Note::parse_local(&local(canonical)).unwrap();
+        let b = Note::parse_local(&local("https://www.pathofexile2.com/community/post/12865/"))
+            .unwrap();
+        assert_eq!(a.source().to_string(), canonical);
+        assert_eq!(a.canonical_hash(), b.canonical_hash());
+        assert_ne!(
+            a.source(),
+            "https://pathofexile.com/forum/view-thread/12865"
+                .parse()
+                .unwrap()
+        );
+        assert_ne!(
+            a.source(),
+            "https://pathofexile2.com/community/post/12865/comment/1"
+                .parse()
+                .unwrap()
+        );
+        assert_eq!(a, Note::parse_local(&a.to_local_text()).unwrap());
+        for url in [
+            "https://pathofexile2.com.example.org/en/community/post/12865",
+            "https://pathofexile2.com@evil.example/en/community/post/12865",
+            "https://pathofexile2.com/en/community/post/12865?query=1",
+            "https://pathofexile2.com/en/community/post/12865#comment",
+            "https://pathofexile2.com/en/community/post/%31",
+            "https://pathofexile2.com/en/community/post/12865/comment/0",
+            "https://pathofexile2.com/fr/community/post/12865",
+        ] {
+            assert_eq!(
+                url.parse::<SourceTopic>(),
+                Err(Error::InvalidTopic),
+                "{url}"
+            );
+        }
+    }
+
+    #[test]
     fn note_contract_and_deceptive_urls() {
         let v = "\u{feff}poe2-patch-note-v1\r\nVersion: 1.0.0.4\r\nDate-UTC: 2026-12-16\r\nSource: https://pathofexile.com/forum/view-thread/1234/\r\n\r\nÄnderung\t\r\nLine two\r\n\r\n";
         let a = Note::parse_local(v).unwrap();
@@ -739,3 +809,5 @@ mod tests {
 pub mod store;
 
 pub mod discovery;
+
+pub mod current;

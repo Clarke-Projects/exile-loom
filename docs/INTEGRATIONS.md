@@ -46,6 +46,25 @@ Initial tools: `list_builds`, `get_build`, `get_catalog_record`, `calculate_buil
 - Codex ships a patch-note review ledger, manual official historical index
   discovery, and read-only catalog candidate inspection. Coverage gaps remain
   explicit; nothing updates the active rules from prose.
+- **Patch Archive → Import local note** accepts explicit transcripts from the
+  English current official PoE2 community site as well as the historical forum.
+  The transcript header is `poe2-patch-note-v1`, then `Version:`, `Date-UTC:`,
+  `Source:`, a blank line and the exact note body. **Fetch official post**
+  also loads a numeric English patch-note post ID (1.0.0c prefilled), using
+  the observed GGG frontend JSON endpoint with anonymous bounded HTTPS.
+  It verifies the returned ID, staff/type/language, date and title, previews
+  the plain-text note and requires explicit staging. A JavaScript shell,
+  unknown response shape or fetch failure cannot enter the archive. Automatic
+  discovery, current-site comment fetch and network response metadata retention
+  are still open. The official 1.0.0c source is
+  [GGG community post 12865](https://pathofexile2.com/en/community/post/12865).
+- Independently of archive review, the runtime applies the reviewed 1.0.0c
+  Spell Cascade exception to the exact Living Bomb and Untether IDs; the pin
+  does not expose a distinct Ruzhan’s Brand gem ID for the same change.
+  Codex clearly labels the reviewed Atsak’s Sight, Igniferis and Thunderstep
+  updates and preserves the immutable prior source in Raw catalog record.
+  These narrow corrections are not a full live repin or an Igniferis stat
+  calculation.
 - Loot Filters edits exact local rule text and offers native visual effects
   controls, conservative rule checks and exact build-target additions. Export
   writes a new file, never overwrites the game filter. Full FilterBlade parity

@@ -95,7 +95,7 @@ fn populate(
 
 /// Render the single verified current variant, or an unbranched pinned
 /// template. Never merge historical, alternate or versioned modifiers.
-fn append_unique_detail(out: &mut String, v: &serde_json::Value) {
+fn append_unique_detail(out: &mut String, id: &str, v: &serde_json::Value) {
     let append_section = |out: &mut String, heading: &str, lines: &[&str]| {
         if !lines.is_empty() {
             out.push_str(&format!("{heading}\n{}\n\n", lines.join("\n")));
@@ -211,6 +211,25 @@ fn append_unique_detail(out: &mut String, v: &serde_json::Value) {
         }
         (base, template["source"].as_str())
     };
+    // Keep the immutable baseline/source record inspectable in the raw pane.
+    // Replace only the named line when the exact expected baseline still exists.
+    let mut reviewed = false;
+    for line in &mut explicit {
+        match (id, *line) {
+            ("unique:74", "Critical Hits Poison the enemy") => {
+                *line = "Ambushing Hits inflict Poison";
+                reviewed = true;
+            }
+            (
+                "unique:140",
+                "Every 4 seconds, Recover 4 Life for every 0.2 Life Recovery per second from Regeneration",
+            ) => {
+                *line = "Every 4 seconds, Recover 4 Life for every 0.5 Life Recovery per second from Regeneration";
+                reviewed = true;
+            }
+            _ => {}
+        }
+    }
     out.push_str(if current["base"].is_string() {
         "Verified current variant\n"
     } else {
@@ -224,6 +243,18 @@ fn append_unique_detail(out: &mut String, v: &serde_json::Value) {
     append_section(out, "Implicit modifiers", &implicit);
     append_section(out, "Explicit modifiers", &explicit);
     append_section(out, "Template information", &meta);
+    if reviewed || id == "unique:106" {
+        out.push_str("Official 1.0.0c update\n");
+        if id == "unique:106" {
+            out.push_str(
+                "GGG fixed Thunderstep not dropping; exact drop conditions are not specified.\n",
+            );
+        } else if id == "unique:140" {
+            out.push_str("The revised recovery effect also applies to existing items.\n");
+        }
+        out.push_str("https://pathofexile2.com/en/community/post/12865\n\n");
+    }
+
     if implicit.is_empty() && explicit.is_empty() {
         out.push_str("No modifiers were provided by the pinned template.\n\n");
     }
@@ -242,7 +273,7 @@ fn codex_detail(e: &Entry, release: &Path) -> String {
         return out + "No readable catalog detail.";
     };
     if e.id.starts_with("unique:") {
-        append_unique_detail(&mut out, &v);
+        append_unique_detail(&mut out, &e.id, &v);
     } else if v["properties"].is_object() && v["state"].is_string() {
         if let Some(level) = v["dropLevel"].as_u64().filter(|level| *level > 0) {
             out.push_str(&format!("Drop level: {level}\n"));
@@ -546,4 +577,40 @@ pub(super) fn page(release: &Path) -> gtk::Box {
         refresh();
     });
     b
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn reviewed_100c_codex_lines_replace_exact_stale_evidence() {
+        let root = catalog::default_release();
+        for (id, present, absent) in [
+            (
+                "unique:74",
+                "Ambushing Hits inflict Poison",
+                "Critical Hits Poison the enemy",
+            ),
+            (
+                "unique:140",
+                "4 Life for every 0.5 Life Recovery",
+                "4 Life for every 0.2 Life Recovery",
+            ),
+            (
+                "unique:106",
+                "fixed Thunderstep not dropping",
+                "No longer obtainable",
+            ),
+        ] {
+            let item = catalog::exact(&root, Module::Uniques, id).unwrap().unwrap();
+            let shown = codex_detail(&item, &root);
+            assert!(shown.contains(present), "{shown}");
+            assert!(shown.contains("Official 1.0.0c update"));
+            assert!(!shown.contains(absent), "{shown}");
+            assert!(
+                item.detail.contains(absent),
+                "pinned source must retain its old evidence"
+            );
+        }
+    }
 }

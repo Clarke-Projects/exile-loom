@@ -688,6 +688,11 @@ fn fetch(url: &str) -> Result<Vec<u8>, Error> {
     if !allowed {
         return Err(Error::Transport);
     }
+    fetch_fixed(url, "text/html")
+}
+
+/// Request only URLs constructed by a source adapter from verified typed IDs.
+pub(crate) fn fetch_fixed(url: &str, content_type: &str) -> Result<Vec<u8>, Error> {
     let mut process = Command::new("/usr/bin/curl")
         .env_clear()
         .args([
@@ -743,7 +748,7 @@ fn fetch(url: &str) -> Result<Vec<u8>, Error> {
     if !info.strip_prefix("200\t").is_some_and(|s| {
         s.split(';')
             .next()
-            .is_some_and(|typ| typ.trim().eq_ignore_ascii_case("text/html"))
+            .is_some_and(|typ| typ.trim().eq_ignore_ascii_case(content_type))
     }) {
         return Err(Error::Transport);
     }

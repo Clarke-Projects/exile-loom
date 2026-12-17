@@ -203,6 +203,65 @@ fn review_popup(
     d.set_child(Some(&b));
     d.present();
 }
+fn current_note_preview(
+    win: &gtk::ApplicationWindow,
+    db: Rc<patches::store::Store>,
+    note: Note,
+    msg: gtk::Label,
+    refresh: Rc<dyn Fn()>,
+) {
+    let win = gtk::Window::builder()
+        .transient_for(win)
+        .title("Review fetched official note")
+        .modal(true)
+        .default_width(760)
+        .default_height(530)
+        .build();
+    win.add_css_class("planner-app");
+    let b = content();
+    b.append(&heading(&format!("Official PoE2 patch {}", note.version())));
+    b.append(&note_label(&format!(
+        "{} · {}\nSHA-256: {}",
+        note.date(),
+        note.source(),
+        hash_hex(&note.canonical_hash())
+    )));
+    let body = editor();
+    body.set_editable(false);
+    body.buffer().set_text(note.body());
+    let scroll = scrolled(&body);
+    scroll.set_vexpand(true);
+    b.append(&scroll);
+    let status = note_label("");
+    b.append(&status);
+    let stage = gtk::Button::with_label("Stage for review");
+    stage.add_css_class("suggested-action");
+    let cancel = gtk::Button::with_label("Cancel");
+    let actions = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+    actions.append(&stage);
+    actions.append(&cancel);
+    b.append(&actions);
+    let weak = win.downgrade();
+    stage.connect_clicked(move |_| match db.stage(note.clone()) {
+        Ok(result) => {
+            refresh();
+            msg.set_text(stage_message(result));
+            if let Some(win) = weak.upgrade() {
+                win.close();
+            }
+        }
+        Err(e) => status.set_text(&e.to_string()),
+    });
+    let weak = win.downgrade();
+    cancel.connect_clicked(move |_| {
+        if let Some(win) = weak.upgrade() {
+            win.close();
+        }
+    });
+    win.set_child(Some(&b));
+    win.present();
+}
+
 pub fn page(win: &gtk::ApplicationWindow) -> gtk::Box {
     let b = content();
     b.append(&heading("Patch archive and coverage"));
@@ -221,6 +280,23 @@ pub fn page(win: &gtk::ApplicationWindow) -> gtk::Box {
         buttons.append(w);
     }
     b.append(&buttons);
+    let current = gtk::Box::new(gtk::Orientation::Horizontal, 7);
+    let post = gtk::Entry::builder()
+        .text(patches::current::OFFICIAL_100C_POST.to_string())
+        .max_length(20)
+        .width_chars(10)
+        .input_purpose(gtk::InputPurpose::Digits)
+        .build();
+    post.update_property(&[gtk::accessible::Property::Label(
+        "Official PoE2 patch post ID",
+    )]);
+    let fetch = gtk::Button::with_label("Fetch official post");
+    current.append(&label("Current-site post ID"));
+    current.append(&post);
+    current.append(&fetch);
+    b.append(&current);
+    b.append(&note_label("Fetch makes one anonymous request to GGG and opens a preview. Nothing is archived until you choose Stage for review."));
+
     b.append(&note_label("Local UTF-8 note format: poe2-patch-note-v1 on the first line; Version:, Date-UTC: and Source: on the following lines; blank line; exact note body."));
     let msg = note_label("");
     b.append(&msg);
@@ -234,6 +310,7 @@ pub fn page(win: &gtk::ApplicationWindow) -> gtk::Box {
             file.set_sensitive(false);
             review.set_sensitive(false);
             discover.set_sensitive(false);
+            fetch.set_sensitive(false);
             return b;
         }
     };
@@ -396,6 +473,55 @@ pub fn page(win: &gtk::ApplicationWindow) -> gtk::Box {
             if let Some(w) = w.upgrade() {
                 crate::patch_discovery_view::open(&w, db.clone(), r.clone());
             }
+        });
+    }
+    {
+        let (w, db, m, refresh) = (win.downgrade(), db.clone(), msg.clone(), refresh.clone());
+        fetch.connect_clicked(move |button| {
+            let Ok(id) = post.text().trim().parse::<u64>() else {
+                m.set_text("Enter a positive numeric official GGG community post ID.");
+                return;
+            };
+            if id == 0 {
+                m.set_text("Enter a positive numeric official GGG community post ID.");
+                return;
+            }
+            button.set_sensitive(false);
+            m.set_text("Fetching the official post…");
+            let (send, receive) = std::sync::mpsc::channel();
+            std::thread::spawn(move || {
+                let _ = send.send(patches::current::fetch(id));
+            });
+            let (w, db, m, refresh, button) = (
+                w.clone(),
+                db.clone(),
+                m.clone(),
+                refresh.clone(),
+                button.downgrade(),
+            );
+            gtk::glib::timeout_add_local(std::time::Duration::from_millis(70), move || {
+                use gtk::glib::ControlFlow;
+                let Some(b) = button.upgrade() else {
+                    return ControlFlow::Break;
+                };
+                let result = match receive.try_recv() {
+                    Ok(result) => result,
+                    Err(std::sync::mpsc::TryRecvError::Empty) => return ControlFlow::Continue,
+                    Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                        Err(patches::current::Error::Transport)
+                    }
+                };
+                b.set_sensitive(true);
+                match (w.upgrade(), result) {
+                    (Some(win), Ok(note)) => {
+                        m.set_text("Fetched official note. Review it before staging.");
+                        current_note_preview(&win, db.clone(), note, m.clone(), refresh.clone());
+                    }
+                    (_, Err(e)) => m.set_text(&e.to_string()),
+                    _ => {}
+                }
+                ControlFlow::Break
+            });
         });
     }
     let d = gtk::Expander::new(Some("Audit an explicit replay plan"));

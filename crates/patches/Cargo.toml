@@ -8,3 +8,4 @@ publish = false
 sha2 = "0.10"
 rusqlite.workspace = true
 html5ever = "=0.40.1"
+serde_json.workspace = true

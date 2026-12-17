@@ -12,6 +12,20 @@ pub fn row(id: &str) -> Option<&'static Value> {
     let out = &DATA["rows"][id];
     out.is_object().then_some(out)
 }
+/// The 1.0.0c notes explicitly grant this one support to these two exact
+/// pinned skill IDs. Do not propagate a new tag to unrelated support rules.
+const CASCADE_100C_SKILLS: [&str; 2] = [
+    "Metadata/Items/Gem/SkillGemLivingBombPlayer",
+    "Metadata/Items/Gem/SkillGemAbyssalLivingBomb", // Untether
+];
+const SPELL_CASCADE: &str = "Metadata/Items/Gem/SupportGemSpellCascade";
+fn reviewed_spell_cascade(skill: &Value, support: &Value) -> bool {
+    // Official 1.0.0c: https://pathofexile2.com/en/community/post/12865
+    row(SPELL_CASCADE).is_some_and(|known| std::ptr::eq(support, known))
+        && CASCADE_100C_SKILLS
+            .iter()
+            .any(|id| row(id).is_some_and(|known| std::ptr::eq(skill, known)))
+}
 pub fn families(id: &str) -> Vec<String> {
     row(id)
         .and_then(|v| v["f"].as_array())
@@ -73,6 +87,9 @@ pub(crate) fn type_compatibility_for_context(
     if skill["refOnly"] == true || support["refOnly"] == true {
         return None;
     }
+    if !excluded_tags.contains("SupportedByDemonMagus") && reviewed_spell_cascade(skill, support) {
+        return Some(true);
+    }
     let rule = &support["rule"];
     let allowed = rule["allowed_types"].as_array()?;
     let any = allowed.is_empty() || expression(&rule["allowed_types"], allowed_tags)?;
@@ -89,6 +106,40 @@ pub(crate) fn type_compatibility_for_context(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn reviewed_100c_cascade_grants_do_not_broaden_other_pinned_rules() {
+        use super::{CASCADE_100C_SKILLS, SPELL_CASCADE, row, type_compatibility};
+        let cascade = row(SPELL_CASCADE).unwrap();
+        for skill in CASCADE_100C_SKILLS {
+            assert_eq!(type_compatibility(row(skill).unwrap(), cascade), Some(true));
+        }
+        use loadout::{Compatibility, Draft, Resolver};
+        let root = catalog::default_release();
+        let resolver = super::super::Catalog::new(&root);
+        let support = resolver.gem(SPELL_CASCADE).unwrap();
+        for skill in CASCADE_100C_SKILLS {
+            assert_eq!(
+                resolver.compatibility(&resolver.gem(skill).unwrap(), &support),
+                Compatibility::Verified
+            );
+            let draft = Draft::default()
+                .set_skill_group(0, skill, &resolver)
+                .unwrap();
+            assert!(draft.add_support(0, SPELL_CASCADE, &resolver).is_ok());
+            assert!(crate::gem_picker::compatible_slot(
+                skill,
+                &[],
+                SPELL_CASCADE
+            ));
+        }
+        let unpatched = row("Metadata/Items/Gem/SkillGemEntangle").unwrap();
+        assert_eq!(type_compatibility(unpatched, cascade), Some(false));
+        let unrelated = row("Metadata/Items/Gems/SupportGemElementalArmy").unwrap();
+        assert_eq!(
+            type_compatibility(row(CASCADE_100C_SKILLS[0]).unwrap(), unrelated),
+            Some(false)
+        );
+    }
     #[test]
     fn postfix_with_implicit_or() {
         let tags = ["Hit", "Spell"].into_iter().collect();
