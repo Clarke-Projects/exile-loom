@@ -802,12 +802,14 @@ fn window_session(
                             }
                             let (source, store, dispatch) =
                                 (source.clone(), store.clone(), dispatch.clone());
-                            let capture = if source.id == 0 {
+                            let capture = {
+                                let capture_id = source.id;
                                 use builds::captured_gems::WeaponSet;
-                                let sets =
-                                    store.captured_gem_groups(0, WeaponSet::I).and_then(|a| {
+                                let sets = store
+                                    .captured_gem_groups(capture_id, WeaponSet::I)
+                                    .and_then(|a| {
                                         store
-                                            .captured_gem_groups(0, WeaponSet::II)
+                                            .captured_gem_groups(capture_id, WeaponSet::II)
                                             .map(|b| Rc::new([a, b]))
                                     });
                                 sets.ok().map(|sets| {
@@ -827,7 +829,7 @@ fn window_session(
                                                 )?;
                                             store
                                                 .edit_captured_gem(
-                                                    0,
+                                                    capture_id,
                                                     set,
                                                     &expected[usize::from(set == WeaponSet::II)],
                                                     target,
@@ -835,16 +837,20 @@ fn window_session(
                                                     level,
                                                 )
                                                 .map_err(|e| e.to_string())?;
-                                            let source =
-                                                store.builtin_plan().map_err(|e| e.to_string())?;
+                                            let source = store
+                                                .list()
+                                                .map_err(|e| e.to_string())?
+                                                .into_iter()
+                                                .find(|build| {
+                                                    build.id == capture_id && !build.archived
+                                                })
+                                                .ok_or("This build is no longer available.")?;
                                             resume.set(Some(set));
                                             change(source, false);
                                             Ok(())
                                         }),
                                     }
                                 })
-                            } else {
-                                None
                             };
                             Some(skill_browser::GemEdit {
                                 capture,
@@ -2001,7 +2007,54 @@ mod session_tests {
         );
         assert_eq!(reopened.list().unwrap().len(), 1);
         assert_eq!(reopened.active().unwrap(), 0);
+        let backup = reopened.export_backup(0).unwrap();
+        let other_path = folder.join("restored.sqlite");
+        let restored_db = Rc::new(builds::Store::open(&other_path).unwrap());
+        let restored = restored_db.import_backup(&backup).unwrap();
+        restored_db.select(restored.id).unwrap();
         window.close();
+        window_session(
+            &app,
+            &release,
+            false,
+            Some("skills"),
+            false,
+            Some(restored_db.clone()),
+        );
+        let other = app.active_window().unwrap();
+        let restored_root = other.child().unwrap();
+        let restored_control =
+            |name| find(&restored_root, |w| w.widget_name() == name && w.is_mapped()).unwrap();
+        settle();
+        restored_control("skill-source-captured")
+            .downcast::<gtk::Button>()
+            .unwrap()
+            .emit_clicked();
+        restored_control("skill-captured-set-II")
+            .downcast::<gtk::ToggleButton>()
+            .unwrap()
+            .set_active(true);
+        settle();
+        let spark = entangle(&restored_root);
+        assert!(label_has(&spark, "Spark"));
+        spark
+            .downcast::<gtk::ToggleButton>()
+            .unwrap()
+            .emit_clicked();
+        save(&open(), "Spark", Some(25.));
+        assert_eq!(restored_db.active().unwrap(), restored.id);
+        assert!(label_has(&entangle(&restored_root), "Spark"));
+        assert_eq!(
+            restored_db
+                .captured_gem_groups(restored.id, WeaponSet::II)
+                .unwrap()[8]["lv"],
+            25
+        );
+        assert_ne!(
+            restored_db.captured_gem_groups(0, WeaponSet::II).unwrap()[8]["name"],
+            "Spark"
+        );
+        other.close();
         drop(reopened);
         std::fs::remove_dir_all(&folder).unwrap();
     }

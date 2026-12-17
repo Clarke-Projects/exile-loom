@@ -328,9 +328,35 @@ fn note_box(s: &str) -> gtk::Box {
     b.append(&section(s));
     b
 }
+// GGG guide text uses nested <tag>{...} spans. Keep source bytes
+// unchanged in the import record; native labels display only plain text.
+fn guide_plain_text(note: &str) -> String {
+    let mut plain = String::new();
+    let mut spans = Vec::new();
+    let mut rest = note;
+    while !rest.is_empty() {
+        if let Some(after) = ["<m>{", "<b>{", "<i>{", "<r>{"]
+            .iter()
+            .find_map(|tag| rest.strip_prefix(tag))
+        {
+            spans.push(true);
+            rest = after;
+            continue;
+        }
+        let ch = rest.chars().next().unwrap();
+        rest = &rest[ch.len_utf8()..];
+        if ch == '{' {
+            spans.push(false);
+        } else if ch == '}' && spans.pop() == Some(true) {
+            continue;
+        }
+        plain.push(ch);
+    }
+    plain
+}
 fn add_note(b: &gtk::Box, v: &Value) {
     if let Some(n) = v["note"].as_str() {
-        b.append(&label(n));
+        b.append(&label(&guide_plain_text(n)));
     }
     if let Some(l) = v["character_level_range"].as_array() {
         b.append(&tag(&format!(
@@ -465,6 +491,18 @@ pub fn skills(data: &Value) -> gtk::ScrolledWindow {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn ggg_guide_note_drops_known_formatting_without_consuming_text() {
+        let source = "<m>{<b>{Rusted Greathelm}\n+78 to maximum Life\n<i>{Use {this} first}}";
+        assert_eq!(
+            guide_plain_text(source),
+            "Rusted Greathelm\n+78 to maximum Life\nUse {this} first"
+        );
+        assert_eq!(
+            guide_plain_text("<unknown>{leave it} <scale"),
+            "<unknown>{leave it} <scale"
+        );
+    }
     #[test]
     fn ggg_file_import_detects_same_bytes_under_a_new_path() {
         let release = catalog::default_release();

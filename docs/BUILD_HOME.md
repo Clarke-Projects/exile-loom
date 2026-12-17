@@ -30,8 +30,7 @@ To remove a local build, choose **Delete…** on its row and confirm. To find an
 archived build first, enable **Show archived**. Deletion removes the selected
 record and its saved planner data; it does not touch other builds. Export a
 backup first if you might want it again. The bundled example uses the same confirmation flow. Removing it also clears
-its local overlays, including captured gem edits (not included in portable
-backups); the immutable shipped example remains available only through
+its local overlays. Export a backup first to retain captured gem edits; the immutable shipped example remains available only through
 **Restore Demon Magus example**. It does not reappear on restart. If the
 active build is deleted, the app selects another unarchived one or displays
 an empty workspace.
@@ -46,7 +45,7 @@ separate build still requires **Duplicate** or **New**.
 For the bundled character, **Skill Gems → In-game gems → Set I / Set II**
 lets you edit the recorded skill and support gems for that set. Click the
 gem or its socket. Edits are saved separately from the plan and the original
-capture, and don't change anything in PoE. Old screenshot damage isn't
+capture, and don't change anything in PoE. Native backups with edited records preserve both weapon sets under the imported build, and the original stays independent. Old screenshot damage isn't
 displayed as a reading of an edited skill. A screenshot cannot be attributed
 to another build automatically, so creator references remain read-only.
 After using the current release, do not open older binaries against the same

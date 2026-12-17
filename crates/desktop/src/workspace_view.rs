@@ -884,7 +884,7 @@ fn gem_rows(ctrl: &Controller) -> gtk::Box {
     let c = Catalog::new(&ctrl.release);
     let view = vertical(5);
     let w = ctrl.snapshot();
-    let report = w.loadout.validate(&c).unwrap_or_default();
+    let report = w.loadout.validate(&c);
     for (i, g) in w.loadout.groups().iter().enumerate() {
         let card = vertical(5);
         card.add_css_class("plan-card");
@@ -903,14 +903,12 @@ fn gem_rows(ctrl: &Controller) -> gtk::Box {
                 .unwrap_or_else(|| "Base gem level not recorded".into()),
         ));
         for k in g.supports() {
-            let compatibility = report
-                .iter()
-                .find(|r| r.group == i && r.support == *k)
-                .map(|r| r.compatibility);
-            let known = if compatibility == Some(Compatibility::Verified) {
-                "catalogue link allowed"
-            } else {
-                "compatibility not verified"
+            let known = match &report {
+                Ok(issues) if !issues.iter().any(|r| r.group == i && r.support == *k) => {
+                    "catalogue link allowed"
+                }
+                Ok(_) => "compatibility not verified",
+                Err(_) => "build validation failed",
             };
             card.append(&label(&format!(
                 "{} · {known}",

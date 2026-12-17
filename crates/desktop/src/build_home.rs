@@ -460,7 +460,7 @@ fn confirm_delete(
         "This permanently removes the local build and its saved planner data. It cannot be undone. Export a backup first if you want to keep a copy.",
     ));
     if build.id == 0 {
-        body.append(&label("You can restore a clean bundled example later. Local in-game gem edits are removed and are not included in build exports."));
+        body.append(&label("You can restore a clean bundled example later. Local in-game gem edits are removed from this build. Export a backup first to keep them."));
     }
     if store.active().ok() == Some(build.id) {
         body.append(&styled(
@@ -667,7 +667,7 @@ pub fn page(
                 } else if x.snapshot {
                     "Demon Magus copy · editable passives"
                 } else {
-                    "Empty build"
+                    "Local build · editable"
                 };
                 let mut tags = vec![kind];
                 if !x.ascendancy.is_empty() {

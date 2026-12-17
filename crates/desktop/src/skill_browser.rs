@@ -509,7 +509,8 @@ fn load_views(data: &Value, fixture: &Value, capture: Option<&CaptureEdit>) -> V
         title:"Planned gems".into(), note:"The grid uses this build’s planned gems. Linked results use the same gear, skills and passive setup; no boss uptime is assumed.".into(),
         groups:array(&data["gems"]).to_vec(), kind:Source::Planned, set:String::new()
     }];
-    if data["workspace_id"].as_i64() != Some(0) {
+    let builtin = data["workspace_id"].as_i64() == Some(0);
+    if !builtin && capture.is_none() {
         return views;
     }
     for (set, label) in [
@@ -533,6 +534,9 @@ fn load_views(data: &Value, fixture: &Value, capture: Option<&CaptureEdit>) -> V
             kind: Source::Captured,
             set: set.into(),
         });
+    }
+    if !builtin {
+        return views;
     }
     for r in array(&fixture["references"]) {
         views.push(ViewData {

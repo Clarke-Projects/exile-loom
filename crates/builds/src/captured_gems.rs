@@ -3,6 +3,7 @@
 use super::{Result, Store, drafts::rules, gem_picker};
 use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 use std::collections::BTreeSet;
 use std::sync::LazyLock;
 
@@ -23,10 +24,11 @@ impl WeaponSet {
         Self::ALL.into_iter().find(|set| set.label() == s)
     }
 }
-static CAPTURE: LazyLock<Value> = LazyLock::new(|| {
-    serde_json::from_str(include_str!("../../../assets/preview/skills-observed.json"))
-        .expect("pinned skill capture")
-});
+const SOURCE: &str = include_str!("../../../assets/preview/skills-observed.json");
+static SOURCE_SHA: LazyLock<String> =
+    LazyLock::new(|| format!("{:x}", Sha256::digest(SOURCE.as_bytes())));
+static CAPTURE: LazyLock<Value> =
+    LazyLock::new(|| serde_json::from_str(SOURCE).expect("pinned skill capture"));
 fn baseline(set: WeaponSet) -> &'static [Value] {
     CAPTURE["views"][set.label()]["groups"]
         .as_array()
@@ -213,11 +215,57 @@ fn stored(db: &Connection, build: i64, set: WeaponSet) -> Result<Value> {
         None => Ok(json!({})),
     }
 }
+/// Portable notes are bound to the exact observed dataset; they are not
+/// a calculator input or an unverified replacement for the source capture.
+pub(super) fn portable_export(db: &Connection, build: i64) -> Result<Option<Value>> {
+    let a = stored(db, build, WeaponSet::I)?;
+    let b = stored(db, build, WeaponSet::II)?;
+    if build == 0 && a == json!({}) && b == json!({}) {
+        return Ok(None);
+    }
+    if build != 0 && !restored(db, build)? {
+        return Ok(None);
+    }
+    let record = json!({"source_sha256": &*SOURCE_SHA, "I": a, "II": b});
+    validate_portable(&record)?;
+    Ok(Some(record))
+}
+pub(super) fn validate_portable(record: &Value) -> Result<()> {
+    if !object_keys(record, &["source_sha256", "I", "II"])
+        || record["source_sha256"] != SOURCE_SHA.as_str()
+    {
+        return Err("The captured gem backup uses an unavailable capture revision.".into());
+    }
+    for set in WeaponSet::ALL {
+        let edits = &record[set.label()];
+        if edits.to_string().len() > 64_000 {
+            return Err("Captured gem edits exceed the storage limit.".into());
+        }
+        render(set, edits)?;
+    }
+    Ok(())
+}
+pub(super) fn write_portable(db: &Connection, build: i64, capture: Option<&Value>) -> Result<()> {
+    if let Some(record) = capture {
+        for set in WeaponSet::ALL {
+            db.execute(
+                "INSERT INTO captured_gem_edits(build_id,weapon_set,payload) VALUES(?1,?2,?3)",
+                params![build, set.label(), record[set.label()].to_string()],
+            )?;
+        }
+    }
+    Ok(())
+}
+fn restored(db: &Connection, build: i64) -> Result<bool> {
+    Ok(db.query_row(
+        "SELECT count(*)=2 FROM captured_gem_edits c JOIN builds b ON b.id=c.build_id WHERE c.build_id=?1 AND b.snapshot=1",
+        [build], |row| row.get(0),
+    )?)
+}
 impl Store {
-    /// This version has observed skill data only for its bundled character.
-    /// No historical screenshots are silently attributed to another build.
+    /// Only the bundled plan and explicit copies/restores of its edited in-game record.
     pub fn captured_gem_groups(&self, build: i64, set: WeaponSet) -> Result<Vec<Value>> {
-        if build != 0 {
+        if (build == 0 && !self.example_visible()?) || (build != 0 && !restored(&self.db, build)?) {
             return Err("This build has no in-game gem record.".into());
         }
         render(set, &stored(&self.db, build, set)?)
@@ -231,12 +279,17 @@ impl Store {
         selected: Option<&str>,
         displayed_level: u8,
     ) -> Result<()> {
-        if build != 0 {
-            return Err("This build has no editable in-game gem record.".into());
-        }
         let tx = Transaction::new_unchecked(&self.db, TransactionBehavior::Immediate)?;
-        if !self.example_visible()? {
-            return Err("The Demon Magus example was removed.".into());
+        if (build == 0 && !self.example_visible()?)
+            || (build != 0
+                && (!restored(&tx, build)?
+                    || tx.query_row(
+                        "SELECT archived FROM builds WHERE id=?1",
+                        [build],
+                        |row| row.get::<_, bool>(0),
+                    )?))
+        {
+            return Err("This build has no editable in-game gem record.".into());
         }
         let mut edits = stored(&tx, build, set)?;
         let current = render(set, &edits)?;
@@ -315,6 +368,74 @@ impl Store {
 mod tests {
     use super::*;
     use gem_picker::Target;
+
+    #[test]
+    fn captured_backup_restores_two_sets_without_changing_calculation_inputs() {
+        let source = Store::memory().unwrap();
+        let target = Target {
+            group: 0,
+            socket: Some(0),
+        };
+        let mut expected = Vec::new();
+        for (set, query) in [
+            (WeaponSet::I, "Rapid Attacks II"),
+            (WeaponSet::II, "Rapid Attacks I"),
+        ] {
+            let rows = source.captured_gem_groups(0, set).unwrap();
+            let candidate = gem_picker::candidates(&picker_model(&rows), target, query)
+                .into_iter()
+                .find(|r| r.name == query)
+                .unwrap();
+            source
+                .edit_captured_gem(0, set, &rows, target, Some(&candidate.id), 1)
+                .unwrap();
+            expected.push(source.captured_gem_groups(0, set).unwrap());
+        }
+        let backup = source.export_backup(0).unwrap();
+        let mut corrupt: Value = serde_json::from_slice(&backup).unwrap();
+        assert_eq!(corrupt["schema"], 7);
+        let dest = Store::memory().unwrap();
+        let plain = dest.export_backup(0).unwrap();
+        let imported = dest.import_backup(&backup).unwrap();
+        let original = dest.import_backup(&plain).unwrap();
+        assert_ne!(imported.id, 0);
+        assert_eq!(dest.active().unwrap(), 0);
+        for (idx, set) in WeaponSet::ALL.into_iter().enumerate() {
+            assert_eq!(
+                dest.captured_gem_groups(imported.id, set).unwrap(),
+                expected[idx]
+            );
+            assert_eq!(dest.captured_gem_groups(0, set).unwrap(), baseline(set));
+            assert!(dest.captured_gem_groups(original.id, set).is_err());
+        }
+        let model_without_id = |build: super::super::Build| {
+            let mut model = build.model(calc::planned());
+            model.as_object_mut().unwrap().remove("workspace_id");
+            model
+        };
+        assert_eq!(
+            model_without_id(imported.clone()),
+            model_without_id(original)
+        );
+        let copy = dest
+            .duplicate(&imported, "Independent captured copy")
+            .unwrap();
+        dest.edit_captured_gem(copy.id, WeaponSet::I, &expected[0], target, None, 1)
+            .unwrap();
+        assert_eq!(
+            dest.captured_gem_groups(imported.id, WeaponSet::I).unwrap(),
+            expected[0]
+        );
+        let reexport = dest.export_backup(imported.id).unwrap();
+        assert_eq!(backup, reexport);
+        corrupt["profile"]["captured_gem_edits"]["source_sha256"] = json!("invalid");
+        let before = dest.list().unwrap().len();
+        assert!(
+            dest.import_backup(&serde_json::to_vec(&corrupt).unwrap())
+                .is_err()
+        );
+        assert_eq!(dest.list().unwrap().len(), before);
+    }
 
     #[test]
     fn captured_edits_are_exact_set_scoped_and_never_calc_inputs() {

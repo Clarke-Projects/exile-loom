@@ -536,6 +536,7 @@ impl Store {
         if let Some(ref w) = worksheet {
             validate_worksheet(release, w)?;
         }
+        let captured = captured_gems::portable_export(&tx, current.id)?;
         let new = Self::insert_on(
             &tx,
             name,
@@ -551,6 +552,7 @@ impl Store {
         Self::insert_worksheet(&tx, new.id, worksheet.as_ref())?;
         Self::insert_workspace(&tx, new.id, draft.as_ref())?;
         Self::insert_campaign(&tx, new.id, campaign.as_ref())?;
+        captured_gems::write_portable(&tx, new.id, captured.as_ref())?;
         tx.commit()?;
         Ok(new)
     }
@@ -906,6 +908,13 @@ impl Store {
                     .collect::<Vec<_>>()
             );
         }
+        if let Some(captured) = captured_gems::portable_export(&tx, id)? {
+            doc["schema"] = json!(7);
+            doc["profile"]["captured_gem_edits"] = captured;
+            if records.is_empty() {
+                doc["profile"]["readings"] = json!([]);
+            }
+        }
         let document = serde_json::to_vec_pretty(&doc)?;
         if document.len() > MAX_BACKUP {
             return Err("Build backup exceeds the 2 MB limit.".into());
@@ -924,7 +933,7 @@ impl Store {
         }
         let doc: Value = serde_json::from_slice(bytes)?;
         if doc["kind"] != BACKUP_KIND
-            || !matches!(doc["schema"].as_u64(), Some(1 | 2 | 3 | 4 | 5 | 6))
+            || !matches!(doc["schema"].as_u64(), Some(1 | 2 | 3 | 4 | 5 | 6 | 7))
         {
             return Err("Not a supported native planner backup. Use Import .build reference for a GGG guide.".into());
         }
@@ -949,7 +958,7 @@ impl Store {
             Some(snapshot.clone())
         };
         let route = match doc["schema"].as_u64() {
-            Some(2 | 3 | 4 | 5 | 6) => p
+            Some(2 | 3 | 4 | 5 | 6 | 7) => p
                 .get("route_draft")
                 .ok_or("Backup is missing its route draft field.")?,
             _ if !p["route_draft"].is_null() => {
@@ -962,7 +971,7 @@ impl Store {
             verified_route(release, class, asc, r)?;
         }
         let worksheet = match doc["schema"].as_u64() {
-            Some(3 | 4 | 5 | 6) => p
+            Some(3 | 4 | 5 | 6 | 7) => p
                 .get("socket_worksheet")
                 .ok_or("Backup is missing its socket worksheet field.")?,
             _ if !p["socket_worksheet"].is_null() => {
@@ -980,7 +989,7 @@ impl Store {
             validate_worksheet(release, w)?;
         }
         let workspace = match doc["schema"].as_u64() {
-            Some(4 | 5 | 6) => p
+            Some(4 | 5 | 6 | 7) => p
                 .get("workspace")
                 .ok_or("Backup is missing native workspace data field.")?,
             _ if !p["workspace"].is_null() => {
@@ -1007,7 +1016,7 @@ impl Store {
             Some(checked)
         };
         let campaign = match doc["schema"].as_u64() {
-            Some(5 | 6) => p
+            Some(5 | 6 | 7) => p
                 .get("campaign")
                 .ok_or("Backup is missing its campaign ledger field.")?,
             _ if !p["campaign"].is_null() => {
@@ -1029,7 +1038,7 @@ impl Store {
                 "portable",
             )?)
         };
-        let measured = if doc["schema"] == 6 {
+        let measured = if matches!(doc["schema"].as_u64(), Some(6 | 7)) {
             if payload
                 .as_ref()
                 .is_some_and(|p| p["kind"] == "external-reference")
@@ -1043,6 +1052,26 @@ impl Store {
             }
             Vec::new()
         };
+        let captured = if doc["schema"] == 7 {
+            if class != "Witch"
+                || asc != "Infernalist"
+                || !payload
+                    .as_ref()
+                    .is_some_and(|p| p["kind"] != "external-reference")
+            {
+                return Err("Captured gem records require a native Demon Magus snapshot.".into());
+            }
+            let capture = p
+                .get("captured_gem_edits")
+                .ok_or("Backup is missing captured gem edits.")?;
+            captured_gems::validate_portable(capture)?;
+            Some(capture)
+        } else {
+            if p.get("captured_gem_edits").is_some() {
+                return Err("Unexpected captured gem edits in an older backup.".into());
+            }
+            None
+        };
         // Always allocates a different workspace, and never switches the active ID.
         let tx = self.db.unchecked_transaction()?;
         let b = Self::insert_on(&tx, name, class, asc, payload)?;
@@ -1051,6 +1080,7 @@ impl Store {
         Self::insert_workspace(&tx, b.id, workspace.as_ref())?;
         Self::insert_campaign(&tx, b.id, campaign.as_ref())?;
         readings::write_to(&tx, b.id, &measured)?;
+        captured_gems::write_portable(&tx, b.id, captured)?;
         tx.commit()?;
         Ok(b)
     }
