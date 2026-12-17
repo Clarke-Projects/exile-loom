@@ -667,6 +667,8 @@ impl Store {
             .map(|(r, v)| Ok((r, drafts::Workspace::from_json(&v, release)?)))
             .transpose()
     }
+    /// Store the independent My loadout draft; never edits a snapshot payload
+    /// or the equipped capture. Fixed snapshots accept equipment and its own level.
     pub fn save_workspace(
         &self,
         id: i64,
@@ -675,18 +677,39 @@ impl Store {
         release: &Path,
     ) -> Result<i64> {
         let json = next.to_json();
-        drafts::Workspace::from_json(&json, release)?;
-        let tx = self.db.unchecked_transaction()?;
-        let editable = tx
-            .query_row(
-                "SELECT class FROM builds WHERE id=?1 AND snapshot=0 AND archived=0",
-                [id],
-                |r| r.get::<_, String>(0),
-            )
-            .optional()?;
-        let class =
-            editable.ok_or("Only a new, unarchived native build accepts a loadout draft.")?;
-        if let Some(ref path) = next.weapon_scope
+        let checked = drafts::Workspace::from_json(&json, release)?;
+        let tx = rusqlite::Transaction::new_unchecked(
+            &self.db,
+            rusqlite::TransactionBehavior::Immediate,
+        )?;
+        let (class, snapshot) = if id == 0 && self.example_visible()? {
+            (Build::original().class, true)
+        } else {
+            let (class, snapshot, payload): (String, bool, Option<String>) = tx
+                .query_row(
+                    "SELECT class,snapshot,payload FROM builds WHERE id=?1 AND archived=0",
+                    [id],
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+                )
+                .optional()?
+                .ok_or("Only an unarchived native build accepts a loadout draft.")?;
+            if snapshot {
+                let v = pinned_payload(payload.as_deref().ok_or("Snapshot payload is missing.")?)?;
+                if v["kind"] == "external-reference" {
+                    return Err(
+                        "Imported references do not accept a personal loadout draft.".into(),
+                    );
+                }
+            }
+            (class, snapshot)
+        };
+        if snapshot {
+            if self.active()? != id {
+                return Err("Choose this snapshot as the active build to edit My loadout.".into());
+            }
+            checked.validate_snapshot_equipment()?;
+        }
+        if let Some(ref path) = checked.weapon_scope
             && path["class"] != class
         {
             return Err("The scoped route cannot cross to another class.".into());
@@ -1000,12 +1023,15 @@ impl Store {
         let workspace = if workspace.is_null() {
             None
         } else {
-            if payload.is_some() {
-                return Err(
-                    "A pinned snapshot or reference cannot contain a mutable loadout draft.".into(),
-                );
-            }
             let checked = drafts::Workspace::from_json(workspace, release)?;
+            if let Some(snapshot) = payload.as_ref() {
+                if snapshot["kind"] == "external-reference" {
+                    return Err(
+                        "Imported references do not accept a personal loadout draft.".into(),
+                    );
+                }
+                checked.validate_snapshot_equipment()?;
+            }
             if checked
                 .weapon_scope
                 .as_ref()
@@ -1771,6 +1797,82 @@ mod tests {
         );
         assert!(db.save_campaign(&c, 1, &ledger).is_err());
         assert_eq!(db.active().unwrap(), 0);
+    }
+    #[test]
+    fn snapshot_my_loadout_stays_independent_through_backup_and_deletion() {
+        let db = Store::memory().unwrap();
+        let data = catalog::default_release();
+        let r = drafts::Catalog::new(&data);
+        let seed = calc::planned();
+        let original = db.builtin_plan().unwrap().model(seed.clone());
+        assert_eq!(db.active().unwrap(), 0);
+        let w = drafts::Workspace {
+            level: Some(40),
+            loadout: loadout::Draft::default()
+                .equip(
+                    loadout::Slot::MainHand,
+                    Some("Metadata/Items/Weapons/OneHandWeapons/Wands/FourWand2"),
+                    &r,
+                )
+                .unwrap(),
+            ..Default::default()
+        };
+        assert_eq!(db.save_workspace(0, 0, &w, &data).unwrap(), 1);
+        assert!(db.save_workspace(0, 0, &w, &data).is_err());
+        let forbidden = drafts::Workspace {
+            loadout: w
+                .loadout
+                .set_skill_group(0, "Metadata/Items/Gem/SkillGemEntangle", &r)
+                .unwrap(),
+            ..w.clone()
+        };
+        assert!(db.save_workspace(0, 1, &forbidden, &data).is_err());
+        let invalid_level = drafts::Workspace {
+            level: Some(101),
+            ..w.clone()
+        };
+        assert!(db.save_workspace(0, 1, &invalid_level, &data).is_err());
+        assert_eq!(db.builtin_plan().unwrap().model(seed.clone()), original);
+        assert_eq!(db.load_workspace(0, &data).unwrap(), Some((1, w.clone())));
+        let raw = db.export_backup(0).unwrap();
+        let restored = db.import_backup(&raw).unwrap();
+        assert!(restored.snapshot);
+        assert_eq!(db.active().unwrap(), 0);
+        assert_eq!(
+            db.load_workspace(restored.id, &data).unwrap(),
+            Some((1, w.clone()))
+        );
+        assert!(db.save_workspace(restored.id, 1, &w, &data).is_err());
+        let mut bad: Value = serde_json::from_slice(&raw).unwrap();
+        bad["profile"]["workspace"] = forbidden.to_json();
+        assert!(
+            db.import_backup(&serde_json::to_vec(&bad).unwrap())
+                .is_err()
+        );
+        let sibling = db
+            .duplicate(&db.builtin_plan().unwrap(), "Independent copy")
+            .unwrap();
+        assert_eq!(
+            db.load_workspace(sibling.id, &data).unwrap(),
+            Some((1, w.clone()))
+        );
+        db.select(restored.id).unwrap();
+        assert!(db.save_workspace(0, 1, &w, &data).is_err());
+        assert_eq!(
+            db.save_workspace(restored.id, 1, &drafts::Workspace::default(), &data)
+                .unwrap(),
+            2
+        );
+        assert_eq!(db.load_workspace(0, &data).unwrap(), Some((1, w.clone())));
+        db.archive(restored.id, true).unwrap();
+        assert!(db.save_workspace(restored.id, 2, &w, &data).is_err());
+        db.delete(0).unwrap();
+        assert!(db.load_workspace(0, &data).unwrap().is_none());
+        assert!(db.save_workspace(0, 0, &w, &data).is_err());
+        db.restore_example().unwrap();
+        assert!(db.load_workspace(0, &data).unwrap().is_none());
+        assert_eq!(db.builtin_plan().unwrap().model(seed), original);
+        assert_eq!(db.load_workspace(sibling.id, &data).unwrap(), Some((1, w)));
     }
     #[test]
     fn exact_workspace_backup_and_duplicate_do_not_overwrite_existing() {

@@ -363,6 +363,22 @@ impl Default for Workspace {
     }
 }
 impl Workspace {
+    /// Snapshot My loadout stores independently validated equipment and level.
+    /// No part of this draft is substituted into the protected calculations.
+    pub(super) fn validate_snapshot_equipment(&self) -> super::Result<()> {
+        if self.weapon_scope.is_some()
+            || self.jewels.is_some()
+            || self.scope_attributes.is_some()
+            || !self.loadout.groups().is_empty()
+            || self
+                .swap_gear
+                .as_ref()
+                .is_some_and(|d| !d.groups().is_empty())
+        {
+            return Err("Snapshot My loadout supports equipment and character level, not skills, passive allocation, or jewels.".into());
+        }
+        Ok(())
+    }
     pub fn to_json(&self) -> Value {
         if !self.ordinary_items.is_empty()
             || self.scope_attributes.is_some()
