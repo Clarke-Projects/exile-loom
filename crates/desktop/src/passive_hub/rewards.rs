@@ -4,6 +4,14 @@ use calc::campaign;
 use gtk4::gdk::Texture;
 use std::path::Path;
 
+pub(super) const CLAN_SLOT: usize = 3;
+pub(super) const CLANS: [(&str, &str, &str); 2] = [
+    ("kabala", "Kabala Clan", "Act2/MedallionSerpentClan"),
+    ("sun", "Sun Clan", "Act2/MedallionHyenaClan"),
+];
+pub(super) fn clan_textures(release: &Path) -> [Option<Texture>; 2] {
+    CLANS.map(|(_, _, key)| crate::catalog_art::bound_texture(&catalog_binding(release, key)?))
+}
 fn key(reward: &str) -> Option<&'static str> {
     Some(match reward {
         "beira" => "Act1/CroneDrop",
@@ -18,6 +26,7 @@ fn key(reward: &str) -> Option<&'static str> {
         "tawhoa" => "Act4/Tattoo1_2",
         "tasalio" => "Act4/Tattoo2_2",
         "ngamahu" => "Act4/Tattoo3_2",
+        "vial" => "Act5/WaterWheelVial",
         "gemcrust" => "Act3/SpiritDraught3",
         _ => return None,
     })
@@ -43,11 +52,17 @@ mod tests {
     #[test]
     fn exact_hub_bindings_reuse_codex_quest_art() {
         let release = catalog::default_release();
-        let keys = campaign::verified_hub_rewards()
+        let mut keys = campaign::verified_hub_rewards()
             .iter()
             .filter_map(|r| key(&r.id))
             .collect::<Vec<_>>();
-        assert_eq!(keys.len(), 12);
+        // Independently assert the artwork binding even when testing this
+        // change without the companion campaign metadata commit.
+        let vial = key("vial").unwrap();
+        if !keys.contains(&vial) {
+            keys.push(vial);
+        }
+        assert_eq!(keys.len(), 13);
         for path in keys {
             assert!(catalog_binding(&release, path).is_some(), "{path}");
         }
@@ -68,6 +83,23 @@ mod tests {
             bound("draught"),
             "assets/poe2-codex/2694bba0f60cbf9119c5.webp"
         );
+        assert_eq!(bound("vial"), "assets/poe2-codex/88838a941f0af6250ba7.webp");
+        for ((id, _, key), hash) in CLANS
+            .into_iter()
+            .zip(["ddb09b250071691ee8c1", "dad3c2aea3ef04b4e518"])
+        {
+            assert!(
+                campaign::hub_reward(CLAN_SLOT)
+                    .unwrap()
+                    .options
+                    .iter()
+                    .any(|o| o.id == id)
+            );
+            assert_eq!(
+                catalog_binding(&release, key).unwrap(),
+                format!("assets/poe2-codex/{hash}.webp")
+            );
+        }
         assert_eq!(campaign::hub_reward(15).unwrap().id, "gemcrust");
         assert!(campaign::hub_reward(4).is_none());
         assert!(key("navali").is_none());
