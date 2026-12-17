@@ -320,7 +320,11 @@ pub fn page(
         }
         gtk::glib::ControlFlow::Break
     });
-    Layout::center(&deck, 1460).upcast()
+    // This widget is a child of a vertical GtkBox in window_session.
+    // The custom width cap does not inherit GtkStack's expand property.
+    let frame = Layout::center(&deck, 1460);
+    frame.set_vexpand(true);
+    frame.upcast()
 }
 
 impl Screen {

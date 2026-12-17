@@ -1337,6 +1337,29 @@ mod session_tests {
         };
         click("overview-jump-equipment");
         open("overview-slot-off");
+        let viewport = wait("inline-equipment")
+            .downcast::<gtk::ScrolledWindow>()
+            .unwrap();
+        let visible_deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+        while viewport.height() <= window.height() / 2
+            && std::time::Instant::now() < visible_deadline
+        {
+            settle();
+        }
+        assert!(
+            viewport.height() > window.height() / 2,
+            "Equipment viewport collapsed to {}px in a {}px window",
+            viewport.height(),
+            window.height()
+        );
+        let picker = wait("inline-item-search");
+        let bounds = picker.compute_bounds(&viewport).unwrap();
+        assert!(
+            bounds.height() > 0.
+                && bounds.y() >= 0.
+                && bounds.bottom_right().y() < viewport.height() as f32,
+            "The item search must be onscreen after the Overview slot click"
+        );
         search("inline-item-search", "Leather Buckler");
         click("inline-use-item");
         let level = wait("inline-item-level")
