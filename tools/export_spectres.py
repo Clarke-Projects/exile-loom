@@ -1,13 +1,15 @@
 #!/usr/bin/env python3
 """Normalise the project's exact PoB2 inputs without loading or executing Lua."""
 import argparse
-from collections import defaultdict
 import gzip
 import hashlib
 import json
-from pathlib import Path
 import re
 import tarfile
+from collections import defaultdict
+from pathlib import Path
+
+from source_archive import read_member
 
 SOURCE_SHA = "60dbf6517f8845868090d148e38ea3f858c8a1e368a7230c6cae4cb6b906c89d"
 SKILLS_SHA = "1fe29d11a5339c4a1ee13289794fe04fcf0ac078697efd7672b356f48498dbb3"
@@ -30,21 +32,21 @@ def verified(data, expected):
 
 def blocks(text, table):
     pattern = rf'^{table}\[({QUOTED})\] = \{{\n(.*?)^\}}'
-    found = re.findall(pattern, text, re.M | re.S)
-    if len(found) != len(re.findall(rf"^{table}\[", text, re.M)):
+    found = re.findall(pattern, text, re.MULTILINE | re.DOTALL)
+    if len(found) != len(re.findall(rf"^{table}\[", text, re.MULTILINE)):
         raise ValueError(f"could not account for every definition in {table}")
     return [(json.loads(key), body) for key, body in found]
 
 def scalar(body, field, pattern, required=True):
-    match = re.search(rf"^\t{field} = ({pattern}),$", body, re.M)
+    match = re.search(rf"^\t{field} = ({pattern}),$", body, re.MULTILINE)
     if match:
         return json.loads(match[1])
-    if required or re.search(rf"^\t{field}\s*=", body, re.M):
+    if required or re.search(rf"^\t{field}\s*=", body, re.MULTILINE):
         raise ValueError(f"unrecognised or missing {field}")
     return None
 
 def arr(body, field):
-    match = re.search(rf"^\t{field} = \{{([^{{}}]*)\}},$", body, re.M | re.S)
+    match = re.search(rf"^\t{field} = \{{([^{{}}]*)\}},$", body, re.MULTILINE | re.DOTALL)
     if not match:
         raise ValueError(f"missing list {field}")
     # Disallow an unparsed fragment instead of silently dropping a source value.
@@ -137,7 +139,7 @@ def project(source, skill_source, repoe):
     for key, body in blocks(skill_source, "skills"):
         if key not in references:
             continue
-        flags = re.search(r"^\tskillTypes = \{([^{}]*)\},$", body, re.M)
+        flags = re.search(r"^\tskillTypes = \{([^{}]*)\},$", body, re.MULTILINE)
         if not flags:
             raise ValueError(f"missing skill flags: {key}")
         raw_actions[key].append({
@@ -217,9 +219,9 @@ def main():
     args = parser.parse_args()
     source = verified(args.spectres_lua.read_bytes(), SOURCE_SHA)
     with tarfile.open(args.skills_archive, "r:gz") as t:
-        skill_source = verified(t.extractfile(SKILLS_PATH).read(), SKILLS_SHA)
+        skill_source = verified(read_member(t, SKILLS_PATH), SKILLS_SHA)
     with tarfile.open(args.repoe_archive, "r:gz") as t:
-        repoe = json.loads(verified(t.extractfile(REPOE_PATH).read(), REPOE_SHA))
+        repoe = json.loads(verified(read_member(t, REPOE_PATH), REPOE_SHA))
     doc = project(source, skill_source, repoe)
     data = (json.dumps(doc, ensure_ascii=False, sort_keys=True, separators=(",", ":")) + "\n").encode()
     if args.verify:

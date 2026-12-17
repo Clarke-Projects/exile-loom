@@ -1,11 +1,13 @@
 """Generate a small, typed ordinary rune subset. Does not read any user socket save."""
 import hashlib
 import json
-from pathlib import Path
 import re
 import sqlite3
 import sys
 import tarfile
+from pathlib import Path
+
+from source_archive import read_member
 
 root = Path(__file__).resolve().parents[1]
 web = root.parent / "My build"
@@ -21,15 +23,15 @@ with sqlite3.connect(dbfile.as_uri() + "?mode=ro&immutable=1", uri=True) as db:
     native = {i: (n, json.loads(d)) for i, n, d in db.execute("SELECT id,name,detail_json FROM entries")}
 rawfile = web / "poe2-data/source_snapshot.tar.gz"
 with tarfile.open(rawfile) as tar:
-    raw_augments = json.load(tar.extractfile("rep-augments.min.json"))
+    raw_augments = json.loads(read_member(tar, "rep-augments.min.json"))
 pobfile = web / "gear-editor/pob-gear-sources.tar.gz"
 pob_caps = {}
 with tarfile.open(pobfile) as tar:
     for f in tar:
         if f.isfile() and f.name.startswith("pob/src/Data/Bases/"):
-            raw = tar.extractfile(f).read().decode()
-            for id, fields in re.findall(r'itemBases\["([^"]+)"\]\s*=\s*\{(.*?)^\}', raw, re.M | re.S):
-                if m := re.search(r'^\s*socketLimit\s*=\s*(\d+)', fields, re.M):
+            raw = read_member(tar, f).decode()
+            for id, fields in re.findall(r'itemBases\["([^"]+)"\]\s*=\s*\{(.*?)^\}', raw, re.MULTILINE | re.DOTALL):
+                if m := re.search(r'^\s*socketLimit\s*=\s*(\d+)', fields, re.MULTILINE):
                     pob_caps[id] = int(m[1])
 
 pinned_bases = {
@@ -42,9 +44,9 @@ base_rows = {}
 for slot, (id, native_category, target) in pinned_bases.items():
     ceil = pob_caps[id]
     assert ceil in (3, 4)
-    base_rows[slot] = dict(id=id, native_category=native_category, target=target,
-                          native_ceiling_including_special=ceil,
-                          checked_ordinary_scope=2 if slot == "body" else 1)
+    base_rows[slot] = {"id": id, "native_category": native_category, "target": target,
+                          "native_ceiling_including_special": ceil,
+                          "checked_ordinary_scope": 2 if slot == "body" else 1}
 ordinary = {
     "RuneEnhance": {
         "Wand or Staff": ("spell_damage_+%", False, 40),
@@ -77,7 +79,7 @@ for short, targets in ordinary.items():
         assert re.findall(r"(?<![\w.])[+-]?\d+(?:\.\d+)?", label) == [str(amount)] or re.findall(r"(?<![\w.])[+-]?\d+(?:\.\d+)?", label) == ["+"+str(amount)]
         assert not any(x in label.lower() for x in (" while "," if "," per "," during "," reduced","less "))
         out[target] = {"stat_id":code,"local":local,"amount":amount,"label":label}
-    rune_rows[id] = dict(name=name,required_level=row["required_level"],targets=out)
+    rune_rows[id] = {"name": name,"required_level": row["required_level"],"targets": out}
 
 fixture = root / "assets/preview/planned-input.json"
 known = json.loads(fixture.read_text())
@@ -85,9 +87,9 @@ assert known["catalog"] == "1.0.0.4"
 for slot, row in base_rows.items():
     original = next(o for o in known["items"] if o["slot"] == slot)
     assert (original["id"], original["category"]) == (row["id"], row["native_category"])
-out = dict(schema=1,ruleset=known["catalog"],tree_revision=known["tree_revision"],native_dataset=manifest["id"],
-           source_sha256={"pinned_native_augments":sha(dbfile),"pinned_repoe":sha(rawfile),"pinned_pob_bases":sha(pobfile)},
-           bases=base_rows,runes=rune_rows)
+out = {"schema": 1,"ruleset": known["catalog"],"tree_revision": known["tree_revision"],"native_dataset": manifest["id"],
+           "source_sha256": {"pinned_native_augments":sha(dbfile),"pinned_repoe":sha(rawfile),"pinned_pob_bases":sha(pobfile)},
+           "bases": base_rows,"runes": rune_rows}
 path = root / "assets/preview/socket-effect-inputs.json"
 text = json.dumps(out,ensure_ascii=False,indent=2,sort_keys=True)+"\n"
 if "--check" in sys.argv:

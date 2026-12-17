@@ -1,7 +1,13 @@
 #!/usr/bin/env python3
 """Stage existing exact pinned art bindings. No network or generated substitutes."""
-import hashlib, json, re, sqlite3, shutil, sys
+import hashlib
+import json
+import re
+import shutil
+import sqlite3
+import sys
 from pathlib import Path
+
 root=Path(__file__).resolve().parents[1]
 source=root.parent/'My build'
 release=root/'data'/'poe2-1.0.0.4-native-seed-v1'

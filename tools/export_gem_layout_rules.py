@@ -1,7 +1,12 @@
 #!/usr/bin/env python3
 """Stage named socket rules from the audited RePoE/PoB input, not display text."""
-import base64,gzip,hashlib,json,sys
+import base64
+import gzip
+import hashlib
+import json
+import sys
 from pathlib import Path
+
 root=Path(__file__).resolve().parents[1]
 src=root.parent/'My build'/'skill-editor'/'skills.base64'
 raw=src.read_bytes()

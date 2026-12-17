@@ -5,13 +5,13 @@ import gzip
 import hashlib
 import json
 import os
-from pathlib import Path
 import re
 import shutil
 import sqlite3
 import subprocess
 import tarfile
 import tempfile
+from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 APP_ID = "io.github.demonmagus.Planner"
@@ -149,8 +149,8 @@ def elf_architecture(binary):
     return {62: "x86_64", 183: "aarch64"}[machine]
 
 
-LAYOUT_CLASSES = "marauder witch ranger duelist shadow templar warrior sorceress huntress mercenary monk druid".split()
-LAYOUT_LAYERS = "attributes small notables keystones special".split()
+LAYOUT_CLASSES = ["marauder", "witch", "ranger", "duelist", "shadow", "templar", "warrior", "sorceress", "huntress", "mercenary", "monk", "druid"]
+LAYOUT_LAYERS = ["attributes", "small", "notables", "keystones", "special"]
 
 def copy_layouts(source, target):
     """The promotion command first runs the semantic verifier against the tree."""
@@ -261,21 +261,24 @@ def stage(binary, release, images, bundle, mcp_binary=None, layouts=None, source
 def archive(bundle, target):
     # Sort, zero timestamps, numerical ownership and normalized perms. Binary
     # bytes are supplied by Cargo or the caller and are not rewritten.
-    with target.open("xb") as file, gzip.GzipFile(filename="", fileobj=file, mode="wb", mtime=0) as zipped:
-        with tarfile.open(fileobj=zipped, mode="w", format=tarfile.USTAR_FORMAT) as tar:
-            for p in [bundle, *sorted(bundle.rglob("*"))]:
-                name = (Path(BUNDLE) / p.relative_to(bundle)).as_posix()
-                m = tar.gettarinfo(str(p), name)
-                m.uid = m.gid = m.mtime = 0
-                m.uname = m.gname = ""
-                m.mode = 0o755 if (p.is_dir() or p.parent.name in {"bin", "libexec"}) else 0o644
-                if m.isfile():
-                    with p.open("rb") as data:
-                        tar.addfile(m, data)
-                elif m.isdir():
-                    tar.addfile(m)
-                else:
-                    raise ValueError(f"unexpected archive entry: {p}")
+    with (
+        target.open("xb") as file,
+        gzip.GzipFile(filename="", fileobj=file, mode="wb", mtime=0) as zipped,
+        tarfile.open(fileobj=zipped, mode="w", format=tarfile.USTAR_FORMAT) as tar,
+    ):
+        for p in [bundle, *sorted(bundle.rglob("*"))]:
+            name = (Path(BUNDLE) / p.relative_to(bundle)).as_posix()
+            m = tar.gettarinfo(str(p), name)
+            m.uid = m.gid = m.mtime = 0
+            m.uname = m.gname = ""
+            m.mode = 0o755 if (p.is_dir() or p.parent.name in {"bin", "libexec"}) else 0o644
+            if m.isfile():
+                with p.open("rb") as data:
+                    tar.addfile(m, data)
+            elif m.isdir():
+                tar.addfile(m)
+            else:
+                raise ValueError(f"unexpected archive entry: {p}")
 
 
 def main():
@@ -300,7 +303,7 @@ def main():
             subprocess.run(["cargo", "build", "--locked", "--offline", "--release", "-p", "desktop", "-p", "demon-planner-mcp"], cwd=ROOT, env=env, check=True)
             args.mcp_binary = Path(target) / "release/demon-planner-mcp"
             return package(args, Path(target) / "release/desktop")
-    return package(args, binary.resolve())
+    return package(args, binary)
 
 
 def package(args, binary):

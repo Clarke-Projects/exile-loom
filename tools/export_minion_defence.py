@@ -29,6 +29,22 @@ ACTORS = {
 }
 
 
+def required_match(pattern: str, text: str, description: str, flags: int = 0) -> str:
+    match = re.search(pattern, text, flags)
+    if match is None:
+        raise ValueError(f"Required source pattern absent: {description}")
+    return match[1]
+
+
+def actor_field(name: str, block: str, actor: str, default: float | None = None) -> float:
+    match = re.search(rf"^\s*{name} = ([\d.-]+),", block, re.MULTILINE)
+    if match:
+        return float(match[1])
+    if default is not None:
+        return default
+    raise ValueError(f"Required stat {name} absent for {actor}")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("inputs", type=Path)
@@ -42,7 +58,7 @@ def main():
         source[filename] = raw.decode()
 
     def table(key):
-        raw = re.search(rf"^data\.{key} = \{{([^}}]+)\}}", source["Misc.lua"], re.M)[1]
+        raw = required_match(rf"^data\.{key} = \{{([^}}]+)\}}", source["Misc.lua"], key, re.MULTILINE)
         return [int(x) for x in raw.split(",") if x.strip()]
 
     levels = table("minionLevelTable")
@@ -51,8 +67,8 @@ def main():
         "catalog": "1.0.0.4",
         "source": "Path of Building Community PoE2 v0.26.0",
         "sha256": PINS,
-        "base_resistance_cap": int(re.search(r'\["base_maximum_all_resistances_%"\] = (\d+)', source["Misc.lua"])[1]),
-        "maximum_resistance_cap": int(re.search(r"MaxResistCap = (\d+)", source["Data.lua"])[1]),
+        "base_resistance_cap": int(required_match(r'\["base_maximum_all_resistances_%"\] = (\d+)', source["Misc.lua"], "base resistance cap")),
+        "maximum_resistance_cap": int(required_match(r"MaxResistCap = (\d+)", source["Data.lua"], "maximum resistance cap")),
         "actor_levels": levels,
         "ally_life": [table("monsterAllyLifeTable")[i - 1] for i in levels],
         "armour": [table("monsterArmourTable")[i - 1] for i in levels],
@@ -60,30 +76,22 @@ def main():
         "actors": {},
     }
     for gem, actor in ACTORS.items():
-        block = re.search(r'^minions\["' + actor + r'"\] = \{(.*?)^\}', source["Minions.lua"], re.S | re.M)[1]
-        mods = re.search(r"modList = (.*)", block, re.S)[1]
+        block = required_match(r'^minions\["' + actor + r'"\] = \{(.*?)^\}', source["Minions.lua"], actor, re.DOTALL | re.MULTILINE)
+        mods = required_match(r"modList = (.*)", block, f"{actor} modList", re.DOTALL)
         # The only real modifier on these three source rows is Brute's stun
         # buildup (irrelevant to the exposed defence/resistance/life stats).
         expected_mods = ["EnemyHeavyStunBuildup"] if actor == "RaisedSkeletonBrute" else []
-        if re.findall(r'^[ \t]*mod\("([^"]+)"', mods, re.M) != expected_mods:
+        if re.findall(r'^[ \t]*mod\("([^"]+)"', mods, re.MULTILINE) != expected_mods:
             raise ValueError(f"Unreviewed intrinsic modifier for {actor}")
-
-        def field(name, default=None):
-            m = re.search(rf"^\s*{name} = ([\d.-]+),", block, re.M)
-            if m:
-                return float(m[1])
-            if default is not None:
-                return default
-            raise ValueError(f"Required stat {name} absent for {actor}")
 
         data["actors"][PREFIX + gem] = {
             "id": actor,
-            "life_factor": field("life"),
-            "life_to_es": field("energyShield", 0),
+            "life_factor": actor_field("life", block, actor),
+            "life_to_es": actor_field("energyShield", block, actor, 0),
             # Defaults are the explicit CalcPerform.lua multipliers.
-            "armour_factor": field("armour", 1),
-            "evasion_factor": field("evasion", 1),
-            "base_resistances": [field(k + "Resist") for k in ("fire", "cold", "lightning", "chaos")],
+            "armour_factor": actor_field("armour", block, actor, 1),
+            "evasion_factor": actor_field("evasion", block, actor, 1),
+            "base_resistances": [actor_field(k + "Resist", block, actor) for k in ("fire", "cold", "lightning", "chaos")],
             "base_life_regen": 0,
         }
     out = Path(__file__).resolve().parents[1] / "assets/preview/minion-defence-inputs.json"

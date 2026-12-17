@@ -1,5 +1,15 @@
 """Export raw native gem requirement rows and relevant base implicits, not UI totals."""
-import base64, gzip, hashlib, io, json, pathlib, sys, tarfile
+import base64
+import gzip
+import hashlib
+import io
+import json
+import pathlib
+import sys
+import tarfile
+
+from source_archive import read_member
+
 root=pathlib.Path(__file__).resolve().parents[1]
 src=root.parent/'My build'
 sources={}
@@ -10,7 +20,7 @@ def read(path, compact=False, binary=False):
     return json.loads(gzip.decompress(base64.b64decode(data)) if compact else data)
 gems=read('skill-editor/skills.base64',True)
 with tarfile.open(fileobj=io.BytesIO(read('poe2-data/source_snapshot.tar.gz',binary=True))) as pinned:
-    raw_gems=json.load(pinned.extractfile('rep-skill_gems.min.json'))
+    raw_gems=json.loads(read_member(pinned, 'rep-skill_gems.min.json'))
 tree=read('passive-tree/Demon-Magus-Endgame-Plant-Magus.json')
 classes=read('passive-tree/class-graphs.json')
 gear=read('gear-editor/gear_catalog.base64',True)
@@ -36,9 +46,9 @@ for id in sorted(ids):
 for alias,id in gems['aliases'].items():
     if id in entries:entries[alias]=entries[id]
 known_gears={i['id']:gear['rows'][i['id']].get('imStats',[]) for i in fixture['items']}
-out=dict(schema=1,catalog=gems['version'],tree_revision=tree['revision'],source_sha256=sources,
-         attributes=tree['state']['attributes'],base_attributes=classes['classes']['Witch']['attributes'],
-         skills=entries,base_implicits=known_gears)
+out={'schema': 1,'catalog': gems['version'],'tree_revision': tree['revision'],'source_sha256': sources,
+         'attributes': tree['state']['attributes'],'base_attributes': classes['classes']['Witch']['attributes'],
+         'skills': entries,'base_implicits': known_gears}
 dest=root/'assets/preview/requirement-inputs.json'
 text=json.dumps(out,ensure_ascii=False,separators=(',',':'))+'\n'
 if '--check' in sys.argv:assert dest.read_text()==text,'Pinned requirement input tables have drifted'

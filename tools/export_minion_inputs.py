@@ -1,5 +1,11 @@
 """Extract raw minion basic actions and socketed spell curves, never DPS figures."""
-import base64, gzip, hashlib, json, pathlib, sys
+import base64
+import gzip
+import hashlib
+import json
+import pathlib
+import sys
+
 root=pathlib.Path(__file__).resolve().parents[1]
 src=root.parent/'My build'
 sources={}
@@ -15,7 +21,7 @@ plan=next(x for x in read('skill-editor/planned-skills.json')['variants'] if x['
 assert gems['version']==damage['version']=='1.0.0.4'
 def canonical(i):return gems['aliases'].get(i,i)
 def model(i):return gems['rows'][canonical(i)]
-ids=dict((model(g['id'])['n'],g['id']) for g in plan['groups'])
+ids={model(g['id'])['n']: g['id'] for g in plan['groups']}
 parent=next(g for g in plan['groups'] if model(g['id'])['n']=='Demon Magus')
 meta=model(parent['id'])
 assert all(s in meta['static'] for s in [
@@ -50,13 +56,13 @@ spells={}
 for g in parent['links']:
     if not g or model(g['id'])['role']!='skill':continue
     i=canonical(g['id']); d=damage['rows'].get(i) or damage['rows'][g['id']]
-    spells[i]=dict(name=d['name'],parts=[dict(label=p['label'],type=p['type'],area=p.get('area',False),crit=p.get('hitCritChance',(p.get('tooltip') or {}).get('critChance')),levels=p['levels']) for p in d['parts']],mana=m['mana'].get(d['skill']))
+    spells[i]={'name': d['name'],'parts': [{'label': p['label'],'type': p['type'],'area': p.get('area',False),'crit': p.get('hitCritChance',(p.get('tooltip') or {}).get('critChance')),'levels': p['levels']} for p in d['parts']],'mana': m['mana'].get(d['skill'])}
 out={'schema':1,'catalog':gems['version'],'tree_revision':tree['revision'],'source_sha256':sources,
      'basic':basic,'spells':spells,
-     'hound':dict(id=hound,grant_node=hellhound_node,base_reservation=0,count=1,
-                  required_levels={lv: fields[3] for lv,fields in hound_row['levels'].items()},
-                  approved_support_reservations={i:0 for i in hound_supports}),
-     'magus':dict(id=canonical(parent['id']),less_mana=50,more_per_spell=15)}
+     'hound':{'id': hound,'grant_node': hellhound_node,'base_reservation': 0,'count': 1,
+                  'required_levels': {lv: fields[3] for lv,fields in hound_row['levels'].items()},
+                  'approved_support_reservations': {i:0 for i in hound_supports}},
+     'magus':{'id': canonical(parent['id']),'less_mana': 50,'more_per_spell': 15}}
 dest=root/'assets/preview/minion-inputs.json'; text=json.dumps(out,ensure_ascii=False,separators=(',',':'))+'\n'
 if '--check' in sys.argv:assert dest.read_text()==text,'Pinned native minion inputs have drifted'
 else:dest.write_text(text)

@@ -3,8 +3,8 @@
 import argparse
 import hashlib
 import json
-from pathlib import Path
 import sqlite3
+from pathlib import Path
 
 root = Path(__file__).resolve().parents[1]
 src = root.parent / 'My build' / 'skill-editor'
@@ -48,7 +48,7 @@ def binding(path, source=None):
     art = 'poe2-gems/' + name
     if hashlib.sha256((asset_root / art).read_bytes()).hexdigest() != manifest['sha256']:
         raise ValueError(f'Artwork hash mismatch: {art}')
-    return dict(art=art, artSource=manifest['url'])
+    return {'art': art, 'artSource': manifest['url']}
 
 
 def link(row):
@@ -119,11 +119,11 @@ for skill, component, level, metric, value in [
     ('Skeletal Frost Mage', 'Command: Ice Armour row', 16, 'rounded_tooltip_dps', 246),
     ('Essence Drain', 'Skill-list badge', 16, 'rounded_tooltip_dps', 889),
 ]:
-    readings.append(dict(skill=skill, component=component, level=level, weaponSet='I',
-                         metric=metric, value=value, source={'messageId': screenshot}))
-readings.append(dict(skill='Entangle', component='Owner-reported damage (tooltip field not confirmed)',
-                     weaponSet='I', metric='unspecified_damage', value=2879,
-                     source={'messageId': 'Sentinel_5a7b753edd0c8191aa17f64a5ccce830'}))
+    readings.append({'skill': skill, 'component': component, 'level': level, 'weaponSet': 'I',
+                         'metric': metric, 'value': value, 'source': {'messageId': screenshot}})
+readings.append({'skill': 'Entangle', 'component': 'Owner-reported damage (tooltip field not confirmed)',
+                     'weaponSet': 'I', 'metric': 'unspecified_damage', 'value': 2879,
+                     'source': {'messageId': 'Sentinel_5a7b753edd0c8191aa17f64a5ccce830'}})
 result = {**observed, 'sources': sources,
           'views': {s: {'groups': [group_for_set(g, s) for g in observed['groups']]}
                     for s in ('I', 'II')},

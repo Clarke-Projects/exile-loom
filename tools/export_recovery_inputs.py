@@ -1,5 +1,11 @@
 """Generate supplemental native resource inputs; never import calculated totals."""
-import base64, gzip, hashlib, json, pathlib, sys
+import base64
+import gzip
+import hashlib
+import json
+import pathlib
+import sys
+
 root=pathlib.Path(__file__).resolve().parents[1]
 src=root.parent/'My build'
 sources={}

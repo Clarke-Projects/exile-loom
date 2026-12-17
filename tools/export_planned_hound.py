@@ -1,5 +1,11 @@
 """Export the reviewed native-only Hound setup from the pinned planner catalog."""
-import base64, gzip, hashlib, json, pathlib, sys
+import base64
+import gzip
+import hashlib
+import json
+import pathlib
+import sys
+
 root = pathlib.Path(__file__).resolve().parents[1]
 html = root.parent / 'My build'
 sources = {}
@@ -28,8 +34,8 @@ def gem(i):
     r = record(i)
     art = r.get('a')
     assert art and (root / 'assets/catalog-art/poe2-gems' / art).is_file()
-    return dict(id=i, name=r['n'], lv=None, art='poe2-gems/' + art,
-                mult=r.get('mult'), stat=r.get('static', []), links=[], tags=r.get('tags', []))
+    return {'id': i, 'name': r['n'], 'lv': None, 'art': 'poe2-gems/' + art,
+                'mult': r.get('mult'), 'stat': r.get('static', []), 'links': [], 'tags': r.get('tags', [])}
 hound = record(hound_id)
 valid_levels = [int(lv) for lv, row in hound['levels'].items() if row[3] <= base['level']]
 level = max(valid_levels)
@@ -52,8 +58,8 @@ for i in support_ids:
     types.update(rule['added_types'])
 g = gem(hound_id)
 g.update(lv=level, cap=3, count=1, origin='ascendancy', links=[gem(i) for i in support_ids])
-data = dict(schema=1, catalog=gems['version'], character_level=base['level'],
-            tree_revision=tree['revision'], grant_node='17754', skill=g, source_sha256=sources)
+data = {'schema': 1, 'catalog': gems['version'], 'character_level': base['level'],
+            'tree_revision': tree['revision'], 'grant_node': '17754', 'skill': g, 'source_sha256': sources}
 p = root / 'assets/preview/planned-hound.json'
 text = json.dumps(data,ensure_ascii=False,indent=2)+'\n'
 if '--check' in sys.argv:

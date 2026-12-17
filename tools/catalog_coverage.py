@@ -4,8 +4,8 @@ import argparse
 import gzip
 import hashlib
 import json
-from pathlib import Path
 import sqlite3
+from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 SEED = "poe2-1.0.0.4-native-seed-v1"
@@ -72,7 +72,7 @@ def graph_relations(graph, c):
         for key in ("in", "out"):
             for b in node.get(key, []):
                 if not isinstance(b, str):
-                    raise ValueError(f"Passive {a} has a non-string edge endpoint")
+                    raise TypeError(f"Passive {a} has a non-string edge endpoint")
                 if b not in nodes:
                     raise ValueError(f"Passive {a} references missing endpoint {b}")
                 if a != b:

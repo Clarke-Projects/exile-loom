@@ -2,15 +2,15 @@
 """Compare the actual offline HTML planner with a staged native Linux bundle."""
 import argparse
 import base64
-from contextlib import closing, contextmanager
 import json
-from pathlib import Path
 import re
 import shutil
 import subprocess
 import tempfile
 import time
-from urllib.request import build_opener, ProxyHandler
+from contextlib import closing, contextmanager
+from pathlib import Path
+from urllib.request import ProxyHandler, build_opener
 
 import websocket
 
@@ -45,7 +45,7 @@ def chromium(url):
                 def call(method, **params):
                     nonlocal serial
                     serial += 1
-                    ws.send(json.dumps(dict(id=serial, method=method, params=params)))
+                    ws.send(json.dumps({"id": serial, "method": method, "params": params}))
                     while True:
                         msg = json.loads(ws.recv())
                         if msg.get("id") == serial:

@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
 """Read the installed catalog and verify offline art bindings, without loading user settings."""
 import argparse
-from collections import Counter
 import json
-from pathlib import Path
 import re
 import sqlite3
+from collections import Counter
+from pathlib import Path
 
 try:
     from PIL import Image

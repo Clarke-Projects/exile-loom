@@ -1,5 +1,13 @@
 """Produce a pinned, read-only canonical input snapshot; no totals are imported."""
-import base64, gzip, hashlib, json, pathlib, re, shutil, sys
+import base64
+import gzip
+import hashlib
+import json
+import pathlib
+import re
+import shutil
+import sys
+
 root=pathlib.Path(__file__).resolve().parents[1]
 src=root.parent/'My build'
 files={}
@@ -34,9 +42,9 @@ def roll_text(text,values):
     return re.sub(r'\((-?\d+)[-–—](-?\d+)\)', lambda m:str(next(it,m[0])),text)
 for slot,x in gear['slots'].items():
     row=gear_db['rows'][x['id']]
-    item=dict(slot=slot,id=x['id'],name=row['n'],rarity=x['rarity'],ilvl=x['ilvl'],category=row['c'],
-      properties=row.get('p',{}),requirements=row.get('r',{}),lines=list(row.get('i',[])),
-      art=art(row,gear_db['art'],'gear'), stats=[],sockets=x.get('sockets'), granted=row.get('g',[]))
+    item={'slot': slot,'id': x['id'],'name': row['n'],'rarity': x['rarity'],'ilvl': x['ilvl'],'category': row['c'],
+      'properties': row.get('p',{}),'requirements': row.get('r',{}),'lines': list(row.get('i',[])),
+      'art': art(row,gear_db['art'],'gear'), 'stats': [],'sockets': x.get('sockets'), 'granted': row.get('g',[])}
     if x.get('capture')==ullr['capture']:
         item.update(properties=ullr['properties'],lines=ullr['innate']+ullr['lines'],stats=ullr['rolls'],sockets=ullr['sockets'])
     elif row.get('u'):item['lines']+=row.get('f',[])
@@ -55,26 +63,26 @@ for slot,x in gear['slots'].items():
             for match in matches:
                 parts.append(text[end:match.start()]);end=match.end()
             parts.append(text[end:])
-            roll_rules.append(dict(slot=slot,item=x['id'],mod=key,label=text,parts=parts,
-                stat_index=len(item['stats']),line_index=len(item['lines']),
-                fields=[dict(min=lo,max=hi,id=stat) for lo,hi,stat in schema]))
+            roll_rules.append({'slot': slot,'item': x['id'],'mod': key,'label': text,'parts': parts,
+                'stat_index': len(item['stats']),'line_index': len(item['lines']),
+                'fields': [{'min': lo,'max': hi,'id': stat} for lo,hi,stat in schema]})
         item['lines'].append(label)
         item['stats'] += [[sid,value,label] for (_,_,sid),value in zip(schema,vals)]
     if x.get('instill')==gear['instill']['id']:item['lines'].append('Allocates '+gear['instill']['name'])
     items.append(item)
 def gem(x):
     ident=x['id'];r=gem_db['rows'].get(ident) or gem_db['rows'][gem_db['aliases'][ident]]
-    return dict(id=ident,name=r['n'],lv=x.get('lv'),art=art(r,gem_db['art'],'gem'),
-        mult=r.get('mult'),stat=list(r.get('static') or []),links=[gem(l) for l in x.get('links',[]) if l],tags=r.get('tags',[]))
+    return {'id': ident,'name': r['n'],'lv': x.get('lv'),'art': art(r,gem_db['art'],'gem'),
+        'mult': r.get('mult'),'stat': list(r.get('static') or []),'links': [gem(l) for l in x.get('links',[]) if l],'tags': r.get('tags',[])}
 gems=[gem(g) for g in plan['groups']]
 nodes={str(n['id']):n for n in tree_db['nodes']}
 route=[{**nodes[str(x)],'allocation':side} for side in ('witch','asc') for x in tree['state'][side]]
 assert len(route)==128
-output=dict(schema=1,name=plan['label'],character_class='Witch',ascendancy='Infernalist',level=90,
-  catalog=gear['version'],tree_revision=tree['revision'],source_sha256=files,items=items,gems=gems,
-  tree=[dict(id=x['id'],name=x['n'],kind=x['kind'],allocation=x['allocation'],stats=x['stats']) for x in route],
-  instill=gear['instill'], entangle=damage['rows']['Metadata/Items/Gem/SkillGemEntangle']['parts'][0],
-  entangle_mana=mana['mana']['EntanglePlayer'])
+output={'schema': 1,'name': plan['label'],'character_class': 'Witch','ascendancy': 'Infernalist','level': 90,
+  'catalog': gear['version'],'tree_revision': tree['revision'],'source_sha256': files,'items': items,'gems': gems,
+  'tree': [{'id': x['id'],'name': x['n'],'kind': x['kind'],'allocation': x['allocation'],'stats': x['stats']} for x in route],
+  'instill': gear['instill'], 'entangle': damage['rows']['Metadata/Items/Gem/SkillGemEntangle']['parts'][0],
+  'entangle_mana': mana['mana']['EntanglePlayer']}
 out=root/'assets/preview/planned-input.json'
 text=json.dumps(output,ensure_ascii=False,indent=2)+'\n'
 if '--check' in sys.argv:

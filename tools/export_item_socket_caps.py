@@ -3,19 +3,44 @@
 import argparse
 import hashlib
 import json
-from pathlib import Path
 import re
+from pathlib import Path
 
-parser = argparse.ArgumentParser(description=__doc__)
-parser.add_argument("html", type=Path)
-parser.add_argument("output", type=Path)
-args = parser.parse_args()
-raw = re.search(r'<script id="item-socket-data" type="application/json">(.*?)</script>',
-                args.html.read_text(), re.S)[1]
-values = json.loads(raw)["caps"]
-caps = {i: n for i, n in values.items()
-        if i.startswith("Metadata/Items/") and isinstance(n, int) and 1 <= n <= 6}
-assert len(caps) > 800
-output = {"schema": 1, "source_section_sha256": hashlib.sha256(raw.encode()).hexdigest(),
-          "caps": caps}
-args.output.write_text(json.dumps(output, sort_keys=True, indent=2) + "\n")
+
+def socket_caps(html: str) -> dict:
+    match = re.search(
+        r'<script id="item-socket-data" type="application/json">(.*?)</script>',
+        html,
+        re.DOTALL,
+    )
+    if match is None:
+        raise ValueError("Offline planner is missing the item-socket-data JSON section")
+    raw = match[1]
+    values = json.loads(raw)["caps"]
+    caps = {
+        item: ceiling
+        for item, ceiling in values.items()
+        if item.startswith("Metadata/Items/")
+        and type(ceiling) is int
+        and 1 <= ceiling <= 6
+    }
+    return {
+        "schema": 1,
+        "source_section_sha256": hashlib.sha256(raw.encode()).hexdigest(),
+        "caps": caps,
+    }
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("html", type=Path)
+    parser.add_argument("output", type=Path)
+    args = parser.parse_args()
+    output = socket_caps(args.html.read_text(encoding="utf-8"))
+    if len(output["caps"]) <= 800:
+        raise ValueError("Expected more than 800 pinned raw base socket ceilings")
+    args.output.write_text(json.dumps(output, sort_keys=True, indent=2) + "\n", encoding="utf-8")
+
+
+if __name__ == "__main__":
+    main()

@@ -1,7 +1,10 @@
 #!/usr/bin/env python3
 """Stage small read-only reference views. Never copy account IDs or absolute paths."""
-import argparse, hashlib, json
+import argparse
+import hashlib
+import json
 from pathlib import Path
+
 root=Path(__file__).resolve().parents[1]
 base=root.parent/'My build'/'skill-editor'
 out=root/'assets'/'preview'/'reference-observations.json'
@@ -13,7 +16,7 @@ for name in source:
     digests[name]=hashlib.sha256(payload).hexdigest()
     data[name]=json.loads(payload)
 bench,path=(data[name] for name in source)
-visible='skill component caster level weaponSet tooltipDps averageHit count'.split()
+visible=['skill', 'component', 'caster', 'level', 'weaponSet', 'tooltipDps', 'averageHit', 'count']
 observations=[{k: row[k] for k in visible if k in row} for row in bench['observations']]
 stages=[{k:v for k,v in row.items() if k not in ('variant',)} for row in path['stages']]
 result={'schema':1,'sources':digests,'reported_on':bench['reportedOn'],

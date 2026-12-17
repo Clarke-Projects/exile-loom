@@ -3,10 +3,10 @@
 import argparse
 import hashlib
 import json
-from pathlib import Path
-import sqlite3
 import re
+import sqlite3
 import tarfile
+from pathlib import Path
 
 root = Path(__file__).resolve().parents[1]
 src = root / "data/poe2-1.0.0.4-native-seed-v1"
@@ -38,7 +38,7 @@ for filename, checksum in (
     ("sup_dex.lua","e91ac18bc49973a7016b47465c8ace1cb7ecac362fb45cacc02cd21aa1992652"),
 ):
     text = member("skill-editor/pob-skill-sources.tar.gz", "pob/src/Data/Skills/" + filename, checksum).decode()
-    ignore_minion.update(k for k, body in re.findall(r'^skills\["([^"]+)"\]\s*=\s*\{(.*?)^\}', text, re.M | re.S)
+    ignore_minion.update(k for k, body in re.findall(r'^skills\["([^"]+)"\]\s*=\s*\{(.*?)^\}', text, re.MULTILINE | re.DOTALL)
         if re.search(r'\bignoreMinionTypes\s*=\s*true\b',body))
 assert len(ignore_minion) == 151
 
@@ -71,7 +71,7 @@ for file, role in (("skill-gems.sqlite", "skill"), ("support-gems.sqlite", "supp
                      "minion_tags": minion_tags}
                     if role == "skill" else {"ignore_minion":any(k in ignore_minion for k in native_effects)}),
             )
-text = json.dumps(dict(schema=1, catalog="1.0.0.4", source_sha256=hashes, rows=rows), sort_keys=True, ensure_ascii=False, separators=(",",":")) + "\n"
+text = json.dumps({"schema": 1, "catalog": "1.0.0.4", "source_sha256": hashes, "rows": rows}, sort_keys=True, ensure_ascii=False, separators=(",",":")) + "\n"
 if args.check:
     assert destination.read_text() == text, "gem picker records changed"
 else:
