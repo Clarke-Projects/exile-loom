@@ -1450,12 +1450,8 @@ mod session_tests {
         );
         apply.emit_clicked();
         await_until(&|| {
-            let root = win.child().unwrap();
-            find(&root, |w| {
-                w.downcast_ref::<gtk::Label>()
-                    .is_some_and(|l| l.text().contains("Active catalog: 1.0.0c"))
-            })
-            .is_some()
+            win.child()
+                .is_some_and(|root| shown(&root, "Applied changes"))
         });
         assert_eq!(app.windows().len(), 1);
         let active = applied.borrow().clone().unwrap();

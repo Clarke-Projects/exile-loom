@@ -618,7 +618,7 @@ impl PatchUpdate {
                         match response {
                             Ok(Ok(outcome)) if outcome.changed || !active_at_open => {
                                 if let Some(s) = &status {
-                                    s.set_text(&format!("Active catalog: {}.", crate::patch_recipe::ACTIVE_LABEL));
+                                    s.set_text("Applied. Refreshing the active catalog…");
                                 }
                                 // Apply can finish after navigating elsewhere. The
                                 // window should still reload the installed data.
