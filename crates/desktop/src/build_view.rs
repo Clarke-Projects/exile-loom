@@ -1123,7 +1123,8 @@ fn tree_counts(data: &Value) -> (usize, usize) {
     data["tree"].as_array().into_iter().flatten().fold(
         (0, 0),
         |(regular, ascendancy), n| match text(n, "allocation") {
-            "witch" => (regular + 1, ascendancy),
+            // Bundled legacy rows say "witch"; new local allocations say "main".
+            "witch" | "main" => (regular + 1, ascendancy),
             "asc" => (regular, ascendancy + 1),
             _ => (regular, ascendancy),
         },

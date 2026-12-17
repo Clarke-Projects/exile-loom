@@ -691,11 +691,15 @@ fn render_window(
                 _ => "  ·  Unversioned preview".to_owned(),
             };
             let deferred_tree_refresh = Rc::new(Cell::new(None::<i64>));
+            // An edited route can retain its graph while Overview is rebuilt.
+            // Retained hub and checklist callbacks must target the new Overview.
+            let campaign_target = Rc::new(RefCell::new(None::<(i64, campaign_view::Changed)>));
             let keep_tree = Rc::new(Cell::new(false));
             type ChangeBuild = dyn Fn(builds::Build, bool);
             let dispatch = Rc::new(RefCell::new(None::<std::rc::Weak<ChangeBuild>>));
             let change: Rc<ChangeBuild> = {
                 let dispatch = dispatch.clone();
+                let campaign_target = campaign_target.clone();
                 let keep_tree = keep_tree.clone();
                 let deferred_tree_refresh = deferred_tree_refresh.clone();
                 let captured_resume = Rc::new(Cell::new(None::<builds::captured_gems::WeaponSet>));
@@ -736,6 +740,7 @@ fn render_window(
                         return;
                     };
                     if chosen.id < 0 {
+                        campaign_target.replace(None);
                         *filter_active.borrow_mut() = serde_json::Value::Null;
                         context.set_text(&format!("No active build  ·  Offline{release_label}"));
                         for slot in [&ov, &eq, &sk, &tr, &diff, &minions] {
@@ -793,6 +798,7 @@ fn render_window(
                         }
                     ));
                     if chosen.is_reference() {
+                        campaign_target.replace(None);
                         replace_page(&ov, &scrolled(&import_reference::overview(&model)));
                         replace_page(&eq, &import_reference::equipment(&model));
                         replace_page(&sk, &import_reference::skills(&model));
@@ -832,6 +838,7 @@ fn render_window(
                         return;
                     }
                     if persistent && !chosen.snapshot {
+                        campaign_target.replace(None);
                         let (active, release) = (filter_active.clone(), p.clone());
                         let change = Rc::new(move |w: &builds::drafts::Workspace| {
                             *active.borrow_mut() = workspace_view::target_items(w, &release);
@@ -1049,6 +1056,7 @@ fn render_window(
                         persistent,
                     };
                     campaign_ui.render(false);
+                    campaign_target.replace(Some((chosen.id, campaign_ui.changed())));
                     let skill_host = vertical(0);
                     replace_page(&skill_host, &build_view::skills(&model, gem_action.clone()));
                     let progress_host = vertical(0);
@@ -1189,6 +1197,20 @@ fn render_window(
                     replace_page(&sk, &deck);
                     replace_page(&minions, &minions_view::page(&model));
                     if !preserve_tree {
+                        let on_campaign: campaign_view::Changed = {
+                            let latest = campaign_target.clone();
+                            let id = chosen.id;
+                            Rc::new(move |ledger| {
+                                let handler = latest
+                                    .borrow()
+                                    .as_ref()
+                                    .filter(|(active, _)| *active == id)
+                                    .map(|(_, f)| f.clone());
+                                if let Some(handler) = handler {
+                                    handler(ledger);
+                                }
+                            })
+                        };
                         replace_page(
                             &tr,
                             &tree_and_campaign(
@@ -1197,7 +1219,7 @@ fn render_window(
                                 chosen.clone(),
                                 store.clone(),
                                 persistent,
-                                campaign_ui.changed(),
+                                on_campaign,
                                 None,
                                 after_route,
                             ),
@@ -3182,6 +3204,76 @@ mod session_tests {
             "switching tabs did not replace the live tree"
         );
         assert_eq!(allocate.label().as_deref(), Some("Refund passive"));
+        let show = find(&root, |w| {
+            w.is_mapped()
+                && w.downcast_ref::<gtk::Button>()
+                    .is_some_and(|b| b.label().as_deref() == Some("Reward sockets"))
+        })
+        .unwrap()
+        .downcast::<gtk::Button>()
+        .unwrap();
+        show.emit_clicked();
+        settle();
+        let dialog = gtk::Window::list_toplevels()
+            .into_iter()
+            .filter_map(|w| w.downcast::<gtk::Window>().ok())
+            .find(|w| w.title().as_deref() == Some("Campaign reward socket"))
+            .unwrap();
+        let form = dialog.child().unwrap();
+        find(&form, |w| w.widget_name() == "campaign-hub-slot")
+            .unwrap()
+            .downcast::<gtk::DropDown>()
+            .unwrap()
+            .set_selected(5);
+        find(&form, |w| w.widget_name() == "campaign-hub-choice-clarity")
+            .unwrap()
+            .downcast::<gtk::CheckButton>()
+            .unwrap()
+            .set_active(true);
+        find(&form, |w| {
+            w.downcast_ref::<gtk::Button>()
+                .is_some_and(|b| b.label().as_deref() == Some("Save reward choice"))
+        })
+        .unwrap()
+        .downcast::<gtk::Button>()
+        .unwrap()
+        .emit_clicked();
+        let (_, campaign) = db
+            .load_campaign(0)
+            .unwrap()
+            .expect("hub save reached its ledger");
+        assert!(
+            calc::campaign::evaluate(&campaign)
+                .unwrap()
+                .rows
+                .iter()
+                .any(|r| r.id == "draught" && r.state == calc::campaign::State::Claimed("clarity"))
+        );
+        dialog.close();
+        stack.set_visible_child_name("overview");
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(8);
+        let summary = loop {
+            let text = find(&root, |w| {
+                w.widget_name() == "overview-reward-summary" && w.is_mapped()
+            })
+            .and_downcast::<gtk::Label>()
+            .map(|l| l.text())
+            .unwrap_or_default();
+            if text.contains("campaign reward") && !text.contains("No saved") {
+                break text;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "campaign summary did not refresh: {text}"
+            );
+            settle();
+        };
+        assert!(
+            summary.contains("121 regular allocated"),
+            "stale route count: {summary}"
+        );
+        assert!(summary.contains("1 campaign reward"), "{summary}");
+        assert_eq!(db.load_route(0).unwrap().unwrap().1, saved.to_json());
         window.close();
     }
 
