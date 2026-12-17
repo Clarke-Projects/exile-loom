@@ -89,9 +89,8 @@ const NATIVE: [NativeReward; campaign::HUB_SLOTS] = [
         "a2altarleft",
         "a2altarright"
     ),
-    // The supplied game capture shows a question mark in this position.
-    // Keep that published sprite; coordinates verify identity, not a shrine image.
-    icon!("garukhan", "unknown", "unknown"),
+    // The original quest reward table explicitly links Garukhan to A2Shrine.
+    icon!("garukhan", "a2shrine", "a2shrineunallocated"),
     icon!(
         "draught",
         "a3potion",

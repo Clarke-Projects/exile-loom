@@ -43,6 +43,14 @@
       "sha256": "bfdf880c8c64760444547c8c7d6a58725cd8b818051b1bdecfd2985ca6336445",
       "asset": "a2altarunallocated.dds"
     },
+    "a2shrine.webp": {
+      "sha256": "b15607bd6ea1fd87f1b87e1973afb64b090111d7bd32f380f5b043d5b19676ce",
+      "asset": "a2shrine.dds"
+    },
+    "a2shrineunallocated.webp": {
+      "sha256": "62fc532d08850a4788a1afd6208162ddc74ebe4ed6da61df179dec8a68249e75",
+      "asset": "a2shrineunallocated.dds"
+    },
     "a3flamecore.webp": {
       "sha256": "565034941b50ffe12f312881a860d22811435af3ff742574cd8732b19df5566d",
       "asset": "a3flamecore.dds"
@@ -150,10 +158,6 @@
     "a5vialunallocated.webp": {
       "sha256": "0206c3c85d59002d066788f04cf3497e3b20b4f16d166d77f78c2f12f1ab3abb",
       "asset": "a5vialunallocated.dds"
-    },
-    "unknown.webp": {
-      "sha256": "c35b8497d02f09ddbe9f6058997183ce51319b5e8b95c3e7b9bc71eeb015920c",
-      "asset": "unknown.dds"
     }
   }
 }
