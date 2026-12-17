@@ -760,6 +760,7 @@ fn page_inner(
         .placeholder_text("Find by name, stat or ID")
         .hexpand(true)
         .build();
+    query.set_widget_name("passive-node-search");
     let points_panel = if inline {
         None
     } else {
@@ -941,6 +942,7 @@ fn page_inner(
     let result_status = label("");
     side.append(&result_status);
     let results = gtk::ListBox::new();
+    results.set_widget_name("passive-search-results");
     results.add_css_class("boxed-list");
     let results_scroll = scrolled(&results);
     if inline {
@@ -2812,13 +2814,16 @@ mod gtk_tests {
         let all = widgets(view.upcast_ref());
         let search = all
             .iter()
-            .find_map(|w| w.clone().downcast::<gtk::SearchEntry>().ok())
+            .find(|w| w.widget_name() == "passive-node-search")
+            .and_then(|w| w.clone().downcast::<gtk::SearchEntry>().ok())
             .unwrap();
         search.set_text("Skill effect duration");
         search.emit_by_name::<()>("search-changed", &[]);
         let list = all
             .iter()
-            .find_map(|w| w.clone().downcast::<gtk::ListBox>().ok())
+            .find(|w| w.widget_name() == "passive-search-results")
+            .unwrap()
+            .downcast_ref::<gtk::ListBox>()
             .unwrap();
         assert!(list.first_child().is_some());
         search.set_text("49363");
@@ -2901,7 +2906,8 @@ mod gtk_tests {
         let view_widgets = widgets(editable.upcast_ref());
         let search = view_widgets
             .iter()
-            .find_map(|w| w.clone().downcast::<gtk::SearchEntry>().ok())
+            .find(|w| w.widget_name() == "passive-node-search")
+            .and_then(|w| w.clone().downcast::<gtk::SearchEntry>().ok())
             .unwrap();
         let spin = view_widgets
             .iter()
@@ -2995,7 +3001,8 @@ mod gtk_tests {
         };
         let search = all
             .iter()
-            .find_map(|w| w.clone().downcast::<gtk::SearchEntry>().ok())
+            .find(|w| w.widget_name() == "passive-node-search")
+            .and_then(|w| w.clone().downcast::<gtk::SearchEntry>().ok())
             .unwrap();
         let spin = all
             .iter()
