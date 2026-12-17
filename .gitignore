@@ -23,3 +23,8 @@
 /*.odt
 # Local probed native releases
 /releases/
+
+# Python audit caches (never part of the native bundle)
+__pycache__/
+.pytest_cache/
+.ruff_cache/

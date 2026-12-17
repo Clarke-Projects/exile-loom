@@ -11,7 +11,7 @@ if [[ -n "$(git status --porcelain --untracked-files=normal)" ]]; then
 fi
 revision="$(git rev-parse --verify HEAD)"
 initial_current="$(readlink releases/current || true)"
-cargo fmt --all -- --check >"$out/format.log" 2>&1 || { cat "$out/format.log"; exit 1; }
+EXILE_AUDIT_RUST_TESTS_IN_NATIVE_QA=1 tools/project_audit.sh "$out/project-audit" | tee "$out/project-audit.log"
 tests=(tools/native_qa.sh "$out/native")
 "${tests[@]}" | tee "$out/native.log"
 tools/wayland_qa.sh "$out/wayland" | tee "$out/wayland.log"

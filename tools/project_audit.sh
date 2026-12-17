@@ -71,5 +71,9 @@ if ! grep -Fxq 'EXILE_LOOM_CLIPPY_STATUS=0' "$out/bacon.log"; then
     echo 'FAIL Bacon did not report a successful Clippy run'
     failed=1
 fi
-run rust-tests cargo test --locked --offline --workspace
+if [[ "${EXILE_AUDIT_RUST_TESTS_IN_NATIVE_QA:-0}" == 1 ]]; then
+    echo 'Rust workspace tests will run in native_qa.sh.'
+else
+    run rust-tests cargo test --locked --offline --workspace
+fi
 exit "$failed"
