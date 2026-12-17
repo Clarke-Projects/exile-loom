@@ -2128,7 +2128,42 @@ mod session_tests {
         assert!(belt.contains("Drop level: 50") && belt.contains("Inventory size: 2 × 1"));
         assert!(belt.contains("(20-30)% increased Stun Threshold"));
         assert!(!belt.contains("BeltImplicitIncreasedStunThreshold1"));
-        let unknown = show_record("Cradle of Blood");
+        let belmund = show_record("Belmund's Bandolier");
+        for expected in [
+            "Poe2DB reference",
+            "Base type: Loaded Belt",
+            "+(15-25) to Strength and Dexterity",
+            "(50-75)% increased Crossbow Reload speed",
+            "https://poe2db.tw/us/Belmunds_Bandolier",
+        ] {
+            assert!(
+                belmund.contains(expected),
+                "Belmund’s Bandolier missing: {expected}"
+            );
+        }
+        let mageblood = show_record("Mageblood");
+        for expected in [
+            "Poe2DB reference",
+            "Base type: Utility Belt",
+            "4 Mage’s Legacy modifiers · exact Legacies vary",
+            "20% of Flask Recovery applied Instantly",
+        ] {
+            assert!(
+                mageblood.contains(expected),
+                "Mageblood missing: {expected}"
+            );
+        }
+        let data = catalog::default_release();
+        let fallback = builds::drafts::Catalog::new(&data)
+            .gear_record(loadout::Slot::Belt, "unique:451")
+            .unwrap();
+        assert!(
+            fallback["evidence"]
+                .as_str()
+                .is_some_and(|s| s.contains("Poe2DB reference"))
+        );
+        assert!(fallback["verified_template_lines"].is_null());
+        let unknown = show_record("Zalatl's Ire");
         assert!(unknown.contains("No modifier template is available"));
         assert!(!unknown.contains("Explicit modifiers"));
         win.close();

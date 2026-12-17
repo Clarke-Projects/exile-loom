@@ -104,6 +104,10 @@ impl<'a> Catalog<'a> {
             loadout::Slot::Charm2 => "charm2",
             loadout::Slot::Charm3 => "charm3",
         };
+        let external_unique = kind == ItemKind::Unique
+            && item_d["currentTemplate"]["source"]
+                .as_str()
+                .is_some_and(|url| url.starts_with("https://poe2db.tw/"));
         let (lines, rarity, evidence) = match kind {
             ItemKind::Unique => (
                 item_d["currentTemplate"]["explicit"]
@@ -112,7 +116,11 @@ impl<'a> Catalog<'a> {
                     .or_else(|| Self::single_unique_template(&item_d).map(|t| &t["lines"]))
                     .unwrap_or(&Value::Null),
                 "Unique",
-                "Published unique template. Ranges, variants and socket contents are not selected.",
+                if external_unique {
+                    "Poe2DB reference template. Modifier lines are shown, not used as equipped rolls in calculations."
+                } else {
+                    "Published unique template. Ranges, variants and socket contents are not selected."
+                },
             ),
             ItemKind::Base => (
                 &Value::Null,
@@ -140,6 +148,7 @@ impl<'a> Catalog<'a> {
             "innate":innate,"lines":lines
         });
         match kind {
+            ItemKind::Unique if external_unique => {}
             ItemKind::Unique => {
                 // Lines from the resolved current or sole unambiguous template.
                 // Keep presentation lines separate from calculation inputs.

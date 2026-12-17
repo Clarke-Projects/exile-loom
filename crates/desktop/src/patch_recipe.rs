@@ -437,16 +437,141 @@ fn install_parent() -> Result<PathBuf> {
         })
         .ok_or_else(|| "No local game-data directory available.".into())
 }
+const FINAL_IGNIFERIS: &str =
+    "Every 4 seconds, Recover 4 Life for every 0.5 Life Recovery per second from Regeneration";
+
+fn carried_patch(legacy: &Path) -> Result<PreparedPatch> {
+    use catalog::Module;
+    if !std::fs::symlink_metadata(legacy)?.is_dir() {
+        return Err("The previous installed snapshot is not a regular directory.".into());
+    }
+    catalog::verify_legacy_supported_100c(legacy)?;
+    let entry = |module, id| -> Result<catalog::Entry> {
+        catalog::exact(legacy, module, id)?
+            .ok_or_else(|| format!("Previously applied catalog row {id} is missing.").into())
+    };
+    let mut rows = Vec::with_capacity(REVIEWED_ROWS);
+    let item = entry(Module::Uniques, IGNIFERIS)?;
+    let detail: Value = serde_json::from_str(&item.detail)?;
+    let templates = detail["templates"]
+        .as_array()
+        .ok_or("Missing prior installed Igniferis templates.")?;
+    if item.name != "Igniferis" || templates.len() != 1 {
+        return Err("Unexpected previously installed Igniferis identity.".into());
+    }
+    let one_exact_line = |lines: &Value| -> Result<String> {
+        let lines = lines
+            .as_array()
+            .ok_or("Missing prior installed modifier lines.")?;
+        let mut found = lines
+            .iter()
+            .filter_map(Value::as_str)
+            .filter(|line| *line == FINAL_IGNIFERIS);
+        let line = found
+            .next()
+            .ok_or("Previously installed Igniferis roll is missing.")?;
+        if found.next().is_some() {
+            return Err("Ambiguous previously installed Igniferis roll.".into());
+        }
+        Ok(line.to_owned())
+    };
+    let after = one_exact_line(&templates[0]["lines"])?;
+    if !detail["currentTemplate"].is_null()
+        && one_exact_line(&detail["currentTemplate"]["explicit"])? != after
+    {
+        return Err("Previously installed Igniferis template variants disagree.".into());
+    }
+    rows.push(PatchRow::UniqueTemplateLine {
+        id: IGNIFERIS.into(),
+        before: PINNED_LINE.into(),
+        after,
+    });
+    for (id, before, expected) in CHANGES {
+        let row = entry(Module::Bases, id)?;
+        if row.name != expected || row.category != "Stackable Currency" {
+            return Err(format!(
+                "Unexpected previously installed currency name or category for {id}."
+            )
+            .into());
+        }
+        rows.push(PatchRow::BaseName {
+            id: id.into(),
+            before: before.into(),
+            after: row.name,
+        });
+    }
+    for (id, name, expected) in RUNES {
+        let row = entry(Module::Augments, id)?;
+        let d: Value = serde_json::from_str(&row.detail)?;
+        let effect = match d["state"].as_str() {
+            Some("no_longer_obtainable") => RuneAvailability::NoLongerObtainable,
+            Some("disabled_for_new") => RuneAvailability::DisabledForNew,
+            _ => {
+                return Err(format!(
+                    "Unrecognized previously installed rune availability for {id}."
+                )
+                .into());
+            }
+        };
+        if row.name != name
+            || effect != expected
+            || d["patchAvailability"]["newAcquisition"] != false
+            || d["patchAvailability"]["existingItemRecordPreserved"] != true
+        {
+            return Err(format!("Unexpected previously installed rune change for {id}.").into());
+        }
+        rows.push(PatchRow::RuneAvailability {
+            id: id.into(),
+            name: row.name,
+            effect,
+        });
+    }
+    let proven = REQUIRED
+        .iter()
+        .map(|(post, v, h, date)| {
+            let point = version(v, *h);
+            let source = SourceTopic::PoE2Community {
+                post: *post,
+                comment: None,
+            };
+            json!({"point":point.to_string(),"published_date_utc":date,"source":source.to_string()})
+        })
+        .collect::<Vec<_>>();
+    // Ignore PATCH-PROVENANCE.json from the old directory: it was not itself
+    // part of the old row anchors. We carry verified outcomes, not claims about
+    // which local archive evidence originally produced them.
+    let provenance = json!({
+        "kind":"verified installed catalog migration; no patch notes were pulled or reapplied",
+        "verified_legacy_migration_sha256":catalog::legacy_supported_100c_anchor(),
+        "previous_snapshot":catalog::LEGACY_PATCH_100C_SNAPSHOT,"new_snapshot":catalog::PATCH_100C_SNAPSHOT,
+        "new_packaged_seed_sha256":catalog::CATALOG_SHA,"target":"1.0.0c",
+        "scope":"carried nine supported changes only; not a full game patch",
+        "recipe_sources":proven
+    });
+    Ok(PreparedPatch { rows, provenance })
+}
+fn active_at(baseline: &Path, parent: &Path) -> Result<Option<PathBuf>> {
+    let current = parent.join(catalog::PATCH_100C_SNAPSHOT);
+    let legacy = parent.join(catalog::LEGACY_PATCH_100C_SNAPSHOT);
+    if current.try_exists()? {
+        catalog::verify_base(baseline)?;
+        catalog::verify_supported_100c(&current)?;
+        Ok(Some(current))
+    } else if legacy.try_exists()? {
+        catalog::verify_base(baseline)?;
+        let patch = carried_patch(&legacy)?;
+        Ok(Some(install_at(patch, baseline, parent)?.path))
+    } else {
+        Ok(None)
+    }
+}
 pub fn active_for(baseline: &Path) -> PathBuf {
     let Ok(parent) = install_parent() else {
         return baseline.into();
     };
-    let path = parent.join(catalog::PATCH_100C_SNAPSHOT);
-    if !path.exists() {
-        return baseline.into();
-    }
-    match catalog::verify_base(baseline).and_then(|_| catalog::verify_supported_100c(&path)) {
-        Ok(()) => path,
+    match active_at(baseline, &parent) {
+        Ok(Some(path)) => path,
+        Ok(None) => baseline.into(),
         Err(e) => {
             eprintln!("Installed patch data not loaded; using packaged catalog: {e}");
             baseline.into()
@@ -659,6 +784,133 @@ pub(crate) mod tests {
             "candidate must not be a pinned active release"
         );
     }
+    struct MigrationTestDir(PathBuf);
+    impl MigrationTestDir {
+        fn create() -> Self {
+            let time = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos();
+            let root = std::env::temp_dir().join(format!(
+                "exile-supported-patch-migration-{}-{time}",
+                std::process::id()
+            ));
+            std::fs::create_dir(&root).unwrap();
+            Self(root)
+        }
+    }
+    impl Drop for MigrationTestDir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+    fn copy_fixture(source: &Path, target: &Path) {
+        std::fs::create_dir(target).unwrap();
+        for entry in std::fs::read_dir(source).unwrap() {
+            let entry = entry.unwrap();
+            assert!(entry.file_type().unwrap().is_file());
+            std::fs::copy(entry.path(), target.join(entry.file_name())).unwrap();
+        }
+    }
+    #[test]
+    fn current_install_preserves_new_codex_seed_with_supported_patch_rows() {
+        let run = MigrationTestDir::create();
+        let base = catalog::default_release();
+        catalog::verify_base(&base).unwrap();
+        assert_eq!(active_at(&base, &run.0).unwrap(), None);
+        let prepared = prepare_official(&pulled_fixture()).unwrap();
+        let wanted = prepared.receipt();
+        let installed = install_at(prepared, &base, &run.0).unwrap();
+        assert!(installed.changed);
+        assert!(installed.path.ends_with(catalog::PATCH_100C_SNAPSHOT));
+        assert_eq!(
+            active_at(&base, &run.0).unwrap(),
+            Some(installed.path.clone())
+        );
+        let actual = applied_receipt(&base, &installed.path).unwrap();
+        assert_eq!(actual, wanted);
+        let row = |p| {
+            catalog::exact(p, catalog::Module::Uniques, "unique:120")
+                .unwrap()
+                .unwrap()
+                .detail
+        };
+        let wulfsbane = row(&base);
+        assert!(wulfsbane.contains("https://poe2db.tw/us/Wulfsbane"));
+        assert_eq!(row(&installed.path), wulfsbane);
+        assert!(catalog::verify_base(&base).is_ok());
+    }
+    #[test]
+    #[ignore = "requires an actual prior installed v1 snapshot in a disposable fixture path"]
+    fn verified_legacy_snapshot_migrates_without_repulled_notes_and_preserves_rollback() {
+        let run = MigrationTestDir::create();
+        let source = PathBuf::from(
+            std::env::var_os("EXILE_LEGACY_PATCH_FIXTURE")
+                .expect("Set fixture path to an actual old installed patch snapshot"),
+        );
+        catalog::verify_legacy_supported_100c(&source).unwrap();
+        assert!(catalog::verify(&source).is_err());
+        let base = catalog::default_release();
+        let old = run.0.join(catalog::LEGACY_PATCH_100C_SNAPSHOT);
+        copy_fixture(&source, &old);
+        let old_files_before: Vec<_> = std::fs::read_dir(&old)
+            .unwrap()
+            .map(|e| {
+                let e = e.unwrap();
+                (e.file_name(), std::fs::read(e.path()).unwrap())
+            })
+            .collect();
+        let migrated = active_at(&base, &run.0)
+            .unwrap()
+            .expect("migration must be active");
+        assert_eq!(migrated, run.0.join(catalog::PATCH_100C_SNAPSHOT));
+        assert_eq!(active_at(&base, &run.0).unwrap(), Some(migrated.clone()));
+        catalog::verify_supported_100c(&migrated).unwrap();
+        let receipt = applied_receipt(&base, &migrated).unwrap();
+        assert_eq!(
+            receipt,
+            prepare_official(&pulled_fixture()).unwrap().receipt()
+        );
+        for (file, before) in old_files_before {
+            assert_eq!(std::fs::read(old.join(file)).unwrap(), before);
+        }
+        let provenance: Value =
+            serde_json::from_slice(&std::fs::read(migrated.join("PATCH-PROVENANCE.json")).unwrap())
+                .unwrap();
+        assert_eq!(
+            provenance["previous_snapshot"],
+            catalog::LEGACY_PATCH_100C_SNAPSHOT
+        );
+        assert_eq!(
+            provenance["verified_legacy_migration_sha256"],
+            catalog::legacy_supported_100c_anchor()
+        );
+        assert!(provenance["replay_sha256"].is_null()); // Not a fresh official replay.
+        assert!(!run.0.join("patch-archive-v1.sqlite").exists());
+
+        // Simulate a locally replaced SQL file with its manifest digest
+        // updated. The legacy semantic audit must still reject the snapshot.
+        let reject = MigrationTestDir::create();
+        let tampered = reject.0.join(catalog::LEGACY_PATCH_100C_SNAPSHOT);
+        copy_fixture(&source, &tampered);
+        let manifest_at = tampered.join("manifest.json");
+        let mut old_manifest: Value =
+            serde_json::from_slice(&std::fs::read(&manifest_at).unwrap()).unwrap();
+        let new_manifest: Value =
+            serde_json::from_slice(&std::fs::read(base.join("manifest.json")).unwrap()).unwrap();
+        std::fs::copy(base.join("uniques.sqlite"), tampered.join("uniques.sqlite")).unwrap();
+        old_manifest["files"]["uniques.sqlite"] = new_manifest["files"]["uniques.sqlite"].clone();
+        let changed_manifest = serde_json::to_vec_pretty(&old_manifest).unwrap();
+        std::fs::write(&manifest_at, &changed_manifest).unwrap();
+        let err = active_at(&base, &reject.0).unwrap_err().to_string();
+        assert!(
+            err.contains("Pinned game content changed in uniques.sqlite"),
+            "{err}"
+        );
+        assert!(!reject.0.join(catalog::PATCH_100C_SNAPSHOT).exists());
+        assert_eq!(std::fs::read(&manifest_at).unwrap(), changed_manifest);
+    }
+
     #[test]
     #[ignore = "requires anonymous live HTTPS to GGG and a disposable output directory"]
     fn official_pull_installs_supported_active_catalog() {

@@ -252,7 +252,10 @@ fn write_tree(stage: &Path, tree: &Value) -> Result<()> {
 }
 /// Immutable snapshot identity for the nine supported 1.0 changes. A version
 /// label alone never authorizes different game data.
-pub const PATCH_100C_SNAPSHOT: &str = "poe2-1.0.0.4-supported-1.0.0c-v1";
+pub const PATCH_100C_SNAPSHOT: &str = "poe2-1.0.0.4-supported-1.0.0c-v2";
+pub const LEGACY_PATCH_100C_SNAPSHOT: &str = "poe2-1.0.0.4-supported-1.0.0c-v1";
+const LEGACY_PATCH_100C_ROWS: &str = include_str!("legacy-patch-100c-fingerprints.json");
+const LEGACY_CATALOG_SHA: &str = "cec2dda7e9752565243ba03b99838835b6288c9c8e8b3562702e5242b45dad9a";
 const PATCH_100C_FINGERPRINTS: [(&str, &str); 3] = [
     (
         "base-items.sqlite",
@@ -260,7 +263,7 @@ const PATCH_100C_FINGERPRINTS: [(&str, &str); 3] = [
     ),
     (
         "uniques.sqlite",
-        "d9433d316f9424a8f3507d16d37b245fd7b3c98651081c4b6a5f6e9fe10c52d1",
+        "84bf5548392f64e99ebb6fb52843e6a2a6efafe7e7f1b8fe8d05bcc40d85df5c",
     ),
     (
         "augments.sqlite",
@@ -276,6 +279,20 @@ pub fn verify_base(release: &Path) -> Result<()> {
 pub fn verify_supported_100c(release: &Path) -> Result<()> {
     verify_snapshot(release, Some(PATCH_100C_SNAPSHOT))
 }
+/// The previous release is accepted only as a read-only source for verified
+/// migration. It is not a valid active catalog under the new Codex seed.
+pub fn verify_legacy_supported_100c(release: &Path) -> Result<()> {
+    verify_snapshot(release, Some(LEGACY_PATCH_100C_SNAPSHOT))
+}
+/// Exact compiled source anchor for a successful, fully verified migration.
+pub fn legacy_supported_100c_anchor() -> String {
+    let mut sha = Sha256::new();
+    sha.update(b"exile-loom-verified-1.0.0c-snapshot-migration-v1\0");
+    sha.update(LEGACY_PATCH_100C_SNAPSHOT.as_bytes());
+    sha.update(LEGACY_CATALOG_SHA.as_bytes());
+    sha.update(LEGACY_PATCH_100C_ROWS.as_bytes());
+    format!("{:x}", sha.finalize())
+}
 fn verify_snapshot(release: &Path, required: Option<&str>) -> Result<()> {
     let mut metadata = Vec::new();
     fs::File::open(release.join("manifest.json"))?
@@ -286,10 +303,15 @@ fn verify_snapshot(release: &Path, required: Option<&str>) -> Result<()> {
     }
     let m: Value = serde_json::from_slice(&metadata)?;
     let id = m["id"].as_str().unwrap_or_default();
+    let legacy_migration = required == Some(LEGACY_PATCH_100C_SNAPSHOT);
+    let known = if legacy_migration {
+        id == LEGACY_PATCH_100C_SNAPSHOT && m["catalog_sha256"] == LEGACY_CATALOG_SHA
+    } else {
+        [DATASET, PATCH_100C_SNAPSHOT].contains(&id) && m["catalog_sha256"] == CATALOG_SHA
+    };
     if m["schema"] != 1
-        || ![DATASET, PATCH_100C_SNAPSHOT].contains(&id)
+        || !known
         || required.is_some_and(|required| required != id)
-        || m["catalog_sha256"] != CATALOG_SHA
         || m["tree_content_sha256"] != TREE_SHA
     {
         return Err("Seed release manifest mismatch".into());
@@ -338,8 +360,11 @@ fn verify_snapshot(release: &Path, required: Option<&str>) -> Result<()> {
     {
         return Err("release does not match the baseline count contract".into());
     }
-    let mut anchor: BTreeMap<String, String> =
-        serde_json::from_str(include_str!("../../../sources/seed-row-fingerprints.json"))?;
+    let mut anchor: BTreeMap<String, String> = serde_json::from_str(if legacy_migration {
+        LEGACY_PATCH_100C_ROWS
+    } else {
+        include_str!("../../../sources/seed-row-fingerprints.json")
+    })?;
     if id == PATCH_100C_SNAPSHOT {
         for (file, hash) in PATCH_100C_FINGERPRINTS {
             anchor.insert(file.into(), hash.into());
@@ -604,8 +629,8 @@ mod codex_tests {
             ("unique:195", "One Hand Maces"), // Seeing Stars: Plated or Marching
             ("unique:124", "Tower Shields"),  // The Surrender: Stone or Vaal
             ("unique:242", "Life Flasks"),    // Pin template has one exact base
-            ("unique:129", "Crest Shields"),  // Oaksworn: poe2db fallback resolved Sigil Crest Shield (2026-12-17)
-            ("unique:451", "Belts"),          // Belmund's Bandolier: poe2db fallback (Loaded Belt), owner-reported Codex gap
+            ("unique:129", "Crest Shields"), // Oaksworn: poe2db fallback resolved Sigil Crest Shield (2026-12-17)
+            ("unique:451", "Belts"), // Belmund's Bandolier: poe2db fallback (Loaded Belt), owner-reported Codex gap
             ("unique:463", "Two Hand Swords"), // Agnar: poe2db fallback resolved Vampiric Longsword, matching its existing PoB template (2026-12-17)
         ] {
             let rows = codex_search_items(&p, ItemScope::Uniques, id, Some(class), ItemOrder::Type)

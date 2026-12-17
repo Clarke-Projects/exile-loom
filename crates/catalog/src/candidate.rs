@@ -876,10 +876,16 @@ fn write_patch_snapshot(
     changes: &[PatchRow],
     activate: bool,
 ) -> Result<std::path::PathBuf> {
-    let replay = provenance["replay_sha256"]
+    let audit_digest = provenance["replay_sha256"]
         .as_str()
         .filter(|s| is_hash(s))
-        .ok_or("Missing verified replay digest.")?;
+        .or_else(|| {
+            // Migration uses the separately verified, compiled legacy
+            // semantic anchor, not an unverified prior replay manifest.
+            let supplied = provenance["verified_legacy_migration_sha256"].as_str()?;
+            (activate && supplied == super::legacy_supported_100c_anchor()).then_some(supplied)
+        })
+        .ok_or("Missing verified replay or migration digest.")?;
     if changes.is_empty() || changes.len() > 128 {
         return Err("Invalid candidate row count.".into());
     }
@@ -888,7 +894,10 @@ fn write_patch_snapshot(
     let timestamp = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)?
         .as_nanos();
-    let id = format!("poe2-reviewed-patch-preview-{}-{timestamp}", &replay[..12]);
+    let id = format!(
+        "poe2-reviewed-patch-preview-{}-{timestamp}",
+        &audit_digest[..12]
+    );
     let temp = parent.join(format!(".{id}-{}.staging", std::process::id()));
     let final_id = if activate {
         super::PATCH_100C_SNAPSHOT

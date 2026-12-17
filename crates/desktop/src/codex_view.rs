@@ -225,6 +225,17 @@ fn append_unique_detail(out: &mut String, id: &str, v: &serde_json::Value) {
     }
     out.push('\n');
     append_section(out, "Implicit modifiers", &implicit);
+    if poe2db
+        && id == "unique:448"
+        && explicit
+            .iter()
+            .filter(|line| **line == "Legacy of Mage's Legacy")
+            .count()
+            == 4
+    {
+        explicit.retain(|line| *line != "Legacy of Mage's Legacy");
+        explicit.insert(0, "4 Mage’s Legacy modifiers · exact Legacies vary");
+    }
     append_section(out, "Explicit modifiers", &explicit);
     append_section(out, "Template information", &meta);
     // Distinguish the values actually in this catalog from notes that
