@@ -2,7 +2,10 @@
 //! It displays only the selected workspace's evidence and verified sheet.
 use super::{Controller, draft_report, note, replace, styled, success, target_items, tool};
 use crate::{
-    build_view::{chapter, connect_anchor, gear_panel, sourced_stat, stat_lines, stat_tiles},
+    build_view::{
+        chapter, connect_anchor, gear_panel_portrait, number, sourced_stat, stat_lines, stats_core,
+        stats_detail_card, stats_resources,
+    },
     heading, label,
     overview_layout::Layout,
     vertical,
@@ -30,150 +33,185 @@ pub(super) fn known_sheet(build: &Build, ctrl: &Controller) -> gtk::Box {
     let level = workspace
         .level
         .map_or_else(|| "Level not recorded".into(), |n| format!("Level {n}"));
-    let b = gear_panel(
+    let b = gear_panel_portrait(
         "Character Stats",
         &format!("Planned gear · Set {set} · {level} · {}", identity(build)),
-        build.ascendancy == "Infernalist",
+        crate::passive_view::profile_portrait(ctrl.release(), &build.class, &build.ascendancy),
     );
     b.set_widget_name("overview-character-stats");
-    b.append(&note("Verified character subtotals"));
-    let r = match draft_report(build, ctrl, None) {
-        Ok(r) => r,
-        Err(e) => {
-            b.append(&note(&format!("Subtotal unavailable: {e}")));
-            return b;
+    let report = draft_report(build, ctrl, None);
+    let r = report.as_ref().ok();
+    let evidence = r.map(|r| r.sources.as_slice()).unwrap_or_default();
+    let base_attributes = ctrl.base_attributes().ok();
+    let stat = |name, value: &str, css, mut lines: Vec<String>, fallback: &str| {
+        if lines.is_empty() && !fallback.is_empty() {
+            lines.push(fallback.to_owned());
         }
+        sourced_stat(name, value, None, css, &lines)
     };
-    b.append(&styled("ATTRIBUTES", "kicker"));
-    for (i, (name, key, css)) in [
+    let attributes = [
         ("Strength", "strength", "stat-fire"),
         ("Dexterity", "dexterity", "stat-dex"),
         ("Intelligence", "intelligence", "stat-chaos"),
-    ]
-    .into_iter()
-    .enumerate()
-    {
-        let row = sourced_stat(
+    ];
+    let rows = std::array::from_fn(|i| {
+        let (name, key, css) = attributes[i];
+        let value = r.map_or("—".into(), |r| r.attributes[i].to_string());
+        let mut lines = stat_lines(evidence, &[key, "all attributes", "all_attributes"]);
+        if let Some(base) = base_attributes {
+            lines.insert(0, format!("{} · {name}: {}", build.class, base[i]));
+        }
+        let row = stat(
             name,
-            &r.attributes[i].to_string(),
-            None,
+            &value,
             css,
-            &stat_lines(&r.sources, &[key, "all attributes"]),
+            lines,
+            "No verified subtotal for this build.",
         );
         row.set_widget_name(&format!("overview-stat-{key}"));
-        b.append(&row);
-    }
-    b.append(&styled("RESISTANCES · RECORDED CONTRIBUTIONS", "kicker"));
-    let resistances = stat_tiles();
-    for (i, (name, key, css)) in [
+        row
+    });
+    let resistances = [
         ("Fire", "fire", "stat-fire"),
         ("Cold", "cold", "stat-cold"),
         ("Lightning", "lightning", "stat-lightning"),
         ("Chaos", "chaos", "stat-chaos"),
-    ]
-    .into_iter()
-    .enumerate()
-    {
-        let amount = format!("{:+}%", r.resistance_contributions[i]);
-        let max = r.max_resistance_contributions[i];
-        let detail = (max != 0).then(|| format!("{max:+}% to maximum"));
-        resistances.insert(
-            &sourced_stat(
+    ];
+    let resist =
+        std::array::from_fn(|i| {
+            let (name, key, css) = resistances[i];
+            let mut sources = stat_lines(evidence, &[key, "all elemental"]);
+            let value =
+                r.map_or("—".into(), |r| {
+                    let max = r.max_resistance_contributions[i];
+                    sources.insert(0, format!(
+                "Recorded contribution before area penalties; {max:+}% to maximum recorded."
+            ));
+                    format!("{:+}%", r.resistance_contributions[i])
+                });
+            stat(
                 name,
-                &amount,
-                detail.as_deref(),
+                &value,
                 css,
-                &stat_lines(&r.sources, &[key, "all elemental"]),
-            ),
-            -1,
-        );
+                sources,
+                "No verified subtotal for this build.",
+            )
+        });
+    let attrs_detail = vertical(3);
+    attrs_detail.append(&label("Verified character subtotals. Resistances are recorded contributions before caps and area penalties."));
+    if let Err(e) = &report {
+        attrs_detail.append(&label(&format!("Subtotal unavailable: {e}")));
     }
-    b.append(&resistances);
-    b.append(&styled("DEFENCES AND RESOURCES", "kicker"));
+    for line in evidence {
+        attrs_detail.append(&label(line));
+    }
+    b.append(&stats_core(rows, resist, &attrs_detail));
+
+    let int = |x: i64| number(x as f64).trim_end_matches(".00").to_owned();
     let base = |i: usize| {
-        let [a, z] = r.item_bases[i];
-        if a == z {
-            a.to_string()
-        } else {
-            format!("{a}–{z}")
-        }
+        r.map_or("—".into(), |r| {
+            let [a, z] = r.item_bases[i];
+            if a == z {
+                int(a)
+            } else {
+                format!("{}–{}", int(a), int(z))
+            }
+        })
     };
-    let pool = |n: Option<i64>| n.map_or_else(|| "—".into(), |n| n.to_string());
-    for (name, value, detail, keys) in [
-        (
+    let pool = |n: Option<i64>| n.map_or("—".into(), int);
+    let defence = |title, value: String, keys: &[&str], fallback| {
+        stat(title, &value, "", stat_lines(evidence, keys), fallback)
+    };
+    let life_mana = if workspace.level.is_none() {
+        "Record a level to show a verified subtotal."
+    } else {
+        "Verified subtotal before unsupported effects."
+    };
+    let defence_basis = "Recorded item bases only; not final defences.";
+    let spirit = defence(
+        "Spirit",
+        pool(r.map(|r| r.known_spirit)),
+        &["spirit"],
+        "Known Spirit before reservation.",
+    );
+    spirit.set_widget_name("overview-stat-spirit");
+    let resources = [
+        defence(
             "Maximum Life",
-            pool(r.known_life),
-            r.known_life.is_none().then_some("Record a level"),
-            &["life"][..],
+            pool(r.and_then(|r| r.known_life)),
+            &["life"],
+            life_mana,
         ),
-        (
+        defence(
             "Energy Shield",
             base(2),
-            Some("Recorded item bases only"),
-            &["energy shield", "energy_shield"][..],
+            &["energy shield", "energy_shield"],
+            defence_basis,
         ),
-        (
+        defence(
             "Maximum Mana",
-            pool(r.known_mana),
-            r.known_mana.is_none().then_some("Record a level"),
-            &["mana"][..],
+            pool(r.and_then(|r| r.known_mana)),
+            &["mana"],
+            life_mana,
         ),
-        (
-            "Spirit",
-            r.known_spirit.to_string(),
-            Some("Known before reservation"),
-            &["spirit"][..],
-        ),
-        (
+        spirit,
+        defence(
             "Armour",
             base(0),
-            Some("Recorded item bases only"),
-            &["armour"][..],
+            &["armour"],
+            if r.is_some_and(|r| r.item_bases[0] == [0, 0]) {
+                ""
+            } else {
+                defence_basis
+            },
         ),
-        (
-            "Evasion Rating",
-            base(1),
-            Some("Recorded item bases only"),
-            &["evasion"][..],
+        defence("Evasion Rating", base(1), &["evasion"], defence_basis),
+    ];
+    let placeholder = |name, key| stat(name, "—", "", Vec::new(), key);
+    let recovery = [
+        placeholder(
+            "Mana regen",
+            "Mana regeneration is not modeled for this workspace.",
         ),
-        (
-            "Runic Ward",
-            base(3),
-            Some("Recorded item bases only"),
-            &["ward"][..],
+        placeholder(
+            "ES recharge",
+            "Energy Shield recharge is not modeled for this workspace.",
         ),
-    ] {
-        let row = sourced_stat(name, &value, detail, "", &stat_lines(&r.sources, keys));
-        if name == "Spirit" {
-            row.set_widget_name("overview-stat-spirit");
-        }
-        b.append(&row);
-    }
-    if r.cast_speed_increased != 0 || r.minion_damage_increased != 0 {
-        b.append(&styled("RECORDED MODIFIERS", "kicker"));
-        for (name, key, value) in [
-            ("Cast speed", "cast speed", r.cast_speed_increased),
-            ("Minion damage", "minion damage", r.minion_damage_increased),
+        placeholder("Recharge delay", ""),
+        placeholder(
+            "Mana flask",
+            "Mana flask recovery is not modeled for this workspace.",
+        ),
+    ];
+    let spirit_budget = [
+        placeholder("Modeled reservation", ""),
+        placeholder("Available Spirit", ""),
+    ];
+    let details = stats_detail_card();
+    details.append(&label("Recovery rates and Spirit reservation are not modeled for this workspace. The dashes do not mean zero."));
+    if let Some(r) = r {
+        details.append(&label(&format!(
+            "Runic Ward: {} · {defence_basis}",
+            base(3)
+        )));
+        for (name, value) in [
+            ("Cast speed", r.cast_speed_increased),
+            ("Minion damage", r.minion_damage_increased),
         ] {
             if value != 0 {
-                b.append(&sourced_stat(
-                    name,
-                    &format!("{value:+}%"),
-                    None,
-                    "",
-                    &stat_lines(&r.sources, &[key]),
-                ));
+                details.append(&label(&format!("{name}: {value:+}% recorded modifier")));
             }
         }
+        for line in &r.omitted {
+            details.append(&note(line));
+        }
     }
-    b.append(&note("Resistances exclude area penalties. Recorded item bases are not final defences; unsupported recovery or reservation values are not estimated."));
-    let exp = gtk::Expander::new(Some("Included sources and remaining unknowns"));
-    let content = vertical(4);
-    for line in r.sources.iter().chain(r.omitted.iter()) {
-        content.append(&note(line));
-    }
-    exp.set_child(Some(&content));
-    b.append(&exp);
+    b.append(&stats_resources(
+        resources,
+        recovery,
+        spirit_budget,
+        &details,
+    ));
     b
 }
 
@@ -544,4 +582,171 @@ pub fn overview(
         );
     }));
     frame.upcast()
+}
+
+#[cfg(test)]
+mod stats_layout_tests {
+    use super::*;
+
+    #[test]
+    #[ignore = "requires a local GTK display"]
+    fn native_custom_character_stats_match_plant_magus_layout() {
+        gtk::init().unwrap();
+        let db = Rc::new(builds::Store::memory().unwrap());
+        let release = catalog::default_release();
+        let build = db.create("Layout QA", "Shadow", "Assassin", false).unwrap();
+        let ctrl = Controller::open(&build, &release, db, Rc::new(|_| {})).unwrap();
+        let custom = known_sheet(&build, &ctrl);
+        let reference = crate::build_view::planned_reference_sheet(&calc::planned());
+        fn visit(w: &gtk::Widget, f: &mut impl FnMut(&gtk::Widget)) {
+            f(w);
+            if w.is::<gtk::MenuButton>() || w.is::<gtk::Expander>() {
+                return;
+            }
+            let mut child = w.first_child();
+            while let Some(w) = child {
+                child = w.next_sibling();
+                visit(&w, f);
+            }
+        }
+        fn structure(root: &gtk::Box) -> Vec<String> {
+            let mut seen = Vec::new();
+            visit(root.upcast_ref(), &mut |w| {
+                if let Some(l) = w.downcast_ref::<gtk::Label>() {
+                    if l.has_css_class("kicker") || l.text() == "Character Stats" {
+                        seen.push(l.text().into());
+                    }
+                } else if let Some(exp) = w.downcast_ref::<gtk::Expander>() {
+                    seen.push(exp.label().unwrap().into());
+                }
+                if w.has_css_class("overview-stat") {
+                    let top = w.first_child().unwrap();
+                    let name = top.first_child().unwrap().downcast::<gtk::Label>().unwrap();
+                    seen.push(name.text().into());
+                    assert!(top.last_child().is_some());
+                    assert!(
+                        top.next_sibling().is_none(),
+                        "no extra notes altering tile heights"
+                    );
+                }
+            });
+            seen
+        }
+        let expected = [
+            "Character Stats",
+            "ATTRIBUTES",
+            "Strength",
+            "Dexterity",
+            "Intelligence",
+            "RESISTANCES",
+            "Fire",
+            "Cold",
+            "Lightning",
+            "Chaos",
+            "Attribute and resistance sources",
+            "DEFENCES AND RESOURCES",
+            "Maximum Life",
+            "Energy Shield",
+            "Maximum Mana",
+            "Spirit",
+            "Armour",
+            "Evasion Rating",
+            "RECOVERY RATES",
+            "Mana regen",
+            "ES recharge",
+            "Recharge delay",
+            "Mana flask",
+            "SPIRIT BUDGET",
+            "Modeled reservation",
+            "Available Spirit",
+            "Reservation and recovery sources",
+        ];
+        assert_eq!(structure(&reference), expected);
+        assert_eq!(structure(&custom), expected);
+        fn value(panel: &gtk::Box, key: &str) -> String {
+            let mut found = None;
+            visit(panel.upcast_ref(), &mut |w| {
+                if !w.has_css_class("overview-stat") {
+                    return;
+                }
+                let row = w.first_child().unwrap();
+                let name = row.first_child().unwrap().downcast::<gtk::Label>().unwrap();
+                if name.text() == key {
+                    let text = name
+                        .next_sibling()
+                        .unwrap()
+                        .downcast::<gtk::Label>()
+                        .unwrap();
+                    found = Some(text.text().to_string());
+                }
+            });
+            found.unwrap()
+        }
+        assert_eq!(value(&custom, "Dexterity"), "11");
+        assert_eq!(value(&reference, "Intelligence"), "195");
+        assert_eq!(value(&custom, "Maximum Mana"), "—");
+        assert_eq!(value(&custom, "Mana regen"), "—");
+        assert_ne!(value(&reference, "Mana regen"), "—");
+        let preview = gtk::Box::new(gtk::Orientation::Horizontal, 16);
+        preview.set_homogeneous(true);
+        preview.append(&reference);
+        preview.append(&custom);
+        let window = gtk::Window::builder()
+            .default_width(1180)
+            .default_height(720)
+            .child(&preview)
+            .build();
+        crate::build_view::install_theme(&window);
+        window.present();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+        while custom.width() < 500 && std::time::Instant::now() < deadline {
+            while gtk::glib::MainContext::default().pending() {
+                gtk::glib::MainContext::default().iteration(false);
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert_eq!(reference.width(), custom.width());
+        let bounds = |root: &gtk::Box| {
+            let mut out = Vec::new();
+            visit(root.upcast_ref(), &mut |w| {
+                if w.widget_name().starts_with("character-stats-") {
+                    assert!(w.is_mapped());
+                    let bounds = w.compute_bounds(root).unwrap();
+                    out.push((bounds.y(), bounds.height()));
+                }
+            });
+            assert_eq!(out.len(), 2);
+            out
+        };
+        assert_eq!(bounds(&reference), bounds(&custom), "panel sections align");
+        let heights = |root: &gtk::Box, width| {
+            let mut out = Vec::new();
+            visit(root.upcast_ref(), &mut |w| {
+                if w.widget_name().starts_with("character-stats-") {
+                    out.push(w.measure(gtk::Orientation::Vertical, width).1);
+                }
+            });
+            out
+        };
+        for width in [340, 475, 540, 580] {
+            assert_eq!(
+                heights(&reference, width),
+                heights(&custom, width),
+                "same layout height at {width}px"
+            );
+        }
+        if let Some(path) = std::env::var_os("EXILE_STATS_LAYOUT_QA_PNG") {
+            let paint = gtk::WidgetPaintable::new(Some(&window));
+            let snap = gtk::Snapshot::new();
+            paint.snapshot(&snap, f64::from(window.width()), f64::from(window.height()));
+            let node = snap.to_node().expect("visible comparison");
+            window
+                .renderer()
+                .unwrap()
+                .render_texture(&node, None)
+                .save_to_png(path)
+                .unwrap();
+        }
+        window.close();
+    }
 }

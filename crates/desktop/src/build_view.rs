@@ -83,23 +83,29 @@ fn interval(values: [f64; 2], places: usize) -> String {
     }
 }
 pub(super) fn gear_panel(title: &str, subtitle: &str, infernalist: bool) -> gtk::Box {
+    gear_panel_portrait(
+        title,
+        subtitle,
+        infernalist.then_some(include_bytes!("../../../assets/passive-tree/asc.webp").as_slice()),
+    )
+}
+pub(super) fn gear_panel_portrait(
+    title: &str,
+    subtitle: &str,
+    portrait: Option<&'static [u8]>,
+) -> gtk::Box {
     let c = card();
     c.add_css_class("overview-sheet");
     let row = gtk::Box::new(gtk::Orientation::Horizontal, 11);
-    if infernalist {
-        let p = gtk::gdk_pixbuf::Pixbuf::from_read(std::io::Cursor::new(
-            include_bytes!("../../../assets/passive-tree/asc.webp").as_slice(),
-        ));
-        if let Some(p) = p
-            .ok()
-            .and_then(|p| p.scale_simple(44, 44, gtk::gdk_pixbuf::InterpType::Bilinear))
-        {
-            let image = gtk::Image::from_paintable(Some(&gtk::gdk::Texture::for_pixbuf(&p)));
-            image.set_pixel_size(44);
-            image.set_valign(gtk::Align::Center);
-            image.add_css_class("overview-profile-icon");
-            row.append(&image);
-        }
+    if let Some(p) = portrait
+        .and_then(|bytes| gtk::gdk_pixbuf::Pixbuf::from_read(std::io::Cursor::new(bytes)).ok())
+        .and_then(|p| p.scale_simple(44, 44, gtk::gdk_pixbuf::InterpType::Bilinear))
+    {
+        let image = gtk::Image::from_paintable(Some(&gtk::gdk::Texture::for_pixbuf(&p)));
+        image.set_pixel_size(44);
+        image.set_valign(gtk::Align::Center);
+        image.add_css_class("overview-profile-icon");
+        row.append(&image);
     }
     let copy = vertical(4);
     copy.append(&section(title));
@@ -280,7 +286,11 @@ pub(super) fn sourced_stat(
         c.add_css_class(css);
     }
     let row = gtk::Box::new(gtk::Orientation::Horizontal, 5);
+    row.set_height_request(21);
     let name = label(title);
+    name.set_wrap(false);
+    name.set_ellipsize(gtk::pango::EllipsizeMode::End);
+    name.set_tooltip_text(Some(title));
     name.set_hexpand(true);
     row.append(&name);
     let value = styled(value, "overview-stat-value");
@@ -295,146 +305,169 @@ pub(super) fn sourced_stat(
     }
     c
 }
+// A shorter value or absent Sources button doesn't change when a section
+// stacks its rows. Both builds get the same breakpoints and row spacing.
+fn stats_grid(rows: &[gtk::Box], breakpoint: i32) -> gtk::Box {
+    let grid = vertical(8);
+    grid.set_margin_start(3);
+    grid.set_margin_end(3);
+    for pair in rows.chunks_exact(2) {
+        grid.append(&crate::overview_layout::Layout::stat_pair(
+            &pair[0], &pair[1], breakpoint,
+        ));
+    }
+    grid
+}
+
+/// The planned and workspace views share the same layout; only values and
+/// provenance change. No calculator or capture is called by these renderers.
+pub(super) fn stats_core(
+    attributes: [gtk::Box; 3],
+    resistances: [gtk::Box; 4],
+    details: &gtk::Box,
+) -> gtk::Box {
+    let b = vertical(6);
+    b.set_widget_name("character-stats-core");
+    b.append(&styled("ATTRIBUTES", "kicker"));
+    for row in attributes {
+        b.append(&row);
+    }
+    b.append(&styled("RESISTANCES", "kicker"));
+    b.append(&stats_grid(&resistances, 410));
+    let sources = gtk::Expander::new(Some("Attribute and resistance sources"));
+    sources.set_child(Some(details));
+    b.append(&sources);
+    b
+}
+pub(super) fn stats_resources(
+    resources: [gtk::Box; 6],
+    recovery: [gtk::Box; 4],
+    spirit: [gtk::Box; 2],
+    details: &gtk::Box,
+) -> gtk::Box {
+    let b = vertical(7);
+    b.set_widget_name("character-stats-resources");
+    for (heading, tiles, breakpoint) in [
+        ("DEFENCES AND RESOURCES", resources.as_slice(), 510),
+        ("RECOVERY RATES", recovery.as_slice(), 510),
+        ("SPIRIT BUDGET", spirit.as_slice(), 410),
+    ] {
+        b.append(&styled(heading, "kicker"));
+        b.append(&stats_grid(tiles, breakpoint));
+    }
+    let ex = gtk::Expander::new(Some("Reservation and recovery sources"));
+    ex.set_child(Some(details));
+    b.append(&ex);
+    b
+}
+pub(super) fn stats_detail_card() -> gtk::Box {
+    card()
+}
+
 fn verified_resources(
     resources: &calc::recovery::ResourceReport,
     defences: Option<&calc::defences::Report>,
     spend: Option<f64>,
 ) -> gtk::Box {
-    let b = vertical(7);
-    b.append(&styled("DEFENCES AND RESOURCES", "kicker"));
-    let tiles = stat_tiles();
     let int = |x: f64| number(x.round()).trim_end_matches(".00").to_owned();
-    for (name, value, keys) in [
-        (
+    let resource = |label, value: String, keys| {
+        sourced_stat(
+            label,
+            &value,
+            None,
+            "",
+            &stat_lines(&resources.sources, keys),
+        )
+    };
+    let defence = |is_armour| {
+        let title = if is_armour {
+            "Armour"
+        } else {
+            "Evasion Rating"
+        };
+        let Some(d) = defences else {
+            return stat_tile(title, "—", None, "");
+        };
+        let value = if is_armour { d.armour } else { d.evasion };
+        let sources = d
+            .sources
+            .iter()
+            .filter(|r| {
+                if is_armour {
+                    r.armour != [0, 0]
+                } else {
+                    r.evasion != [0, 0]
+                }
+            })
+            .map(|r| format!("{} · {}", r.source, r.modifier))
+            .collect::<Vec<_>>();
+        sourced_stat(title, &pair(value), None, "", &sources)
+    };
+    let body = [
+        resource(
             "Maximum Life",
             int(resources.maximum_life),
             &["life", "maximum_life"][..],
         ),
-        (
+        resource(
             "Energy Shield",
             interval(resources.maximum_es, 0),
             &["energy shield", "energy_shield"][..],
         ),
-        (
+        resource(
             "Maximum Mana",
             int(resources.maximum_mana),
             &["maximum mana", "maximum_mana"][..],
         ),
-        ("Spirit", int(resources.spirit_total), &["spirit"][..]),
-    ] {
-        tiles.insert(
-            &sourced_stat(
-                name,
-                &value,
-                None,
-                "",
-                &stat_lines(&resources.sources, keys),
-            ),
-            -1,
-        );
-    }
-    if let Some(d) = defences {
-        let extract = |is_armour| {
-            d.sources
-                .iter()
-                .filter(|r| {
-                    if is_armour {
-                        r.armour != [0, 0]
-                    } else {
-                        r.evasion != [0, 0]
-                    }
-                })
-                .map(|r| format!("{} · {}", r.source, r.modifier))
-                .collect::<Vec<_>>()
-        };
-        tiles.insert(
-            &sourced_stat("Armour", &pair(d.armour), None, "", &extract(true)),
-            -1,
-        );
-        tiles.insert(
-            &sourced_stat(
-                "Evasion Rating",
-                &pair(d.evasion),
-                None,
-                "",
-                &extract(false),
-            ),
-            -1,
-        );
-    }
-    b.append(&tiles);
-    b.append(&styled("RECOVERY RATES", "kicker"));
-    let recovery = stat_tiles();
-    recovery.insert(
-        &sourced_stat(
+        resource("Spirit", int(resources.spirit_total), &["spirit"][..]),
+        defence(true),
+        defence(false),
+    ];
+    let recovery = [
+        resource(
             "Mana regen",
-            &format!("{}/s", interval(resources.mana_regen, 1)),
-            None,
-            "",
-            &stat_lines(
-                &resources.sources,
-                &["mana regeneration", "mana_regeneration", "clarity"],
-            ),
+            format!("{}/s", interval(resources.mana_regen, 1)),
+            &["mana regeneration", "mana_regeneration", "clarity"][..],
         ),
-        -1,
-    );
-    recovery.insert(
-        &sourced_stat(
+        resource(
             "ES recharge",
-            &format!("{}/s", interval(resources.es_recharge, 1)),
+            format!("{}/s", interval(resources.es_recharge, 1)),
+            &["recharge", "maximum_energy_shield"][..],
+        ),
+        stat_tile(
+            "Recharge delay",
+            &resources
+                .es_recharge_delay
+                .map_or("—".into(), |v| format!("{} s", interval(v, 2))),
             None,
             "",
-            &stat_lines(&resources.sources, &["recharge", "maximum_energy_shield"]),
         ),
-        -1,
-    );
-    if let Some(delay) = resources.es_recharge_delay {
-        recovery.insert(
-            &stat_tile(
-                "Recharge delay",
-                &format!("{} s", interval(delay, 2)),
-                None,
-                "",
-            ),
-            -1,
-        );
-    }
-    if let Some(flask) = resources.mana_flask {
-        recovery.insert(
-            &sourced_stat(
-                "Mana flask",
-                &format!("{}/s", interval(flask, 1)),
-                None,
-                "",
-                &stat_lines(&resources.sources, &["flask", "lavianga"]),
-            ),
-            -1,
-        );
-    }
-    b.append(&recovery);
-    b.append(&styled("SPIRIT BUDGET", "kicker"));
-    let spirit = stat_tiles();
-    spirit.insert(
-        &stat_tile(
+        resources.mana_flask.map_or_else(
+            || stat_tile("Mana flask", "—", None, ""),
+            |v| {
+                resource(
+                    "Mana flask",
+                    format!("{}/s", interval(v, 1)),
+                    &["flask", "lavianga"][..],
+                )
+            },
+        ),
+    ];
+    let spirit = [
+        stat_tile(
             "Modeled reservation",
             &int(resources.spirit_reserved),
             None,
             "",
         ),
-        -1,
-    );
-    spirit.insert(
-        &stat_tile(
+        stat_tile(
             "Available Spirit",
             &int(resources.spirit_unreserved),
             None,
             "",
         ),
-        -1,
-    );
-    b.append(&spirit);
-    let ex = gtk::Expander::new(Some("Reservation and recovery sources"));
-    let lines = card();
+    ];
+    let lines = stats_detail_card();
     let flask = resources.mana_flask.unwrap_or([0.; 2]);
     let recovered = [
         resources.mana_regen[0] + flask[0],
@@ -473,9 +506,7 @@ fn verified_resources(
     for line in &resources.sources {
         lines.append(&styled(line, "planner-note"));
     }
-    ex.set_child(Some(&lines));
-    b.append(&ex);
-    b
+    stats_resources(body, recovery, spirit, &lines)
 }
 fn pair(v: [i64; 2]) -> String {
     if v[0] == v[1] {
@@ -489,73 +520,59 @@ fn character_sheet(
     defences: Option<&calc::defences::Report>,
     campaign_recorded: bool,
 ) -> gtk::Box {
-    let b = vertical(6);
-    b.append(&styled("ATTRIBUTES", "kicker"));
-    for (i, (name, css)) in [
-        ("Strength", "stat-fire"),
-        ("Dexterity", "stat-dex"),
-        ("Intelligence", "stat-chaos"),
-    ]
-    .into_iter()
-    .enumerate()
-    {
-        let key = ["strength", "dexterity", "intelligence"][i];
-        b.append(&sourced_stat(
+    let attribute_rows = [
+        ("Strength", "strength", "stat-fire"),
+        ("Dexterity", "dexterity", "stat-dex"),
+        ("Intelligence", "intelligence", "stat-chaos"),
+    ];
+    let attributes = std::array::from_fn(|i| {
+        let (name, key, css) = attribute_rows[i];
+        sourced_stat(
             name,
             &pair(r.attributes[i]),
             None,
             css,
             &stat_lines(&r.sources, &[key, "all attributes", "all_attributes"]),
-        ));
-    }
-    b.append(&styled("RESISTANCES", "kicker"));
-    let tiles = stat_tiles();
-    for (i, (name, css)) in [
+        )
+    });
+    let resistance_rows = [
         ("Fire", "stat-fire"),
         ("Cold", "stat-cold"),
         ("Lightning", "stat-lightning"),
         ("Chaos", "stat-chaos"),
-    ]
-    .into_iter()
-    .enumerate()
-    {
+    ];
+    let resistances = std::array::from_fn(|i| {
+        let (name, css) = resistance_rows[i];
         let x = &r.resistances[i];
-        tiles.insert(
-            &sourced_stat(
-                name,
-                &format!("{}% / {}%", pair(x.effective), pair(x.cap)),
-                None,
-                css,
-                &{
-                    let n = name.to_ascii_lowercase();
-                    let mut lines = stat_lines(
-                        &r.sources,
-                        &[
-                            &n,
-                            if i < 3 {
-                                "all elemental"
-                            } else {
-                                "chaos resistance"
-                            },
-                            if i < 3 {
-                                "all_elements"
-                            } else {
-                                "chaos_resistance"
-                            },
-                        ],
-                    );
-                    lines.insert(
-                        0,
-                        format!("{}% uncapped · {}% cap", pair(x.uncapped), pair(x.cap)),
-                    );
-                    lines
+        let n = name.to_ascii_lowercase();
+        let mut lines = stat_lines(
+            &r.sources,
+            &[
+                &n,
+                if i < 3 {
+                    "all elemental"
+                } else {
+                    "chaos resistance"
                 },
-            ),
-            -1,
+                if i < 3 {
+                    "all_elements"
+                } else {
+                    "chaos_resistance"
+                },
+            ],
         );
-    }
-    b.append(&tiles);
-    let sources = gtk::Expander::new(Some("Attribute and resistance sources"));
+        lines.insert(
+            0,
+            format!("{}% uncapped · {}% cap", pair(x.uncapped), pair(x.cap)),
+        );
+        sourced_stat(
+            name,
+            &format!("{}% / {}%", pair(x.effective), pair(x.cap)),
+            None,
+            css,
+            &lines,
+        )
+    });
     let detail = vertical(3);
     detail.append(&note_line(if campaign_recorded {
         "Includes explicitly recorded campaign inputs; unverified bonuses and penalties are not assumed."
@@ -573,9 +590,7 @@ fn character_sheet(
             detail.append(&label(l));
         }
     }
-    sources.set_child(Some(&detail));
-    b.append(&sources);
-    b
+    stats_core(attributes, resistances, &detail)
 }
 fn snapshot_value(stats: &Value, key: &str, resistance: bool) -> String {
     let Some(value) = stats[key].as_i64() else {

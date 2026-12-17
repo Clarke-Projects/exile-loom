@@ -12,6 +12,21 @@ use std::rc::Rc;
 #[path = "passive_hub/portraits.rs"]
 mod portraits;
 
+pub(crate) fn profile_portrait(
+    release: &std::path::Path,
+    class: &str,
+    ascendancy: &str,
+) -> Option<&'static [u8]> {
+    if ascendancy == "Infernalist" && class == "Witch" {
+        return Some(include_bytes!("../../../assets/passive-tree/asc.webp"));
+    }
+    catalog::ascendancy_id(release, class, ascendancy)
+        .ok()
+        .flatten()
+        .and_then(|id| portraits::bytes(&id))
+        .or_else(|| portraits::bytes(class))
+}
+
 // Dec 17 owner capture, 2048 × 1536. Trace centres against the portrait
 // (855, 800), radius 548. Keep the first 14 slots in legacy web order.
 const SLOTS: [(f64, f64, &str); campaign::HUB_SLOTS] = [

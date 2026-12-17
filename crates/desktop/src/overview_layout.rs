@@ -193,6 +193,17 @@ impl Layout {
             Some(b.upcast_ref()),
         )
     }
+    pub(super) fn stat_pair(a: &gtk::Box, b: &gtk::Box, breakpoint: i32) -> Self {
+        Self::make(
+            Mode::Columns {
+                at: breakpoint,
+                percent: 50,
+                gap: 8,
+            },
+            a.upcast_ref(),
+            Some(b.upcast_ref()),
+        )
+    }
     pub fn rail(a: &impl IsA<gtk::Widget>, b: &impl IsA<gtk::Widget>) -> Self {
         Self::make(
             Mode::Rail {

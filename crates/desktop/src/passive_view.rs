@@ -4,6 +4,7 @@ use passive_budget_view::{Panel as PointsPanel, Points};
 #[path = "passive_hub.rs"]
 mod passive_hub;
 pub(super) use passive_hub::HubAccess;
+pub(crate) use passive_hub::profile_portrait;
 #[path = "passive_scene_cache.rs"]
 mod passive_scene_cache;
 use passive_scene_cache::{
