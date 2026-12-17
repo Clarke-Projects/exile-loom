@@ -88,7 +88,6 @@ fn summary(
     } else {
         draft.calculation_items(ctrl.release())
     };
-    let weapon = items.iter().find(|item| item["slot"] == "main");
     for (i, group) in groups.iter().enumerate() {
         let card = vertical(5);
         card.add_css_class("plan-card");
@@ -171,12 +170,12 @@ fn summary(
             && let Some(level) = legal_level.or(minimum.filter(|_| shown_level.is_none()))
             && let Some(detail) = catalog.skill_detail(group.gem())
         {
-            let report = calc::damage::draft_with_weapon(
+            let report = calc::damage::draft_from_equipment(
                 group.gem(),
                 Some(u64::from(level)),
                 group.supports(),
                 Some(&detail),
-                weapon,
+                &items,
             );
             card.append(&skill_result(i, &detail, level, report));
         }
@@ -291,6 +290,12 @@ fn skill_result(
         Ok(report) => {
             let headline = vertical(3);
             headline.set_widget_name(&format!("draft-gem-calculation-{index}"));
+            if report.effective_level != u64::from(level) {
+                headline.append(&note(&format!(
+                    "Effective gem level {}",
+                    report.effective_level
+                )));
+            }
             for part in &report.parts {
                 let name = &part.name;
                 let values = if part.dps_kind == Some(DpsKind::BaseDamageOverTime) {
@@ -910,6 +915,11 @@ mod tests {
         for root in [&overview, &skill_page] {
             assert_eq!(node_text(root, "draft-gem-level-0"), "Base gem level 10");
             assert!(node_text(root, "draft-gem-base-cost-0").contains("32 Mana"));
+        }
+        let d = open("draft-gem-socket-0-2", "Physical Mastery");
+        save(&d);
+        for root in [&overview, &skill_page] {
+            assert!(node_text(root, "draft-gem-calculation-0").contains("Effective gem level 11"));
         }
         // The sword lives in Set II; it must not affect Set I calculations.
         ctrl.edit(|w, r| {
