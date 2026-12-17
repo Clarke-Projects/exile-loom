@@ -40,10 +40,9 @@ struct OptionRow {
     base_level: Option<u64>,
 }
 
-#[derive(Clone)]
 struct BowSetup {
     set: u8,
-    quiver: Option<OptionRow>,
+    quiver_id: String,
 }
 struct Screen {
     ctrl: Controller,
@@ -436,13 +435,7 @@ impl Screen {
                     None => w.equip_base(slot, Some(&id), r),
                 }) {
                     Ok(()) => {
-                        if slot == Slot::MainHand && s.setting_up_bow() && s.has_bow() {
-                            let setup = s.bow_setup.take().unwrap();
-                            s.slot.set(armory_slot(Slot::OffHand));
-                            s.search_hint.replace(Some(
-                                setup.quiver.map_or_else(|| "quiver".into(), |q| q.id),
-                            ));
-                        } else {
+                        if !s.return_to_quiver_after_bow(slot) {
                             s.search_hint.replace(hint.clone());
                         }
                         s.redraw();
@@ -764,6 +757,19 @@ impl Screen {
             .as_ref()
             .is_some_and(|setup| setup.set == self.ctrl.snapshot().weapon_view)
     }
+    fn return_to_quiver(&self) {
+        if let Some(setup) = self.bow_setup.take() {
+            self.slot.set(armory_slot(Slot::OffHand));
+            self.search_hint.replace(Some(setup.quiver_id));
+        }
+    }
+    fn return_to_quiver_after_bow(&self, slot: Slot) -> bool {
+        if slot != Slot::MainHand || !self.setting_up_bow() || !self.has_bow() {
+            return false;
+        }
+        self.return_to_quiver();
+        true
+    }
     fn picker(self: &Rc<Self>, b: &gtk::Box, slot: Slot) {
         let catalog = self.catalog.borrow();
         let Some(loaded) = catalog.as_ref() else {
@@ -845,6 +851,16 @@ impl Screen {
             b.append(&note(
                 "Equip a bow in this set. Then you’ll return to the off hand to equip your quiver.",
             ));
+            let back = gtk::Button::with_label("Back to the quiver");
+            back.set_halign(gtk::Align::Start);
+            let e = Rc::downgrade(self);
+            back.connect_clicked(move |_| {
+                if let Some(s) = e.upgrade() {
+                    s.return_to_quiver();
+                    s.redraw();
+                }
+            });
+            b.append(&back);
         }
         b.append(&label("Item type"));
         b.append(&kind);
@@ -1059,15 +1075,12 @@ fn bind_picker(
             let quiver = list
                 .selected_row()
                 .and_then(|r| shown.borrow().get(r.index() as usize).cloned());
-            if !quiver
-                .as_ref()
-                .is_some_and(|r| r.class == GearClass::Quiver)
-            {
+            let Some(quiver) = quiver.filter(|r| r.class == GearClass::Quiver) else {
                 return;
-            }
+            };
             s.bow_setup.replace(Some(BowSetup {
                 set: s.ctrl.snapshot().weapon_view,
-                quiver,
+                quiver_id: quiver.id,
             }));
             s.slot.set(armory_slot(Slot::MainHand));
             s.search_hint.take();
@@ -1161,7 +1174,10 @@ fn bind_picker(
                                 .map_err(|e| e.to_string())
                         });
                     match result {
-                        Ok(()) => s.redraw(),
+                        Ok(()) => {
+                            s.return_to_quiver_after_bow(slot);
+                            s.redraw();
+                        }
                         Err(error) => {
                             if let Some(status) = status.upgrade() {
                                 status.set_text(&error);
