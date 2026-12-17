@@ -135,7 +135,11 @@ impl Art {
         .collect();
         Self {
             images,
-            index: serde_json::from_str(ART_JSON).expect("pinned atlas JSON"),
+            index: serde_json::from_str(ART_JSON)
+                .inspect_err(|e| {
+                    eprintln!("Exile Loom passive atlas: {e}; using basic node shapes.")
+                })
+                .unwrap_or(Value::Null),
         }
     }
     fn rect(&self, which: &str, key: &str) -> Option<Rect> {
@@ -150,8 +154,8 @@ impl Art {
             && a[1] >= 0
             && a[2] > 0
             && a[3] > 0
-            && a[0] + a[2] <= p.width()
-            && a[1] + a[3] <= p.height())
+            && a[0].checked_add(a[2])? <= p.width()
+            && a[1].checked_add(a[3])? <= p.height())
         .then_some(a)
     }
     fn picture(&self, d: &Detail, active: bool) -> Option<gtk::gdk::Texture> {
@@ -1986,6 +1990,11 @@ fn page_inner(
             }
         });
         area.add_controller(motion);
+        if hub.degraded() {
+            history_tools.append(&label(
+                "Some hub artwork couldn’t load. The reward sockets are still usable.",
+            ));
+        }
         area.connect_map({
             let (hub, redraw) = (hub.clone(), redraw.clone());
             move |_| {

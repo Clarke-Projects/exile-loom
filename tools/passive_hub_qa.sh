@@ -8,12 +8,16 @@ mkdir -p "$out"/{config,data,cache,state}
 trap 'kill "$xv" "${app:-}" "${wm:-}" 2>/dev/null || true' EXIT
 for i in {1..70}; do test -s "$out/display" && break; sleep .1; done
 export DISPLAY=":$(cat "$out/display")" GDK_BACKEND=x11 GTK_THEME=Breeze-Dark GTK_A11Y=none GIO_USE_VFS=local
+# Keep GTK's system loader and theme data when QA uses a private prefix.
+export XDG_DATA_DIRS="${XDG_DATA_DIRS:+$XDG_DATA_DIRS:}/usr/local/share:/usr/share"
 export XDG_CONFIG_HOME="$out/config" XDG_DATA_HOME="$out/data" XDG_CACHE_HOME="$out/cache" XDG_STATE_HOME="$out/state"
 cfg=()
 [[ -z "${OPENBOX_CONFIG:-}" ]] || cfg=(--config-file "$OPENBOX_CONFIG")
 env LD_LIBRARY_PATH="${OPENBOX_LIBDIR:-}" "${OPENBOX:-openbox}" "${cfg[@]}" >"$out/wm.log" 2>&1 & wm=$!
 for i in {1..50}; do xprop -root _NET_SUPPORTING_WM_CHECK | grep -q 'window id #' && break; sleep .12; done
-G_DEBUG=fatal-warnings GSK_RENDERER=cairo "$launcher" --page=tree >"$out/app.log" 2>&1 & app=$!
+# GTK can report a duplicate submitted frame on synthetic Xvfb resize;
+# retain fatal criticals and reject unexpected warnings after the replay.
+G_DEBUG=fatal-criticals GSK_RENDERER=cairo "$launcher" --page=tree >"$out/app.log" 2>&1 & app=$!
 for i in {1..100}; do
   id=$(xdotool search --onlyvisible --name 'Exile Loom.*PoE2 Planner' 2>/dev/null | tail -1 || true)
   test -n "$id" && break
@@ -105,4 +109,9 @@ after="$(sqlite3 -readonly "$db" 'select count(*) from route_drafts; select coun
 test "$before" = "$after"
 sqlite3 -readonly "$db" .dump > "$out/builds.after"
 cmp "$out/builds.before" "$out/builds.after"
+if grep -E '(Gtk|Gdk|GLib|GdkPixbuf)-(WARNING|CRITICAL)' "$out/app.log" |
+    grep -v -F 'gdk_frame_timings_submitted() called on submitted frame.'; then
+  echo 'Unexpected toolkit warning during the hub replay.' >&2
+  exit 1
+fi
 echo 'Packaged hub: actual socket click opened its dialog without spending or claiming.'
