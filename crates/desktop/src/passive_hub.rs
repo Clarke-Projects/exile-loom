@@ -812,7 +812,15 @@ mod tests {
             &controls,
             Rc::new(|| {}),
         );
-        assert!(controls.first_child().is_none());
+        let note = controls
+            .first_child()
+            .and_downcast::<gtk::Label>()
+            .expect("read-only view explains why it cannot record claims");
+        assert!(note.text().starts_with("Read-only preview."));
+        assert!(
+            note.next_sibling().is_none(),
+            "read-only view exposes no controls"
+        );
         assert_eq!(preview.choices.get()[3], 0);
     }
     #[test]
