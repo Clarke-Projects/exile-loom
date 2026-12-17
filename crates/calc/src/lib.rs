@@ -1,6 +1,7 @@
 //! Native evaluator for the documented planned Entangle fixture. No imported damage totals.
 use serde_json::Value;
 pub mod campaign;
+pub mod catalog_skill;
 pub mod damage;
 pub mod defences;
 pub mod minions;
@@ -8,6 +9,7 @@ pub mod recovery;
 pub mod requirements;
 pub mod skill_modifiers;
 pub mod skill_resources;
+pub mod skill_system;
 pub mod socket_effects;
 pub mod spell_parts;
 
