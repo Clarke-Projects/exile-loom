@@ -309,6 +309,7 @@ fn draft_report(
 }
 
 mod draft_overview;
+mod item_editor;
 #[cfg(test)]
 use draft_overview::known_sheet;
 pub use draft_overview::overview;
@@ -389,10 +390,69 @@ pub fn gem_draft_action(
     line
 }
 
+fn armory_slot(slot: Slot) -> &'static str {
+    match slot {
+        Slot::MainHand => "main",
+        Slot::OffHand => "off",
+        Slot::Helmet => "head",
+        Slot::Body => "body",
+        Slot::Gloves => "gloves",
+        Slot::Boots => "boots",
+        Slot::Belt => "belt",
+        Slot::Amulet => "amulet",
+        Slot::RingLeft => "ring1",
+        Slot::RingRight => "ring2",
+        Slot::LifeFlask => "life",
+        Slot::ManaFlask => "mana",
+    }
+}
+fn equipped_id(ctrl: &Controller, slot: Slot) -> Option<String> {
+    let w = ctrl.snapshot();
+    let draft = if w.weapon_view == 2 && matches!(slot, Slot::MainHand | Slot::OffHand) {
+        w.swap_gear.as_ref()?
+    } else {
+        &w.loadout
+    };
+    draft.equipped(slot).map(str::to_owned)
+}
+fn supported_ordinary(ctrl: &Controller, id: &str) -> bool {
+    id.starts_with("Metadata/Items/")
+        && Catalog::new(ctrl.release())
+            .entry(Module::Bases, id)
+            .is_some_and(|x| crafting::workbench::supported_category(&x.category))
+}
+fn overview_item_actions(ctrl: &Controller, slot: Slot, after: Rc<dyn Fn()>) -> Option<gtk::Box> {
+    let id = equipped_id(ctrl, slot)?;
+    let tray = crate::skill_layout::Rows::wrap(false);
+    if supported_ordinary(ctrl, &id) {
+        let button = gtk::Button::with_label("Edit item rolls…");
+        let (c, r) = (ctrl.clone(), after.clone());
+        button.connect_clicked(move |b| {
+            if let Some(parent) = b.root().and_downcast::<gtk::Window>() {
+                item_editor::present(&parent, &c, slot, id.clone(), slot_name(slot), r.clone());
+            }
+        });
+        tray.add(&button);
+    }
+    if socket_editor::available(ctrl, slot) {
+        let button = gtk::Button::with_label("Edit item sockets…");
+        let (c, r) = (ctrl.clone(), after);
+        button.connect_clicked(move |b| {
+            if let Some(parent) = b.root().and_downcast::<gtk::Window>() {
+                socket_editor::present(&parent, c.clone(), slot, r.clone());
+            }
+        });
+        tray.add(&button);
+    }
+    let b = vertical(0);
+    b.append(&tray);
+    Some(b)
+}
+
 pub fn gear(ctrl: Controller) -> gtk::Box {
     let b = content();
-    b.append(&heading("Equipment draft"));
-    b.append(&note("Choose exact catalogue bases and unique templates. Listed ranges are not equipped rolls. The editor checks slots and common hand combinations; character requirements, dual wielding and special off-hand rules are not assumed."));
+    b.append(&heading("Equipment"));
+    b.append(&note("Select a slot, then equip a base or edit its exact rolls and sockets. Unique templates and unsupported rolls stay labeled, not guessed."));
     let sets = gtk::DropDown::from_strings(&["Set I active", "Set II active"]);
     sets.update_property(&[gtk::accessible::Property::Label("Active gear weapon set")]);
     let changing = Rc::new(Cell::new(false));
@@ -416,48 +476,114 @@ pub fn gear(ctrl: Controller) -> gtk::Box {
         "Matching exact catalogue items",
     )]);
     let apply = gtk::Button::with_label("Equip selected base");
+    apply.set_widget_name("equip-catalogue-base");
     let equip_craft = gtk::Button::with_label("Equip saved craft…");
     equip_craft.set_tooltip_text(Some(
         "Equip a saved exact workbench item in the selected slot of this native draft.",
     ));
     let remove = gtk::Button::with_label("Clear slot");
+    let edit_item = gtk::Button::with_label("Edit item rolls…");
+    edit_item.set_widget_name("edit-equipped-rolls");
+    let edit_sockets = gtk::Button::with_label("Edit item sockets…");
+    edit_sockets.set_widget_name("edit-equipped-sockets");
+    let edit_search = gtk::Button::with_label("Plan rolls and equip…");
+    edit_search.set_widget_name("edit-found-item-rolls");
+    edit_search.set_sensitive(false);
     let status = note("");
     let line = gtk::Box::new(gtk::Orientation::Horizontal, 7);
     for w in [
         slots.upcast_ref::<gtk::Widget>(),
         search.upcast_ref(),
         apply.upcast_ref(),
-        equip_craft.upcast_ref(),
-        remove.upcast_ref(),
+        edit_search.upcast_ref(),
     ] {
         line.append(w);
     }
     b.append(&line);
     b.append(&results);
+    let commands = crate::skill_layout::Rows::wrap(false);
+    for button in [&edit_item, &edit_sockets, &equip_craft, &remove] {
+        commands.add(button);
+    }
+    b.append(&commands);
     b.append(&status);
     let board = vertical(6);
     board.set_vexpand(true);
     b.append(&board);
     let entries = Rc::new(RefCell::new(Vec::<Entry>::new()));
-    let refresh_board: Rc<dyn Fn()> = {
-        let (b, c) = (board.downgrade(), ctrl.clone());
+    let repaint_slot: Rc<dyn Fn()> = {
+        let (ctrl, slots, edit_item, edit_sockets) = (
+            ctrl.clone(),
+            slots.downgrade(),
+            edit_item.downgrade(),
+            edit_sockets.downgrade(),
+        );
         Rc::new(move || {
-            if let Some(b) = b.upgrade() {
-                let display = crate::armory::view(
-                    &crate::armory::planned(&target_items(&c.snapshot(), &c.release)),
-                    None,
-                );
-                replace(&b, &display.widget);
-            }
+            let (Some(slots), Some(rolls), Some(sockets)) =
+                (slots.upgrade(), edit_item.upgrade(), edit_sockets.upgrade())
+            else {
+                return;
+            };
+            let Some(slot) = Slot::ALL.get(slots.selected() as usize).copied() else {
+                return;
+            };
+            let current = equipped_id(&ctrl, slot);
+            let modifiable = current
+                .as_deref()
+                .is_some_and(|id| supported_ordinary(&ctrl, id));
+            rolls.set_sensitive(modifiable);
+            rolls.set_tooltip_text(Some(if modifiable {
+                "Add or replace verified prefixes and suffixes"
+            } else {
+                "No editable ordinary item in this slot"
+            }));
+            sockets.set_sensitive(socket_editor::available(&ctrl, slot));
+        })
+    };
+    let active_card = Rc::new(Cell::new(0));
+    let refresh_board: Rc<dyn Fn()> = {
+        let (board, slots, c, after, active_card) = (
+            board.downgrade(),
+            slots.downgrade(),
+            ctrl.clone(),
+            repaint_slot.clone(),
+            active_card.clone(),
+        );
+        Rc::new(move || {
+            let (Some(board), Some(slots)) = (board.upgrade(), slots.upgrade()) else {
+                return;
+            };
+            active_card.set(slots.selected());
+            let display = crate::armory::view_pick(
+                &crate::armory::planned(&target_items(&c.snapshot(), c.release())),
+                Slot::ALL
+                    .get(slots.selected() as usize)
+                    .map_or("main", |s| armory_slot(*s)),
+                Rc::new({
+                    let (slots, active_card) = (slots.downgrade(), active_card.clone());
+                    move |id| {
+                        if let (Some(i), Some(slots)) = (
+                            Slot::ALL.iter().position(|s| armory_slot(*s) == id),
+                            slots.upgrade(),
+                        ) {
+                            active_card.set(i as u32);
+                            slots.set_selected(i as u32);
+                        }
+                    }
+                }),
+            );
+            replace(&board, &display.widget);
+            after();
         })
     };
     let match_items: Rc<dyn Fn()> = {
-        let (s, q, r, e, a, c, h) = (
+        let (s, q, r, e, a, p, c, h) = (
             slots.downgrade(),
             search.downgrade(),
             results.downgrade(),
             entries.clone(),
             apply.downgrade(),
+            edit_search.downgrade(),
             ctrl.clone(),
             status.downgrade(),
         );
@@ -477,6 +603,9 @@ pub fn gear(ctrl: Controller) -> gtk::Box {
             let search = q.text();
             if search.trim().is_empty() {
                 a.set_sensitive(false);
+                if let Some(p) = p.upgrade() {
+                    p.set_sensitive(false);
+                }
                 e.borrow_mut().clear();
                 r.set_model(Some(&gtk::StringList::new(&[])));
                 return;
@@ -492,11 +621,19 @@ pub fn gear(ctrl: Controller) -> gtk::Box {
                     Err(err) => {
                         h.set_text(&err.to_string());
                         a.set_sensitive(false);
+                        if let Some(p) = p.upgrade() {
+                            p.set_sensitive(false);
+                        }
                         return;
                     }
                 }
             }
-            found.sort_by(|x, y| x.name.cmp(&y.name).then_with(|| x.id.cmp(&y.id)));
+            found.sort_by(|x, y| {
+                (!x.name.eq_ignore_ascii_case(search.trim()))
+                    .cmp(&(!y.name.eq_ignore_ascii_case(search.trim())))
+                    .then_with(|| x.name.cmp(&y.name))
+                    .then_with(|| x.id.cmp(&y.id))
+            });
             let names = found
                 .iter()
                 .map(|e| format!("{} · {}", e.name, e.category))
@@ -512,6 +649,13 @@ pub fn gear(ctrl: Controller) -> gtk::Box {
             } else {
                 0
             });
+            if let Some(p) = p.upgrade() {
+                p.set_sensitive(
+                    e.borrow()
+                        .get(r.selected() as usize)
+                        .is_some_and(|x| supported_ordinary(&c, &x.id)),
+                );
+            }
         })
     };
     {
@@ -526,12 +670,36 @@ pub fn gear(ctrl: Controller) -> gtk::Box {
             }
         });
         slots.connect_selected_notify(move |_| match_items());
+        let (paint, refresh) = (repaint_slot.clone(), refresh_board.clone());
+        slots.connect_selected_notify(move |q| {
+            if q.selected() != active_card.get() {
+                refresh()
+            } else {
+                paint()
+            }
+        });
+        let (c, e, p) = (ctrl.clone(), entries.clone(), edit_search.downgrade());
+        results.connect_selected_notify(move |q| {
+            if let Some(p) = p.upgrade() {
+                p.set_sensitive(
+                    e.borrow()
+                        .get(q.selected() as usize)
+                        .is_some_and(|x| supported_ordinary(&c, &x.id)),
+                );
+            }
+        });
+        let p = edit_search.downgrade();
+        search.connect_changed(move |_| {
+            if let Some(p) = p.upgrade() {
+                p.set_sensitive(false);
+            }
+        });
     }
     {
         let (s, r, e, c, status, rf) = (
             slots.clone(),
             results.clone(),
-            entries,
+            entries.clone(),
             ctrl.clone(),
             status.clone(),
             refresh_board.clone(),
@@ -543,15 +711,60 @@ pub fn gear(ctrl: Controller) -> gtk::Box {
             let Some(id) = e.borrow().get(r.selected() as usize).map(|e| e.id.clone()) else {
                 return;
             };
+            if equipped_id(&c, slot).as_deref() == Some(id.as_str()) {
+                status.set_text("This base is already equipped. Its rolls and sockets were kept.");
+                return;
+            }
             let result = c.edit(|w, db| w.equip_base(slot, Some(&id), db));
             success(&status, result, || rf());
         });
     }
-    let display = crate::armory::view(
-        &crate::armory::planned(&target_items(&ctrl.snapshot(), &ctrl.release)),
-        None,
-    );
-    board.append(&display.widget);
+    refresh_board();
+    {
+        let (c, s, r, e, refresh) = (
+            ctrl.clone(),
+            slots.clone(),
+            results.clone(),
+            entries.clone(),
+            refresh_board.clone(),
+        );
+        edit_search.connect_clicked(move |b| {
+            let Some(slot) = Slot::ALL.get(s.selected() as usize).copied() else {
+                return;
+            };
+            let Some(id) = e.borrow().get(r.selected() as usize).map(|x| x.id.clone()) else {
+                return;
+            };
+            if let Some(parent) = b.root().and_downcast::<gtk::Window>() {
+                item_editor::present(&parent, &c, slot, id, slot_name(slot), refresh.clone());
+            }
+        });
+    }
+    {
+        let (c, s, refresh) = (ctrl.clone(), slots.clone(), refresh_board.clone());
+        edit_item.connect_clicked(move |b| {
+            let Some(slot) = Slot::ALL.get(s.selected() as usize).copied() else {
+                return;
+            };
+            let Some(id) = equipped_id(&c, slot) else {
+                return;
+            };
+            if let Some(parent) = b.root().and_downcast::<gtk::Window>() {
+                item_editor::present(&parent, &c, slot, id, slot_name(slot), refresh.clone());
+            }
+        });
+    }
+    {
+        let (c, s, refresh) = (ctrl.clone(), slots.clone(), refresh_board.clone());
+        edit_sockets.connect_clicked(move |b| {
+            let Some(slot) = Slot::ALL.get(s.selected() as usize).copied() else {
+                return;
+            };
+            if let Some(parent) = b.root().and_downcast::<gtk::Window>() {
+                socket_editor::present(&parent, c.clone(), slot, refresh.clone());
+            }
+        });
+    }
     apply.set_sensitive(false);
     {
         let (c, s, rf, changed) = (

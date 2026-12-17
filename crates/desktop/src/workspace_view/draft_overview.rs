@@ -412,6 +412,8 @@ pub fn overview(build: &Build, ctrl: Controller, links: [gtk::Button; 4]) -> gtk
         move |_| refresh()
     });
 
+    let refresh_hook: Rc<RefCell<Option<std::rc::Weak<dyn Fn()>>>> = Rc::new(RefCell::new(None));
+    let selected = Rc::new(std::cell::Cell::new(None::<&'static str>));
     let refresh: Rc<dyn Fn()> = {
         let (board, sheet, equipment_note, passive_summary, level_status, number, set_i, set_ii) = (
             board_cell.downgrade(),
@@ -424,6 +426,7 @@ pub fn overview(build: &Build, ctrl: Controller, links: [gtk::Button; 4]) -> gtk
             set_ii.downgrade(),
         );
         let (b, c) = (build.clone(), ctrl.clone());
+        let (hook, selected) = (refresh_hook.clone(), selected.clone());
         Rc::new(move || {
             let (
                 Some(board),
@@ -466,7 +469,25 @@ pub fn overview(build: &Build, ctrl: Controller, links: [gtk::Button; 4]) -> gtk
                 "{count} planned item{} · select a slot to inspect",
                 if count == 1 { "" } else { "s" }
             ));
-            let (inventory, inspector) = crate::armory::overview_view(&plan);
+            let actions: crate::armory::SocketPanel = Rc::new({
+                let (c, selected, hook) = (c.clone(), selected.clone(), hook.clone());
+                move |id| {
+                    let slot = loadout::Slot::ALL
+                        .into_iter()
+                        .find(|s| super::armory_slot(*s) == id)?;
+                    let (selected, hook) = (selected.clone(), hook.clone());
+                    let after: Rc<dyn Fn()> = Rc::new(move || {
+                        selected.set(Some(super::armory_slot(slot)));
+                        let refresh = hook.borrow().as_ref().and_then(std::rc::Weak::upgrade);
+                        if let Some(refresh) = refresh {
+                            refresh();
+                        }
+                    });
+                    super::overview_item_actions(&c, slot, after)
+                }
+            });
+            let (inventory, inspector) =
+                crate::armory::overview_with_actions(&plan, Some(actions), selected.get());
             replace(&board, &inventory);
             replace(&sheet, &known_sheet(&b, &c));
             sheet.append(&inspector);
@@ -474,6 +495,7 @@ pub fn overview(build: &Build, ctrl: Controller, links: [gtk::Button; 4]) -> gtk
             update_graph();
         })
     };
+    refresh_hook.replace(Some(Rc::downgrade(&refresh)));
     frame.connect_map({
         let r = refresh.clone();
         move |_| r()

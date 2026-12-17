@@ -32,20 +32,7 @@ struct CandidateView {
     withheld: usize,
 }
 fn supported_base(row: &Entry) -> bool {
-    matches!(
-        row.category.as_str(),
-        "Wands"
-            | "Staves"
-            | "Sceptres"
-            | "Foci"
-            | "Helmets"
-            | "Body Armours"
-            | "Gloves"
-            | "Boots"
-            | "Rings"
-            | "Amulets"
-            | "Belts"
-    )
+    bench::supported_category(&row.category)
 }
 fn reason(why: &Exclusion) -> String {
     match why {

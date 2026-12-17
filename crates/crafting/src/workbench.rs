@@ -305,7 +305,7 @@ fn ro(path: &Path) -> Result<Connection, LoadError> {
     c.execute_batch("PRAGMA query_only=ON;")?;
     Ok(c)
 }
-fn supported_category(cat: &str) -> bool {
+pub fn supported_category(cat: &str) -> bool {
     matches!(
         cat,
         "Wands"

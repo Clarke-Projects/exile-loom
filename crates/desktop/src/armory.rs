@@ -590,7 +590,11 @@ pub(super) fn socket_marks(item: &Value) -> Option<gtk::Box> {
     Some(marks)
 }
 pub fn view(items: &Value, sockets: Option<SocketPanel>) -> Refresh {
-    view_inner(items, sockets, false)
+    view_inner(items, sockets, false, None, None)
+}
+type SlotPick = Rc<dyn Fn(&str)>;
+pub(super) fn view_pick(items: &Value, initial: &str, pick: SlotPick) -> Refresh {
+    view_inner(items, None, false, Some(initial), Some(pick))
 }
 // Exact zero-based translation of the HTML's 16-column, 8-row inventory.
 const SILHOUETTE: [(&str, i32, i32, i32, i32); 15] = [
@@ -684,6 +688,13 @@ gtk::glib::wrapper! {
 }
 
 pub(super) fn overview_view(items: &Value) -> (InventoryBoard, gtk::Expander) {
+    overview_with_actions(items, None, None)
+}
+pub(super) fn overview_with_actions(
+    items: &Value,
+    actions: Option<SocketPanel>,
+    initial: Option<&str>,
+) -> (InventoryBoard, gtk::Expander) {
     let board: InventoryBoard = gtk::glib::Object::new();
     board.set_widget_name("overview-inventory");
     board.set_hexpand(true);
@@ -693,6 +704,10 @@ pub(super) fn overview_view(items: &Value) -> (InventoryBoard, gtk::Expander) {
     let inspector = gtk::Expander::new(Some("Selected item"));
     inspector.set_child(Some(&detail));
     let items = Rc::new(items.clone());
+    let initial_slot = initial
+        .and_then(|id| SHAPE.iter().find(|s| s.id == id))
+        .unwrap_or(&SHAPE[0]);
+    let mut initial_button = None;
     let mut group: Option<gtk::ToggleButton> = None;
     for (key, _, _, _, _) in SILHOUETTE {
         let slot = SHAPE
@@ -755,22 +770,36 @@ pub(super) fn overview_view(items: &Value) -> (InventoryBoard, gtk::Expander) {
         } else {
             group = Some(b.clone());
         }
-        let (items, fold, detail) = (items.clone(), inspector.downgrade(), detail.downgrade());
+        let (items, fold, detail, actions) = (
+            items.clone(),
+            inspector.downgrade(),
+            detail.downgrade(),
+            actions.clone(),
+        );
         b.connect_clicked(move |b| {
             if let (Some(fold), Some(detail)) = (fold.upgrade(), detail.upgrade()) {
                 b.set_active(true);
-                fill(&detail, slot, &items[key], None);
+                fill(&detail, slot, &items[key], actions.as_ref());
                 let exact = items[key]["name"].as_str().unwrap_or(slot.label);
                 fold.set_label(Some(&format!("Selected slot: {} · {exact}", slot.label)));
                 fold.set_expanded(true);
             }
         });
+        if key == initial_slot.id {
+            initial_button = Some(b.clone());
+        }
         b.set_parent(&board);
     }
-    if let Some(lead) = group {
+    if let Some(lead) = initial_button {
         lead.set_active(true);
     }
-    fill(&detail, &SHAPE[0], &items["main"], None);
+    fill(
+        &detail,
+        initial_slot,
+        &items[initial_slot.id],
+        actions.as_ref(),
+    );
+    inspector.set_expanded(initial.is_some());
     (board, inspector)
 }
 
@@ -790,7 +819,13 @@ fn overview_silhouette_leaves_gaps_and_keeps_all_slots_disjoint() {
     assert_eq!(inventory_density(632), (60, 5));
 }
 
-fn view_inner(items: &Value, sockets: Option<SocketPanel>, inline: bool) -> Refresh {
+fn view_inner(
+    items: &Value,
+    sockets: Option<SocketPanel>,
+    inline: bool,
+    initial: Option<&str>,
+    pick: Option<SlotPick>,
+) -> Refresh {
     let root = vertical(7);
     let pane = gtk::Paned::builder()
         .orientation(gtk::Orientation::Horizontal)
@@ -835,7 +870,11 @@ fn view_inner(items: &Value, sockets: Option<SocketPanel>, inline: bool) -> Refr
     }
     let model = Rc::new(items.clone());
     let mut group: Option<gtk::ToggleButton> = None;
-    let active = Rc::new(std::cell::Cell::new(0));
+    let initial = initial
+        .and_then(|id| SHAPE.iter().position(|s| s.id == id))
+        .unwrap_or(0);
+    let active = Rc::new(std::cell::Cell::new(initial));
+    let mut initial_button = None;
     let render: Rc<dyn Fn()> = {
         let model = model.clone();
         let d = detail.downgrade();
@@ -892,11 +931,17 @@ fn view_inner(items: &Value, sockets: Option<SocketPanel>, inline: bool) -> Refr
             group = Some(b.clone());
         }
         let inline_detail = detail_fold.as_ref().map(|e| e.downgrade());
-        let (a, r) = (active.clone(), render.clone());
+        if ix == initial {
+            initial_button = Some(b.clone());
+        }
+        let (a, r, pick) = (active.clone(), render.clone(), pick.clone());
         b.connect_toggled(move |b| {
             if b.is_active() {
                 a.set(ix);
                 r();
+                if let Some(pick) = &pick {
+                    pick(slot.id);
+                }
                 if let Some(e) = inline_detail.as_ref().and_then(|w| w.upgrade()) {
                     e.set_expanded(true);
                 }
@@ -904,7 +949,7 @@ fn view_inner(items: &Value, sockets: Option<SocketPanel>, inline: bool) -> Refr
         });
         board.attach(&b, slot.x, slot.y, slot.w, slot.h);
     }
-    if let Some(g) = group {
+    if let Some(g) = initial_button {
         g.set_active(true);
     }
     render();
