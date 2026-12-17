@@ -36,6 +36,14 @@ struct OptionRow {
     category: String,
     class: GearClass,
     unique: bool,
+    base_name: String,
+    base_level: Option<u64>,
+}
+
+#[derive(Clone)]
+struct BowSetup {
+    set: u8,
+    quiver: Option<OptionRow>,
 }
 struct Screen {
     ctrl: Controller,
@@ -59,6 +67,7 @@ struct Screen {
     updating: Cell<bool>,
     search_hint: RefCell<Option<String>>,
     request: Cell<u64>,
+    bow_setup: RefCell<Option<BowSetup>>,
 }
 fn pick_catalog(release: &std::path::Path) -> Result<Vec<OptionRow>, String> {
     let c = Catalog::new(release);
@@ -67,22 +76,43 @@ fn pick_catalog(release: &std::path::Path) -> Result<Vec<OptionRow>, String> {
         let rows = catalog::equipment_picker_entries(release, module).map_err(|e| e.to_string())?;
         for entry in rows {
             let unique = module == Module::Uniques;
-            let info = if unique {
-                c.gear(&entry.id).map(|g| g.class)
+            let (category, base_name, base_level) = if unique {
+                let Some(record) = c.gear_record(Slot::MainHand, &entry.id) else {
+                    continue;
+                };
+                (
+                    record["category"]
+                        .as_str()
+                        .unwrap_or(&entry.category)
+                        .to_owned(),
+                    record["baseName"]
+                        .as_str()
+                        .unwrap_or(&entry.name)
+                        .to_owned(),
+                    record["requirements"]["level"].as_u64(),
+                )
             } else {
-                let released = serde_json::from_str::<Value>(&entry.detail)
-                    .is_ok_and(|d| d["state"] == "released");
-                released
-                    .then(|| GearClass::from_base_category(&entry.category))
-                    .flatten()
+                let Ok(detail) = serde_json::from_str::<Value>(&entry.detail) else {
+                    continue;
+                };
+                if detail["state"] != "released" {
+                    continue;
+                }
+                (
+                    entry.category,
+                    entry.name.clone(),
+                    detail["requirements"]["level"].as_u64(),
+                )
             };
-            if let Some(class) = info {
+            if let Some(class) = GearClass::from_base_category(&category) {
                 out.push(OptionRow {
                     id: entry.id,
                     name: entry.name,
-                    category: entry.category,
+                    category,
                     class,
                     unique,
+                    base_name,
+                    base_level,
                 });
             }
         }
@@ -213,6 +243,7 @@ pub fn page(
         updating: Cell::new(false),
         search_hint: RefCell::default(),
         request: Cell::new(0),
+        bow_setup: RefCell::default(),
     });
     deck.set_widget_name("inline-equipment-deck");
     let actions = gtk::gio::SimpleActionGroup::new();
@@ -227,6 +258,7 @@ pub fn page(
             return;
         };
         s.slot.set(key);
+        s.bow_setup.take();
         s.search_hint.take();
         d.set_visible_child_name("inline");
         s.mine.set_active(true);
@@ -264,6 +296,7 @@ pub fn page(
                 if s.updating.get() {
                     return;
                 }
+                s.bow_setup.take();
                 match s.source.get() {
                     Source::Mine if s.ctrl.snapshot().weapon_view != set => {
                         if let Err(e) = s.ctrl.edit(|w, _| {
@@ -403,7 +436,15 @@ impl Screen {
                     None => w.equip_base(slot, Some(&id), r),
                 }) {
                     Ok(()) => {
-                        s.search_hint.replace(hint.clone());
+                        if slot == Slot::MainHand && s.setting_up_bow() && s.has_bow() {
+                            let setup = s.bow_setup.take().unwrap();
+                            s.slot.set(armory_slot(Slot::OffHand));
+                            s.search_hint.replace(Some(
+                                setup.quiver.map_or_else(|| "quiver".into(), |q| q.id),
+                            ));
+                        } else {
+                            s.search_hint.replace(hint.clone());
+                        }
                         s.redraw();
                     }
                     Err(error) => {
@@ -466,6 +507,7 @@ impl Screen {
     }
     fn set_source(self: &Rc<Self>, source: Source) {
         if self.source.replace(source) != source {
+            self.bow_setup.take();
             self.redraw();
         }
     }
@@ -505,6 +547,9 @@ impl Screen {
             Rc::new(move |id| {
                 if let Some(s) = weak.upgrade() {
                     if let Some(key) = slot_key(id) {
+                        if key != s.slot.get() {
+                            s.bow_setup.take();
+                        }
                         s.slot.set(key);
                         s.redraw_editor();
                         s.redraw_preview();
@@ -708,6 +753,17 @@ impl Screen {
         replace(&self.editor, &b);
         self.redraw_preview();
     }
+    fn has_bow(&self) -> bool {
+        equipped_id(&self.ctrl, Slot::MainHand)
+            .and_then(|id| Catalog::new(self.ctrl.release()).gear(&id))
+            .is_some_and(|g| g.class == GearClass::Bow)
+    }
+    fn setting_up_bow(&self) -> bool {
+        self.bow_setup
+            .borrow()
+            .as_ref()
+            .is_some_and(|setup| setup.set == self.ctrl.snapshot().weapon_view)
+    }
     fn picker(self: &Rc<Self>, b: &gtk::Box, slot: Slot) {
         let catalog = self.catalog.borrow();
         let Some(loaded) = catalog.as_ref() else {
@@ -725,6 +781,11 @@ impl Screen {
                 return;
             }
         };
+        let choosing_bow = slot == Slot::MainHand && self.setting_up_bow();
+        let rows: Vec<_> = rows
+            .into_iter()
+            .filter(|r| !choosing_bow || r.class == GearClass::Bow)
+            .collect();
         let types = rows
             .iter()
             .map(|r| r.category.clone())
@@ -734,8 +795,19 @@ impl Screen {
         let refs = types.iter().map(String::as_str).collect::<Vec<_>>();
         let kind = gtk::DropDown::from_strings(&refs);
         kind.set_widget_name("inline-item-type");
+        let rarity =
+            gtk::DropDown::from_strings(&["All rarities", "Base items", "Unique templates"]);
+        rarity.set_widget_name("inline-item-rarity-filter");
+        rarity.set_tooltip_text(Some(
+            "Bases can be configured after equipping. Unique templates have a fixed rarity.",
+        ));
+        let level = gtk::SpinButton::with_range(0., 100., 1.);
+        level.set_widget_name("inline-item-level-filter");
+        level.set_tooltip_text(Some(
+            "0 shows all items. A level filter excludes entries with an unknown base requirement.",
+        ));
         let query = gtk::SearchEntry::builder()
-            .placeholder_text("Search exact item names…")
+            .placeholder_text("Search name, base, type or ID…")
             .build();
         query.set_widget_name("inline-item-search");
         if let Some(hint) = self.search_hint.take() {
@@ -752,10 +824,15 @@ impl Screen {
         view.set_vexpand(false);
         let count = note("");
         let status = note("");
+        let choose_bow = gtk::Button::with_label("Choose a bow for this set");
+        choose_bow.set_widget_name("inline-choose-quiver-bow");
         let actions = crate::skill_layout::Rows::wrap(false);
         let use_item = gtk::Button::with_label("Use item");
         use_item.set_widget_name("inline-use-item");
         actions.add(&use_item);
+        if slot == Slot::OffHand {
+            actions.add(&choose_bow);
+        }
         let current = equipped_id(&self.ctrl, slot);
         let clear = gtk::Button::with_label("Clear slot");
         clear.set_widget_name("inline-clear-slot");
@@ -764,8 +841,19 @@ impl Screen {
         }
         let attach = gtk::Button::with_label("Equip saved craft…");
         actions.add(&attach);
+        if choosing_bow {
+            b.append(&note(
+                "Equip a bow in this set. Then you’ll return to the off hand to equip your quiver.",
+            ));
+        }
         b.append(&label("Item type"));
         b.append(&kind);
+        let filters = crate::skill_layout::Rows::wrap(true);
+        filters.add(&label("Rarity"));
+        filters.add(&rarity);
+        filters.add(&label("Max base level (0 = any)"));
+        filters.add(&level);
+        b.append(&filters);
         b.append(&label("Search"));
         b.append(&query);
         b.append(&label("Item"));
@@ -781,6 +869,9 @@ impl Screen {
             current,
             ItemPicker {
                 kind,
+                rarity,
+                level,
+                choose_bow,
                 query,
                 results,
                 count,
@@ -819,6 +910,9 @@ pub(super) fn slot_key(id: &str) -> Option<&'static str> {
 }
 struct ItemPicker {
     kind: gtk::DropDown,
+    rarity: gtk::DropDown,
+    level: gtk::SpinButton,
+    choose_bow: gtk::Button,
     query: gtk::SearchEntry,
     results: gtk::ListBox,
     count: gtk::Label,
@@ -837,18 +931,25 @@ fn bind_picker(
 ) {
     let shown = Rc::new(RefCell::new(Vec::<OptionRow>::new()));
     let refresh: Rc<dyn Fn()> = {
-        let (current, k, q, list, count, shown) = (
+        let (current, k, rarity, level, q, list, count, shown) = (
             current.clone(),
             p.kind.downgrade(),
+            p.rarity.downgrade(),
+            p.level.downgrade(),
             p.query.downgrade(),
             p.results.downgrade(),
             p.count.downgrade(),
             shown.clone(),
         );
         Rc::new(move || {
-            let (Some(k), Some(q), Some(list), Some(count)) =
-                (k.upgrade(), q.upgrade(), list.upgrade(), count.upgrade())
-            else {
+            let (Some(k), Some(rarity), Some(level), Some(q), Some(list), Some(count)) = (
+                k.upgrade(),
+                rarity.upgrade(),
+                level.upgrade(),
+                q.upgrade(),
+                list.upgrade(),
+                count.upgrade(),
+            ) else {
                 return;
             };
             let kind = types
@@ -856,33 +957,51 @@ fn bind_picker(
                 .map(String::as_str)
                 .filter(|_| k.selected() != 0);
             let term = q.text().trim().to_lowercase();
-            let hits = rows
+            let max_level = level.value_as_int() as u64;
+            let mut hits = rows
                 .iter()
                 .filter(|r| {
                     kind.is_none_or(|k| r.category == k)
+                        && match rarity.selected() {
+                            1 => !r.unique,
+                            2 => r.unique,
+                            _ => true,
+                        }
+                        && (max_level == 0 || r.base_level.is_some_and(|n| n <= max_level))
                         && (term.is_empty()
-                            || r.name.to_lowercase().contains(&term)
-                            || r.id.to_lowercase().contains(&term))
+                            || [&r.name, &r.id, &r.base_name, &r.category]
+                                .iter()
+                                .any(|s| s.to_lowercase().contains(&term)))
                 })
                 .collect::<Vec<_>>();
             let count_all = hits.len();
-            let mut rows = hits.into_iter().take(200).cloned().collect::<Vec<_>>();
-            rows.sort_by(|a, b| {
-                (!a.name.eq_ignore_ascii_case(&term)).cmp(&(!b.name.eq_ignore_ascii_case(&term)))
+            hits.sort_by_key(|r| {
+                if r.id.eq_ignore_ascii_case(&term) || r.name.eq_ignore_ascii_case(&term) {
+                    0
+                } else if r.name.to_lowercase().starts_with(&term) {
+                    1
+                } else {
+                    2
+                }
             });
+            let rows = hits.into_iter().take(200).cloned().collect::<Vec<_>>();
             let index = current
                 .as_deref()
+                .filter(|_| term.is_empty())
                 .and_then(|id| rows.iter().position(|r| r.id == id))
                 .unwrap_or(0);
             crate::clear(&list);
             shown.replace(rows);
             for row in shown.borrow().iter() {
                 let l = label(&format!(
-                    "{} · {}{}",
+                    "{} · {} · {}{}",
                     row.name,
                     row.category,
-                    if row.unique { " · Unique" } else { "" }
+                    if row.unique { "Unique" } else { "Base" },
+                    row.base_level
+                        .map_or_else(String::new, |n| format!(" · base lvl {n}")),
                 ));
+                l.set_tooltip_text(Some(&format!("{}\n{}", row.base_name, row.id)));
                 l.set_margin_start(7);
                 l.set_margin_end(7);
                 l.set_margin_top(4);
@@ -901,15 +1020,58 @@ fn bind_picker(
         })
     };
     {
-        let (shown, e, button) = (shown.clone(), e.clone(), p.use_item.downgrade());
+        let (shown, e, button, choose, status) = (
+            shown.clone(),
+            e.clone(),
+            p.use_item.downgrade(),
+            p.choose_bow.downgrade(),
+            p.status.downgrade(),
+        );
+        let has_bow = e.upgrade().is_some_and(|s| s.has_bow());
         p.results.connect_row_selected(move |_, row| {
+            let item = row.and_then(|r| shown.borrow().get(r.index() as usize).cloned());
+            let needs_bow = slot == Slot::OffHand
+                && !has_bow
+                && item.as_ref().is_some_and(|i| i.class == GearClass::Quiver);
+            if let Some(c) = choose.upgrade() {
+                c.set_visible(needs_bow);
+            }
+            if let Some(status) = status.upgrade() {
+                status.set_text(if needs_bow {
+                    "A quiver needs a bow in this weapon set."
+                } else {
+                    ""
+                });
+            }
             if let Some(b) = button.upgrade() {
                 let live = e.upgrade().and_then(|s| equipped_id(&s.ctrl, slot));
-                b.set_sensitive(
-                    row.and_then(|r| shown.borrow().get(r.index() as usize).map(|x| x.id.clone()))
-                        .is_some_and(|id| Some(id) != live),
-                );
+                b.set_sensitive(!needs_bow && item.is_some_and(|r| Some(r.id) != live));
             }
+        });
+    }
+    p.choose_bow.set_visible(false);
+    {
+        let (e, results, shown) = (e.clone(), p.results.downgrade(), shown.clone());
+        p.choose_bow.connect_clicked(move |_| {
+            let (Some(s), Some(list)) = (e.upgrade(), results.upgrade()) else {
+                return;
+            };
+            let quiver = list
+                .selected_row()
+                .and_then(|r| shown.borrow().get(r.index() as usize).cloned());
+            if !quiver
+                .as_ref()
+                .is_some_and(|r| r.class == GearClass::Quiver)
+            {
+                return;
+            }
+            s.bow_setup.replace(Some(BowSetup {
+                set: s.ctrl.snapshot().weapon_view,
+                quiver,
+            }));
+            s.slot.set(armory_slot(Slot::MainHand));
+            s.search_hint.take();
+            s.redraw();
         });
     }
     {
@@ -1012,6 +1174,14 @@ fn bind_picker(
     }
     p.use_item.set_sensitive(false);
     p.kind.connect_selected_notify({
+        let r = refresh.clone();
+        move |_| r()
+    });
+    p.rarity.connect_selected_notify({
+        let r = refresh.clone();
+        move |_| r()
+    });
+    p.level.connect_value_changed({
         let r = refresh.clone();
         move |_| r()
     });

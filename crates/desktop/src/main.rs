@@ -1422,6 +1422,139 @@ mod session_tests {
     }
     #[test]
     #[ignore = "requires a local GTK display"]
+    fn native_quiver_guided_pair_and_equipment_filters() {
+        use loadout::Slot;
+        gtk::init().unwrap();
+        let db = Rc::new(builds::Store::memory().unwrap());
+        let release = catalog::default_release();
+        let build = db.create("Quiver QA", "Huntress", "Amazon", false).unwrap();
+        db.select(build.id).unwrap();
+        let app = gtk::Application::builder()
+            .application_id("io.github.demonmagus.QuiverQA")
+            .flags(gtk::gio::ApplicationFlags::NON_UNIQUE)
+            .build();
+        app.register(None::<&gtk::gio::Cancellable>).unwrap();
+        window_session(
+            &app,
+            &release,
+            false,
+            Some("overview"),
+            false,
+            Some(db.clone()),
+        );
+        let window = app.active_window().unwrap();
+        let root = window.child().unwrap();
+        let wait = |name: &str| -> gtk::Widget {
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+            loop {
+                settle();
+                if let Some(w) = find(&root, |w| w.is_mapped() && w.widget_name() == name) {
+                    return w;
+                }
+                assert!(std::time::Instant::now() < deadline, "missing {name}");
+            }
+        };
+        let open = |slot: &str| {
+            wait(slot)
+                .downcast::<gtk::ToggleButton>()
+                .unwrap()
+                .emit_clicked();
+        };
+        let click = |name: &str| {
+            let control = wait(name).downcast::<gtk::Button>().unwrap();
+            assert!(control.is_sensitive(), "{name}");
+            control.emit_clicked();
+        };
+        let query = |term: &str| {
+            let entry = wait("inline-item-search")
+                .downcast::<gtk::SearchEntry>()
+                .unwrap();
+            entry.set_text(term);
+            entry.emit_by_name::<()>("activate", &[]);
+            settle();
+        };
+        let selected = || {
+            let list = wait("inline-item-results")
+                .downcast::<gtk::ListBox>()
+                .unwrap();
+            list.selected_row()
+                .and_then(|row| row.child())
+                .and_downcast::<gtk::Label>()
+                .map(|l| l.text().to_string())
+        };
+        let snapshot = || db.load_workspace(build.id, &release).unwrap().unwrap().1;
+        click("overview-jump-equipment");
+        open("overview-slot-off");
+        let preview = wait("inline-equipment");
+        find(&preview, |w| {
+            w.downcast_ref::<gtk::ToggleButton>()
+                .is_some_and(|b| b.label().as_deref() == Some("Set II"))
+        })
+        .unwrap()
+        .downcast::<gtk::ToggleButton>()
+        .unwrap()
+        .set_active(true);
+        wait("inline-item-rarity-filter")
+            .downcast::<gtk::DropDown>()
+            .unwrap()
+            .set_selected(2);
+        query("Broadhead Quiver");
+        assert!(
+            selected().is_some_and(|item| item.starts_with("Asphyxia's Wrath · Quivers · Unique"))
+        );
+        assert!(!wait("inline-use-item").is_sensitive());
+        click("inline-choose-quiver-bow");
+        query("Artillery Bow");
+        assert!(selected().is_some_and(|item| item.contains("base lvl 45")));
+        let limit = wait("inline-item-level-filter")
+            .downcast::<gtk::SpinButton>()
+            .unwrap();
+        limit.set_value(44.);
+        assert!(selected().is_none());
+        assert!(!wait("inline-use-item").is_sensitive());
+        limit.set_value(45.);
+        click("inline-use-item");
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(25);
+        while snapshot()
+            .swap_gear
+            .as_ref()
+            .and_then(|d| d.equipped(Slot::MainHand))
+            .is_none()
+        {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "Set II bow did not save"
+            );
+            settle();
+        }
+        assert!(
+            selected().is_some_and(|item| item.starts_with("Asphyxia's Wrath · Quivers · Unique"))
+        );
+        assert!(
+            snapshot()
+                .swap_gear
+                .as_ref()
+                .unwrap()
+                .equipped(Slot::OffHand)
+                .is_none()
+        );
+        click("inline-use-item");
+        let saved = snapshot();
+        assert_eq!(saved.weapon_view, 2);
+        let pair = saved.swap_gear.unwrap();
+        assert!(
+            pair.equipped(Slot::MainHand)
+                .unwrap()
+                .ends_with("/FourBow9")
+        );
+        assert_eq!(pair.equipped(Slot::OffHand), Some("unique:138"));
+        assert!(saved.loadout.equipped(Slot::MainHand).is_none());
+        assert!(saved.loadout.equipped(Slot::OffHand).is_none());
+        window.close();
+        settle();
+    }
+    #[test]
+    #[ignore = "requires a local GTK display"]
     fn native_fresh_overview_all_gear_slots_and_both_weapon_sets() {
         use loadout::Slot;
         gtk::init().unwrap();
