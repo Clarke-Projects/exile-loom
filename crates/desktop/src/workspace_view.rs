@@ -885,6 +885,14 @@ fn gem_rows(ctrl: &Controller) -> gtk::Box {
     let view = vertical(5);
     let w = ctrl.snapshot();
     let report = w.loadout.validate(&c);
+    use builds::drafts::skill_slots::SlotState;
+    let slots = w.skill_slots(&c);
+    let summary = note(&format!(
+        "Skill gem slots: {} / {} used",
+        slots.used, slots.capacity
+    ));
+    summary.set_widget_name("draft-gem-capacity");
+    view.append(&summary);
     for (i, g) in w.loadout.groups().iter().enumerate() {
         let card = vertical(5);
         card.add_css_class("plan-card");
@@ -902,6 +910,19 @@ fn gem_rows(ctrl: &Controller) -> gtk::Box {
                 .map(|n| format!("Base gem level {n} · effective level not modeled"))
                 .unwrap_or_else(|| "Base gem level not recorded".into()),
         ));
+        let inactive = match slots.rows[i] {
+            SlotState::Equipped => None,
+            SlotState::Overflow => {
+                Some("Not equipped · no free skill slot. Saved with its supports.")
+            }
+            SlotState::Duplicate => {
+                Some("Not equipped · duplicate skill gem. Saved with its supports.")
+            }
+            SlotState::GrantedSkill => Some("Not equipped · cannot occupy a main skill slot."),
+        };
+        if let Some(reason) = inactive {
+            card.append(&note(reason));
+        }
         for k in g.supports() {
             let known = match &report {
                 Ok(issues) if !issues.iter().any(|r| r.group == i && r.support == *k) => {
@@ -991,7 +1012,7 @@ pub fn skills(ctrl: Controller) -> gtk::Box {
     b.append(&status);
     let deck = vertical(0);
     b.append(&scrolled(&deck));
-    let entries = Rc::new(RefCell::new(Vec::<Entry>::new()));
+    let entries = Rc::new(RefCell::new(Vec::<catalog::GemMatch>::new()));
     let paint_links: Rc<dyn Fn()> = {
         let (g, w, c, a, ll, button) = (
             groups.downgrade(),
@@ -1137,10 +1158,10 @@ pub fn skills(ctrl: Controller) -> gtk::Box {
                 .borrow()
                 .get(r.selected() as usize)
                 .map(|row| row.id.clone());
-            let mut matches = if t.trim().is_empty() {
+            let mut matches = if t.trim().is_empty() && (!as_support || linked_skill.is_none()) {
                 vec![]
             } else {
-                catalog::search(&c.release, m, &t)
+                catalog::search_gems(&c.release, m, &t)
                     .unwrap_or_default()
                     .into_iter()
                     .filter(|e| {
@@ -1195,7 +1216,7 @@ pub fn skills(ctrl: Controller) -> gtk::Box {
             );
             msg.set_text(if as_support && linked_skill.is_none() {
                 "Select a skill group before searching for supports."
-            } else if t.trim().is_empty() {
+            } else if t.trim().is_empty() && !as_support {
                 "Search by gem name."
             } else if matches.is_empty() {
                 if as_support {
@@ -1259,10 +1280,13 @@ pub fn skills(ctrl: Controller) -> gtk::Box {
                             w.loadout
                                 .replace_support(group, l.selected() as usize, &id, r)?
                         }
-                        (false, true) => w.loadout.set_skill_group(group, &id, r)?,
-                        (false, false) => {
-                            w.loadout
-                                .set_skill_group(w.loadout.groups().len(), &id, r)?
+                        (false, _) => {
+                            let index = if replace {
+                                group
+                            } else {
+                                w.loadout.groups().len()
+                            };
+                            return w.place_skill(index, &id, r);
                         }
                     };
                     Ok(())
@@ -1334,6 +1358,10 @@ pub fn skills(ctrl: Controller) -> gtk::Box {
         });
     }
     repaint();
+    b.connect_map(move |_| {
+        repaint();
+        search_gems();
+    });
     b
 }
 
@@ -1712,6 +1740,79 @@ mod gtk_tests {
     }
     #[test]
     #[ignore = "requires a local GTK display"]
+    fn native_skill_slots_and_spark_picker() {
+        gtk::init().unwrap();
+        let db = Rc::new(Store::memory().unwrap());
+        let build = db.create("Slot QA", "Witch", "Infernalist", false).unwrap();
+        let path = catalog::default_release();
+        let ctrl = Controller::open(&build, &path, db.clone(), Rc::new(|_| {})).unwrap();
+        let panel = skills(ctrl.clone());
+        let win = gtk::Window::builder().child(&panel).build();
+        win.present();
+        let field = find::<gtk::SearchEntry>(panel.upcast_ref(), |w| {
+            w.widget_name() == "draft-gem-search"
+        })
+        .unwrap();
+        let add = find::<gtk::Button>(panel.upcast_ref(), |b| {
+            b.label().as_deref() == Some("Add to draft")
+        })
+        .unwrap();
+        let enter = |name: &str| {
+            field.set_text(name);
+            field.emit_by_name::<()>("activate", &[]);
+            assert!(add.is_sensitive(), "search: {name}");
+            add.emit_clicked();
+        };
+        let meter = || {
+            find::<gtk::Label>(panel.upcast_ref(), |w| {
+                w.widget_name() == "draft-gem-capacity"
+            })
+            .unwrap()
+            .label()
+        };
+        assert_eq!(meter(), "Skill gem slots: 0 / 9 used");
+        for name in [
+            "Spark",
+            "Entangle",
+            "Fireball",
+            "Frostbolt",
+            "Arc",
+            "Flameblast",
+            "Comet",
+            "Incinerate",
+            "Frost Wall",
+        ] {
+            enter(name);
+        }
+        assert_eq!(meter(), "Skill gem slots: 9 / 9 used");
+        assert_eq!(
+            ctrl.snapshot().loadout.groups()[0].gem(),
+            "Metadata/Items/Gems/SkillGemSpark"
+        );
+        enter("Spark");
+        enter("Orb of Storms");
+        assert_eq!(ctrl.snapshot().loadout.groups().len(), 9);
+        let ring = builds::drafts::skill_slots::UNSET_RING;
+        ctrl.edit(|w, r| w.equip_base(Slot::RingLeft, Some(ring), r))
+            .unwrap();
+        win.set_child(gtk::Widget::NONE);
+        win.set_child(Some(&panel));
+        assert_eq!(meter(), "Skill gem slots: 9 / 10 used");
+        enter("Orb of Storms");
+        assert_eq!(meter(), "Skill gem slots: 10 / 10 used");
+        ctrl.edit(|w, r| w.equip_base(Slot::RingLeft, None, r))
+            .unwrap();
+        let (_, read) = db.load_workspace(build.id, &path).unwrap().unwrap();
+        assert_eq!(read.loadout.groups().len(), 10);
+        assert_eq!(
+            read.skill_slots(&Catalog::new(&path)).rows[9],
+            builds::drafts::skill_slots::SlotState::Overflow
+        );
+        win.close();
+    }
+
+    #[test]
+    #[ignore = "requires a local GTK display"]
     fn native_fresh_overview_shows_equipment_stats_gems_and_passive_windows() {
         gtk::init().unwrap();
         let db = Rc::new(Store::memory().unwrap());
@@ -1746,26 +1847,35 @@ mod gtk_tests {
             .is_some(),
             "fresh Overview must show the equipment silhouette"
         );
-        assert!(find::<gtk::Label>(page.upcast_ref(), |l| l
-            .text()
-            .starts_with("0 planned items"))
-            .is_some());
-        assert!(find::<gtk::Label>(page.upcast_ref(), |l| l
-            .label()
-            .contains("Verified character subtotals"))
-            .is_some());
-        assert!(find::<gtk::Label>(page.upcast_ref(), |l| l
-            .text()
-            == "No skill groups selected.")
-            .is_some());
-        assert!(find::<gtk::Label>(page.upcast_ref(), |l| l
-            .text()
-            .starts_with("0 points allocated"))
-            .is_some());
-        assert!(find::<gtk::Label>(page.upcast_ref(), |l| l
-            .text()
-            .starts_with("No points spent yet"))
-            .is_some());
+        assert!(
+            find::<gtk::Label>(page.upcast_ref(), |l| l
+                .text()
+                .starts_with("0 planned items"))
+            .is_some()
+        );
+        assert!(
+            find::<gtk::Label>(page.upcast_ref(), |l| l
+                .label()
+                .contains("Verified character subtotals"))
+            .is_some()
+        );
+        assert!(
+            find::<gtk::Label>(page.upcast_ref(), |l| l.text()
+                == "No skill groups selected.")
+            .is_some()
+        );
+        assert!(
+            find::<gtk::Label>(page.upcast_ref(), |l| l
+                .text()
+                .starts_with("0 points allocated"))
+            .is_some()
+        );
+        assert!(
+            find::<gtk::Label>(page.upcast_ref(), |l| l
+                .text()
+                .starts_with("No points spent yet"))
+            .is_some()
+        );
         // Equip exact gear and record a level: counts and stats must follow.
         ctrl.edit(|w, repo| {
             let sceptre = "Metadata/Items/Weapons/OneHandWeapons/Sceptres/FourSceptre8";
@@ -1776,23 +1886,31 @@ mod gtk_tests {
         .unwrap();
         let links2 = std::array::from_fn(|i| gtk::Button::with_label(&format!("jump2 {i}")));
         let page2 = overview(&build, ctrl.clone(), links2);
-        assert!(find::<gtk::Label>(page2.upcast_ref(), |l| l
-            .text()
-            .starts_with("1 planned item "))
-            .is_some());
-        assert!(find::<gtk::Label>(page2.upcast_ref(), |l| l
-            .label()
-            .starts_with("100 known Spirit"))
-            .is_some());
-        assert!(find::<gtk::Label>(page2.upcast_ref(), |l| l
-            .text()
-            .starts_with("0 points allocated"))
-            .is_some());
-        assert!(find::<gtk::Label>(page2.upcast_ref(), |l| l
-            .text()
-            .contains("tree points available at this level"))
+        assert!(
+            find::<gtk::Label>(page2.upcast_ref(), |l| l
+                .text()
+                .starts_with("1 planned item "))
+            .is_some()
+        );
+        assert!(
+            find::<gtk::Label>(page2.upcast_ref(), |l| l
+                .label()
+                .starts_with("100 known Spirit"))
+            .is_some()
+        );
+        assert!(
+            find::<gtk::Label>(page2.upcast_ref(), |l| l
+                .text()
+                .starts_with("0 points allocated"))
+            .is_some()
+        );
+        assert!(
+            find::<gtk::Label>(page2.upcast_ref(), |l| l
+                .text()
+                .contains("tree points available at this level"))
             .is_some(),
-            "level 60 must expose the campaign point budget");
+            "level 60 must expose the campaign point budget"
+        );
         // Narrow-width smoke: the stacked windows must lay out without breaking.
         let narrow = gtk::Window::builder()
             .default_width(420)

@@ -367,6 +367,44 @@ pub fn search(release: &Path, module: Module, query: &str) -> Result<Vec<Entry>>
         })?
         .collect::<rusqlite::Result<_>>()?)
 }
+#[derive(Clone, Debug)]
+pub struct GemMatch {
+    pub id: String,
+    pub name: String,
+}
+
+/// Skill editors filter by compatibility after matching. Do not truncate before
+/// the rules have seen their candidates (the other search surfaces stay capped).
+pub fn search_gems(release: &Path, module: Module, query: &str) -> Result<Vec<GemMatch>> {
+    if !matches!(module, Module::Skills | Module::Supports) {
+        return Err("Skill or support catalog required.".into());
+    }
+    let c = read_only(&release.join(module.file()))?;
+    // The picker only needs identity; detailed reads come from the cached
+    // exact resolver. Do not deserialize every gem's level table up front.
+    let mut sql = c.prepare(
+        "SELECT id,name FROM entries
+         WHERE instr(lower(name),lower(?1))>0 OR instr(lower(id),lower(?1))>0
+         ORDER BY name COLLATE NOCASE,id",
+    )?;
+    Ok(sql
+        .query_map([query.trim()], |r| {
+            Ok(GemMatch {
+                id: r.get(0)?,
+                name: r.get(1)?,
+            })
+        })?
+        .collect::<rusqlite::Result<_>>()?)
+}
+
+#[cfg(test)]
+#[test]
+fn gem_picker_can_filter_the_complete_pinned_support_list() {
+    let path = default_release();
+    assert_eq!(search_gems(&path, Module::Supports, "").unwrap().len(), 708);
+    assert!(search_gems(&path, Module::Bases, "").is_err());
+}
+
 /// Codex-only browsing scope. Other catalog consumers retain their existing queries.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum ItemScope {

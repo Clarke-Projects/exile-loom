@@ -720,6 +720,11 @@ fn status_label(status: SlotStatus, chip: bool) -> gtk::Label {
     v
 }
 fn image_for(item: &Value, size: i32) -> gtk::Widget {
+    if item.is_null() {
+        let spacer = crate::vertical(0);
+        spacer.set_size_request(size, size);
+        return spacer.upcast();
+    }
     if let Some(image) =
         crate::armory::safe_art(item, 0, (size * 3).max(168)).and_then(|pic| pic.paintable())
     {

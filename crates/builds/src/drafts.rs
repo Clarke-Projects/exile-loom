@@ -5,6 +5,7 @@ use serde_json::{Value, json};
 use std::{cell::RefCell, collections::BTreeMap, path::Path};
 
 pub mod rules;
+pub mod skill_slots;
 
 const BASE_EXTENSIONS: &str = include_str!("../../../assets/preview/draft-base-extensions.json");
 fn verified_base_properties(base: &Entry, details: &Value) -> Value {
@@ -138,7 +139,11 @@ impl<'a> Catalog<'a> {
     pub fn socketable_skill(&self, id: &str) -> Option<GemSpec> {
         const DEMON_MAGUS: &str = "Metadata/Items/Gems/SkillGemDemonMagus";
         let row = rules::row(id)?;
-        if id.contains("/SkillGemAscendancy") || id == DEMON_MAGUS || row["role"] == "item" {
+        if id.contains("/SkillGemAscendancy")
+            || id == DEMON_MAGUS
+            || id == skill_slots::ITEM_TRIGGERED_SPARK
+            || row["role"] == "item"
+        {
             return None;
         }
         self.gem(id).filter(|g| g.kind == GemKind::Skill)
