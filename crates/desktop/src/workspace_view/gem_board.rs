@@ -177,7 +177,37 @@ fn summary(
                 Some(&detail),
                 &items,
             );
-            card.append(&skill_result(i, &detail, level, report));
+            let effective = report
+                .as_ref()
+                .map_or(u64::from(level), |r| r.effective_level);
+            let links_verified = diagnostics
+                .as_ref()
+                .is_ok_and(|list| !list.iter().any(|entry| entry.group == i));
+            let exact = group
+                .supports()
+                .iter()
+                .map(|id| {
+                    (
+                        id,
+                        catalog.gem_label(id, true).unwrap_or_else(|| id.clone()),
+                        catalog.support_detail(id),
+                    )
+                })
+                .collect::<Vec<_>>();
+            let links = exact
+                .iter()
+                .map(|(id, name, detail)| calc::skill_resources::Support {
+                    id,
+                    name,
+                    detail: detail.as_ref(),
+                })
+                .collect::<Vec<_>>();
+            let resources = calc::skill_resources::evaluate(
+                &detail,
+                Some(effective),
+                links_verified.then_some(links.as_slice()),
+            );
+            card.append(&skill_result(i, &detail, level, report, &resources));
         }
         flow.append(&card);
     }
@@ -202,44 +232,79 @@ fn summary(
 
 // Keep each in-game component distinct (e.g. Blade Plunge's Blood Ground
 // damage is damage over time, not an ordinary weapon hit or encounter DPS).
-fn skill_numbers(index: usize, detail: &Value, level: u8) -> gtk::Box {
+fn skill_numbers(
+    index: usize,
+    detail: &Value,
+    level: u8,
+    resources: &calc::skill_resources::Report,
+) -> gtk::Box {
     let source = vertical(4);
     let list = vertical(4);
-    let rows = gtk::Expander::new(Some("Pinned gem stats"));
+    let rows = gtk::Expander::new(Some("Pinned gem stats and resource details"));
     rows.set_child(Some(&list));
     let key = level.to_string();
     let mut displayed = false;
-    for effect in detail["effects"].as_array().into_iter().flatten() {
-        let row = &effect["levels"][&key];
-        if !row.is_object() {
-            continue;
-        }
-        let mut lines = Vec::new();
-        for (resource, suffix) in [
-            ("Mana", "Mana"),
-            ("ManaPerMinute", "Mana/min"),
-            ("Life", "Life"),
-            ("Ward", "Runic Ward"),
-            ("WardPerMinute", "Runic Ward/min"),
-            ("ES", "Energy Shield"),
-        ] {
-            if let Some(cost) = row["costs"][resource].as_f64() {
-                let text = if let Some(unit) = suffix.strip_suffix("/min") {
-                    format!("Base cost: {cost:.0} {unit}/min ({:.2}/s)", cost / 60.)
-                } else {
-                    format!("Base cost: {cost} {suffix}")
-                };
-                lines.push(text);
+    let mut caption_used = false;
+    for action in &resources.actions {
+        displayed = true;
+        list.append(&label(&action.name));
+        for cost in &action.costs {
+            let text = resource_cost_label(cost);
+            if !caption_used {
+                let caption = note(&text);
+                caption.set_widget_name(&format!("draft-gem-base-cost-{index}"));
+                source.append(&caption);
+                caption_used = true;
+            }
+            list.append(&note(&text));
+            if let Some(value) = cost.mana_with_supports {
+                list.append(&note(&format!(
+                    "With checked support costs: {value:.0} Mana/use · before gear and passives"
+                )));
             }
         }
-        if let Some(spirit) = row["reservations"]["spirit"].as_f64() {
-            lines.push(format!("Base Spirit reservation: {spirit}"));
+        if let Some(spirit) = action.spirit {
+            let scope = if action.per_entity { " per summon" } else { "" };
+            let text = format!("Base Spirit reservation: {spirit}{scope}");
+            if !caption_used {
+                let caption = note(&text);
+                caption.set_widget_name(&format!("draft-gem-base-cost-{index}"));
+                source.append(&caption);
+                caption_used = true;
+            }
+            list.append(&note(&text));
+            if let Some(value) = action.spirit_with_supports {
+                list.append(&note(&format!(
+                    "Including known support reservation: {value} Spirit{scope}"
+                )));
+            }
+            list.append(&note("Not counted as active automatically."));
         }
-        if let Some(text) = lines.first().filter(|_| !displayed) {
-            let caption = note(text);
-            caption.set_widget_name(&format!("draft-gem-base-cost-{index}"));
-            source.append(&caption);
+    }
+    for (topic, excluded) in [
+        ("Cost effects not included", &resources.unavailable_cost),
+        (
+            "Reservation effects not included",
+            &resources.unavailable_reservation,
+        ),
+    ] {
+        if displayed && !excluded.is_empty() {
+            list.append(&note(&format!("{topic}: {}", excluded.join(", "))));
         }
+    }
+    for evidence in &resources.sources {
+        list.append(&note(evidence));
+    }
+    for effect in detail["effects"].as_array().into_iter().flatten() {
+        let row = &effect["levels"][&key];
+        let mut lines = effect["always"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .filter(|s| !s.trim().is_empty())
+            .map(crate::clean_game_text)
+            .collect::<Vec<_>>();
         for sub in row["effects"].as_array().into_iter().flatten() {
             let text = sub["lines"]
                 .as_array()
@@ -268,9 +333,7 @@ fn skill_numbers(index: usize, detail: &Value, level: u8) -> gtk::Box {
         }
     }
     if displayed {
-        let provenance = note(&format!(
-            "Game data at base level {level} · before modifiers"
-        ));
+        let provenance = note(&format!("Pinned game data · base gem level {level}"));
         provenance.set_widget_name(&format!("draft-gem-base-source-{index}"));
         list.prepend(&provenance);
         source.append(&rows);
@@ -278,11 +341,34 @@ fn skill_numbers(index: usize, detail: &Value, level: u8) -> gtk::Box {
     source
 }
 
+fn resource_cost_label(cost: &calc::skill_resources::Cost) -> String {
+    let key = cost.key.as_str();
+    let (unit, rate) = key
+        .strip_suffix("PerMinute")
+        .map_or((key, false), |u| (u, true));
+    let (unit, percent) = unit
+        .strip_suffix("Percent")
+        .map_or((unit, false), |u| (u, true));
+    let unit = match unit {
+        "ES" => "Energy Shield",
+        "Ward" => "Runic Ward",
+        other => other,
+    };
+    let value = cost.base;
+    let p = if percent { "%" } else { "" };
+    if rate {
+        format!("Base cost: {value}{p} {unit}/min ({:.2}{p}/s)", value / 60.)
+    } else {
+        format!("Base cost: {value}{p} {unit}")
+    }
+}
+
 fn skill_result(
     index: usize,
     detail: &Value,
     level: u8,
     report: std::result::Result<calc::damage::SkillReport, &'static str>,
+    resources: &calc::skill_resources::Report,
 ) -> gtk::Box {
     use calc::damage::{Basis, DpsKind};
     let out = vertical(5);
@@ -311,9 +397,6 @@ fn skill_result(
                     format!("{name}: {:.2}–{:.2} {scope}", part.minimum, part.maximum)
                 };
                 headline.append(&note(&values));
-                if let Some(cost) = part.mana_per_use {
-                    headline.append(&note(&format!("Mana/use subtotal: {cost:.0}")));
-                }
             }
             out.append(&headline);
             if report.parts.len() == 1
@@ -345,7 +428,7 @@ fn skill_result(
             out.append(&status);
         }
     }
-    out.append(&skill_numbers(index, detail, level));
+    out.append(&skill_numbers(index, detail, level, resources));
     out
 }
 

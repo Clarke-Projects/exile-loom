@@ -277,6 +277,11 @@ impl<'a> Catalog<'a> {
         serde_json::from_str(&entry.detail).ok()
     }
 
+    pub fn support_detail(&self, id: &str) -> Option<Value> {
+        let entry = self.entry(Module::Supports, id)?;
+        serde_json::from_str(&entry.detail).ok()
+    }
+
     pub fn gem_label(&self, id: &str, support: bool) -> Option<String> {
         self.entry(
             if support {

@@ -6,6 +6,7 @@ pub mod defences;
 pub mod minions;
 pub mod recovery;
 pub mod requirements;
+pub mod skill_resources;
 pub mod socket_effects;
 pub mod spell_parts;
 
