@@ -396,7 +396,11 @@ fn skill_result(
     let prefer_catalog = !projected.parts.is_empty()
         && report.as_ref().map_or_else(
             |_| true,
-            |r| r.name != "Blade Plunge" && r.parts.iter().all(|p| p.kind == Basis::BaseReference),
+            |r| {
+                r.name != "Blade Plunge"
+                    && r.actor != calc::damage::Actor::Minion
+                    && r.parts.iter().all(|p| p.kind == Basis::BaseReference)
+            },
         );
     if prefer_catalog {
         out.append(&catalog_results(index, level, projected, passives));
