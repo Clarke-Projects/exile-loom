@@ -752,6 +752,23 @@ impl View {
             self.shown_results.replace(items);
         }
         self.select_result();
+        self.preselect_first_result();
+    }
+    /// A rebuilt list pre-selects the first selectable outcome so "Apply"
+    /// is never a dead end after picking a currency.
+    fn preselect_first_result(&self) {
+        if self.candidates.selected_row().is_some() {
+            return;
+        }
+        let idx = self
+            .shown_results
+            .borrow()
+            .iter()
+            .position(|r| matches!(r, ResultRow::Allowed(a) if a.can_choose_record()));
+        let Some(idx) = idx else { return };
+        if let Some(row) = self.candidates.row_at_index(idx as i32) {
+            self.candidates.select_row(Some(&row));
+        }
     }
     fn picked(&self) -> Option<ResultRow> {
         let n = self.candidates.selected_row()?.index() as usize;
@@ -912,6 +929,20 @@ impl View {
             self.op.set_selected(idx);
         }
     }
+    /// In-game "use orb" semantics for drag-and-drop: apply the selected
+    /// outcome, or the first selectable one at minimum verified rolls.
+    /// Every application stays auditable in craft history and undo.
+    fn use_orb(&self) {
+        self.preselect_first_result();
+        let ready = matches!(self.picked(), Some(ResultRow::Allowed(a)) if a.can_choose_record());
+        if !ready {
+            self.status
+                .set_text("No applicable outcome for this orb on the current item.");
+            return;
+        }
+        self.select_endpoint(false);
+        self.apply_branch();
+    }
     fn sync_tiles(&self) {
         let selected = self.op.selected();
         for (i, tile) in self.tile_buttons.borrow().iter().enumerate() {
@@ -970,8 +1001,9 @@ impl View {
             if item.explicits.len() == 1 { "" } else { "s" },
             flags
         ));
-        self.card_hint
-            .set_text("Drop a currency orb here, or click a tile to select it.");
+        self.card_hint.set_text(
+            "Drop a currency orb here to use it, or click a tile to inspect its outcomes.",
+        );
     }
     fn preview_for_tile(&self, idx: u32) -> Result<(), String> {
         let pool = self.pool.borrow();
@@ -1423,7 +1455,11 @@ fn new_view(release: &Path) -> (gtk::Box, Rc<View>) {
                             .map(|t| t.full)
                             .unwrap_or("Currency");
                         let (ok, note) = match v.preview_for_tile(idx) {
-                            Ok(()) => (true, "release to inspect verified outcomes".to_string()),
+                            Ok(()) => (
+                                true,
+                                "release to use this orb (minimum verified rolls unless you pick another outcome)"
+                                    .to_string(),
+                            ),
                             Err(e) => (false, e),
                         };
                         v.card.add_css_class(if ok {
@@ -1444,7 +1480,7 @@ fn new_view(release: &Path) -> (gtk::Box, Rc<View>) {
                     v.card.remove_css_class("craft-drop-ok");
                     v.card.remove_css_class("craft-drop-bad");
                     v.card_hint
-                        .set_text("Drop a currency orb here, or click a tile to select it.");
+                        .set_text("Drop a currency orb here to use it, or click a tile to inspect its outcomes.");
                 }
             });
         }
@@ -1459,6 +1495,7 @@ fn new_view(release: &Path) -> (gtk::Box, Rc<View>) {
                         v.card.remove_css_class("craft-drop-ok");
                         v.card.remove_css_class("craft-drop-bad");
                         v.apply_op_index(idx);
+                        v.use_orb();
                         true
                     }
                     None => false,
@@ -1912,6 +1949,53 @@ mod gtk_tests {
         assert!(view.redo.is_sensitive());
         view.redo.emit_clicked();
         assert_eq!(view.item.borrow().as_ref().unwrap(), &magic);
+        win.close();
+    }
+
+    #[test]
+    #[ignore = "requires a local GTK display"]
+    fn native_workbench_drop_use_orb_applies_currency() {
+        gtk::init().unwrap();
+        let (root, view) = new_view(&catalog::default_release());
+        let win = gtk::Window::builder()
+            .child(&root)
+            .default_width(1280)
+            .default_height(860)
+            .build();
+        crate::build_view::install_theme(&win);
+        win.present();
+        view.item_level.set_value(84.);
+        view.rarity.set_selected(2); // Normal.
+        view.load_button.emit_clicked();
+        wait_for(|| view.item.borrow().is_some());
+        // Selecting a currency pre-selects the first eligible outcome, so
+        // the Apply button is never a dead end.
+        view.op.set_selected(2); // Transmutation.
+        wait_for(|| view.apply.is_sensitive());
+        // Drop semantics: using the orb needs no manual row picking.
+        view.use_orb();
+        wait_for(|| {
+            view.item
+                .borrow()
+                .as_ref()
+                .is_some_and(|i| i.rarity == Rarity::Magic)
+        });
+        assert!(view.card_meta.text().contains("Magic"));
+        // Regal on the Magic item upgrades it to Rare, exactly like in game.
+        view.op.set_selected(1); // Regal.
+        wait_for(|| view.apply.is_sensitive());
+        view.use_orb();
+        wait_for(|| {
+            view.item
+                .borrow()
+                .as_ref()
+                .is_some_and(|i| i.rarity == Rarity::Rare)
+        });
+        assert!(view.card_meta.text().contains("Rare"));
+        assert!(
+            view.history_list.row_at_index(0).is_some(),
+            "both orb uses must be auditable in craft history"
+        );
         win.close();
     }
 }
