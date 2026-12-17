@@ -309,6 +309,7 @@ fn show_receipt(panel: &gtk::Box, title: &str, receipt: crate::patch_recipe::Rec
     let h = label(title);
     h.add_css_class("title-3");
     panel.append(&h);
+    let has_skills = !receipt.skills.is_empty();
     for (group, version, url, rows) in [
         (
             "Rune availability",
@@ -327,6 +328,12 @@ fn show_receipt(panel: &gtk::Box, title: &str, receipt: crate::patch_recipe::Rec
             "1.0.0c",
             "https://pathofexile2.com/en/community/post/12865",
             receipt.currency,
+        ),
+        (
+            "Skill quality and compatibility",
+            "1.0.0c",
+            "https://pathofexile2.com/en/community/post/12865",
+            receipt.skills,
         ),
     ] {
         if rows.is_empty() {
@@ -360,9 +367,11 @@ fn show_receipt(panel: &gtk::Box, title: &str, receipt: crate::patch_recipe::Rec
         }
         panel.append(&block);
     }
-    panel.append(&note_label(
-        "No skill or passive values changed. Saved builds were not rewritten.",
-    ));
+    panel.append(&note_label(if has_skills {
+        "No passive values changed. Saved builds were not rewritten."
+    } else {
+        "No skill or passive values changed. Saved builds were not rewritten."
+    }));
     panel.set_visible(true);
 }
 
@@ -387,7 +396,10 @@ impl PatchUpdate {
         }
         root.append(&actions);
         let status = note_label(&if active {
-            format!("Active catalog: {}.", crate::patch_recipe::ACTIVE_LABEL)
+            format!(
+                "Active catalog: {}.",
+                crate::patch_recipe::active_label(data)
+            )
         } else {
             "Pull the official notes, then Apply updates the supported game data.".into()
         });
@@ -466,7 +478,7 @@ impl PatchUpdate {
             full,
             report,
             receipt,
-            active_at_open: active,
+            active_at_open: crate::patch_recipe::current_snapshot(data),
             artwork_release: active.then(|| data.to_path_buf()),
         }
     }
@@ -536,7 +548,7 @@ impl PatchUpdate {
                 let scope = if f.is_active() { HistoryScope::All } else { HistoryScope::Current };
                 ready.take();
                 let receipt = receipt.clone();
-                if !active_at_open && let Some(panel) = receipt.upgrade() {
+                if artwork_release.is_none() && let Some(panel) = receipt.upgrade() {
                     panel.set_visible(false);
                 }
                 stop.store(false, Ordering::Relaxed);

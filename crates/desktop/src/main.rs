@@ -1469,7 +1469,10 @@ mod session_tests {
         let root = win.child().unwrap();
         for text in [
             "Applied changes",
-            "No skill or passive values changed",
+            "No passive values changed",
+            "Skill quality and compatibility",
+            "0–20% more Reload Speed",
+            "Ambushing Hits inflict Poison",
             "Legacy of Kingsguard: Available for new use → Disabled for new use",
             "Greater Vision Rune: Available for new use → No longer obtainable",
             "Before: Every 4 seconds, Recover 4 Life for every 0.2",
@@ -1496,6 +1499,16 @@ mod session_tests {
         assert!(!info(&pin).contains("4 Life for every 0.5 Life Recovery"));
         assert!(info(&active).contains("4 Life for every 0.5 Life Recovery"));
         assert!(!info(&active).contains("4 Life for every 0.2 Life Recovery"));
+        let explosive = catalog::exact(
+            &active,
+            catalog::Module::Skills,
+            "Metadata/Items/Gem/SkillGemExplosiveShot",
+        )
+        .unwrap()
+        .unwrap();
+        let change = codex_view::codex_detail(&explosive, &active);
+        assert!(change.contains("0–20% more Reload Speed"));
+        assert!(!change.contains("0–30% more Ignite Magnitude"));
 
         assert_eq!(
             catalog::search(&active, catalog::Module::Bases, "Sanguar Thread")
