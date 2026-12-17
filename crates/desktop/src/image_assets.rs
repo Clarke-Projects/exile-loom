@@ -117,8 +117,8 @@ mod tests {
         let p = webp(sprite, None).unwrap();
         assert_eq!((p.width(), p.height(), p.n_channels()), (168, 168, 4));
         let data = p.read_pixel_bytes();
-        assert!(data.as_ref().chunks_exact(4).any(|p| p[3] == 0));
-        assert!(data.as_ref().chunks_exact(4).any(|p| p[3] == 255));
+        assert!(data.as_ref().as_chunks::<4>().0.iter().any(|p| p[3] == 0));
+        assert!(data.as_ref().as_chunks::<4>().0.iter().any(|p| p[3] == 255));
         assert_eq!(webp(sprite, Some(56)).unwrap().width(), 56);
         assert!(webp(sprite, Some(i32::MAX)).is_err());
         assert!(webp(b"not WebP", None).is_err());

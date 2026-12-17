@@ -49,7 +49,12 @@ rust_ast_review() {
         "$(wc -l <"$out/rust-ignored-results.jsonl")"
 }
 workspace_clippy() {
-    timeout 240 bacon --headless --offline --no-listen -E -j workspace-audit
+    local output="$out/bacon-job.log" code=0
+    timeout 240 bacon --headless --offline --no-listen -E -j workspace-audit >"$output" 2>&1 || code=$?
+    cat "$output"
+    # Bacon observes the job; quitting Bacon itself is not evidence that Clippy ran.
+    if (( code != 0 )); then return "$code"; fi
+    grep -Fxq 'EXILE_LOOM_CLIPPY_STATUS=0' "$output"
 }
 source_integrity() {
     git fsck --full --no-dangling &&
@@ -66,11 +71,6 @@ run pytest pytest -q -p no:cacheprovider
 run ast-grep rust_ast_review
 run source-integrity source_integrity
 run bacon workspace_clippy
-# Bacon observes the job; quitting Bacon itself is not evidence that Clippy ran.
-if ! grep -Fxq 'EXILE_LOOM_CLIPPY_STATUS=0' "$out/bacon.log"; then
-    echo 'FAIL Bacon did not report a successful Clippy run'
-    failed=1
-fi
 if [[ "${EXILE_AUDIT_RUST_TESTS_IN_NATIVE_QA:-0}" == 1 ]]; then
     echo 'Rust workspace tests will run in native_qa.sh.'
 else
