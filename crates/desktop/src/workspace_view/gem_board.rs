@@ -88,6 +88,16 @@ fn summary(
     } else {
         draft.calculation_items(ctrl.release())
     };
+    let active_modifiers = if slots.used == 0 {
+        Ok(Default::default())
+    } else {
+        ctrl.skill_modifiers(&draft)
+    };
+    if let Err(error) = &active_modifiers {
+        card_deck.append(&note(&format!("Passive modifiers unavailable: {error}")));
+    }
+    let empty_modifiers = calc::skill_modifiers::HitModifiers::default();
+    let passives = active_modifiers.as_ref().unwrap_or(&empty_modifiers);
     for (i, group) in groups.iter().enumerate() {
         let card = vertical(5);
         card.add_css_class("plan-card");
@@ -170,16 +180,6 @@ fn summary(
             && let Some(level) = legal_level.or(minimum.filter(|_| shown_level.is_none()))
             && let Some(detail) = catalog.skill_detail(group.gem())
         {
-            let report = calc::damage::draft_from_equipment(
-                group.gem(),
-                Some(u64::from(level)),
-                group.supports(),
-                Some(&detail),
-                &items,
-            );
-            let effective = report
-                .as_ref()
-                .map_or(u64::from(level), |r| r.effective_level);
             let links_verified = diagnostics
                 .as_ref()
                 .is_ok_and(|list| !list.iter().any(|entry| entry.group == i));
@@ -202,12 +202,28 @@ fn summary(
                     detail: detail.as_ref(),
                 })
                 .collect::<Vec<_>>();
-            let resources = calc::skill_resources::evaluate(
-                &detail,
-                Some(effective),
-                links_verified.then_some(links.as_slice()),
+            let projected = calc::skill_system::evaluate(calc::skill_system::Input {
+                detail: &detail,
+                base: u64::from(level),
+                equipment: &items,
+                links: links_verified.then_some(links.as_slice()),
+                passives,
+            });
+            let verified_ids = if links_verified {
+                group.supports()
+            } else {
+                &[]
+            };
+            let report = calc::damage::draft_from_equipment(
+                group.gem(),
+                Some(u64::from(level)),
+                verified_ids,
+                Some(&detail),
+                &items,
             );
-            card.append(&skill_result(i, &detail, level, report, &resources));
+            card.append(&skill_result(
+                i, &detail, level, report, &projected, passives,
+            ));
         }
         flow.append(&card);
     }
@@ -368,67 +384,154 @@ fn skill_result(
     detail: &Value,
     level: u8,
     report: std::result::Result<calc::damage::SkillReport, &'static str>,
-    resources: &calc::skill_resources::Report,
+    projected: &calc::skill_system::Report,
+    passives: &calc::skill_modifiers::HitModifiers,
 ) -> gtk::Box {
     use calc::damage::{Basis, DpsKind};
     let out = vertical(5);
-    match report {
-        Ok(report) => {
-            let headline = vertical(3);
-            headline.set_widget_name(&format!("draft-gem-calculation-{index}"));
-            if report.effective_level != u64::from(level) {
-                headline.append(&note(&format!(
-                    "Effective gem level {}",
-                    report.effective_level
-                )));
-            }
-            for part in &report.parts {
-                let name = &part.name;
-                let values = if part.dps_kind == Some(DpsKind::BaseDamageOverTime) {
-                    part.dps
-                        .map(|damage| format!("{name}: {damage:.2} base damage/s"))
-                        .unwrap_or_else(|| format!("{name}: base damage/s not available"))
-                } else {
-                    let scope = match part.kind {
-                        Basis::DraftSubtotal => "hit subtotal",
-                        Basis::BaseReference => "base damage/hit",
-                        Basis::Modeled => "modeled damage/hit",
+    let prefer_catalog = !projected.parts.is_empty()
+        && report.as_ref().map_or_else(
+            |_| true,
+            |r| r.name != "Blade Plunge" && r.parts.iter().all(|p| p.kind == Basis::BaseReference),
+        );
+    if prefer_catalog {
+        out.append(&catalog_results(index, level, projected, passives));
+    } else {
+        match report {
+            Ok(report) => {
+                let headline = vertical(3);
+                headline.set_widget_name(&format!("draft-gem-calculation-{index}"));
+                if report.effective_level != u64::from(level) {
+                    headline.append(&note(&format!(
+                        "Effective gem level {}",
+                        report.effective_level
+                    )));
+                }
+                for part in &report.parts {
+                    let name = &part.name;
+                    let values = if part.dps_kind == Some(DpsKind::BaseDamageOverTime) {
+                        part.dps
+                            .map(|damage| format!("{name}: {damage:.2} base damage/s"))
+                            .unwrap_or_else(|| format!("{name}: base damage/s not available"))
+                    } else {
+                        let scope = match part.kind {
+                            Basis::DraftSubtotal => "hit subtotal",
+                            Basis::BaseReference => "base damage/hit",
+                            Basis::Modeled => "modeled damage/hit",
+                        };
+                        format!("{name}: {:.2}–{:.2} {scope}", part.minimum, part.maximum)
                     };
-                    format!("{name}: {:.2}–{:.2} {scope}", part.minimum, part.maximum)
-                };
-                headline.append(&note(&values));
-            }
-            out.append(&headline);
-            if report.parts.len() == 1
-                && report.parts[0].dps_kind == Some(DpsKind::BaseDamageOverTime)
-            {
-                out.append(&note(
+                    headline.append(&note(&values));
+                }
+                out.append(&headline);
+                if report.parts.len() == 1
+                    && report.parts[0].dps_kind == Some(DpsKind::BaseDamageOverTime)
+                {
+                    out.append(&note(
                     "No Plunge hit: this weapon set needs a two-handed sword with known base damage.",
                 ));
-            }
-            let details = vertical(3);
-            for part in report.parts {
-                if let Some(note_text) = part.note {
-                    details.append(&note(&note_text));
                 }
+                let details = vertical(3);
+                for part in report.parts {
+                    if let Some(note_text) = part.note {
+                        details.append(&note(&note_text));
+                    }
+                }
+                for text in report.sources {
+                    details.append(&note(&text));
+                }
+                let exp = gtk::Expander::new(Some("Calculation scope and sources"));
+                exp.set_child(Some(&details));
+                out.append(&note(
+                    "Not full build DPS. Unmodeled modifiers are not included.",
+                ));
+                out.append(&exp);
             }
-            for text in report.sources {
-                details.append(&note(&text));
+            Err(reason) => {
+                let status = note(reason);
+                status.set_widget_name(&format!("draft-gem-calculation-unavailable-{index}"));
+                out.append(&status);
             }
-            let exp = gtk::Expander::new(Some("Calculation scope and sources"));
-            exp.set_child(Some(&details));
-            out.append(&note(
-                "Not full build DPS. Unmodeled modifiers are not included.",
-            ));
-            out.append(&exp);
-        }
-        Err(reason) => {
-            let status = note(reason);
-            status.set_widget_name(&format!("draft-gem-calculation-unavailable-{index}"));
-            out.append(&status);
         }
     }
-    out.append(&skill_numbers(index, detail, level, resources));
+    out.append(&skill_numbers(index, detail, level, &projected.resources));
+    out
+}
+
+fn catalog_results(
+    index: usize,
+    base: u8,
+    report: &calc::skill_system::Report,
+    passives: &calc::skill_modifiers::HitModifiers,
+) -> gtk::Box {
+    use calc::catalog_skill::{Activity, IntrinsicDamage};
+    let out = vertical(4);
+    let head = vertical(4);
+    head.set_widget_name(&format!("draft-gem-calculation-{index}"));
+    if report.rank.effective != u64::from(base) {
+        head.append(&note(&format!(
+            "Effective gem level {}",
+            report.rank.effective
+        )));
+    }
+    let rest = vertical(4);
+    for (i, row) in report.parts.iter().enumerate() {
+        let activity = match row.activity {
+            Activity::MinionCommand => "minion command",
+            Activity::MinionCreation => "minion creation",
+            Activity::ProxyCreation | Activity::ProxyUse => "proxy",
+            Activity::Triggered => "triggered",
+            Activity::Attack => "attack",
+            Activity::Spell => "spell",
+            Activity::Other => "skill effect",
+        };
+        let effect = title_component(&row.component);
+        let value = match row.amount {
+            IntrinsicDamage::Hit { element, low, high } => {
+                if let Some([a, b]) = row.passive_hit_subtotal {
+                    format!("{a:.2}–{b:.2} {element:?} hit subtotal ({low:.2}–{high:.2} base)")
+                } else {
+                    format!("{low:.2}–{high:.2} base {element:?} damage/hit")
+                }
+            }
+            IntrinsicDamage::BaseContribution { element, low, high } => {
+                format!("{low:.2}–{high:.2} {element:?} base contribution")
+            }
+            IntrinsicDamage::DamageOverTime {
+                element,
+                per_second,
+            } => format!("{per_second:.2} base {element:?} damage/s"),
+        };
+        let text = if !effect.is_empty() && effect != row.action {
+            format!("{} · {effect} ({activity}): {value}", row.action)
+        } else {
+            format!("{} ({activity}): {value}", row.action)
+        };
+        if i < 2 {
+            head.append(&note(&text));
+        } else {
+            rest.append(&note(&text));
+        }
+    }
+    head.append(&note("Alternates shown separately. No overlap, crit, full support effects, or full build DPS inferred."));
+    out.append(&head);
+    for line in &report.rank.sources {
+        rest.append(&note(line));
+    }
+    if report
+        .parts
+        .iter()
+        .any(|p| p.passive_hit_subtotal.is_some())
+    {
+        for line in passives.sources() {
+            rest.append(&note(line));
+        }
+    }
+    if rest.first_child().is_some() {
+        let expander = gtk::Expander::new(Some("Other components and calculation sources"));
+        expander.set_child(Some(&rest));
+        out.append(&expander);
+    }
     out
 }
 
