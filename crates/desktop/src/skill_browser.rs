@@ -135,6 +135,23 @@ fn sources(out: &gtk::Box, rows: &[String], caption: &str) {
 }
 fn render_part(out: &gtk::Box, p: &PartReport, _r: &SkillReport) {
     let b = card("skill-browser-part");
+    if p.dps_kind == Some(calc::damage::DpsKind::BaseDamageOverTime) {
+        if let Some(damage) = p.dps {
+            b.append(&style(
+                &format!(
+                    "{} · {} base damage per second",
+                    p.name,
+                    crate::build_view::number(damage)
+                ),
+                "skill-browser-result",
+            ));
+        }
+        if let Some(note) = p.note.as_deref() {
+            b.append(&minor(note));
+        }
+        out.append(&b);
+        return;
+    }
     let value = match p.dps {
         Some(n) if p.dps_kind == Some(calc::damage::DpsKind::PerMinionAction) => {
             format!("{} modeled DPS / minion", crate::build_view::number(n))

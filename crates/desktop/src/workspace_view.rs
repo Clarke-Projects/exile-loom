@@ -18,6 +18,7 @@ mod gem_board;
 pub mod socket_editor;
 pub use gem_board::gem_board;
 type Changed = Rc<dyn Fn(&Workspace)>;
+type WorkspaceListeners = Rc<RefCell<Vec<Weak<dyn Fn()>>>>;
 type BoardRefresh = Rc<RefCell<Option<Weak<dyn Fn()>>>>;
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
@@ -54,7 +55,7 @@ pub struct Controller {
     tree: Rc<WorkspaceTree>,
     id: i64,
     changed: Changed,
-    workspace_listeners: Rc<RefCell<Vec<Weak<dyn Fn()>>>>,
+    workspace_listeners: WorkspaceListeners,
 }
 impl Controller {
     pub fn open(build: &Build, release: &Path, store: Rc<Store>, changed: Changed) -> Result<Self> {

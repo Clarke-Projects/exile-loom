@@ -162,12 +162,13 @@ fn skill_damage(v: &Value) -> Value {
             let dps_kind = p.dps_kind.map(|t| match t {
                 DpsKind::Tooltip => "tooltip",
                 DpsKind::PerMinionAction => "perMinionAction",
+                DpsKind::BaseDamageOverTime => "baseDamageOverTime",
             });
             let rate_kind = p.rate_kind.map(|t| match t {
                 RateKind::CastsPerSecond => "castsPerSecond",
                 RateKind::ActionsPerSecond => "actionsPerSecond",
             });
-            json!({"part":p.name,"hitRange":[p.minimum,p.maximum],"averageHitWithCriticals":p.average,
+            json!({"part":p.name,"hitRange":(p.dps_kind != Some(DpsKind::BaseDamageOverTime)).then_some([p.minimum,p.maximum]),"averageHitWithCriticals":p.average,
                 "dps":p.dps,"dpsKind":dps_kind,"rate":p.rate,"rateKind":rate_kind,
                 "manaPerUse":p.mana_per_use,"criticalChancePercent":p.crit_chance,
                 "criticalDamageBonusPercent":p.crit_bonus,"note":p.note})
