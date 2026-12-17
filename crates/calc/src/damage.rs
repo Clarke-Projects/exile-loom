@@ -15,6 +15,8 @@ pub enum Actor {
 pub enum Basis {
     Modeled,
     BaseReference,
+    /// An explicitly partial draft projection using the named verified inputs.
+    DraftSubtotal,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -27,6 +29,9 @@ pub enum RateKind {
 pub enum DpsKind {
     Tooltip,
     PerMinionAction,
+    /// Base game-data damage per second for a conditional ground effect;
+    /// not a hit, aggregate combat DPS or estimate of uptime.
+    BaseDamageOverTime,
 }
 
 #[derive(Clone, Debug)]
@@ -190,6 +195,233 @@ pub fn base_reference(name_or_id: &str, level: u64) -> Option<SkillReport> {
     })
 }
 
+const ENTANGLE: &str = "Metadata/Items/Gem/SkillGemEntangle";
+const BLADE_PLUNGE: &str = "Metadata/Items/Gems/SkillGemBladePlunge";
+const HEFT: &str = "Metadata/Items/Gem/SupportGemHeft";
+const COLD_ATTUNEMENT: &str = "Metadata/Items/Gems/SupportGemColdInfusion";
+const ACCELERATED_GROWTH: &str = "Metadata/Items/Gems/SupportGemExplosiveGrowth";
+
+fn draft_effect<'a>(detail: Option<&'a Value>, exact_id: &str) -> Option<&'a Value> {
+    let detail = detail.filter(|d| d["state"] == "released")?;
+    let mut effects = detail["effects"]
+        .as_array()?
+        .iter()
+        .filter(|e| e["id"] == exact_id);
+    let exact = effects.next()?;
+    effects.next().is_none().then_some(exact)
+}
+
+fn note_sources(report: &mut SkillReport, supports: &[String], allowed: &[&str]) {
+    report.sources.push("Draft projection only: character modifiers, rolled or socketed gear, passives, mitigation and encounter uptime are not included.".into());
+    report.sources.extend(
+        supports
+            .iter()
+            .filter(|s| !allowed.contains(&s.as_str()))
+            .map(|s| {
+                format!("Unmodeled linked support: {s}. The displayed values exclude its effects.")
+            }),
+    );
+}
+
+/// A selected draft gem needs a recorded base level. All returned rows are
+/// base references or explicitly labeled partial projections, never the
+/// complete build's effective damage or activation/requirement verification.
+pub fn draft_reference(
+    skill_id: &str,
+    base_level: Option<u64>,
+    supports: &[String],
+    catalog_detail: Option<&Value>,
+) -> Result<SkillReport, &'static str> {
+    draft_with_weapon(skill_id, base_level, supports, catalog_detail, None)
+}
+
+/// As above, with an optional already resolved main-hand record from the
+/// active weapon set. Only Blade Plunge consumes the pinned weapon base.
+pub fn draft_with_weapon(
+    skill_id: &str,
+    base_level: Option<u64>,
+    supports: &[String],
+    catalog_detail: Option<&Value>,
+    main_hand: Option<&Value>,
+) -> Result<SkillReport, &'static str> {
+    let level = base_level.ok_or("Record this skill’s base gem level to calculate a result.")?;
+    if !(1..=20).contains(&level) {
+        return Err("Base gem level must be from 1 to 20.");
+    }
+    let mut seen = std::collections::BTreeSet::new();
+    if supports.iter().any(|id| !seen.insert(id.as_str())) {
+        return Err("The draft contains a duplicate support.");
+    }
+    if skill_id == BLADE_PLUNGE {
+        return blade_plunge_draft(level, supports, catalog_detail, main_hand);
+    }
+    let mut r = base_reference(skill_id, level)
+        .ok_or("No checked damage curve is available for this exact skill and level.")?;
+    if skill_id != ENTANGLE {
+        note_sources(&mut r, supports, &[]);
+        return Ok(r);
+    }
+    let heft = seen.contains(HEFT);
+    let cold = seen.contains(COLD_ATTUNEMENT);
+    let growth = seen.contains(ACCELERATED_GROWTH);
+    let recognized = [HEFT, COLD_ATTUNEMENT, ACCELERATED_GROWTH];
+    note_sources(&mut r, supports, &recognized);
+    if heft {
+        r.sources.push("Heft: 30% more maximum Physical Hit Damage only; no extra minimum damage or direct increase to the cold component. 120% base cost multiplier.".into());
+    }
+    if cold {
+        r.sources.push("Cold Attunement: 25% of the Physical base hit as extra Cold. Its less Fire and Lightning Damage has no component to apply to in this subtotal.".into());
+    }
+    if growth {
+        r.sources.push("Accelerated Growth: separate triggered skill when a plant Overgrows; not modeled as part of these individual Entangle hits.".into());
+    }
+    let cost_is_known = supports.iter().all(|id| recognized.contains(&id.as_str()));
+    let mana = draft_effect(catalog_detail, "EntanglePlayer")
+        .and_then(|e| e["levels"][level.to_string()]["costs"]["Mana"].as_u64())
+        .filter(|&n| n <= 10_000);
+    if let Some(base_mana) = mana {
+        r.sources.push(format!(
+            "Pinned RePoE Entangle base cost at level {level}: {base_mana} Mana."
+        ));
+    }
+    if !cost_is_known {
+        r.sources.push("Mana/use is not shown because at least one linked support has an unmodeled cost multiplier.".into());
+    }
+    for p in &mut r.parts {
+        let phys_min = p.minimum;
+        let phys_max = p.maximum;
+        if heft || cold {
+            let maximum = if heft {
+                (phys_max * 1.3).round()
+            } else {
+                phys_max
+            };
+            let cold_min = if cold { (phys_min * 0.25).round() } else { 0. };
+            let cold_max = if cold { (phys_max * 0.25).round() } else { 0. };
+            p.minimum = phys_min + cold_min;
+            p.maximum = maximum + cold_max;
+            p.average = Some((p.minimum + p.maximum) / 2.);
+            p.kind = Basis::DraftSubtotal;
+            p.note = Some(format!(
+                "Before crit or mitigation: Physical {phys_min}–{maximum}{}; no gear, passives, unmodeled supports or overlap.",
+                if cold {
+                    format!(" + Cold {cold_min}–{cold_max}")
+                } else {
+                    String::new()
+                }
+            ));
+        }
+        // Entangle pays on Fissure cast, not again for each Vine hit.
+        if cost_is_known && p.name == "Fissure" {
+            p.mana_per_use =
+                mana.map(|base| ((if heft { base * 120 } else { base * 100 }) / 100) as f64);
+        }
+    }
+    Ok(r)
+}
+
+// PathOfBuilding-PoE2 v0.26.0, src/Data/Skills/act_str.lua,
+// BladePlungePlayer.levels[1..20].baseMultiplier, in whole percentages.
+// The same exact record requires Two Hand Sword; no axe or sword-name heuristic.
+const BLADE_PLUNGE_COEFFICIENTS: [u8; 20] = [
+    30, 33, 36, 40, 43, 46, 49, 52, 55, 57, 60, 63, 66, 70, 73, 77, 81, 85, 89, 94,
+];
+
+fn blade_plunge_draft(
+    level: u64,
+    supports: &[String],
+    detail: Option<&Value>,
+    main_hand: Option<&Value>,
+) -> Result<SkillReport, &'static str> {
+    let effect = draft_effect(detail, "BladePlungePlayer")
+        .ok_or("No verified Blade Plunge catalog action was supplied.")?;
+    let row = &effect["levels"][level.to_string()];
+    let mut lines = row["effects"]
+        .as_array()
+        .ok_or("Blade Plunge has no checked effect for this level.")?
+        .iter()
+        .filter(|part| part["set"] == "BloodGround")
+        .flat_map(|part| part["lines"].as_array().into_iter().flatten())
+        .filter_map(|line| {
+            line.as_str()?
+                .strip_prefix("Deals ")?
+                .strip_suffix(" Physical damage per second")
+        })
+        .filter_map(|n| n.parse::<f64>().ok())
+        .filter(|&n| (0.0..100_000.).contains(&n));
+    let blood_dps = lines
+        .next()
+        .ok_or("No checked Blade Plunge Blood Ground value.")?;
+    if lines.next().is_some() {
+        return Err("Ambiguous Blade Plunge Blood Ground value.");
+    }
+    let mut blood = hit(
+        "Blood Ground (Blood Stance)".into(),
+        blood_dps,
+        blood_dps,
+        None,
+    );
+    blood.dps = Some(blood_dps);
+    blood.dps_kind = Some(DpsKind::BaseDamageOverTime);
+    blood.kind = Basis::BaseReference;
+    blood.note = Some("Base physical damage over time while in Blood Stance, not a hit or assumed stance/encounter uptime.".into());
+    let coefficient = BLADE_PLUNGE_COEFFICIENTS[(level - 1) as usize];
+    let mut r = SkillReport {
+        name: "Blade Plunge".into(),
+        actor: Actor::Player,
+        effective_level: level,
+        count: None,
+        parts: vec![blood],
+        sources: vec![
+            format!(
+                "Pinned RePoE 1.0.0.4 Blade Plunge / Blood Ground level {level}: {blood_dps} base physical damage per second."
+            ),
+            format!(
+                "Pinned PoB2 v0.26.0 BladePlungePlayer: Two Hand Sword required, {coefficient}% weapon base hit at level {level}."
+            ),
+        ],
+    };
+    if let Some(cost) = row["costs"]["ManaPerMinute"]
+        .as_u64()
+        .filter(|&n| n <= 100_000)
+    {
+        r.sources.push(format!("Catalog base cost: {cost} Mana/minute while channeling ({:.2} Mana/s before attack speed or any modifiers).", cost as f64 / 60.));
+    }
+    let weapon = main_hand.filter(|w| {
+        w["slot"] == "main" && w["category"] == "Two Hand Swords" && w["catalog_base_units"] == true
+    });
+    let base_damage = weapon.and_then(|w| {
+        let min = w["properties"]["physical_damage_min"].as_f64()?;
+        let max = w["properties"]["physical_damage_max"].as_f64()?;
+        if (0.0..=10_000.).contains(&min) && (min..=10_000.).contains(&max) {
+            Some((min, max))
+        } else {
+            None
+        }
+    });
+    if let (Some((min, max)), Some(weapon)) = (base_damage, weapon) {
+        let scale = f64::from(coefficient) / 100.;
+        let (low, high) = ((min * scale).round(), (max * scale).round());
+        let mut p = hit(
+            "Plunge · base weapon hit".into(),
+            low,
+            high,
+            Some((low + high) / 2.),
+        );
+        p.kind = Basis::DraftSubtotal;
+        p.note = Some("Only the selected sword’s base Physical weapon damage; excludes local rolls, other damage types, supports, crit and Buried Blade hits.".into());
+        r.parts.insert(0, p);
+        r.sources.push(format!(
+            "{}: {min}–{max} verified base Physical weapon damage × {coefficient}%.",
+            weapon["name"].as_str().unwrap_or("Selected sword")
+        ));
+    } else {
+        r.sources.push("No Plunge attack hit shown: select a two-handed sword with verified base Physical damage in the active weapon set.".into());
+    }
+    note_sources(&mut r, supports, &[]);
+    Ok(r)
+}
+
 fn hit(name: String, minimum: f64, maximum: f64, average: Option<f64>) -> PartReport {
     PartReport {
         name,
@@ -327,6 +559,126 @@ pub fn evaluate(b: &Value, options: minions::MinionOptions) -> Vec<SkillReport> 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn new_build_does_not_infer_levels_or_hide_linked_entangle_subtotals() {
+        let detail = serde_json::json!({"state":"released","effects":[{"id":"EntanglePlayer",
+            "levels":{"20":{"costs":{"Mana":95}}}}]});
+        let links = [
+            ACCELERATED_GROWTH.into(),
+            COLD_ATTUNEMENT.into(),
+            HEFT.into(),
+        ];
+        assert!(
+            draft_reference(ENTANGLE, None, &links, Some(&detail))
+                .unwrap_err()
+                .contains("base gem level")
+        );
+        assert!(draft_reference(ENTANGLE, Some(21), &links, Some(&detail)).is_err());
+        let base = draft_reference(ENTANGLE, Some(20), &[], Some(&detail)).unwrap();
+        assert_eq!(
+            (
+                base.parts[0].minimum,
+                base.parts[0].maximum,
+                base.parts[0].mana_per_use
+            ),
+            (111., 167., Some(95.))
+        );
+        let r = draft_reference(ENTANGLE, Some(20), &links, Some(&detail)).unwrap();
+        assert_eq!(
+            (
+                r.parts[0].minimum,
+                r.parts[0].maximum,
+                r.parts[0].mana_per_use
+            ),
+            (139., 259., Some(114.))
+        );
+        assert_eq!(
+            (
+                r.parts[1].minimum,
+                r.parts[1].maximum,
+                r.parts[1].mana_per_use
+            ),
+            (36., 67., None)
+        );
+        assert!(
+            r.parts
+                .iter()
+                .all(|p| p.dps.is_none() && p.kind == Basis::DraftSubtotal)
+        );
+        assert!(
+            r.sources
+                .iter()
+                .any(|s| s.contains("separate triggered skill"))
+        );
+        let unmodeled = draft_reference(
+            ENTANGLE,
+            Some(20),
+            &[HEFT.into(), "some-other-support".into()],
+            Some(&detail),
+        )
+        .unwrap();
+        assert_eq!(unmodeled.parts[0].minimum, 111.);
+        assert_eq!(unmodeled.parts[0].maximum, 217.);
+        assert_eq!(unmodeled.parts[0].mana_per_use, None);
+        assert!(
+            unmodeled
+                .sources
+                .iter()
+                .any(|s| s.contains("Unmodeled linked support"))
+        );
+        assert!(
+            draft_reference(
+                ENTANGLE,
+                Some(20),
+                &[HEFT.into(), HEFT.into()],
+                Some(&detail)
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn blade_plunge_requires_an_exact_active_sword_and_keeps_stance_damage_separate() {
+        // Exact pinned RePoE 1.0.0.4 SQLite skill detail for the relevant
+        // BladePlungePlayer row; raw text and cost units are intentional.
+        let detail = serde_json::json!({"state":"released","effects":[{"id":"BladePlungePlayer",
+            "levels":{"20":{"costs":{"ManaPerMinute":3207},"effects":[{"set":"BloodGround",
+                "lines":["Deals 536.9 Physical damage per second"]}]}}}]});
+        let sword = serde_json::json!({"name":"Chieftain Sword","slot":"main","category":"Two Hand Swords",
+            "catalog_base_units":true,"properties":{"physical_damage_min":39,"physical_damage_max":72}});
+        let other_set_sword = serde_json::json!({"name":"Corroded Longsword","slot":"main","category":"Two Hand Swords",
+            "catalog_base_units":true,"properties":{"physical_damage_min":9,"physical_damage_max":14}});
+        let mut wrong_weapon = sword.clone();
+        wrong_weapon["category"] = "One Hand Swords".into();
+        for main in [None, Some(&wrong_weapon)] {
+            let r = draft_with_weapon(BLADE_PLUNGE, Some(20), &[], Some(&detail), main).unwrap();
+            assert_eq!(r.parts.len(), 1);
+            let blood = &r.parts[0];
+            assert_eq!(
+                (blood.dps, blood.dps_kind, blood.mana_per_use),
+                (Some(536.9), Some(DpsKind::BaseDamageOverTime), None)
+            );
+            assert!(blood.note.as_deref().unwrap().contains("Blood Stance"));
+            assert!(r.sources.iter().any(|s| s.contains("3207 Mana/minute")));
+            assert!(r.sources.iter().any(|s| s.contains("No Plunge attack hit")));
+        }
+        let one =
+            draft_with_weapon(BLADE_PLUNGE, Some(20), &[], Some(&detail), Some(&sword)).unwrap();
+        assert_eq!((one.parts[0].minimum, one.parts[0].maximum), (37., 68.));
+        assert_eq!(one.parts[0].dps, None);
+        let two = draft_with_weapon(
+            BLADE_PLUNGE,
+            Some(20),
+            &[],
+            Some(&detail),
+            Some(&other_set_sword),
+        )
+        .unwrap();
+        assert_eq!((two.parts[0].minimum, two.parts[0].maximum), (8., 13.));
+        assert_eq!(one.parts[1].dps, two.parts[1].dps);
+        assert!(draft_with_weapon(BLADE_PLUNGE, None, &[], Some(&detail), Some(&sword)).is_err());
+    }
+
     #[test]
     fn exact_pinned_base_bounds_and_no_unmodeled_dps() {
         let e = base_reference("Entangle", 28).unwrap();
