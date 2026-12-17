@@ -29,8 +29,22 @@ sleep .6
 import -window "$id" "$out/native-hub.png"
 db="$out/data/demon-magus/builds-v1.sqlite"
 before="$(sqlite3 -readonly "$db" 'select count(*) from route_drafts; select count(*) from campaign_ledgers;')"
-# First marker, offset +79,-206 from the canvas centre at zoom 139%.
-xdotool mousemove --window "$id" 805 417 click 1
+# First confirmed reward, Gemrot Skull, offset +80,+202 at 139%.
+xdotool mousemove --window "$id" 805 825
+sleep 1.2
+import -window root "$out/native-reward-hover.png"
+# The area beneath the selected socket (not its hover outline) must change.
+hover_pixels() {
+  magick "$1" -crop 145x80+735+849 +repage -depth 8 RGB:- |
+    python3 -c 'import sys; p=sys.stdin.buffer.read(); print(sum(r>170 and g>150 and b>110 for r,g,b in zip(p[::3],p[1::3],p[2::3])))'
+}
+test "$(hover_pixels "$out/native-reward-hover.png")" -gt "$(( $(hover_pixels "$out/native-hub.png") + 50 ))"
+if command -v tesseract >/dev/null && tesseract --list-langs 2>/dev/null | grep -qx eng; then
+  tesseract "$out/native-reward-hover.png" stdout 2>/dev/null >"$out/native-hover.txt"
+  grep -qi 'Gemrot Skull' "$out/native-hover.txt"
+  grep -qi '30 to Spirit' "$out/native-hover.txt"
+fi
+xdotool click 1
 dialog=''
 for i in {1..20}; do
   dialog=$(xdotool search --onlyvisible --name '^Campaign reward socket$' 2>/dev/null | tail -1 || true)
@@ -38,7 +52,11 @@ for i in {1..20}; do
   sleep .15
 done
 test -n "$dialog"
+sleep .55
 import -window "$dialog" "$out/native-socket.png"
+if command -v tesseract >/dev/null && tesseract --list-langs 2>/dev/null | grep -qx eng; then
+  tesseract "$out/native-socket.png" stdout 2>/dev/null | grep -qi 'Gemrot Skull'
+fi
 after="$(sqlite3 -readonly "$db" 'select count(*) from route_drafts; select count(*) from campaign_ledgers;')"
 test "$before" = "$after"
 echo 'Packaged hub: actual socket click opened its dialog without spending or claiming.'

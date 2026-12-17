@@ -268,3 +268,11 @@ tooltip.gear-hover-shell, tooltip.gear-hover-shell > box {
     background-color: transparent; background-image: none; border-width: 0;
     padding: 0; box-shadow: none;
 }
+
+.hub-reward-card { background: #10110e; color: #b7adff; padding: 8px; border: 1px solid #6c5a35; border-radius: 6px; }
+.hub-reward-title { font-family: serif; font-size: 1.15em; font-weight: bold; color: #f0dfb8; padding: 4px 8px; background: #252115; }
+.hub-reward-choice { padding: 3px 6px; }
+.hub-reward-choice.saved { background: #39301e; }
+.hub-choice-number { color: #eed69e; min-width: 1.3em; font-weight: bold; }
+
+.hub-reward-effect { color: #b7adff; }

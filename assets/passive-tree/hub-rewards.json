@@ -1,0 +1,128 @@
+{
+  "schema": 1,
+  "slots": [
+    {
+      "slot": 7,
+      "id": "gemrot",
+      "title": "Gemrot Skull",
+      "options": [
+        {
+          "id": "claim",
+          "lines": [
+            "+30 to Spirit"
+          ]
+        }
+      ]
+    },
+    {
+      "slot": 8,
+      "id": "justice",
+      "title": "Goddess of Justice",
+      "options": [
+        {
+          "id": "life",
+          "lines": [
+            "30% increased Life Recovery from Flasks"
+          ]
+        },
+        {
+          "id": "mana",
+          "lines": [
+            "30% increased Mana Recovery from Flasks"
+          ]
+        }
+      ]
+    },
+    {
+      "slot": 9,
+      "id": "lesson",
+      "title": "Rakiata’s Lesson",
+      "options": [
+        {
+          "id": "kaom",
+          "lines": [
+            "30% increased Armour, Evasion and Energy Shield"
+          ]
+        },
+        {
+          "id": "rakiata",
+          "lines": [
+            "+15% of Armour also applies to Elemental Damage",
+            "Gain Deflection Rating equal to 12% of Evasion Rating",
+            "12% faster start of Energy Shield Recharge"
+          ]
+        }
+      ]
+    },
+    {
+      "slot": 10,
+      "id": "navali",
+      "title": "Eye of Hinekora",
+      "options": [
+        {
+          "id": "claim",
+          "lines": [
+            "5% increased maximum Mana"
+          ]
+        }
+      ]
+    },
+    {
+      "slot": 11,
+      "id": "tawhoa",
+      "title": "Lightning Tattoo of Tawhoa",
+      "options": [
+        {
+          "id": "dex",
+          "lines": [
+            "+5 to Dexterity"
+          ]
+        },
+        {
+          "id": "res",
+          "lines": [
+            "+5% to Lightning Resistance"
+          ]
+        }
+      ]
+    },
+    {
+      "slot": 12,
+      "id": "tasalio",
+      "title": "Cold Tattoo of Tasalio",
+      "options": [
+        {
+          "id": "int",
+          "lines": [
+            "+5 to Intelligence"
+          ]
+        },
+        {
+          "id": "res",
+          "lines": [
+            "+5% to Cold Resistance"
+          ]
+        }
+      ]
+    },
+    {
+      "slot": 13,
+      "id": "ngamahu",
+      "title": "Fire Tattoo of Ngamahu",
+      "options": [
+        {
+          "id": "str",
+          "lines": [
+            "+5 to Strength"
+          ]
+        },
+        {
+          "id": "res",
+          "lines": [
+            "+5% to Fire Resistance"
+          ]
+        }
+      ]
+    }
+  ]
+}

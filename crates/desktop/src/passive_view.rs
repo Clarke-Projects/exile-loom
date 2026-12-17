@@ -1765,6 +1765,28 @@ fn page_inner(
                 }
             }
         });
+        area.set_has_tooltip(true);
+        area.connect_query_tooltip({
+            let (hub, view, filter, marked) = (
+                hub.clone(),
+                view.clone(),
+                filter.clone(),
+                marked_only.clone(),
+            );
+            move |a, x, y, keyboard, tooltip| {
+                if keyboard || filter.get() != Filter::Whole || marked.get() {
+                    return false;
+                }
+                let p = Projection::new(view.get(), a.width(), a.height(), extent);
+                if let Some(i) = hub.hit(p, f64::from(x), f64::from(y))
+                    && let Some(card) = hub.reward_details(i)
+                {
+                    tooltip.set_custom(Some(&card));
+                    return true;
+                }
+                false
+            }
+        });
         area.add_controller(motion);
         area.connect_map({
             let (hub, redraw) = (hub.clone(), redraw.clone());

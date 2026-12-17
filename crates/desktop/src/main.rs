@@ -1712,6 +1712,49 @@ mod session_tests {
                 .is_some_and(|l| l.text() == "Not claimed"))
             .is_some()
         );
+        let rev_before = db.load_campaign(build.id).unwrap().unwrap();
+        let sockets = find(&form, |w| w.widget_name() == "campaign-hub-slot")
+            .unwrap()
+            .downcast::<gtk::DropDown>()
+            .unwrap();
+        sockets.set_selected(7);
+        settle();
+        let has = |text| {
+            find(&form, |w| {
+                w.downcast_ref::<gtk::Label>()
+                    .is_some_and(|l| l.text() == text)
+            })
+            .is_some()
+        };
+        assert!(has("Gemrot Skull") && has("+30 to Spirit") && has("Claim not recorded"));
+        assert_eq!(db.load_campaign(build.id).unwrap().unwrap(), rev_before);
+        assert!(
+            find(&form, |w| w.widget_name() == "campaign-hub-reward").is_none(),
+            "verified identity cannot be relabelled"
+        );
+        sockets.set_selected(9);
+        settle();
+        assert!(
+            has("Rakiata’s Lesson")
+                && has(
+                    "+15% of Armour also applies to Elemental Damage\nGain Deflection Rating equal to 12% of Evasion Rating\n12% faster start of Energy Shield Recharge"
+                )
+        );
+        assert_eq!(db.load_campaign(build.id).unwrap().unwrap(), rev_before);
+        sockets.set_selected(7);
+        settle();
+        find(&form, |w| w.widget_name() == "campaign-hub-claim")
+            .unwrap()
+            .downcast::<gtk::DropDown>()
+            .unwrap()
+            .set_selected(2);
+        button(&form, "Save reward choice").emit_clicked();
+        settle();
+        assert!(has("Claim recorded"));
+        let after = db.load_campaign(build.id).unwrap().unwrap().1;
+        assert_eq!(campaign::evaluate(&after).unwrap().totals.spirit, 30);
+        assert_eq!(after["hub_markers"], rev_before.1["hub_markers"]);
+        assert!(db.load_route(build.id).unwrap().is_none());
         reopened.close();
         window.close();
     }

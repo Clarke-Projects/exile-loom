@@ -75,6 +75,7 @@ pub(super) struct Hub {
     lit_socket: Option<Texture>,
     access: Option<HubAccess>,
     states: Rc<Cell<[Marker; campaign::HUB_SLOTS]>>,
+    choices: Rc<Cell<[u8; campaign::HUB_SLOTS]>>,
 }
 impl Hub {
     pub fn new(art: &Art, key: &str, width: f64, access: Option<HubAccess>) -> Self {
@@ -95,28 +96,44 @@ impl Hub {
             lit_socket: socket("frame:AscendancyFrameNotableAllocated"),
             access,
             states: Rc::new(Cell::new([Marker::Unmatched; campaign::HUB_SLOTS])),
+            choices: Default::default(),
         };
         hub.reload();
         hub
     }
     pub fn reload(&self) {
         let mut states = [Marker::Unmatched; campaign::HUB_SLOTS];
+        let mut choices = [0; campaign::HUB_SLOTS];
+        for v in campaign::verified_hub_rewards() {
+            states[v.slot] = Marker::Unrecorded;
+        }
         if let Some(a) = self.access.as_ref()
             && let Ok((_, doc)) = crate::campaign_view::loaded(&a.store, &a.build)
-            && let (Ok(links), Ok(report)) =
-                (campaign::marker_links(&doc), campaign::evaluate(&doc))
+            && let (Ok(links), Ok(report)) = (
+                campaign::effective_hub_links(&doc),
+                campaign::evaluate(&doc),
+            )
         {
             for (slot, id) in links {
                 if let Some(row) = report.rows.iter().find(|r| r.id == id) {
                     states[slot] = match row.state {
                         State::Unknown => Marker::Unrecorded,
                         State::Unclaimed => Marker::Unclaimed,
-                        State::Claimed(_) => Marker::Claimed,
+                        State::Claimed(id) => {
+                            if let Some(record) = campaign::hub_reward(slot)
+                                && record.options.len() > 1
+                                && let Some(n) = record.options.iter().position(|o| o.id == id)
+                            {
+                                choices[slot] = (n + 1) as u8;
+                            }
+                            Marker::Claimed
+                        }
                     };
                 }
             }
         }
         self.states.set(states);
+        self.choices.set(choices);
     }
     pub fn width(&self) -> f64 {
         self.width
@@ -198,7 +215,17 @@ impl Hub {
                 c.arc(x, y, r + 1.4, 0., TAU);
                 let _ = c.stroke();
             }
-            let glyph = SLOTS[i].2;
+            let selected = self.choices.get()[i];
+            let choice_number = selected.to_string();
+            let glyph = if campaign::hub_reward(i).is_some() {
+                if selected == 0 {
+                    ""
+                } else {
+                    choice_number.as_str()
+                }
+            } else {
+                SLOTS[i].2
+            };
             if glyph.is_empty() {
                 let tone = match states[i] {
                     Marker::Unmatched => (0.53, 0.46, 0.34),
@@ -238,6 +265,149 @@ fn gem(c: &Context, x: f64, y: f64, r: f64, (red, g, b): (f64, f64, f64)) {
 }
 
 impl Hub {
+    pub fn reward_details(&self, slot: usize) -> Option<gtk::Box> {
+        let reward = campaign::hub_reward(slot)?;
+        let panel = crate::vertical(5);
+        panel.add_css_class("hub-reward-card");
+        let title = crate::label(&reward.title);
+        title.add_css_class("hub-reward-title");
+        panel.append(&title);
+        let count = reward.options.len();
+        for (i, opt) in reward.options.iter().enumerate() {
+            let row = gtk::Box::new(gtk::Orientation::Horizontal, 7);
+            row.add_css_class("hub-reward-choice");
+            if self.choices.get()[slot] as usize == i + 1 {
+                row.add_css_class("saved");
+            }
+            if count > 1 {
+                let number = crate::label(&(i + 1).to_string());
+                number.set_valign(gtk::Align::Start);
+                number.add_css_class("hub-choice-number");
+                row.append(&number);
+            }
+            let lines = crate::label(&opt.lines.join("\n"));
+            lines.set_max_width_chars(55);
+            lines.add_css_class("hub-reward-effect");
+            row.append(&lines);
+            panel.append(&row);
+        }
+        let status = crate::label(match self.states.get()[slot] {
+            Marker::Claimed => "Claim recorded",
+            Marker::Unclaimed => "Not claimed",
+            _ => "Claim not recorded",
+        });
+        status.add_css_class("planner-note");
+        panel.append(&status);
+        Some(panel)
+    }
+    fn claim_controls(
+        &self,
+        host: &gtk::Box,
+        record: &'static campaign::HubReward,
+        display: &gtk::Box,
+        redraw: Rc<dyn Fn()>,
+    ) {
+        let Some(access) = self.access.as_ref() else {
+            return;
+        };
+        let Ok((revision, doc)) = crate::campaign_view::loaded(&access.store, &access.build) else {
+            host.append(&crate::label("Saved checklist could not be opened safely."));
+            return;
+        };
+        let Ok(report) = campaign::evaluate(&doc) else {
+            return;
+        };
+        let Some(row) = report.rows.iter().find(|r| r.id == record.id) else {
+            return;
+        };
+        if !crate::campaign_view::can_edit(&access.build) {
+            host.append(&crate::label(
+                "This view shows the reward without modifying a character checklist.",
+            ));
+            return;
+        }
+        let mut choices = vec!["Not recorded".to_owned(), "Not claimed".to_owned()];
+        choices.extend(record.options.iter().enumerate().map(|(i, _)| {
+            if record.options.len() == 1 {
+                "Record as claimed".to_owned()
+            } else {
+                format!("Record option {}", i + 1)
+            }
+        }));
+        let dropdown =
+            gtk::DropDown::from_strings(&choices.iter().map(String::as_str).collect::<Vec<_>>());
+        dropdown.set_widget_name("campaign-hub-claim");
+        dropdown.set_selected(match row.state {
+            State::Unknown => 0,
+            State::Unclaimed => 1,
+            State::Claimed(id) => record
+                .options
+                .iter()
+                .position(|o| o.id == id)
+                .map_or(0, |i| i as u32 + 2),
+        });
+        dropdown.update_property(&[gtk::accessible::Property::Label(
+            "Record a campaign reward choice",
+        )]);
+        host.append(&dropdown);
+        let status = crate::label(if record.unmodeled {
+            "The choice is saved to the checklist; this reward’s effects are not all part of Exile Loom’s calculations."
+        } else {
+            "Saving here updates the same campaign checklist. No passive points are spent."
+        });
+        host.append(&status);
+        let save = gtk::Button::with_label("Save reward choice");
+        host.append(&save);
+        let (hub, access, dropdown, status) = (
+            self.clone(),
+            access.clone(),
+            dropdown.downgrade(),
+            status.downgrade(),
+        );
+        let display = display.downgrade();
+        save.connect_clicked(move |btn| {
+            let (Some(q), Some(status)) = (dropdown.upgrade(), status.upgrade()) else {
+                return;
+            };
+            let state = match q.selected() {
+                0 => State::Unknown,
+                1 => State::Unclaimed,
+                n => {
+                    let Some(o) = record.options.get((n - 2) as usize) else {
+                        return;
+                    };
+                    State::Claimed(&o.id)
+                }
+            };
+            let result = (|| -> Result<(), Box<dyn std::error::Error>> {
+                let next = campaign::set(&doc, &record.id, state)?;
+                if next != doc {
+                    access.store.save_campaign(&access.build, revision, &next)?;
+                    (access.changed)(&next);
+                }
+                Ok(())
+            })();
+            match result {
+                Ok(()) => {
+                    hub.reload();
+                    redraw();
+                    if let Some(view) = display.upgrade() {
+                        while let Some(c) = view.first_child() {
+                            view.remove(&c);
+                        }
+                        if let Some(card) = hub.reward_details(record.slot) {
+                            view.append(&card);
+                        }
+                    }
+                    status.set_text("Reward choice saved to Campaign rewards.");
+                    btn.set_sensitive(false);
+                    q.set_sensitive(false);
+                }
+                Err(e) => status.set_text(&format!("Not saved: {e}")),
+            }
+        });
+    }
+
     pub fn inspect(&self, parent: &impl IsA<gtk::Widget>, initial: usize, redraw: Rc<dyn Fn()>) {
         let w = gtk::Window::builder()
             .title("Campaign reward socket")
@@ -254,7 +424,9 @@ impl Hub {
             .iter()
             .enumerate()
             .map(|(i, s)| {
-                if s.2.is_empty() {
+                if let Some(record) = campaign::hub_reward(i) {
+                    format!("Socket {} · {}", i + 1, record.title)
+                } else if s.2.is_empty() {
                     format!("Socket {}", i + 1)
                 } else {
                     format!("Socket {} · {}", i + 1, s.2)
@@ -267,7 +439,7 @@ impl Hub {
         slot.set_selected(initial as u32);
         slot.update_property(&[gtk::accessible::Property::Label("Campaign socket")]);
         b.append(&slot);
-        b.append(&crate::label("A socket’s position or glyph does not identify a reward or grant any points. Match it using the in-game tooltip."));
+        b.append(&crate::label("Verified rewards show the in-game choices. For an unmatched socket, use the tooltip from the game. Viewing a reward never claims it."));
         let detail = crate::vertical(8);
         b.append(&detail);
         let done = gtk::Button::with_label("Done");
@@ -289,6 +461,14 @@ impl Hub {
                 while let Some(c) = host.first_child() {
                     host.remove(&c);
                 }
+                let i = slot.selected() as usize;
+                if let Some(record) = campaign::hub_reward(i) {
+                    let display = crate::vertical(0);
+                    display.append(&hub.reward_details(i).expect("known reward"));
+                    host.append(&display);
+                    hub.claim_controls(&host, record, &display, redraw.clone());
+                    return;
+                }
                 let Some(a) = hub.access.as_ref() else {
                     host.append(&crate::label(
                         "No campaign checklist is attached to this preview.",
@@ -303,12 +483,17 @@ impl Hub {
                     return;
                 };
                 let links = campaign::marker_links(&doc).unwrap_or_default();
-                let i = slot.selected() as usize;
-                let current = links.get(&i).copied();
+                let effective = campaign::effective_hub_links(&doc).unwrap_or_default();
+                let current = effective.get(&i).copied();
                 let rows = report
                     .rows
                     .into_iter()
-                    .filter(|r| !links.iter().any(|(&n, &id)| n != i && id == r.id))
+                    .filter(|r| {
+                        !campaign::verified_hub_rewards()
+                            .iter()
+                            .any(|verified| verified.id == r.id)
+                            && !links.iter().any(|(&n, &id)| n != i && id == r.id)
+                    })
                     .collect::<Vec<_>>();
                 let editable = crate::campaign_view::can_edit(&a.build);
                 let mut choices = vec!["Unmatched".to_owned()];
@@ -400,6 +585,7 @@ mod tests {
             lit_socket: None,
             access: None,
             states: Default::default(),
+            choices: Default::default(),
         };
         let mut p = Projection {
             x: 0.,

@@ -229,6 +229,99 @@ pub fn evaluate(v: &Value) -> R<Report> {
         unknown_weapon_set_points,
     })
 }
+#[derive(Debug)]
+pub struct HubChoice {
+    pub id: String,
+    pub lines: Vec<String>,
+}
+#[derive(Debug)]
+pub struct HubReward {
+    pub slot: usize,
+    pub id: String,
+    pub title: String,
+    pub options: Vec<HubChoice>,
+    pub unmodeled: bool,
+}
+pub fn verified_hub_rewards() -> &'static [HubReward] {
+    static REWARDS: OnceLock<Vec<HubReward>> = OnceLock::new();
+    REWARDS.get_or_init(|| {
+        let data: Value = serde_json::from_str(include_str!(
+            "../../../assets/passive-tree/hub-rewards.json"
+        ))
+        .expect("bundled hub evidence");
+        assert_eq!(data["schema"], 1);
+        let mut ids = std::collections::BTreeSet::new();
+        let mut slots = std::collections::BTreeSet::new();
+        data["slots"]
+            .as_array()
+            .expect("verified socket rows")
+            .iter()
+            .map(|row| {
+                let slot = usize::try_from(row["slot"].as_u64().expect("socket index"))
+                    .expect("socket index");
+                let id = txt(row, "id");
+                let title = txt(row, "title");
+                assert!(
+                    slot < HUB_SLOTS && slots.insert(slot) && ids.insert(id) && !title.is_empty()
+                );
+                let definition = defs()
+                    .find(|def| txt(def, "id") == id)
+                    .expect("known reward");
+                let def_options = definition["options"]
+                    .as_array()
+                    .expect("known reward options");
+                let options = row["options"]
+                    .as_array()
+                    .expect("verified options")
+                    .iter()
+                    .map(|o| {
+                        let lines = o["lines"]
+                            .as_array()
+                            .expect("verified tooltip lines")
+                            .iter()
+                            .map(|s| {
+                                s.as_str()
+                                    .filter(|s| !s.is_empty())
+                                    .expect("verified tooltip line")
+                                    .to_owned()
+                            })
+                            .collect::<Vec<_>>();
+                        assert!(!lines.is_empty());
+                        HubChoice {
+                            id: txt(o, "id").to_owned(),
+                            lines,
+                        }
+                    })
+                    .collect::<Vec<_>>();
+                assert_eq!(
+                    def_options.iter().map(|o| txt(o, "id")).collect::<Vec<_>>(),
+                    options.iter().map(|o| o.id.as_str()).collect::<Vec<_>>()
+                );
+                let unmodeled = def_options.iter().any(|o| o["unmodeled"] == true);
+                HubReward {
+                    slot,
+                    id: id.to_owned(),
+                    title: title.to_owned(),
+                    options,
+                    unmodeled,
+                }
+            })
+            .collect()
+    })
+}
+pub fn hub_reward(slot: usize) -> Option<&'static HubReward> {
+    verified_hub_rewards().iter().find(|r| r.slot == slot)
+}
+/// Screenshot evidence overrides stale guesses for display only. Do not rewrite
+/// legacy links and do not infer a campaign claim or character bonus.
+pub fn effective_hub_links(v: &Value) -> R<BTreeMap<usize, &str>> {
+    let mut links = marker_links(v)?;
+    let verified = verified_hub_rewards();
+    links.retain(|&slot, id| !verified.iter().any(|r| r.slot == slot || r.id == *id));
+    links.extend(verified.iter().map(|r| (r.slot, r.id.as_str())));
+    Ok(links)
+}
+
 /// Marker identity is optional visual metadata, never evidence of a claim.
 pub fn marker_links(v: &Value) -> R<BTreeMap<usize, &str>> {
     let Some(value) = v.get("hub_markers") else {
@@ -253,6 +346,11 @@ pub fn link_marker(v: &Value, slot: usize, reward: Option<&str>) -> R<Value> {
     evaluate(v)?;
     if slot >= HUB_SLOTS {
         return Err("Invalid campaign marker number.");
+    }
+    if hub_reward(slot).is_some()
+        || reward.is_some_and(|id| verified_hub_rewards().iter().any(|r| r.id == id))
+    {
+        return Err("This reward has a screenshot-verified socket.");
     }
     let mut links = marker_links(v)?;
     if let Some(reward) = reward {
@@ -322,6 +420,27 @@ pub fn import_web_v1(character_id: &str, legacy: &Value) -> R<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn verified_hub_evidence_uses_canonical_options_without_inferring_claims() {
+        let mut document = empty("example").unwrap();
+        document["hub_markers"] = json!({"0":"gemrot","7":"beira","15":"crowbell"});
+        let effective = effective_hub_links(&document).unwrap();
+        assert_eq!(verified_hub_rewards().len(), 7);
+        assert_eq!(effective.get(&7), Some(&"gemrot"));
+        assert_eq!(effective.get(&13), Some(&"ngamahu"));
+        assert_eq!(effective.get(&15), Some(&"crowbell"));
+        assert!(!effective.contains_key(&0));
+        assert_eq!(marker_links(&document).unwrap().get(&7), Some(&"beira"));
+        assert_eq!(evaluate(&document).unwrap().totals, Totals::default());
+        assert!(link_marker(&document, 7, None).is_err());
+        assert!(link_marker(&document, 0, Some("tawhoa")).is_err());
+        let after = set(&document, "gemrot", State::Claimed("claim")).unwrap();
+        assert_eq!(evaluate(&after).unwrap().totals.spirit, 30);
+        assert_eq!(
+            marker_links(&after).unwrap(),
+            marker_links(&document).unwrap()
+        );
+    }
     #[test]
     fn hub_links_validate_and_never_grant_stats_or_points() {
         let original = empty("build-12").unwrap();
