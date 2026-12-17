@@ -222,6 +222,8 @@ enum DetailTone {
     Note,
     Mod,
     Heading,
+    SocketEffect,
+    BondedEffect,
 }
 
 fn item_subtitle(i: &Value) -> String {
@@ -245,6 +247,16 @@ fn applied_socket_ids(i: &Value) -> Option<Vec<Option<&str>>> {
         i["applied_socket"].as_str().map(|id| vec![Some(id)])
     }
 }
+fn applied_socket_effect(item: &Value, id: &str) -> Option<&'static str> {
+    let catalog = calc::socket_effects::catalog();
+    let base = &catalog["bases"][item["slot"].as_str()?];
+    if base["id"] != item["id"] {
+        return None;
+    }
+    let target = base["target"].as_str()?;
+    catalog["runes"][format!("Metadata/Items/SoulCores/{id}")]["targets"][target]["label"].as_str()
+}
+
 fn item_rows(i: &Value) -> Vec<(DetailTone, String)> {
     if i.is_null() {
         return vec![(DetailTone::Note, UNRECORDED_ITEM.into())];
@@ -290,14 +302,42 @@ fn item_rows(i: &Value) -> Vec<(DetailTone, String)> {
             format!("Grants Skill: {}", crate::clean_game_text(name)),
         ));
     }
-    for (key, tone) in [("innate", DetailTone::Implicit), ("lines", DetailTone::Mod)] {
-        for line in i[key]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter_map(Value::as_str)
-        {
-            rows.push((tone, crate::clean_game_text(line)));
+    // The checked Demon Magus projection appends these exact effect lines to
+    // the end of "lines". Move only that verified suffix into the socket section.
+    let applied = applied_socket_ids(i);
+    let scoped_lines = applied
+        .clone()
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|id| applied_socket_effect(i, id))
+        .collect::<Vec<_>>();
+    let lines = i["lines"].as_array();
+    let omit_suffix = lines
+        .filter(|_| i["_checked_socket_modifier_lines"] == true)
+        .is_some_and(|lines| {
+            lines.len() >= scoped_lines.len()
+                && lines[lines.len() - scoped_lines.len()..]
+                    .iter()
+                    .zip(&scoped_lines)
+                    .all(|(line, effect)| line.as_str() == Some(*effect))
+        });
+    for line in i["innate"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+    {
+        rows.push((DetailTone::Implicit, crate::clean_game_text(line)));
+    }
+    if let Some(lines) = lines {
+        let count = if omit_suffix {
+            lines.len() - scoped_lines.len()
+        } else {
+            lines.len()
+        };
+        for line in lines[..count].iter().filter_map(Value::as_str) {
+            rows.push((DetailTone::Mod, crate::clean_game_text(line)));
         }
     }
     if i["corrupted"] == true {
@@ -343,7 +383,7 @@ fn item_rows(i: &Value) -> Vec<(DetailTone, String)> {
             "Base identified by artwork only. Exact rolls were not recorded.".into(),
         ));
     }
-    if let Some(records) = i["sockets"].as_array() {
+    if let Some(records) = i["sockets"].as_array().filter(|_| applied.is_none()) {
         rows.push((DetailTone::Heading, "Item sockets".into()));
         if records.is_empty() {
             rows.push((DetailTone::Note, "No sockets recorded.".into()));
@@ -360,23 +400,38 @@ fn item_rows(i: &Value) -> Vec<(DetailTone, String)> {
                 _ => "Occupied marker recorded; contents unknown".to_owned(),
             };
             rows.push((DetailTone::Note, format!("Socket {}: {status}", ix + 1)));
-            for effect in shown["effects"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .filter_map(Value::as_str)
-            {
-                rows.push((DetailTone::Note, effect.into()));
+            if data["state"] == "filled" {
+                for (key, tone) in [
+                    ("effects", DetailTone::SocketEffect),
+                    ("bonded_effects", DetailTone::BondedEffect),
+                ] {
+                    for effect in shown[key]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .filter_map(Value::as_str)
+                    {
+                        let effect = crate::clean_game_text(effect);
+                        rows.push((
+                            tone,
+                            if key == "bonded_effects" {
+                                format!("Bonded (not applied): {effect}")
+                            } else {
+                                effect
+                            },
+                        ));
+                    }
+                }
             }
         }
     }
-    if !i["sockets"].is_array() {
+    if !i["sockets"].is_array() || applied.is_some() {
         rows.push((DetailTone::Heading, "Item sockets".into()));
-        if applied_socket_ids(i).is_none() {
+        if applied.is_none() {
             rows.push((DetailTone::Note, "Socket count not recorded.".into()));
         }
     }
-    for (ix, id) in applied_socket_ids(i).into_iter().flatten().enumerate() {
+    for (ix, id) in applied.into_iter().flatten().enumerate() {
         let Some(id) = id else {
             rows.push((DetailTone::Note, format!("Socket {}: Empty", ix + 1)));
             continue;
@@ -398,9 +453,12 @@ fn item_rows(i: &Value) -> Vec<(DetailTone, String)> {
                     "Socket {}: {name} · ordinary rune applied to the planned calculation",
                     ix + 1
                 ),
-                None => "Ordinary rune applied to the planned calculation".into(),
+                None => format!("Socket {}: augment effect not recorded", ix + 1),
             },
         ));
+        if omit_suffix && let Some(effect) = applied_socket_effect(i, id) {
+            rows.push((DetailTone::SocketEffect, crate::clean_game_text(effect)));
+        }
     }
     rows
 }
@@ -462,6 +520,8 @@ fn item_card(slot: &Slot, item: &Value, selectable: bool) -> gtk::Box {
                 DetailTone::Mod => "gear-hover-mod",
                 DetailTone::Note => "gear-hover-note",
                 DetailTone::Heading => "gear-hover-section",
+                DetailTone::SocketEffect => "gear-hover-socket-effect",
+                DetailTone::BondedEffect => "gear-hover-bonded-effect",
             },
         );
         row.set_selectable(selectable);
@@ -582,6 +642,16 @@ fn fill(p: &gtk::Box, slot: &Slot, i: &Value, sockets: Option<&SocketPanel>) {
                 row.add_css_class("kicker");
                 row
             }
+            DetailTone::SocketEffect | DetailTone::BondedEffect => {
+                let row = label(&text);
+                row.add_css_class(if matches!(tone, DetailTone::BondedEffect) {
+                    "gear-hover-bonded-effect"
+                } else {
+                    "gear-hover-socket-effect"
+                });
+                row.set_selectable(true);
+                row
+            }
         };
         p.append(&row);
     }
@@ -602,56 +672,64 @@ pub(super) fn socket_marks(item: &Value) -> Option<gtk::Box> {
                 Some(id) => sockets::Socket::Filled(id.into()),
                 None => sockets::Socket::Empty,
             })
-            .collect()
+            .collect::<Vec<_>>()
     } else {
         item["sockets"]
             .as_array()?
             .iter()
-            .filter_map(|s| sockets::Socket::from_json(s).ok())
-            .collect::<Vec<_>>()
+            .map(|s| sockets::Socket::from_json(s).unwrap_or(sockets::Socket::Unknown))
+            .collect()
     };
     if sockets.is_empty() {
         return None;
     }
-    let marks = gtk::Box::new(gtk::Orientation::Horizontal, 2);
+    let marks = gtk::Box::new(gtk::Orientation::Horizontal, 4);
     marks.add_css_class("armory-sockets");
     marks.set_halign(gtk::Align::End);
     marks.set_valign(gtk::Align::Start);
     marks.set_can_target(false);
     for (index, s) in sockets.into_iter().take(6).enumerate() {
-        let detail = item["socket_details"].get(index);
-        let art = detail
-            .and_then(|d| d["art"].as_str())
-            .and_then(|path| {
-                crate::catalog_art::picture_scaled(
-                    path,
-                    detail
-                        .and_then(|d| d["name"].as_str())
-                        .unwrap_or("Socket augment"),
-                    17,
-                    34,
-                )
-            })
-            .map(|w| w.upcast::<gtk::Widget>())
-            .or_else(|| {
-                s.id()
-                    .and_then(|id| crate::equipment::socket_icon(id, 17))
-                    .map(|w| w.upcast())
-            });
-        if let Some(img) = art {
-            img.set_can_target(false);
-            marks.append(&img);
-        } else {
-            let empty = matches!(s, sockets::Socket::Empty);
-            let marker = gtk::Label::new(Some(if empty { "○" } else { "?" }));
-            marker.set_tooltip_text(Some(if empty {
-                "Empty socket"
-            } else {
-                "Socket contents not recorded"
-            }));
-            marker.set_can_target(false);
-            marks.append(&marker);
-        }
+        let frame = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+        frame.set_widget_name(&format!("item-socket-{}", index + 1));
+        frame.add_css_class("armory-socket");
+        frame.add_css_class(match s {
+            sockets::Socket::Filled(_) => "armory-socket-filled",
+            sockets::Socket::Empty => "armory-socket-empty",
+            sockets::Socket::Unknown => "armory-socket-unknown",
+        });
+        frame.set_can_target(false);
+        let art = s.id().and_then(|id| {
+            let detail = item["socket_details"].get(index);
+            detail
+                .and_then(|d| d["art"].as_str())
+                .and_then(|path| {
+                    crate::catalog_art::picture_scaled(
+                        path,
+                        detail
+                            .and_then(|d| d["name"].as_str())
+                            .unwrap_or("Socket augment"),
+                        17,
+                        34,
+                    )
+                })
+                .map(|w| w.upcast::<gtk::Widget>())
+                .or_else(|| crate::equipment::socket_icon(id, 17).map(|w| w.upcast()))
+        });
+        let content = art.unwrap_or_else(|| {
+            gtk::Label::new(Some(match s {
+                sockets::Socket::Empty => "·",
+                sockets::Socket::Unknown => "?",
+                sockets::Socket::Filled(_) => "◆",
+            }))
+            .upcast()
+        });
+        content.set_halign(gtk::Align::Center);
+        content.set_valign(gtk::Align::Center);
+        content.set_hexpand(true);
+        content.set_vexpand(true);
+        content.set_can_target(false);
+        frame.append(&content);
+        marks.append(&frame);
     }
     Some(marks)
 }
@@ -1066,6 +1144,9 @@ pub fn planned(model: &Value) -> Value {
                     })
                     .collect::<Vec<_>>();
                 item["applied_sockets"] = json!(ids);
+                if model["_checked_socket_effect_projection"].is_string() {
+                    item["_checked_socket_modifier_lines"] = json!(true);
+                }
                 if let [Some(id)] = ids.as_slice() {
                     item["applied_socket"] = json!(id);
                 }
@@ -1264,6 +1345,59 @@ mod tests {
         assert!(slot(inline.upcast_ref(), "overview-slot-off").is_active());
         assert!(!slot(inline.upcast_ref(), "overview-slot-boots").is_active());
 
+        // Two copies of the same rune still have separate frames; missing
+        // evidence for another socket never turns into an ordinary modifier.
+        let mut socketed = plan.clone();
+        socketed["head"]
+            .as_object_mut()
+            .unwrap()
+            .remove("applied_socket");
+        let rune = sockets::Socket::Filled("RuneFireGreater".into()).as_json();
+        let detail = json!({
+            "state": "filled",
+            "name": "Greater Desert Rune",
+            "effects": ["+18% to Fire Resistance"],
+            "bonded_effects": ["+20 to maximum Life"]
+        });
+        socketed["head"]["sockets"] = json!([rune, rune, {"state": "empty"}, {"state": "unknown"}]);
+        socketed["head"]["socket_details"] = json!([detail, detail]);
+        let tile = silhouette(&socketed, Some("head"), Rc::new(|_| {}));
+        let marks = child_named(tile.upcast_ref(), "overview-sockets-head").unwrap();
+        let mut cursor = marks.first_child();
+        for class in [
+            "armory-socket-filled",
+            "armory-socket-filled",
+            "armory-socket-empty",
+            "armory-socket-unknown",
+        ] {
+            let frame = cursor.expect("each physical socket has a separate frame");
+            assert!(frame.has_css_class("armory-socket"));
+            assert!(frame.has_css_class(class));
+            assert!(!frame.can_target());
+            cursor = frame.next_sibling();
+        }
+        assert!(cursor.is_none());
+        for card in [
+            hover(&socketed, "head"),
+            selected_slot_card(&socketed, "head", None),
+        ] {
+            for exact in [
+                "Item sockets",
+                "Socket 1: Greater Desert Rune",
+                "Socket 2: Greater Desert Rune",
+                "+18% to Fire Resistance",
+                "Bonded (not applied): +20 to maximum Life",
+                "Socket 3: Empty",
+                "Socket 4: Occupied marker recorded; contents unknown",
+            ] {
+                assert!(has_label(card.upcast_ref(), exact), "{exact}");
+            }
+            assert!(!has_label(
+                card.upcast_ref(),
+                "Socket 1: Greater Desert Rune · ordinary rune applied to the planned calculation"
+            ));
+        }
+
         let actions: SocketPanel = Rc::new(|id| {
             assert_eq!(id, "off");
             let action = vertical(0);
@@ -1301,6 +1435,33 @@ mod tests {
             UNRECORDED_ITEM
         ));
         window.close();
+    }
+
+    #[test]
+    fn checked_legacy_rune_lines_do_not_appear_as_ordinary_mods() {
+        let catalog = calc::socket_effects::catalog();
+        let iid = catalog["bases"]["main"]["id"].as_str().unwrap();
+        let mut fixture = calc::planned();
+        fixture[builds::socket_projection::KEY] = json!({
+            "schema": 1,
+            "placements": [{
+                "slot": "main",
+                "item": iid,
+                "augment": "Metadata/Items/SoulCores/RuneEnhanceGreater"
+            }]
+        });
+        let mut evaluated = builds::socket_projection::evaluate(&fixture)
+            .unwrap()
+            .fixture;
+        evaluated[builds::socket_projection::KEY] = fixture[builds::socket_projection::KEY].clone();
+        let rendered = planned(&evaluated);
+        let rows = item_rows(&rendered["main"]);
+        let matching = rows
+            .iter()
+            .filter(|(_, s)| s == "50% increased Spell Damage")
+            .collect::<Vec<_>>();
+        assert_eq!(matching.len(), 1);
+        assert!(matches!(matching[0].0, DetailTone::SocketEffect));
     }
 
     #[test]

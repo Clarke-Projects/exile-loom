@@ -96,11 +96,21 @@
     background: #17323c;
 }
 
-.planner-app .armory-sockets {
-    margin: 2px; padding: 1px 3px; border-radius: 6px;
-    color: #ffefbf; background: #182920; border: 1px solid #a48a56;
-    font-weight: bold; font-size: 11px;
+.armory-sockets { margin: 2px; }
+.armory-socket {
+    min-width: 20px; min-height: 20px;
+    color: #b7c9d2; font-weight: bold; font-size: 11px;
+    background-image: radial-gradient(ellipse at center, #303f44 0%, #11181a 61%, #070b0d 75%, #414744 100%);
+    border: 1px solid #878477; border-radius: 999px;
+    box-shadow: inset 0 0 0 1px #0a1114, 0 1px 2px #030607;
 }
+.armory-socket-filled {
+    border-color: #9ccee1;
+    color: #bce7ff;
+    box-shadow: inset 0 0 0 1px #1f495b, 0 1px 3px #030607;
+}
+.armory-socket-empty { color: #89978b; }
+.armory-socket-unknown { color: #f0d7a1; }
 
 /* Editorial build Overview, not a row of full-window cards. */
 .overview-banner { border: 1px solid #587b65; border-radius: 12px; background: #15241d; }
@@ -174,10 +184,6 @@
 
 .overview-rail-title { color: #a7dbf1; font-family: serif; font-weight: bold; margin: 3px 4px; }
 .overview-rail .overview-anchor label { padding: 1px 2px; }
-.overview-slot .armory-sockets {
-    border-color: #9c79bb; color: #e5cffb; background: #2b2034; border-radius: 999px;
-}
-
 /* Native Equipment Diff: desktop inspector and compact, scrollable comparison. */
 .diff-page { padding: 18px 22px; background: #111916; color: #eee9db; }
 .diff-page .title-1 { color: #f2e7d0; font-size: 41px; }
@@ -259,6 +265,8 @@
 .gear-hover-card .gear-hover-property { color: #e4e6df; }
 .gear-hover-card .gear-hover-implicit { color: #bce5ef; }
 .gear-hover-card .gear-hover-mod { color: #bfc7fa; }
+.gear-hover-socket-effect { color: #a4dfff; }
+.gear-hover-bonded-effect { color: #9ab6c9; font-size: 12px; }
 .gear-hover-card .gear-hover-note { color: #b1beb9; font-size: 12px; }
 .gear-hover-card .gear-hover-section {
     color: #e9d39f; font-family: serif; font-weight: bold;
