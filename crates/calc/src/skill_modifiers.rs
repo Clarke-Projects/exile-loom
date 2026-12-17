@@ -1,0 +1,114 @@
+//! Verified unconditional additive hit modifiers. This deliberately does not
+//! promote conditional passives, unique template ranges, or ordinary attack
+//! local weapon stats to global effects.
+#[derive(Clone, Debug, Default)]
+pub struct HitModifiers {
+    global: f64,
+    spell: f64,
+    attack: f64,
+    typed: [f64; 5],
+    elemental: f64,
+    sources: Vec<String>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DamageType {
+    Physical,
+    Fire,
+    Cold,
+    Lightning,
+    Chaos,
+}
+
+impl HitModifiers {
+    pub fn from_passives(rows: &[(String, Vec<String>)]) -> Self {
+        let mut out = Self::default();
+        for (name, lines) in rows {
+            for line in lines {
+                let Some((number, effect)) = line.trim().split_once("% ") else {
+                    continue;
+                };
+                let Ok(mut n) = number.parse::<f64>() else {
+                    continue;
+                };
+                if !(-1000. ..=1000.).contains(&n) {
+                    continue;
+                }
+                let effect = if let Some(effect) = effect.strip_prefix("increased ") {
+                    effect
+                } else if let Some(effect) = effect.strip_prefix("reduced ") {
+                    n = -n;
+                    effect
+                } else {
+                    continue;
+                };
+                let destination = match effect {
+                    "Damage" => &mut out.global,
+                    "Spell Damage" => &mut out.spell,
+                    "Attack Damage" => &mut out.attack,
+                    "Elemental Damage" => &mut out.elemental,
+                    "Physical Damage" => &mut out.typed[DamageType::Physical as usize],
+                    "Fire Damage" => &mut out.typed[DamageType::Fire as usize],
+                    "Cold Damage" => &mut out.typed[DamageType::Cold as usize],
+                    "Lightning Damage" => &mut out.typed[DamageType::Lightning as usize],
+                    "Chaos Damage" => &mut out.typed[DamageType::Chaos as usize],
+                    _ => continue,
+                };
+                *destination += n;
+                out.sources.push(format!("{name}: {line}"));
+            }
+        }
+        out
+    }
+
+    pub fn sources(&self) -> &[String] {
+        &self.sources
+    }
+
+    pub fn spell_multiplier(&self, damage: DamageType) -> f64 {
+        self.multiplier(self.spell, damage)
+    }
+
+    pub fn physical_attack_multiplier(&self) -> f64 {
+        self.multiplier(self.attack, DamageType::Physical)
+    }
+
+    fn multiplier(&self, action: f64, damage: DamageType) -> f64 {
+        let elemental = match damage {
+            DamageType::Fire | DamageType::Cold | DamageType::Lightning => self.elemental,
+            _ => 0.,
+        };
+        (1. + (self.global + action + self.typed[damage as usize] + elemental) / 100.).max(0.)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn exact_unconditional_rows_apply_once_and_respect_action_and_element() {
+        let rows = [(
+            "Test route".into(),
+            [
+                "10% increased Damage",
+                "15% increased Spell Damage",
+                "30% increased Attack Damage",
+                "20% increased Physical Damage",
+                "9% increased Elemental Damage",
+                "8% reduced Cold Damage",
+                "50% increased Damage while on Low Life",
+                "20% more Spell Damage",
+                "NaN% increased Damage",
+                "7% increased Minion Damage",
+            ]
+            .into_iter()
+            .map(str::to_owned)
+            .collect(),
+        )];
+        let evidence = HitModifiers::from_passives(&rows);
+        assert_eq!(evidence.sources().len(), 6);
+        assert!((evidence.spell_multiplier(DamageType::Physical) - 1.45).abs() < 1e-8);
+        assert!((evidence.spell_multiplier(DamageType::Cold) - 1.26).abs() < 1e-8);
+        assert!((evidence.physical_attack_multiplier() - 1.60).abs() < 1e-8);
+    }
+}

@@ -168,6 +168,46 @@ impl Controller {
             .ok()?;
         Some((b.shared_tree_points, b.per_weapon_set_limit))
     }
+    pub(crate) fn skill_modifiers(
+        &self,
+        draft: &Workspace,
+    ) -> Result<calc::skill_modifiers::HitModifiers> {
+        let saved = self.ordinary()?;
+        let active = if let Some(scope) = &draft.weapon_scope {
+            let g = self.weapon_graph()?;
+            let routes = passives::weapon_sets::WeaponRoutes::from_json(scope, &g)?;
+            let set = if draft.weapon_view == 2 {
+                passives::weapon_sets::Set::II
+            } else {
+                passives::weapon_sets::Set::I
+            };
+            routes
+                .active(set)
+                .into_iter()
+                .chain(saved.ascendancy.iter().map(String::as_str))
+                .map(str::to_owned)
+                .collect()
+        } else {
+            saved.all_allocated()
+        };
+        if active.is_empty() {
+            return Ok(Default::default());
+        }
+        let data = self.tree_data()?;
+        let mut rows = Vec::new();
+        for node in data.nodes.iter().filter(|n| active.contains(&n.id)) {
+            let raw: Value = serde_json::from_str(&node.raw)?;
+            let lines = raw["stats"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_str)
+                .map(crate::clean_game_text)
+                .collect::<Vec<_>>();
+            rows.push((node.name.clone(), lines));
+        }
+        Ok(calc::skill_modifiers::HitModifiers::from_passives(&rows))
+    }
     pub fn snapshot(&self) -> Workspace {
         self.workspace.borrow().clone()
     }
