@@ -1795,12 +1795,18 @@ mod gtk_tests {
                 .starts_with("0 planned items"))
             .is_some()
         );
+        let sources = find::<gtk::Expander>(page.upcast_ref(), |e| {
+            e.label().as_deref() == Some("Attribute and resistance sources")
+        })
+        .expect("fresh stats expose the same Sources section as the planned build");
+        sources.set_expanded(true);
         assert!(
-            find::<gtk::Label>(page.upcast_ref(), |l| l
-                .label()
-                .contains("Verified character subtotals"))
+            find::<gtk::Label>(&sources.child().unwrap(), |l| {
+                l.label().contains("Verified character subtotals")
+            })
             .is_some()
         );
+        sources.set_expanded(false);
         let columns = find::<crate::overview_layout::Layout>(page.upcast_ref(), |w| {
             w.widget_name() == "overview-equipment-columns"
         })
