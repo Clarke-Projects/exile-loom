@@ -220,7 +220,9 @@ fn headline(reports: &[SkillReport], g: &Value, mode: Source) -> Option<String> 
         .find(|p| matches!(p.kind, Basis::Modeled))
         .or_else(|| r.parts.first())?;
     Some(if let Some(n) = p.dps {
-        if matches!(r.actor, Actor::Minion) {
+        if p.dps_kind == Some(calc::damage::DpsKind::BaseDamageOverTime) {
+            format!("{} base damage/s", crate::build_view::number(n))
+        } else if matches!(r.actor, Actor::Minion) {
             format!("{} modeled DPS / minion", crate::build_view::number(n))
         } else {
             format!("{} tooltip DPS", crate::build_view::number(n))
@@ -1012,6 +1014,101 @@ fn open_gem_picker(
     search.grab_focus();
 }
 
+/// Reviewed detailed reports are optional. Any other recorded gem uses the
+/// same pinned action/level projection as an editable draft, without
+/// borrowing another build's weapon, links, or passive totals.
+fn with_catalog_preview(data: &Value, mut reports: Vec<SkillReport>) -> Vec<SkillReport> {
+    use calc::catalog_skill::{Activity, IntrinsicDamage};
+    let root = catalog::default_release();
+    let catalog = builds::drafts::Catalog::new(&root);
+    for group in array(&data["gems"]) {
+        let Some(id) = group["id"].as_str() else {
+            continue;
+        };
+        let Some(level) = group["lv"].as_u64().filter(|n| (1..=40).contains(n)) else {
+            continue;
+        };
+        let Some(name) = catalog.gem_label(id, false) else {
+            continue;
+        };
+        if reports.iter().any(|r| r.name == name) {
+            continue;
+        }
+        let Some(detail) = catalog.skill_detail(id) else {
+            continue;
+        };
+        let checked = calc::skill_system::evaluate(calc::skill_system::Input {
+            detail: &detail,
+            base: level,
+            equipment: &[],
+            links: None,
+            passives: &Default::default(),
+        });
+        let parts = checked
+            .parts
+            .into_iter()
+            .filter_map(|row| {
+                if !matches!(row.activity, Activity::Spell | Activity::Attack) {
+                    return None;
+                }
+                let (minimum, maximum, note, dps, dps_kind) = match row.amount {
+                    IntrinsicDamage::Hit { element, low, high } => (
+                        low,
+                        high,
+                        format!("Pinned {element:?} base hit."),
+                        None,
+                        None,
+                    ),
+                    IntrinsicDamage::DamageOverTime {
+                        element,
+                        per_second,
+                    } => (
+                        per_second,
+                        per_second,
+                        format!("Pinned intrinsic {element:?} damage over time."),
+                        Some(per_second),
+                        Some(calc::damage::DpsKind::BaseDamageOverTime),
+                    ),
+                    IntrinsicDamage::BaseContribution { .. } => return None,
+                };
+                let part = if row.component == row.action {
+                    row.action
+                } else {
+                    format!("{} · {}", row.action, row.component)
+                };
+                Some(PartReport {
+                    name: part,
+                    minimum,
+                    maximum,
+                    average: None,
+                    dps,
+                    dps_kind,
+                    rate: None,
+                    rate_kind: None,
+                    mana_per_use: None,
+                    crit_chance: None,
+                    crit_bonus: None,
+                    kind: Basis::BaseReference,
+                    note: Some(note),
+                })
+            })
+            .collect::<Vec<_>>();
+        if !parts.is_empty() {
+            reports.push(SkillReport {
+                name,
+                actor: Actor::Player,
+                effective_level: level,
+                count: None,
+                parts,
+                sources: vec![
+                    "Pinned catalog at recorded base gem level, without linked modifiers.".into(),
+                ],
+            });
+        }
+    }
+    reports
+}
+
 pub(super) fn page(
     data: &Value,
     req: Option<calc::requirements::Report>,
@@ -1041,7 +1138,10 @@ pub(super) fn page(
         .and_then(|e| e.resume);
 
     let model = Rc::new(data.clone());
-    let reports = Rc::new(calc::damage::evaluate(data, MinionOptions::default()));
+    let reports = Rc::new(with_catalog_preview(
+        data,
+        calc::damage::evaluate(data, MinionOptions::default()),
+    ));
     let req = Rc::new(req);
     let controls = crate::skill_layout::Rows::wrap(true);
     if let Some(nav) = nav {

@@ -245,7 +245,7 @@ mod tests {
         let data = Catalog::new(&path);
         let all = catalog::search_gems(&path, catalog::Module::Skills, "").unwrap();
         let weapon: serde_json::Value =
-            serde_json::from_str(include_str!("../../../../calc/src/weapon-attack-data.json"))
+            serde_json::from_str(include_str!("../../../calc/src/weapon-attack-data.json"))
                 .unwrap();
         let mut totals = [0; 6];
         let passives = calc::skill_modifiers::HitModifiers::default();
