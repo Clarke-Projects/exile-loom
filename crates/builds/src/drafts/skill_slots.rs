@@ -240,6 +240,59 @@ mod tests {
     }
 
     #[test]
+    fn native_skill_engine_checks_every_selectable_catalog_row() {
+        let path = catalog::default_release();
+        let data = Catalog::new(&path);
+        let all = catalog::search_gems(&path, catalog::Module::Skills, "").unwrap();
+        let weapon: serde_json::Value =
+            serde_json::from_str(include_str!("../../../../calc/src/weapon-attack-data.json"))
+                .unwrap();
+        let mut totals = [0; 6];
+        let passives = calc::skill_modifiers::HitModifiers::default();
+        for row in all {
+            let Some(min) = data.planned_gem_minimum(&row.id) else {
+                continue;
+            };
+            totals[0] += 1;
+            let detail = data.skill_detail(&row.id).unwrap();
+            let mut intrinsic = false;
+            let mut resources = false;
+            let mut evidence = false;
+            for base in u64::from(min)..=20 {
+                let report = calc::skill_system::evaluate(calc::skill_system::Input {
+                    detail: &detail,
+                    base,
+                    equipment: &[],
+                    links: Some(&[]),
+                    passives: &passives,
+                });
+                intrinsic |= !report.parts.is_empty();
+                resources |= !report.resources.actions.is_empty();
+                evidence |= calc::catalog_skill::evaluate(&detail, base)
+                    .unwrap()
+                    .actions
+                    .iter()
+                    .any(|a| a.has_exact_level || !a.always.is_empty());
+            }
+            let attack = weapon["rows"][&row.id].is_object();
+            totals[1] += usize::from(intrinsic);
+            totals[2] += usize::from(attack);
+            totals[3] += usize::from(intrinsic || attack);
+            totals[4] += usize::from(resources);
+            totals[5] += usize::from(evidence);
+        }
+        eprintln!(
+            "selectable={} intrinsic={} checked_weapon={} combined_damage={} resource_data={} level_or_static_evidence={}",
+            totals[0], totals[1], totals[2], totals[3], totals[4], totals[5]
+        );
+        assert_eq!(totals[0], 291);
+        assert!(totals[1] >= 55, "intrinsic coverage regressed");
+        assert!(totals[2] >= 70, "weapon table coverage regressed");
+        assert!(totals[4] >= 150, "resource projection coverage regressed");
+        assert!(totals[5] >= 280, "action evidence coverage regressed");
+    }
+
+    #[test]
     fn exact_ring_capacity_and_legacy_rows_survive_reload() {
         let root = catalog::default_release();
         let c = Catalog::new(&root);

@@ -59,7 +59,9 @@ workspace_clippy() {
 source_integrity() {
     git fsck --full --no-dangling &&
     cargo xtask verify &&
-    cargo xtask verify-layouts "$PWD/data/layouts-73854d1d-v1"
+    cargo xtask verify-layouts "$PWD/data/layouts-73854d1d-v1" &&
+    python3 tools/export_gem_picker.py --check &&
+    python3 tools/export_weapon_attack_curves.py --check
 }
 run git-diff git diff --check HEAD
 run rustfmt cargo fmt --all -- --check
