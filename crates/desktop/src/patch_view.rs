@@ -270,7 +270,8 @@ pub fn page(win: &gtk::ApplicationWindow, data: &Path) -> gtk::Box {
     let idx = gtk::LinkButton::with_label(patches::OFFICIAL_INDEX, "Official GGG patch-note index");
     let file = gtk::Button::with_label("Import local note");
     let review = gtk::Button::with_label("Review selected");
-    let discover = gtk::Button::with_label("Discover historical notes");
+    let discover = gtk::Button::with_label("Inspect historical posts");
+    let pull = gtk::Button::with_label("Pull official patch history…");
     for w in [
         idx.upcast_ref::<gtk::Widget>(),
         file.upcast_ref(),
@@ -280,6 +281,7 @@ pub fn page(win: &gtk::ApplicationWindow, data: &Path) -> gtk::Box {
         buttons.append(w);
     }
     b.append(&buttons);
+    b.append(&pull);
     let current = gtk::Box::new(gtk::Orientation::Horizontal, 7);
     let post = gtk::Entry::builder()
         .text(patches::current::OFFICIAL_100C_POST.to_string())
@@ -310,6 +312,7 @@ pub fn page(win: &gtk::ApplicationWindow, data: &Path) -> gtk::Box {
             file.set_sensitive(false);
             review.set_sensitive(false);
             discover.set_sensitive(false);
+            pull.set_sensitive(false);
             fetch.set_sensitive(false);
             return b;
         }
@@ -525,6 +528,14 @@ pub fn page(win: &gtk::ApplicationWindow, data: &Path) -> gtk::Box {
                         Err(e) => m.set_text(&e.to_string()),
                     },
                 );
+        });
+    }
+    {
+        let (w, db, r) = (win.downgrade(), db.clone(), refresh.clone());
+        pull.connect_clicked(move |_| {
+            if let Some(w) = w.upgrade() {
+                crate::patch_discovery_view::open_history(&w, db.clone(), r.clone());
+            }
         });
     }
     {

@@ -1,6 +1,6 @@
-# PoE2 official patch-note archive (offline)
+# PoE2 official patch-note archive
 
-Source index: [Grinding Gear Games’ PoE2 Early Access Patch Notes](https://www.pathofexile.com/forum/view-forum/2212). This forum contains multiple official posts per release version (including separate hotfixes) and can contain user posts. An allowed forum URL establishes a reasonable source address, **not** GGG authorship, exact UTC publication date, completeness, or body authenticity. A human checks those facts on the official index/topic before accepting a note. Nothing in this crate calls the network, writes on disk, or turns prose into executable rules, catalog values, or changes to the active build.
+Source index: [Grinding Gear Games’ PoE2 Early Access Patch Notes](https://www.pathofexile.com/forum/view-forum/2212). This forum contains multiple official posts per release version (including separate hotfixes) and can contain user posts. An allowed forum URL establishes a reasonable source address, **not** GGG authorship, exact UTC publication date, completeness, or body authenticity. A human checks those facts on the official index/topic before accepting a note. Network pulls are explicit. The archive is local; no prose directly becomes a catalog value or changes the active build.
 
 ## Local text import
 
@@ -17,7 +17,7 @@ Local transcript of the note body.
 
 Versions have three or four numeric 16-bit components with no leading zeroes, optionally ending in one lowercase letter, e.g. `0.5.5e`. A separately posted numbered hotfix has the same patch version but its own topic to disambiguate. There is no implicit semantic mapping of hotfix order. Source accepts strict HTTPS first-page topic URLs on `www.pathofexile.com` or `pathofexile.com`; the latter and a terminal slash normalize to the former. It deliberately refuses query strings, anchors, pagination, percent escapes, other hosts, ports and credentials. If the UTC calendar date cannot be established, leave the entry out of the verified coverage plan or hold its review.
 
-`Note::parse_local(&str)` parses fixed headers and retains exact body bytes. `Note::new(version,date,topic,body)` accepts equivalent typed metadata. `Note::to_local_text()` emits canonical headers and exact body. `canonical_hash()` is SHA-256 over domain tag, version, date, canonical topic URL and normalized body, each prefixed by its 8-byte big-endian byte length. Body canonicalization converts line endings to LF, strips only trailing ASCII spaces/tabs on each line and removes trailing empty lines. It does not fold internal whitespace, punctuation, Unicode or paragraph order. A genuine text or provenance edit changes the digest. The limits are 2 MiB per import and at most 512 entries or 64 MiB retained bodies per in-memory archive.
+`Note::parse_local(&str)` parses fixed headers and retains exact body bytes. `Note::new(version,date,topic,body)` accepts equivalent typed metadata. `Note::to_local_text()` emits canonical headers and exact body. `canonical_hash()` is SHA-256 over domain tag, version, date, canonical topic URL and normalized body, each prefixed by its 8-byte big-endian byte length. Body canonicalization converts line endings to LF, strips only trailing ASCII spaces/tabs on each line and removes trailing empty lines. It does not fold internal whitespace, punctuation, Unicode or paragraph order. A genuine text or provenance edit changes the digest. The limits are 2 MiB per import and at most 2,048 entries or 64 MiB retained bodies per in-memory archive.
 
 ## Staging and coverage
 
@@ -67,3 +67,22 @@ Tests use synthetic markup for staff/reply separation, syntax and URL bounds,
 pagination conflicts and explicit UTC offsets. A separate live smoke used
 two legacy pages and fetched the original migration post; no note text was
 saved to the project.
+
+## Bulk official history and verified record replay
+
+**Codex → Patch archive → Pull official patch history** offers the current
+English GGG patch feed or both the current feed and the Early Access forum.
+It reads the official indexes oldest-to-newest for presentation after fetching
+their pages and matches original staff-authored notes, not the last reply.
+Publication time and full hotfix title persist separately from the evidence
+digest. This is publication, not a deployment-order guess. Staging is atomic;
+duplicates do not overwrite existing text or reviews. Missing, inconsistent,
+or ambiguous pages/notes are reported instead of declaring the archive complete.
+Full history does not promise that GGG published a separate note for every
+deployed hotfix. The archive supports up to 2,048 notes and 64 MiB retained bodies.
+
+An explicitly reviewed recipe can apply typed before/after changes to a
+separate candidate, not the active catalog. A removal records its exact
+source patch as a tombstone; only an explicit, reviewed restoration may
+bring back the same stable ID. The initial candidate scope and real examples
+are documented in [Integrations](../../docs/INTEGRATIONS.md).

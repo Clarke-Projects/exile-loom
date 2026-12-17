@@ -1,4 +1,4 @@
-//! An offline staging/review ledger for PoE2 note text, not a balance-data engine.
+//! An review ledger and ordered replay for locally mapped PoE2 patch evidence.
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
@@ -6,7 +6,7 @@ use std::str::FromStr;
 
 pub const OFFICIAL_INDEX: &str = "https://www.pathofexile.com/forum/view-forum/2212";
 pub const MAX_NOTE_BYTES: usize = 2 * 1024 * 1024;
-pub const MAX_ARCHIVE_ENTRIES: usize = 512;
+pub const MAX_ARCHIVE_ENTRIES: usize = 2_048;
 pub const MAX_ARCHIVE_BODY_BYTES: usize = 64 * 1024 * 1024;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
