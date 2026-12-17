@@ -7,7 +7,25 @@ mkdir -p "$out"; out="$(cd "$out" && pwd)"
 cd "$(dirname "$0")/.."
 cargo build --locked --offline -p desktop > "$out/build.log" 2>&1 || { cat "$out/build.log"; exit 1; }
 T="$(mktemp -d)"
-trap 'rm -rf -- "$T"' EXIT
+cleanup() {
+    local rc=$? doc="$T/run/doc"
+    trap - EXIT
+    # The private document portal may still be unmounting after D-Bus exits.
+    # Never traverse an active FUSE mount with rm or touch the real session.
+    for _ in {1..30}; do
+        mountpoint -q -- "$doc" || break
+        sleep .1
+    done
+    if mountpoint -q -- "$doc"; then
+        if ! command -v fusermount3 >/dev/null || ! fusermount3 -u -- "$doc"; then
+            printf 'Could not release the private QA document mount: %s\n' "$doc" >&2
+            exit 1
+        fi
+    fi
+    rm -rf --one-file-system -- "$T" || rc=1
+    exit "$rc"
+}
+trap cleanup EXIT
 mkdir -m 700 "$T/run"
 mkdir "$T/config" "$T/data" "$T/cache" "$T/state"
 export XDG_RUNTIME_DIR="$T/run" XDG_CONFIG_HOME="$T/config" XDG_DATA_HOME="$T/data" XDG_CACHE_HOME="$T/cache" XDG_STATE_HOME="$T/state"
