@@ -1725,6 +1725,8 @@ mod gtk_tests {
         let ctrl = Controller::open(&build, &path, db.clone(), Rc::new(|_| {})).unwrap();
         let panel = skills(ctrl.clone());
         let win = gtk::Window::builder().child(&panel).build();
+        // Match the shipped window's scoped scrollbar geometry on Breeze.
+        crate::build_view::install_theme(&win);
         win.present();
         open_list_editor(&panel);
         let field = find::<gtk::SearchEntry>(panel.upcast_ref(), |w| {
