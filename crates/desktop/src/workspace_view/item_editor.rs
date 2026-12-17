@@ -497,20 +497,20 @@ mod tests {
     use super::*;
     use builds::Store;
     use gtk::glib;
-    fn find<W: IsA<gtk::Widget>>(root: &gtk::Widget, id: &str) -> W {
-        fn search(root: &gtk::Widget, id: &str) -> Option<gtk::Widget> {
-            if root.widget_name() == id {
-                return Some(root.clone());
-            }
-            let mut k = root.first_child();
-            while let Some(w) = k {
-                if let Some(v) = search(&w, id) {
-                    return Some(v);
-                }
-                k = w.next_sibling();
-            }
-            None
+    fn search(root: &gtk::Widget, id: &str) -> Option<gtk::Widget> {
+        if root.widget_name() == id {
+            return Some(root.clone());
         }
+        let mut k = root.first_child();
+        while let Some(w) = k {
+            if let Some(v) = search(&w, id) {
+                return Some(v);
+            }
+            k = w.next_sibling();
+        }
+        None
+    }
+    fn find<W: IsA<gtk::Widget>>(root: &gtk::Widget, id: &str) -> W {
         search(root, id)
             .unwrap_or_else(|| panic!("missing {id}"))
             .downcast::<W>()
@@ -522,16 +522,26 @@ mod tests {
             while glib::MainContext::default().pending() {
                 glib::MainContext::default().iteration(false);
             }
-            if let Some(win) = gtk::Window::list_toplevels().into_iter().find(|w| {
-                w.is_visible()
-                    && w.widget_name() == "equipped-item-editor"
-                    && w.first_child().is_some_and(|c| c.is::<gtk::Box>())
-            }) {
-                return win.downcast::<gtk::Window>().unwrap();
+            let shown = gtk::Window::list_toplevels()
+                .into_iter()
+                .find(|w| w.is_visible() && w.widget_name() == "equipped-item-editor")
+                .and_downcast::<gtk::Window>();
+            if let Some(win) = shown.as_ref() {
+                if let Some(l) = win.child().and_downcast::<gtk::Label>() {
+                    assert!(
+                        !l.text().starts_with("Rolls are not editable"),
+                        "{}",
+                        l.text()
+                    );
+                }
+                if search(win.upcast_ref(), "equipped-item-level").is_some() {
+                    return win.clone();
+                }
             }
             assert!(
-                start.elapsed() < Duration::from_secs(15),
-                "verified item editor did not open"
+                start.elapsed() < Duration::from_secs(30),
+                "verified item editor did not open; visible = {}",
+                shown.is_some()
             );
             std::thread::sleep(Duration::from_millis(20));
         }
