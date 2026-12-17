@@ -25,7 +25,7 @@ Pinned seed inputs, relative to the project root (not remote URLs):
 
 | Local input | Verified result |
 |---|---|
-| `My build/poe2-data/poe2.sqlite` | 24,714 catalog entries, 2,114 base-pool rows, 102,627 pool-mod rows; SHA-256 `b7c6a17005d01c080b89b3f8cc30fdbf6332ba503fbcbc7cb20088e118425195` |
+| `My build/poe2-data/poe2.sqlite` | 24,714 catalog entries, 2,114 base-pool rows, 102,627 pool-mod rows; SHA-256 `cec2dda7e9752565243ba03b99838835b6288c9c8e8b3562702e5242b45dad9a` |
 | `Linux app/sources/official-tree.json.gz` | Raw export 5,593 nodes, 12 entries for class data, 2,046 groups; decompressed SHA-256 `765bcfa6f95d7361d8f0dbd820a38b32fe0a02ecf616bfbac75eba4b8e0f5966`; [GGG export revision](https://github.com/grindinggear/poe2-skilltree-export/tree/73854d1d3484e99dac5a4f82f3b6e0ab9ee45c18) |
 | `My build/passive-tree/class-graphs.json` | Class-projection reference, not the whole raw graph; SHA-256 `002a2da046cdc9749d5f21d1d564dbd2c4dabf8921983d708cdfa5a5d82903ce` |
 | `My build/skill-editor/skill-damage.json` | SHA-256 `aa57078515c0f381eef565a43f7aa1111b9a1eb930fe60340f6be672eaa4ba6a` |

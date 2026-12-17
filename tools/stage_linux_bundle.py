@@ -17,7 +17,7 @@ ROOT = Path(__file__).resolve().parents[1]
 APP_ID = "io.github.demonmagus.Planner"
 BUNDLE = "demon-magus-linux"
 DATASET = "poe2-1.0.0.4-native-seed-v1"
-CATALOG_SHA = "b7c6a17005d01c080b89b3f8cc30fdbf6332ba503fbcbc7cb20088e118425195"
+CATALOG_SHA = "cec2dda7e9752565243ba03b99838835b6288c9c8e8b3562702e5242b45dad9a"
 TREE_SHA = "765bcfa6f95d7361d8f0dbd820a38b32fe0a02ecf616bfbac75eba4b8e0f5966"
 COUNTS = {
     "base-items.sqlite": {"entries": 3474},

@@ -12,7 +12,7 @@ web = root.parent / "My build"
 release = root / "data/poe2-1.0.0.4-native-seed-v1"
 manifest = json.loads((release / "manifest.json").read_text())
 assert manifest["schema"] == 1 and manifest["id"] == release.name
-assert manifest["catalog_sha256"] == "b7c6a17005d01c080b89b3f8cc30fdbf6332ba503fbcbc7cb20088e118425195"
+assert manifest["catalog_sha256"] == "cec2dda7e9752565243ba03b99838835b6288c9c8e8b3562702e5242b45dad9a"
 sha = lambda p: hashlib.sha256(p.read_bytes()).hexdigest()
 dbfile = release / "augments.sqlite"
 assert sha(dbfile) == manifest["files"]["augments.sqlite"]

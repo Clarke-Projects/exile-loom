@@ -29,7 +29,20 @@ fn run() -> catalog::Result<()> {
             );
             return Ok(());
         }
-        _ => return Err("Usage: cargo xtask build-data | verify | audit-rows | stage-layouts DIR | verify-layouts DIR".into()),
+        // Fingerprints for an arbitrary seed directory WITHOUT the verify gate —
+        // the anchor-regeneration path for a coordinated catalog migration:
+        // compute the new semantic rows, update sources/seed-row-fingerprints.json,
+        // then let build-data/verify enforce the pins as usual.
+        Some("audit-rows-at") => {
+            let dir = std::env::args_os().nth(2).ok_or("Pass a seed release directory.")?;
+            let dir = Path::new(&dir);
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&catalog::semantic::fingerprints(dir)?)?
+            );
+            return Ok(());
+        }
+        _ => return Err("Usage: cargo xtask build-data | verify | audit-rows | audit-rows-at DIR | stage-layouts DIR | verify-layouts DIR".into()),
     }
     println!("Verified seed catalog: {}", release.display());
     Ok(())
