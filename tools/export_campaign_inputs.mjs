@@ -40,7 +40,10 @@ const mapped = rows.map(([id,chapter,name,location,opts]) => {
     assert.equal(options.length,1);
     options[0].label="5% increased maximum Life";
   }
-  return {id,chapter,name,location,options};
+  const verifiedLocation = id==="hinekora-book"
+    ? "Trial of the Ancestors · claim from Navali after using Yama’s Silver Coin"
+    : location;
+  return {id,chapter,name,location:verifiedLocation,options};
 });
 assert.equal(mapped.flatMap(r=>r.options).reduce((a,r)=>a+r.campaign_weapon_set_points,0),24);
 const data = {ruleset:"1.0.0.4",source_sha256:createHash("sha256").update(file).digest("hex"),sources,rows:mapped};

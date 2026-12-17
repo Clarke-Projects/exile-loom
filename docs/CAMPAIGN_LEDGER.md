@@ -70,3 +70,27 @@ planner's schema-1 data applies its explicit `choices` only; unrelated portrait
 
 Verify: `node tools/export_campaign_inputs.mjs --check`;
 `cargo test --offline -p calc --lib campaign`.
+
+## 1.0 choice and item audit
+
+- **Clan Relics** has one active option. The two exact keys are still
+  clans/kabala and clans/sun; each grants one charm slot. Kabala adds
+  30% increased charges gained, Sun adds 30% increased effect duration.
+  [Game-data entry](https://poe2db.tw/us/Clan_Relics).
+- **Venom Draught** is a single choice group: Stone, Veil, or Clarity.
+  The neutral socket title describes the group rather than treating the
+  last option as the whole reward.
+- **Mysterious Vial** is the fixed Act 5 reward under Gemcrust Skull:
+  5% increased maximum Life. Its primary game flag
+  QuestFlagRewardPassiveWaterWheelVial-TitansHeadUsed also links the legacy
+  Molten One's Gift, so do not import two claims for the same benefit.
+  [Game-data entry](https://poe2db.tw/us/Mysterious_Vial).
+- Yama's Silver Coin leads to claiming the Tattoo from Navali in the
+  Trial of the Ancestors; the coin and tattoo are not two independent
+  passive-point rewards. [Quest objectives](https://poe2db.tw/us/Trial_of_the_Ancestors).
+- Native numeric inputs distinguish flat Life, increased Life/Mana, and
+  increased Mana regeneration. Unsupported exact effect fields are kept
+  as record-only data and are not passed off as calculated values.
+- No reward identity is inferred for the unnamed question-mark socket, or substitute
+  artwork for the environmental Eye of Hinekora and Goddess of Justice
+  markers. Current mappings do not change saved claims or passive points.
