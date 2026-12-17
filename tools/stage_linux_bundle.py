@@ -230,7 +230,7 @@ def stage(binary, release, images, bundle, mcp_binary=None, layouts=None, source
     # Public attribution only; image bytes are already embedded in Exile Loom.
     copy(hub_art / "hub-portraits.json", bundle / "hub-portraits.json")
     bonus = json.loads(original_file(hub_art / "bonus/manifest.json").read_text())
-    if bonus.get("schema") != 1 or len(bonus.get("entries", {})) != 37:
+    if bonus.get("schema") != 1 or len(bonus.get("entries", {})) != 39:
         raise ValueError("unrecognized passive reward art manifest")
     for relative, meta in bonus["entries"].items():
         if not re.fullmatch(r"(?:a[1-5][a-z]+|unknown)\.webp", relative):

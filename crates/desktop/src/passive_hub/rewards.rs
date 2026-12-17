@@ -101,9 +101,14 @@ const NATIVE: [NativeReward; campaign::HUB_SLOTS] = [
     ),
     icon!("flame", "a3flamecore", "a3flamecoreunallocated"),
     icon!("gemrot", "a3skull", "a3skullunallocated"),
-    // The extracted base art is exact. Preserve the recorded number rather
-    // than guessing how the Goddess's two highlight textures map to effects.
-    icon!("justice", "a4goddess", "a4goddessunallocated"),
+    // JusticeScaleActive1_ is Life (right); Active2 is Mana (left).
+    icon!(
+        "justice",
+        "a4goddess",
+        "a4goddessunallocated",
+        "a4goddessright",
+        "a4goddessleft"
+    ),
     icon!("lesson", "a4sharkfin", "a4sharkfinunallocated"),
     icon!("navali", "a4hinekora", "a4hinekoraunallocated"),
     icon!("tawhoa", "a4tattoodex", "a4tattoodexunallocated"),
