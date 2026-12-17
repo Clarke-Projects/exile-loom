@@ -1,3 +1,6 @@
+#[path = "passive_budget_view.rs"]
+mod passive_budget_view;
+use passive_budget_view::{Panel as PointsPanel, Points};
 #[path = "passive_hub.rs"]
 mod passive_hub;
 pub(super) use passive_hub::HubAccess;
@@ -15,7 +18,7 @@ use catalog::{Node, Tree};
 use gtk::prelude::*;
 use gtk4 as gtk;
 pub use passive_route::RouteState;
-use passive_route::{MAX_ASCENDANCY_BUDGET, MAX_BUDGET, RouteGraph};
+use passive_route::{MAX_BUDGET, RouteGraph};
 use passives as passive_route;
 use serde_json::Value;
 use std::cell::{Cell, RefCell};
@@ -377,17 +380,6 @@ fn start_id(class: &str) -> Option<&'static str> {
     }
 }
 
-fn route_text(graph: &RouteGraph, state: &RouteState) -> String {
-    let count = state.allocated.len();
-    let main = match state.main_budget() {
-        Some(b) if b == MAX_BUDGET => format!("Main {count}/{MAX_BUDGET}"),
-        Some(b) => format!("Main {count}/{b} (cap {MAX_BUDGET})"),
-        None => format!("Main {count}/– (cap {MAX_BUDGET})"),
-    };
-    let asc = graph.ascendancy_spent(state);
-    format!("{main} · Ascendancy {asc}/{MAX_ASCENDANCY_BUDGET}")
-}
-
 /// One-line label for a Find Routes option: point cost plus a shortened node
 /// chain, in the spirit of the HTML draft panel.
 fn route_label(data: &Tree, graph: &RouteGraph, r: &passive_route::Route) -> String {
@@ -420,6 +412,7 @@ pub struct PassiveEdit {
     pub save: Rc<dyn Fn(&RouteState) -> Result<(), String>>,
 }
 
+#[cfg(test)]
 pub fn page(release: &Path, build: &Value) -> gtk::Box {
     page_editable(release, build, None)
 }
@@ -486,12 +479,13 @@ fn project_layout(data: Tree, active: Option<&str>, centers: &mut BTreeMap<u64, 
         .collect();
     Tree { nodes, edges }
 }
+#[cfg(test)]
 pub fn page_editable(release: &Path, build: &Value, edit: Option<PassiveEdit>) -> gtk::Box {
-    page_inner(release, build, edit, false, None)
+    page_inner(release, build, edit, false, None, None)
 }
 
 pub(super) fn overview_preview(release: &Path, build: &Value) -> gtk::Box {
-    page_inner(release, build, None, true, None)
+    page_inner(release, build, None, true, None, None)
 }
 
 pub(super) fn with_hub(
@@ -500,7 +494,24 @@ pub(super) fn with_hub(
     edit: Option<PassiveEdit>,
     access: Option<HubAccess>,
 ) -> gtk::Box {
-    page_inner(release, build, edit, false, access)
+    page_inner(release, build, edit, false, access, None)
+}
+
+pub(super) fn with_scoped_points(
+    release: &Path,
+    build: &Value,
+    routes: &passives::weapon_sets::WeaponRoutes,
+    active: passives::weapon_sets::Set,
+    access: Option<HubAccess>,
+) -> gtk::Box {
+    page_inner(
+        release,
+        build,
+        None,
+        false,
+        access,
+        Some(Points::scoped(routes, active)),
+    )
 }
 
 fn page_inner(
@@ -509,6 +520,7 @@ fn page_inner(
     edit: Option<PassiveEdit>,
     inline: bool,
     access: Option<HubAccess>,
+    scoped_points: Option<Points>,
 ) -> gtk::Box {
     let shell = if inline { vertical(8) } else { content() };
     if !inline {
@@ -650,9 +662,11 @@ fn page_inner(
     shell.append(&status);
     if edit.is_none() && !inline {
         // Source-only projections and non-persistent windows have no editor.
-        shell.append(&label(
-            "This view is read-only. Open the saved build from Builds to edit its passive tree.",
-        ));
+        shell.append(&label(if scoped_points.is_some() {
+            "This graph shows the active set. Edit scoped points in Weapon routes."
+        } else {
+            "This view is read-only. Open the saved build from Builds to edit its passive tree."
+        }));
     }
     if ids_initial.len() > known {
         shell.append(&label(&format!(
@@ -687,7 +701,7 @@ fn page_inner(
     // current allocation, applied as whole routes under budget validation.
     let routes_btn = gtk::Button::with_label("Find routes");
     routes_btn.set_tooltip_text(Some(
-        "Shortest route from the current allocation plus distinct alternatives — the HTML planner's Find Routes.",
+        "Preview shortest and alternative routes from this allocation (Ctrl+Shift+R).",
     ));
     routes_btn.set_sensitive(false);
     let routes_store: Rc<RefCell<Vec<passive_route::Route>>> = Rc::new(RefCell::new(Vec::new()));
@@ -706,31 +720,106 @@ fn page_inner(
     routes_scroll.set_min_content_height(96);
     routes_scroll.set_policy(gtk::PolicyType::Never, gtk::PolicyType::Automatic);
     routes_scroll.set_visible(false);
-    let editor_controls = edit.as_ref().map(|(graph, state, _)| {
-        let row = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+    let history_tools = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+    if edit.is_some() {
+        history_tools.append(&undo_btn);
+        history_tools.append(&redo_btn);
+    }
+    if edit.is_some() || (!inline && hub.is_some()) {
+        shell.append(&history_tools);
+    }
+    let editor_controls = edit.as_ref().map(|(_, state, _)| {
         let budget = gtk::SpinButton::with_range(0., f64::from(MAX_BUDGET), 1.);
         budget.set_numeric(true);
         budget.set_value(f64::from(state.borrow().main_budget().unwrap_or(0)));
         budget.set_accessible_role(gtk::AccessibleRole::SpinButton);
+        budget.update_property(&[gtk::accessible::Property::Label("Main planning limit")]);
         budget.set_tooltip_text(Some(
             "Set an optional lower planning limit. The standard caps are 123 main and 8 separate Ascendancy points; they are not recorded earned points.",
         ));
-        let apply = gtk::Button::with_label("Set point budget");
-        let progress = label(&route_text(graph, &state.borrow()));
-        row.append(&label("Planning budget"));
-        row.append(&budget);
-        row.append(&apply);
-        row.append(&undo_btn);
-        row.append(&redo_btn);
-        row.append(&progress);
-        shell.append(&row);
-        (budget, apply, progress)
+        let apply = gtk::Button::with_label("Set cap");
+        apply.update_property(&[gtk::accessible::Property::Label("Set point budget")]);
+        let keys=gtk::EventControllerKey::new();
+        keys.set_propagation_phase(gtk::PropagationPhase::Capture);
+        keys.connect_key_pressed({
+            let b=apply.downgrade();
+            move |_,key,_,_|{
+                if matches!(key,gtk::gdk::Key::Return | gtk::gdk::Key::KP_Enter)
+                    && let Some(b)=b.upgrade(){
+                    b.emit_clicked();
+                    return gtk::glib::Propagation::Stop;
+                }
+                gtk::glib::Propagation::Proceed
+            }
+        });
+        budget.add_controller(keys);
+        (budget, apply)
     });
     let toolbar = gtk::Box::new(gtk::Orientation::Horizontal, 8);
     let query = gtk::SearchEntry::builder()
         .placeholder_text("Find by name, stat or ID")
         .hexpand(true)
         .build();
+    let points_panel = if inline {
+        None
+    } else {
+        let points = scoped_points
+            .or_else(|| {
+                edit.as_ref()
+                    .map(|(g, state, _)| Points::from_route(g, &state.borrow()))
+            })
+            .or_else(|| {
+                if build["kind"] == "external-reference" {
+                    return None;
+                }
+                let graph = RouteGraph::with_ascendancy(
+                    &data,
+                    class,
+                    active_ascendancy.as_deref().unwrap_or(""),
+                )
+                .ok()?;
+                let state = graph.seed_snapshot(&build["tree"]).ok()?;
+                Some(Points::from_route(&graph, &state))
+            })
+            .unwrap_or_default();
+        let shortcuts = gtk::EventControllerKey::new();
+        shortcuts.set_propagation_phase(gtk::PropagationPhase::Capture);
+        shortcuts.connect_key_pressed({
+            let (q, r) = (query.downgrade(), routes_btn.downgrade());
+            let cap = editor_controls.as_ref().map(|(input, _)| input.downgrade());
+            move |_, key, _, mods| {
+                if key == gtk::gdk::Key::f
+                    && mods.contains(gtk::gdk::ModifierType::CONTROL_MASK)
+                    && let Some(q) = q.upgrade()
+                {
+                    q.grab_focus();
+                    return gtk::glib::Propagation::Stop;
+                }
+                if matches!(key, gtk::gdk::Key::b | gtk::gdk::Key::B)
+                    && mods.contains(
+                        gtk::gdk::ModifierType::CONTROL_MASK | gtk::gdk::ModifierType::SHIFT_MASK,
+                    )
+                    && let Some(input) = cap.as_ref().and_then(|b| b.upgrade())
+                {
+                    input.grab_focus();
+                    return gtk::glib::Propagation::Stop;
+                }
+                if matches!(key, gtk::gdk::Key::r | gtk::gdk::Key::R)
+                    && mods.contains(
+                        gtk::gdk::ModifierType::CONTROL_MASK | gtk::gdk::ModifierType::SHIFT_MASK,
+                    )
+                    && let Some(r) = r.upgrade()
+                    && r.is_sensitive()
+                {
+                    r.emit_clicked();
+                    return gtk::glib::Propagation::Stop;
+                }
+                gtk::glib::Propagation::Proceed
+            }
+        });
+        shell.add_controller(shortcuts);
+        Some(PointsPanel::new(points, &query, editor_controls.as_ref()))
+    };
     let mode = gtk::DropDown::from_strings(&["Whole tree", "Main tree", "Allocated only"]);
     let zoom_in = gtk::Button::with_label("Zoom in");
     zoom_in.set_tooltip_text(Some(
@@ -768,7 +857,7 @@ fn page_inner(
         }
         shell.append(&wrapped);
     } else {
-        for w in controls {
+        for w in controls.into_iter().skip(1) {
             toolbar.append(w);
         }
         shell.append(&toolbar);
@@ -880,6 +969,10 @@ fn page_inner(
         overlay.set_vexpand(true);
         split.append(&overlay);
         let right = vertical(4);
+        right.set_hexpand(false);
+        if let Some(panel) = &points_panel {
+            right.append(panel.widget());
+        }
         right.append(&inspector);
         if edit.is_some() {
             // Keep the action on screen even when the description or list
@@ -1824,7 +1917,7 @@ fn page_inner(
             });
             tools.append(&centre);
             tools.append(&select);
-            side.append(&tools);
+            history_tools.append(&tools);
         }
     }
     let click = gtk::GestureClick::new();
@@ -2071,7 +2164,7 @@ fn page_inner(
             }
         });
     }
-    if let Some(((g, state, save), (budget, apply, progress))) = edit.zip(editor_controls) {
+    if let Some(((g, state, save), (budget, apply))) = edit.zip(editor_controls) {
         // Undo/redo history of the planned route, mirroring the HTML
         // commit()/undo stacks: every recorded change pushes a snapshot and a
         // fresh change after an undo drops the redo branch.
@@ -2090,13 +2183,12 @@ fn page_inner(
             })
         };
         let apply_state: Rc<dyn Fn(Result<RouteState, passive_route::Error>, bool)> = {
-            let (g, state, saved, ids, picked, progress, redraw, fit_plan, inspect, report) = (
+            let (g, state, saved, ids, picked, redraw, fit_plan, inspect, report) = (
                 g.clone(),
                 state.clone(),
                 save.clone(),
                 ids.clone(),
                 picked.clone(),
-                progress.downgrade(),
                 redraw.clone(),
                 fit_plan.downgrade(),
                 inspect.clone(),
@@ -2104,6 +2196,8 @@ fn page_inner(
             );
             let revision = revision.clone();
             let history = history.clone();
+            let points_panel = points_panel.clone();
+            let input = budget.downgrade();
             let refresh_history = refresh_history.clone();
             let marks_sync = marks_rc.clone();
             let marked_count_sync = marked_count.downgrade();
@@ -2135,15 +2229,22 @@ fn page_inner(
                 }
                 ids.replace(next.all_allocated());
                 revision.set(revision.get().wrapping_add(1));
+                let previous_cap = state.borrow().main_budget();
+                let next_cap = next.main_budget();
                 state.replace(next);
+                if previous_cap != next_cap
+                    && let Some(input) = input.upgrade()
+                {
+                    input.set_value(f64::from(next_cap.unwrap_or(0)));
+                }
                 let marks_now = state.borrow().marks.clone();
                 marks_sync.replace(marks_now.clone());
                 if let Some(mc) = marked_count_sync.upgrade() {
                     mc.set_text(&format!("{} marked", marks_now.len()));
                 }
                 refresh_history();
-                if let Some(progress) = progress.upgrade() {
-                    progress.set_text(&route_text(&g, &state.borrow()));
+                if let Some(panel) = &points_panel {
+                    panel.update(Points::from_route(&g, &state.borrow()));
                 }
                 if let Some(fit_plan) = fit_plan.upgrade() {
                     fit_plan.set_sensitive(!ids.borrow().is_empty());
@@ -2826,7 +2927,7 @@ mod gtk_tests {
         let commit = button("Allocate passive");
         assert!(!commit.is_sensitive());
         spin.set_value(2.);
-        button("Set point budget").emit_clicked();
+        button("Set cap").emit_clicked();
         assert_eq!(saved.borrow().len(), 1);
         assert!(commit.is_sensitive());
         deny.set(true);
@@ -2914,7 +3015,7 @@ mod gtk_tests {
         assert!(!redo.is_sensitive());
         assert!(!routes.is_sensitive());
         spin.set_value(3.);
-        button("Set point budget").emit_clicked();
+        button("Set cap").emit_clicked();
         // Budget changes are recorded like any other commit (HTML parity).
         assert!(undo.is_sensitive());
         pick("44871");

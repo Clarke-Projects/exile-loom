@@ -20,23 +20,26 @@ for i in {1..100}; do
   kill -0 "$app"; sleep .1
 done
 test -n "$id"
-xdotool windowsize "$id" 1700 950
+# Do not XResizeWindow while GTK/X11 is still submitting the first frame.
+sleep 1.3
 xdotool windowmove "$id" 0 0
-sleep 1.8
+sleep .35
+xdotool windowsize "$id" 1700 950
+sleep 1.5
 # Resizing the top level need not reset its camera. Explicitly fit the hub
 # at the measured 1700×950 allocation (body x22..1428, y339..907).
-xdotool mousemove --window "$id" 1487 881 click 1
+xdotool mousemove --window "$id" 176 267 click 1
 sleep .6
 import -window "$id" "$out/native-hub.png"
 db="$out/data/demon-magus/builds-v1.sqlite"
 before="$(sqlite3 -readonly "$db" 'select count(*) from route_drafts; select count(*) from campaign_ledgers;')"
-# First confirmed reward, Gemrot Skull, offset +80,+202 at 139%.
-xdotool mousemove --window "$id" 805 825
+# First reward of batch two, Head of the Winter Wolf, offset +80,-206 at 139%.
+xdotool mousemove --window "$id" 805 418
 sleep 1.2
 import -window root "$out/native-reward-hover.png"
 # The in-canvas card is beside the selected socket (not just its outline).
 for image in native-hub native-reward-hover; do
-  magick "$out/$image.png" -crop 205x180+833+700 +repage -depth 8 RGB:"$out/$image.rgb"
+  magick "$out/$image.png" -crop 205x180+833+350 +repage -depth 8 RGB:"$out/$image.rgb"
 done
 python3 - "$out/native-hub.rgb" "$out/native-reward-hover.rgb" <<'ASSERT'
 from pathlib import Path
@@ -48,8 +51,8 @@ ASSERT
 rm "$out/native-hub.rgb" "$out/native-reward-hover.rgb"
 if command -v tesseract >/dev/null && tesseract --list-langs 2>/dev/null | grep -qx eng; then
   tesseract "$out/native-reward-hover.png" stdout 2>/dev/null >"$out/native-hover.txt"
-  grep -qi 'Gemrot Skull' "$out/native-hover.txt"
-  grep -qi '30 to Spirit' "$out/native-hover.txt"
+  grep -qi 'Head of the Winter Wolf' "$out/native-hover.txt"
+  grep -qi '10% to Cold Resistance' "$out/native-hover.txt"
 fi
 xdotool click 1
 dialog=''
@@ -62,7 +65,7 @@ test -n "$dialog"
 sleep .55
 import -window "$dialog" "$out/native-socket.png"
 if command -v tesseract >/dev/null && tesseract --list-langs 2>/dev/null | grep -qx eng; then
-  tesseract "$out/native-socket.png" stdout 2>/dev/null | grep -qi 'Gemrot Skull'
+  tesseract "$out/native-socket.png" stdout 2>/dev/null | grep -qi 'Head of the Winter Wolf'
 fi
 after="$(sqlite3 -readonly "$db" 'select count(*) from route_drafts; select count(*) from campaign_ledgers;')"
 test "$before" = "$after"

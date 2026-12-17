@@ -276,3 +276,50 @@ tooltip.gear-hover-shell, tooltip.gear-hover-shell > box {
 .hub-choice-number { color: #eed69e; min-width: 1.3em; font-weight: bold; }
 
 .hub-reward-effect { color: #b7adff; }
+
+/* Passive tree point plaques: dark inlay, warm brass trim, independent pools. */
+.poe-point-panel {
+    padding: 5px;
+    background: linear-gradient(160deg, #393127 0%, #171511 27%, #211b13 75%, #100e0b 100%);
+    border: 1px solid #736140;
+    border-radius: 6px;
+    box-shadow: inset 0 0 0 2px #15120f, inset 0 0 0 3px #443820;
+}
+.poe-point-plaque {
+    min-height: 27px;
+    padding: 1px 5px;
+    background: linear-gradient(180deg, #2d2519 0%, #18150f 43%, #11100d 49%, #1c170f 100%);
+    border: 1px solid #726044;
+    border-radius: 4px;
+    box-shadow: inset 0 0 0 1px #11100c, inset 0 -1px 0 1px #473923;
+}
+.poe-point-plaque.point-set-one, .poe-point-plaque.point-set-two {
+    background: linear-gradient(180deg, #221e16, #10100e);
+    border-color: #514638;
+}
+.poe-point-plaque.point-asc { border-radius: 13px; }
+.poe-point-emblem {
+    color: #dec789;
+    font: bold 16px serif;
+    min-width: 22px;
+}
+.point-set-one .poe-point-emblem { color: #df8375; }
+.point-set-two .poe-point-emblem { color: #b0c471; }
+.poe-point-title { color: #f0dfb0; font: bold 1em serif; }
+.poe-point-caption { color: #c4b8a0; font-size: .79em; }
+.poe-point-value { color: #fbedd1; font: bold 1.15em serif; }
+.poe-point-search {
+    color: #eee1c6;
+    background: #100e0c;
+    border: 1px solid #655638;
+    border-radius: 3px;
+}
+.poe-point-controls spinbutton, .poe-point-controls button {
+    background: linear-gradient(180deg, #393020, #201b12);
+    border-color: #786240;
+    color: #efdfb9;
+}
+.poe-point-controls button:disabled {
+    color: #8e8474;
+    border-color: #514638;
+}

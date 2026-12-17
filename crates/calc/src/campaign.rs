@@ -423,17 +423,20 @@ mod tests {
     #[test]
     fn verified_hub_evidence_uses_canonical_options_without_inferring_claims() {
         let mut document = empty("example").unwrap();
-        document["hub_markers"] = json!({"0":"gemrot","7":"beira","15":"crowbell"});
+        document["hub_markers"] = json!({"4":"gemrot","7":"una","15":"crowbell"});
         let effective = effective_hub_links(&document).unwrap();
-        assert_eq!(verified_hub_rewards().len(), 7);
+        assert_eq!(verified_hub_rewards().len(), 13);
         assert_eq!(effective.get(&7), Some(&"gemrot"));
         assert_eq!(effective.get(&13), Some(&"ngamahu"));
         assert_eq!(effective.get(&15), Some(&"crowbell"));
-        assert!(!effective.contains_key(&0));
-        assert_eq!(marker_links(&document).unwrap().get(&7), Some(&"beira"));
+        assert!(!effective.contains_key(&4));
+        assert_eq!(effective.get(&0), Some(&"beira"));
+        assert_eq!(effective.get(&3), Some(&"clans"));
+        assert_eq!(effective.get(&6), Some(&"flame"));
+        assert_eq!(marker_links(&document).unwrap().get(&7), Some(&"una"));
         assert_eq!(evaluate(&document).unwrap().totals, Totals::default());
         assert!(link_marker(&document, 7, None).is_err());
-        assert!(link_marker(&document, 0, Some("tawhoa")).is_err());
+        assert!(link_marker(&document, 4, Some("tawhoa")).is_err());
         let after = set(&document, "gemrot", State::Claimed("claim")).unwrap();
         assert_eq!(evaluate(&after).unwrap().totals.spirit, 30);
         assert_eq!(
@@ -444,15 +447,15 @@ mod tests {
     #[test]
     fn hub_links_validate_and_never_grant_stats_or_points() {
         let original = empty("build-12").unwrap();
-        let reward = evaluate(&original).unwrap().rows[0].id;
-        let linked = link_marker(&original, 0, Some(reward)).unwrap();
-        assert_eq!(marker_links(&linked).unwrap().get(&0), Some(&reward));
+        let reward = "crowbell";
+        let linked = link_marker(&original, 4, Some(reward)).unwrap();
+        assert_eq!(marker_links(&linked).unwrap().get(&4), Some(&reward));
         assert_eq!(evaluate(&linked).unwrap().totals, Totals::default());
         assert_eq!(linked["claims"], original["claims"]);
-        assert!(link_marker(&linked, 1, Some(reward)).is_err());
+        assert!(link_marker(&linked, 14, Some(reward)).is_err());
         assert!(link_marker(&linked, HUB_SLOTS, Some(reward)).is_err());
-        assert!(link_marker(&linked, 1, Some("not-in-catalog")).is_err());
-        assert_eq!(link_marker(&linked, 0, None).unwrap(), original);
+        assert!(link_marker(&linked, 14, Some("not-in-catalog")).is_err());
+        assert_eq!(link_marker(&linked, 4, None).unwrap(), original);
     }
     #[test]
     fn unknown_never_inferred_and_scope_roundtrips() {

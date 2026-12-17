@@ -2,6 +2,104 @@
   "schema": 1,
   "slots": [
     {
+      "slot": 0,
+      "id": "beira",
+      "title": "Head of the Winter Wolf",
+      "options": [
+        {
+          "id": "claim",
+          "lines": [
+            "+10% to Cold Resistance"
+          ]
+        }
+      ]
+    },
+    {
+      "slot": 1,
+      "id": "gembloom",
+      "title": "Gembloom Skull",
+      "options": [
+        {
+          "id": "claim",
+          "lines": [
+            "+30 to Spirit"
+          ]
+        }
+      ]
+    },
+    {
+      "slot": 2,
+      "id": "candlemass",
+      "title": "Candlemass’ Essence",
+      "options": [
+        {
+          "id": "claim",
+          "lines": [
+            "+20 to maximum Life"
+          ]
+        }
+      ]
+    },
+    {
+      "slot": 3,
+      "id": "clans",
+      "title": "Clan Relics",
+      "options": [
+        {
+          "id": "kabala",
+          "lines": [
+            "+1 Charm Slot",
+            "30% increased Charm Charges gained"
+          ]
+        },
+        {
+          "id": "sun",
+          "lines": [
+            "30% increased Charm Effect Duration",
+            "+1 Charm Slot"
+          ]
+        }
+      ]
+    },
+    {
+      "slot": 5,
+      "id": "draught",
+      "title": "Venom Draught of Clarity",
+      "options": [
+        {
+          "id": "stone",
+          "lines": [
+            "25% increased Stun Threshold"
+          ]
+        },
+        {
+          "id": "veil",
+          "lines": [
+            "30% increased Elemental Ailment Threshold"
+          ]
+        },
+        {
+          "id": "clarity",
+          "lines": [
+            "25% increased Mana Regeneration Rate"
+          ]
+        }
+      ]
+    },
+    {
+      "slot": 6,
+      "id": "flame",
+      "title": "The Flame Core",
+      "options": [
+        {
+          "id": "claim",
+          "lines": [
+            "+10% to Fire Resistance"
+          ]
+        }
+      ]
+    },
+    {
       "slot": 7,
       "id": "gemrot",
       "title": "Gemrot Skull",

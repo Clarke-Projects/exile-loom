@@ -8,9 +8,15 @@ Edits are saved to the same build and feed its calculated views. Published guide
 
 - Scroll to zoom around the pointer; drag to pan. Click the minimap to reposition, and use its cyan outline to see the viewport.
 - **Whole tree**, **Main tree** and **Allocated only** filter the graph without mutating the plan. **Fit allocation** is unavailable for an empty plan. **Class start** jumps to the graph's actual class root.
-- **Center hub** fits the in-game frame and portrait. Click a reward socket on its rim, or use **Reward sockets** in the inspector. Seven screenshot-verified sockets show the game’s reward and every option on hover or click. They start unrecorded; a screenshot highlight is not a saved choice. On a local character build, use **Save reward choice** to change the checklist explicitly, or manually match a remaining unknown socket to the name shown by the game. Viewing or matching never records a claim or spends points. Scoped, display-only effects are still identified as unmodeled. The bundled build shows the ring but does not record character claims.
+- **Center hub** fits the in-game frame and portrait. Click a reward socket on its rim, or use **Reward sockets** in the inspector. Thirteen screenshot-verified sockets show the game’s reward and every option on hover or click. They start unrecorded; a screenshot highlight is not a saved choice. On a local character build, use **Save reward choice** to change the checklist explicitly, or manually match a remaining unknown socket to the name shown by the game. Viewing or matching never records a claim or spends points. Scoped, display-only effects are still identified as unmodeled. The bundled build shows the ring but does not record character claims.
 - Search by name, stat text or game ID. Enter opens the best match; activate a result to inspect it. The inspector reports the exact game ID, allocation state, ascendancy ID if applicable, and pinned passive lines.
 - At closer zoom levels, the canvas uses the original active/inactive icon atlas and matching frames. The inspector also uses the exact atlas rectangle. Missing art uses a neutral graph marker rather than borrowed artwork.
+
+## Point panel
+
+The right rail uses game-inspired brass plaques for Skill Points, red Weapon Set I, green Weapon Set II, and Ascendancy Points. The large value is the remaining planning allowance; the smaller figure is spent/cap. Use **Plan cap → Set cap** (or Enter) to apply an ordinary planning limit. Search is directly beneath the plaques. **Ctrl+F**, **Ctrl+Shift+B** and **Ctrl+Shift+R** focus search, focus the editable cap and preview routes, respectively, when the tree has focus.
+
+A weapon-set row shows remaining points only for an explicitly recorded, validated scoped route. With no scoped route it shows a dash instead of a fabricated allowance. The main figure in a scoped projection counts shared plus the active set; it does not add either weapon-set cap to the main pool. None of the counters represents campaign points earned in the game.
 
 ## Source and limits
 

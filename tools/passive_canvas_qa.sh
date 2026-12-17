@@ -35,14 +35,14 @@ click 743 87 1.4
 click 743 87 1.6
 capture "Editable tree"
 xdotool windowfocus --sync "$id"; sleep .7
-click 162 267 .2
+click 848 391 .2
 xdotool key ctrl+a
 xdotool type 3
-xdotool key Return
-click 319 267 .6
+click 970 391 .6
 capture "Budget set"
 focus_node(){
- click 123 310 .2
+ xdotool key ctrl+f
+ sleep .2
  xdotool key ctrl+a
  xdotool type "$1"
  sleep .45
@@ -75,8 +75,10 @@ focus_node '#18845'
 node_click .45
 assert_route nonadjacent '' ''
 capture 'Unpreviewed route'
-# Find routes is the third inspector action for this exact Spell Damage node.
-click 885 601 .75
+# The budget panel anchors above the scrollable inspector. Use the same
+# public shortcut as the Find routes button rather than its scroll position.
+xdotool key ctrl+shift+r
+sleep .75
 capture 'Previewed route'
 assert_route preview '' ''
 cmp "$out/nonadjacent.txt" "$out/preview.txt"
@@ -112,9 +114,9 @@ capture "Three connected points"
 focus_node '#55807'
 node_click .55
 assert_route over-budget 4739,18845,1755 4739
-click 419 268 .55
+click 45 268 .55
 assert_route undo 4739,18845 4739
-click 481 268 .55
+click 106 268 .55
 assert_route redo 4739,18845,1755 4739
 xdotool key alt+F4
 wait "$app" || true
@@ -129,6 +131,7 @@ test -n "$id"; sleep 3
 click 743 87 .9
 assert_route reopened 4739,18845,1755 4739
 capture "Reopened tree"
+click 841 533 .2
 focus_node '#4739'
 xdotool mousemove --window "$id" 389 "$(centre_y)" keydown Shift click 1 keyup Shift
 sleep .55; kill -0 "$app"

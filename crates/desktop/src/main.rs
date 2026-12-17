@@ -243,7 +243,16 @@ fn tree_and_campaign(
                         };
                         let projected = weapon_view::projection(&model, &routes, set);
                         graph_state.replace(Some(cached));
-                        replace_page(host, &passive_view::page(&release, &projected));
+                        replace_page(
+                            host,
+                            &passive_view::with_scoped_points(
+                                &release,
+                                &projected,
+                                &routes,
+                                set,
+                                access.clone(),
+                            ),
+                        );
                     } else {
                         let error = content();
                         error.append(&label(
@@ -1676,6 +1685,12 @@ mod session_tests {
             .find(|w| w.title().as_deref() == Some("Campaign reward socket"))
             .unwrap();
         let form = dialog.child().unwrap();
+        find(&form, |w| w.widget_name() == "campaign-hub-slot")
+            .unwrap()
+            .downcast::<gtk::DropDown>()
+            .unwrap()
+            .set_selected(4);
+        settle();
         let drop = find(&form, |w| w.widget_name() == "campaign-hub-reward")
             .unwrap()
             .downcast::<gtk::DropDown>()
@@ -1686,8 +1701,8 @@ mod session_tests {
         let (rev, doc) = db.load_campaign(build.id).unwrap().unwrap();
         let report = campaign::evaluate(&doc).unwrap();
         let links = campaign::marker_links(&doc).unwrap();
-        let id = *links.get(&0).unwrap();
-        assert_eq!(report.rows[0].id, id);
+        let id = *links.get(&4).unwrap();
+        assert_eq!(id, "crowbell");
         assert!(report.rows.iter().all(|r| r.state == State::Unknown));
         assert_eq!(report.totals, campaign::Totals::default());
         assert!(db.load_route(build.id).unwrap().is_none());
@@ -1706,6 +1721,12 @@ mod session_tests {
             .find(|w| w.title().as_deref() == Some("Campaign reward socket"))
             .unwrap();
         let form = reopened.child().unwrap();
+        find(&form, |w| w.widget_name() == "campaign-hub-slot")
+            .unwrap()
+            .downcast::<gtk::DropDown>()
+            .unwrap()
+            .set_selected(4);
+        settle();
         assert!(
             find(&form, |w| w
                 .downcast_ref::<gtk::Label>()
@@ -1774,6 +1795,24 @@ mod session_tests {
         let window = app.active_window().unwrap();
         let root = window.child().unwrap();
         settle();
+        let panel = find(&root, |w| w.widget_name() == "poe-point-panel").unwrap();
+        assert!(
+            (220..=275).contains(&panel.width()),
+            "the point panel cannot steal canvas width: {}",
+            panel.width()
+        );
+        let pool = |key, text| {
+            let row = find(&panel, |w| w.widget_name() == key).unwrap();
+            find(&row, |w| {
+                w.downcast_ref::<gtk::Label>()
+                    .is_some_and(|l| l.text() == text)
+            })
+            .is_some()
+        };
+        assert!(pool("poe-points-main", "3") && pool("poe-points-main", "120/123"));
+        assert!(pool("poe-points-asc", "0") && pool("poe-points-asc", "8/8"));
+        assert!(pool("poe-points-set-one", "—") && pool("poe-points-set-two", "—"));
+        assert!(find(&panel, |w| w.is::<gtk::SearchEntry>()).is_some());
         let tree = catalog::tree(&release).unwrap();
         let graph = passives::RouteGraph::with_ascendancy(&tree, "Witch", "Infernalist").unwrap();
         let source = db.builtin_plan().unwrap();
@@ -1804,6 +1843,7 @@ mod session_tests {
         allocate.emit_clicked();
         settle();
         let saved = passives::RouteState::from_json(&db.load_route(0).unwrap().unwrap().1).unwrap();
+        assert!(pool("poe-points-main", "2") && pool("poe-points-main", "121/123"));
         assert!(saved.allocated.contains(&target));
         assert_eq!(saved.ascendancy, baseline.ascendancy);
         assert_eq!(db.list().unwrap().len(), 1);
