@@ -1,0 +1,75 @@
+#!/usr/bin/env bash
+# Read-only project audit except for the configured Cargo cache and report dir.
+# Fails closed for missing tools, malformed output, or failed required checks.
+set -euo pipefail
+out="${1:?Usage: tools/project_audit.sh OUTPUT_DIRECTORY}"
+mkdir -p "$out"
+out="$(cd "$out" && pwd)"
+cd "$(dirname -- "$0")/.."
+export PYTHONDONTWRITEBYTECODE=1 PYTEST_DISABLE_PLUGIN_AUTOLOAD=1
+export CARGO_INCREMENTAL="${CARGO_INCREMENTAL:-0}"
+export CARGO_PROFILE_DEV_DEBUG="${CARGO_PROFILE_DEV_DEBUG:-0}"
+export CARGO_PROFILE_TEST_DEBUG="${CARGO_PROFILE_TEST_DEBUG:-0}"
+failed=0
+run() {
+    local name="$1" code=0
+    shift
+    "$@" >"$out/$name.log" 2>&1 || code=$?
+    if (( code == 0 )); then
+        printf 'PASS %s\n' "$name"
+    else
+        printf 'FAIL %s (%s): %s/%s.log\n' "$name" "$code" "$out" "$name"
+        failed=1
+    fi
+}
+python_ast() {
+    python3 - <<'PY'
+import ast
+from pathlib import Path
+import subprocess
+
+files = sorted(Path(name.decode()) for name in subprocess.check_output(
+    ["git", "ls-files", "-z", "--", "*.py"]).split(b"\0") if name)
+for path in files:
+    ast.parse(path.read_bytes(), filename=str(path))
+print(f"Parsed {len(files)} tracked Python sources with stdlib ast.")
+PY
+}
+python_compile() {
+    PYTHONPYCACHEPREFIX="$out/pycache" PYTHONDONTWRITEBYTECODE=0 \
+        python3 -m compileall -q tools tests/python
+    printf '%s\n' 'Python compilation finished.'
+}
+rust_ast_review() {
+    local status=0
+    ast-grep run -l rust -p 'let _ = $CALL;' crates --json=stream >"$out/rust-ignored-results.jsonl" || status=$?
+    # ast-grep returns 1 for a successful scan with no matches.
+    if (( status > 1 )); then return "$status"; fi
+    printf 'Reviewed structural inventory: %s ignored-result patterns. These are review candidates, not automatically defects.\n' \
+        "$(wc -l <"$out/rust-ignored-results.jsonl")"
+}
+workspace_clippy() {
+    timeout 240 bacon --headless --offline --no-listen -E -j workspace-audit
+}
+source_integrity() {
+    git fsck --full --no-dangling &&
+    cargo xtask verify &&
+    cargo xtask verify-layouts "$PWD/data/layouts-73854d1d-v1"
+}
+run git-diff git diff --check HEAD
+run rustfmt cargo fmt --all -- --check
+run python-ast python_ast
+run python-compilation python_compile
+run ruff ruff check --no-cache tools tests/python
+run ty ty check tools tests/python
+run pytest pytest -q -p no:cacheprovider
+run ast-grep rust_ast_review
+run source-integrity source_integrity
+run bacon workspace_clippy
+# Bacon observes the job; quitting Bacon itself is not evidence that Clippy ran.
+if ! grep -Fxq 'EXILE_LOOM_CLIPPY_STATUS=0' "$out/bacon.log"; then
+    echo 'FAIL Bacon did not report a successful Clippy run'
+    failed=1
+fi
+run rust-tests cargo test --locked --offline --workspace
+exit "$failed"

@@ -1,0 +1,7 @@
+default_job = "workspace-audit"
+
+[jobs.workspace-audit]
+command = ["bash", "-c", "cargo clippy --locked --offline --workspace --all-targets --all-features; code=$?; echo EXILE_LOOM_CLIPPY_STATUS=$code; exit $code"]
+need_stdout = true
+on_success = "quit"
+on_failure = "quit"
