@@ -91,14 +91,6 @@
       "sha256": "23f787d0c4038d97a8253e059fc9a10555e09dfe0131a0cffa9f4162c9da8e34",
       "asset": "a4goddess.dds"
     },
-    "a4goddessleft.webp": {
-      "sha256": "c9d0a233c5354aca9f13dce4c5df69cf49f1b1760ae843ad666f3a08f35a786f",
-      "asset": "a4goddessleft.dds"
-    },
-    "a4goddessright.webp": {
-      "sha256": "6cd20ede70bd8fe2ec837e7f085b9c781e8be87b9e5095bdb93482e4ff96b7fe",
-      "asset": "a4goddessright.dds"
-    },
     "a4goddessunallocated.webp": {
       "sha256": "ced56bab5aee2be0c2658a7e4e6c60b964e1843abf7b8342c0fd59597262ff72",
       "asset": "a4goddessunallocated.dds"
