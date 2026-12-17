@@ -1155,6 +1155,93 @@ mod tests {
 
     #[test]
     #[ignore = "requires a local GTK display"]
+    fn native_shared_skill_system_crosses_attack_spell_and_persistent_builds() {
+        gtk::init().unwrap();
+        let db = Rc::new(Store::memory().unwrap());
+        let release = catalog::default_release();
+        let catalog = Catalog::new(&release);
+        let id = |name| {
+            catalog::search_gems(&release, Module::Skills, name)
+                .unwrap()
+                .into_iter()
+                .find(|m| m.name == name && catalog.socketable_skill(&m.id).is_some())
+                .unwrap()
+                .id
+        };
+        let attack = db
+            .create("Shared attack QA", "Warrior", "Titan", false)
+            .unwrap();
+        let spell = db
+            .create("Shared spell QA", "Sorceress", "Stormweaver", false)
+            .unwrap();
+        let id_blade = id("Sunder");
+        let id_spark = id("Spark");
+        let id_buff = id("Wind Dancer");
+        let warrior = Controller::open(&attack, &release, db.clone(), Rc::new(|_| {})).unwrap();
+        let sorceress = Controller::open(&spell, &release, db.clone(), Rc::new(|_| {})).unwrap();
+        let mace = catalog::equipment_picker_entries(&release, Module::Bases).unwrap().into_iter()
+            .find(|e| e.category == "One Hand Maces" &&
+                catalog.gear(&e.id).is_some() &&
+                serde_json::from_str::<Value>(&e.detail).unwrap()["properties"]["physical_damage_max"].is_number()
+            ).unwrap().id;
+        warrior
+            .edit(|w, r| {
+                w.place_skill(0, &id_blade, r)?;
+                w.set_planned_gem_level(0, Some(20), r)?;
+                w.equip_base(Slot::MainHand, Some(&mace), r)
+            })
+            .unwrap();
+        sorceress
+            .edit(|w, r| {
+                w.place_skill(0, &id_spark, r)?;
+                w.place_skill(1, &id_buff, r)?;
+                Ok(())
+            })
+            .unwrap();
+        let a = gem_board(warrior.clone());
+        let b = gem_board(sorceress.clone());
+        let txt = |root: &gtk::Box, name| {
+            fn collect(node: &gtk::Widget) -> String {
+                if let Some(label) = node.downcast_ref::<gtk::Label>() {
+                    return label.text().to_string();
+                }
+                let mut out = String::new();
+                let mut child = node.first_child();
+                while let Some(w) = child {
+                    out.push_str(&collect(&w));
+                    out.push(' ');
+                    child = w.next_sibling();
+                }
+                out
+            }
+            collect(&find(root.upcast_ref(), name).unwrap_or_else(|| panic!("missing {name}")))
+        };
+        let weapon = txt(&a, "draft-gem-calculation-0");
+        assert!(
+            weapon.contains("Wave") && weapon.contains("Shockwave"),
+            "{weapon}"
+        );
+        let spark = txt(&b, "draft-gem-calculation-0");
+        assert!(
+            spark.contains("Lightning") && spark.contains("Cold"),
+            "{spark}"
+        );
+        assert_eq!(
+            txt(&b, "draft-gem-base-cost-1"),
+            "Base Spirit reservation: 30"
+        );
+        warrior
+            .edit(|w, r| w.equip_base(Slot::MainHand, None, r))
+            .unwrap();
+        while gtk::glib::MainContext::default().iteration(false) {}
+        assert!(txt(&a, "draft-gem-calculation-unavailable-0").contains("weapon"));
+        assert!(txt(&b, "draft-gem-calculation-0").contains("Lightning"));
+        let (_, saved_spell) = db.load_workspace(spell.id, &release).unwrap().unwrap();
+        assert_eq!(saved_spell.loadout.groups().len(), 2);
+    }
+
+    #[test]
+    #[ignore = "requires a local GTK display"]
     fn native_clickable_draft_gem_sockets_save_one_build() {
         gtk::init().unwrap();
         let db = Rc::new(Store::memory().unwrap());
