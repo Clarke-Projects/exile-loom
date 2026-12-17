@@ -1027,7 +1027,23 @@ pub(crate) mod tests {
         assert_eq!(active_at(&base, &run.0).unwrap(), None);
         let prepared = prepare_official(&pulled_fixture()).unwrap();
         let wanted = prepared.receipt();
+        let mut previous = prepare_official(&pulled_fixture()).unwrap();
+        previous.rows.retain(|row| {
+            !matches!(
+                row,
+                PatchRow::CurrentUniqueTemplateLine { .. } | PatchRow::SkillEvidence { .. }
+            )
+        });
+        let previous = install_at(previous, &base, &run.0).unwrap().path;
+        let old_manifest = std::fs::read(previous.join("manifest.json")).unwrap();
+        assert_eq!(active_at(&base, &run.0).unwrap(), Some(previous.clone()));
+        assert!(applied_receipt(&base, &previous).unwrap().skills.is_empty());
         let installed = install_at(prepared, &base, &run.0).unwrap();
+        assert_eq!(
+            std::fs::read(previous.join("manifest.json")).unwrap(),
+            old_manifest
+        );
+        catalog::verify_supported_100c(&previous).unwrap();
         assert!(installed.changed);
         assert!(installed.path.ends_with(catalog::PATCH_100C_V3_SNAPSHOT));
         assert_eq!(
