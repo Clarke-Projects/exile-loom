@@ -65,6 +65,11 @@ pub struct Augment {
     categories: BTreeMap<String, Vec<String>>,
     limited: bool,
 }
+impl Augment {
+    pub fn limited_to_one(&self) -> bool {
+        self.limited
+    }
+}
 pub type Catalog = BTreeMap<String, Augment>;
 // An absent item is unrecorded in the worksheet. An explicit None is a
 // user-declared open socket, not an inferred capacity from the source build.
@@ -172,7 +177,7 @@ pub fn effect<'a>(item: Item, aug: &'a Augment) -> Option<&'a [String]> {
         .or_else(|| {
             if matches!(
                 item.category,
-                "Body Armour" | "Helmet" | "Gloves" | "Boots" | "Focus"
+                "Body Armour" | "Helmet" | "Gloves" | "Boots" | "Focus" | "Shield"
             ) {
                 aug.categories.get("Armour")
             } else {

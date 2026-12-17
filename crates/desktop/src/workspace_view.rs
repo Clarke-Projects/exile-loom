@@ -15,6 +15,7 @@ use std::{
     rc::{Rc, Weak},
 };
 mod gem_board;
+pub mod socket_editor;
 pub use gem_board::gem_board;
 type Changed = Rc<dyn Fn(&Workspace)>;
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;

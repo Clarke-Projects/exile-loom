@@ -36,3 +36,23 @@ no evidence at all; the owned corrupted Bones of Ullr retains its recorded
 unknown contents. An un-applied worksheet isn't shown as a socketed result.
 Approved ordinary runes can be explicitly applied to a copied plan with two explicitly confirmed ordinary sockets on the reviewed Sacramental Robe and one on other reviewed items; no special or unverified effects
 are added. Exported build backups retain the validated worksheet and placements.
+
+## Editable native builds
+
+In **Equipment**, select an equipped ordinary item and choose **Edit item
+sockets**. Record its count (including an explicit zero) and choose a pinned
+compatible augment, an empty socket, or an occupied socket with unknown
+contents. This records a plan; it does not simulate adding sockets, infer
+count from rarity, or imply changes in PoE. Unique/special/corrupted and
+socket-bonded rules are not inferred. The picker uses the same reviewed
+augment catalog and ordinary effect text as the worksheet.
+
+The record is bound to the exact equipped base and saved with the build:
+weapons are independent per set, and body/helmet/gloves/boots are shared.
+Updating exact rolls on the same base keeps the record; replacing the base
+drops the old slot record. Native backups preserve these records and validate
+them against the equipped item and catalog on import. Equipment displays the
+augment icon and checked effect text. The draft character sheet applies the
+checked Fire/Cold Resistance rune effects only when the recorded character
+level meets their pinned requirement. Other effects are identified as not
+counted rather than added to partial totals.

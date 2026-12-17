@@ -2,8 +2,13 @@
 use catalog::{Entry, Module};
 use loadout::{Compatibility, Draft, GearClass, GearSpec, GemKind, GemSpec, ItemKind, Resolver};
 use serde_json::{Value, json};
-use std::{cell::RefCell, collections::BTreeMap, path::Path};
+use std::{
+    cell::{OnceCell, RefCell},
+    collections::BTreeMap,
+    path::Path,
+};
 
+pub mod item_sockets;
 pub mod rules;
 pub mod skill_slots;
 
@@ -29,12 +34,14 @@ fn verified_base_properties(base: &Entry, details: &Value) -> Value {
 pub struct Catalog<'a> {
     root: &'a Path,
     by_id: RefCell<BTreeMap<(u8, String), Option<Entry>>>,
+    socket_catalog: OnceCell<std::result::Result<sockets::Catalog, String>>,
 }
 impl<'a> Catalog<'a> {
     pub fn new(root: &'a Path) -> Self {
         Self {
             root,
             by_id: RefCell::new(BTreeMap::new()),
+            socket_catalog: OnceCell::new(),
         }
     }
     pub fn entry(&self, m: Module, id: &str) -> Option<Entry> {
@@ -338,6 +345,7 @@ pub struct Workspace {
     /// preserves the older ordinary draft choices on pre-migration workspaces.
     pub scope_attributes: Option<BTreeMap<String, passives::Attribute>>,
     pub(crate) ordinary_items: Vec<EquippedOrdinary>,
+    pub(crate) item_sockets: Vec<item_sockets::Record>,
 }
 impl Default for Workspace {
     fn default() -> Self {
@@ -350,17 +358,31 @@ impl Default for Workspace {
             jewels: None,
             scope_attributes: None,
             ordinary_items: Vec::new(),
+            item_sockets: Vec::new(),
         }
     }
 }
 impl Workspace {
     pub fn to_json(&self) -> Value {
-        if !self.ordinary_items.is_empty() || self.scope_attributes.is_some() {
-            return json!({"schema":4,"level":self.level,"loadout":self.loadout.to_json(),
+        if !self.ordinary_items.is_empty()
+            || self.scope_attributes.is_some()
+            || !self.item_sockets.is_empty()
+        {
+            let mut doc = json!({"schema":4,"level":self.level,"loadout":self.loadout.to_json(),
             "scope_attributes":self.scope_attributes.as_ref().map(|attrs|attrs.iter().map(|(id,a)|(id,a.name())).collect::<BTreeMap<_,_>>()),
             "weapon_scope":self.weapon_scope,"weapon_view":self.weapon_view.max(1),
             "swap_gear":self.swap_gear.as_ref().map(Draft::to_json),"jewels":self.jewels,
             "ordinary_items":self.ordinary_items.iter().map(|r|json!({"slot":r.slot.key(),"set":r.set,"item":r.document})).collect::<Vec<_>>()});
+            if !self.item_sockets.is_empty() {
+                doc["schema"] = json!(5);
+                doc["item_sockets"] = json!(
+                    self.item_sockets
+                        .iter()
+                        .map(item_sockets::Record::to_json)
+                        .collect::<Vec<_>>()
+                );
+            }
+            return doc;
         }
         if self.swap_gear.is_some() || self.jewels.is_some() || self.weapon_view == 2 {
             return json!({"schema":3,"level":self.level,"loadout":self.loadout.to_json(),
@@ -380,6 +402,7 @@ impl Workspace {
             2 => 5,
             3 => 7,
             4 => 9,
+            5 => 10,
             _ => return Err("Invalid loadout schema.".into()),
         };
         let keys = [
@@ -392,6 +415,7 @@ impl Workspace {
             "jewels",
             "ordinary_items",
             "scope_attributes",
+            "item_sockets",
         ];
         if v.as_object()
             .is_none_or(|o| o.len() != fields || keys[..fields].iter().any(|k| !o.contains_key(*k)))
@@ -457,7 +481,7 @@ impl Workspace {
         } else {
             None
         };
-        let scope_attributes = if schema == 4 && !v["scope_attributes"].is_null() {
+        let scope_attributes = if schema >= 4 && !v["scope_attributes"].is_null() {
             let input = v["scope_attributes"]
                 .as_object()
                 .filter(|o| o.len() <= 256)
@@ -501,7 +525,7 @@ impl Workspace {
         };
         let loadout = checked(&v["loadout"], p)?;
         let mut ordinary_items = Vec::new();
-        if schema == 4 {
+        if schema >= 4 {
             let entries = v["ordinary_items"]
                 .as_array()
                 .filter(|a| a.len() <= 12)
@@ -557,7 +581,7 @@ impl Workspace {
                 ordinary_items.push(record);
             }
         }
-        Ok(Self {
+        let mut workspace = Self {
             level,
             loadout,
             weapon_scope,
@@ -566,7 +590,27 @@ impl Workspace {
             jewels,
             scope_attributes,
             ordinary_items,
-        })
+            item_sockets: Vec::new(),
+        };
+        if schema == 5 {
+            let rows = v["item_sockets"]
+                .as_array()
+                .filter(|rows| (1..=9).contains(&rows.len()))
+                .ok_or("Malformed saved item socket groups.")?
+                .iter()
+                .map(item_sockets::Record::parse)
+                .collect::<super::Result<Vec<_>>>()?;
+            workspace.validate_item_sockets(&rows, &Catalog::new(p))?;
+            workspace.item_sockets = rows;
+        }
+        Ok(workspace)
+    }
+    pub fn equipped_craft(&self, slot: loadout::Slot, set: u8) -> Option<&Value> {
+        let set = equip_scope(slot, set);
+        self.ordinary_items
+            .iter()
+            .find(|r| r.slot == slot && r.set == set)
+            .map(|r| &r.document)
     }
     pub fn equip_base(
         &mut self,
@@ -575,11 +619,20 @@ impl Workspace {
         r: &Catalog<'_>,
     ) -> super::Result<()> {
         let set = equip_scope(slot, self.weapon_view);
+        let old = if set == 2 {
+            self.swap_gear.as_ref().and_then(|d| d.equipped(slot))
+        } else {
+            self.loadout.equipped(slot)
+        };
+        let changed = old != id;
         if set == 2 {
             let alt = self.swap_gear.clone().unwrap_or_default();
             self.swap_gear = Some(alt.equip(slot, id, r)?);
         } else {
             self.loadout = self.loadout.equip(slot, id, r)?;
+        }
+        if changed {
+            self.item_sockets.retain(|r| r.slot != slot || r.set != set);
         }
         self.ordinary_items
             .retain(|record| record.slot != slot || record.set != set);
@@ -632,6 +685,7 @@ impl Workspace {
                         view["craft_stats"]=json!(record.rolls.iter().flat_map(|r|r.stats.iter().map(move |(k,v)|json!([k,v,r.modifier]))).collect::<Vec<_>>());
                     }
                 }
+                self.project_sockets(s, set, &r, &mut view);
                 Some(view)
             })
             .collect()

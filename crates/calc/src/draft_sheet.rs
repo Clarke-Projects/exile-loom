@@ -311,6 +311,35 @@ pub fn evaluate(i: Input<'_>) -> Result<Sheet, &'static str> {
                 }
             }
         }
+        for stat in item["socket_stats"].as_array().into_iter().flatten() {
+            if let (
+                Some(key @ ("base_fire_damage_resistance_%" | "base_cold_damage_resistance_%")),
+                Some(amount),
+                Some(source),
+            ) = (
+                stat[0].as_str(),
+                stat[1].as_i64().filter(|n| (1..=100).contains(n)),
+                stat[2].as_str(),
+            ) {
+                typed(&mut mods, key, amount);
+                let element = if key == "base_fire_damage_resistance_%" {
+                    "Fire"
+                } else {
+                    "Cold"
+                };
+                sources.push(format!(
+                    "{name}: +{amount}% {element} Resistance · {source}"
+                ));
+            }
+        }
+        omitted.extend(
+            item["socket_notes"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_str)
+                .map(|note| format!("{name}: {note}")),
+        );
         if sceptre {
             if let Some([low, _]) = number(&p["spirit"]).filter(|[a, b]| a == b) {
                 let total = low * (100 + local_spirit).max(0) / 100;

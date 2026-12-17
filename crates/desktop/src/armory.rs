@@ -348,9 +348,10 @@ fn item_rows(i: &Value) -> Vec<(DetailTone, String)> {
             rows.push((DetailTone::Note, "No sockets recorded.".into()));
         }
         for (ix, data) in records.iter().enumerate() {
+            let shown = i["socket_details"].get(ix).unwrap_or(data);
             let status = match data["state"].as_str() {
                 Some("empty") => "Empty".to_owned(),
-                Some("filled") => data["name"]
+                Some("filled") => shown["name"]
                     .as_str()
                     .or_else(|| data["id"].as_str())
                     .unwrap_or("Filled; identity not recorded")
@@ -358,6 +359,14 @@ fn item_rows(i: &Value) -> Vec<(DetailTone, String)> {
                 _ => "Occupied marker recorded; contents unknown".to_owned(),
             };
             rows.push((DetailTone::Note, format!("Socket {}: {status}", ix + 1)));
+            for effect in shown["effects"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_str)
+            {
+                rows.push((DetailTone::Note, effect.into()));
+            }
         }
     }
     if !i["sockets"].is_array() {
