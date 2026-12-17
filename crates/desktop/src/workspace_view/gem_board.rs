@@ -311,6 +311,13 @@ fn skill_result(
                 }
             }
             out.append(&headline);
+            if report.parts.len() == 1
+                && report.parts[0].dps_kind == Some(DpsKind::BaseDamageOverTime)
+            {
+                out.append(&note(
+                    "No Plunge hit: this weapon set needs a two-handed sword with known base damage.",
+                ));
+            }
             let details = vertical(3);
             for part in report.parts {
                 if let Some(note_text) = part.note {
