@@ -55,10 +55,10 @@ fn handle(s: &mut TcpStream, hosts: &[String], server: &mut Server) -> io::Resul
             return Ok(());
         }
         bytes.extend_from_slice(&chunk[..n]);
-        if let Some(i) = bytes.windows(4).position(|w| w == b"\r\n\r\n") {
-            if i + 4 <= HEADER_LIMIT {
-                break i + 4;
-            }
+        if let Some(i) = bytes.windows(4).position(|w| w == b"\r\n\r\n")
+            && i + 4 <= HEADER_LIMIT
+        {
+            break i + 4;
         }
         if bytes.len() >= HEADER_LIMIT {
             return reply(s, "431 Request Header Fields Too Large", "", b"");

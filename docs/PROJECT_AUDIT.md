@@ -7,7 +7,7 @@ native matrix, so it avoids running the same headless tests twice.
 
 - **Bacon** runs locked, offline Clippy on every Rust workspace target and
   feature. The audit checks the child Cargo exit marker: Bacon can exit cleanly
-  after a failed job. Lint warnings remain visible in the report.
+  after a failed job. Warnings fail this gate and remain visible in the report.
 - **Python AST**, **Python compilation**, **Ruff**, **ty** and **pytest** cover
   the first-party Python tools and tests, without writing caches into source
   directories. `ast` means the Python standard-library parser, not a second
