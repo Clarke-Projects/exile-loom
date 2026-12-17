@@ -33,52 +33,82 @@ pub fn relative_path(binding: &str) -> Option<&str> {
             .all(|b| b.is_ascii_digit() || matches!(b, b'a'..=b'f')))
     .then_some(s)
 }
-pub fn picture_scaled(binding: &str, alt: &str, request: i32, size: i32) -> Option<gtk::Picture> {
-    let path = asset_root().join(relative_path(binding)?);
-    let tex = CACHE.with_borrow_mut(|cache| {
-        if let Some(i) = cache.iter().position(|(p, s, _)| p == &path && s == &size) {
+fn texture(path: PathBuf, max_edge: Option<i32>) -> Option<gtk::gdk::Texture> {
+    let edge = max_edge.unwrap_or(0);
+    CACHE.with_borrow_mut(|cache| {
+        if let Some(i) = cache.iter().position(|(p, s, _)| p == &path && *s == edge) {
             let hit = cache.remove(i)?;
             let texture = hit.2.clone();
             cache.push_front(hit);
             return Some(texture);
         }
-        let p = gtk::gdk_pixbuf::Pixbuf::from_file_at_scale(&path, size, size, true).ok()?;
+        let p = if edge > 0 {
+            gtk::gdk_pixbuf::Pixbuf::from_file_at_scale(&path, edge, edge, true)
+        } else {
+            gtk::gdk_pixbuf::Pixbuf::from_file(&path)
+        }
+        .ok()?;
         let t = gtk::gdk::Texture::for_pixbuf(&p);
-        cache.push_front((path, size, t.clone()));
+        cache.push_front((path, edge, t.clone()));
         if cache.len() > 256 {
             cache.pop_back();
         }
         Some(t)
-    })?;
-    let img = gtk::Picture::for_paintable(&tex);
+    })
+}
+fn scaled(path: PathBuf, alt: &str, request: i32, size: i32) -> Option<gtk::Picture> {
+    let img = gtk::Picture::for_paintable(&texture(path, Some(size))?);
     img.set_size_request(request, request);
     img.set_can_shrink(true);
     img.set_alternative_text(Some(alt));
     Some(img)
 }
+pub fn picture_scaled(binding: &str, alt: &str, request: i32, size: i32) -> Option<gtk::Picture> {
+    scaled(
+        asset_root().join(relative_path(binding)?),
+        alt,
+        request,
+        size,
+    )
+}
 
-/// Decode the exact original asset once. Codex thumbnails and detail views
-/// share the native pixel texture even when their logical display sizes differ.
-pub(super) fn codex_picture(binding: &str, alt: &str, size: i32) -> Option<gtk::Widget> {
-    let path = asset_root().join(relative_path(binding)?);
-    let tex = CACHE.with_borrow_mut(|cache| {
-        if let Some(i) = cache.iter().position(|(p, s, _)| p == &path && *s == 0) {
-            let hit = cache.remove(i)?;
-            let texture = hit.2.clone();
-            cache.push_front(hit);
-            return Some(texture);
-        }
-        let p = gtk::gdk_pixbuf::Pixbuf::from_file(&path).ok()?;
-        let t = gtk::gdk::Texture::for_pixbuf(&p);
-        cache.push_front((path, 0, t.clone()));
-        if cache.len() > 256 {
-            cache.pop_back();
-        }
-        Some(t)
-    })?;
-    let image = contained_inner(tex.upcast(), size, true);
+fn native_pixels(path: PathBuf, alt: &str, size: i32) -> Option<gtk::Widget> {
+    let image = contained_inner(texture(path, None)?.upcast(), size, true);
     image.update_property(&[gtk::accessible::Property::Label(alt)]);
     Some(image)
+}
+
+/// Both active catalog and older isolated snapshots resolve only their own
+/// reviewed patch art. No import may supply a cache path or a network URL.
+pub(super) fn patched_picture(
+    release: &Path,
+    module: catalog::Module,
+    id: &str,
+    alt: &str,
+    request: i32,
+    size: i32,
+) -> Option<gtk::Picture> {
+    let art = crate::patch_artwork::cached_art(release, module, id)?;
+    scaled(art.path, alt, request, size)
+}
+
+/// Decode exact original pixels, with active provenance separated from the
+/// bundled pin. Codex thumbnails and detail share the same texture.
+pub(super) fn codex_picture(
+    release: &Path,
+    module: catalog::Module,
+    id: &str,
+    binding: Option<&str>,
+    alt: &str,
+    size: i32,
+) -> Option<(gtk::Widget, Option<&'static str>)> {
+    if let Some(art) = crate::patch_artwork::cached_art(release, module, id) {
+        if let Some(image) = native_pixels(art.path, alt, size) {
+            return Some((image, Some(art.source)));
+        }
+    }
+    let path = asset_root().join(relative_path(binding?)?);
+    Some((native_pixels(path, alt, size)?, None))
 }
 
 fn crisp_display_width(layout_width: f64, source_width: i32, scale: i32) -> f64 {

@@ -156,6 +156,22 @@ fn mini(s: &str) -> gtk::Label {
     l
 }
 pub(super) fn safe_art(i: &Value, sz: i32, texture: i32) -> Option<gtk::Picture> {
+    let id = i["id"].as_str().unwrap_or("");
+    let module = if id.starts_with("unique:") {
+        catalog::Module::Uniques
+    } else {
+        catalog::Module::Bases
+    };
+    if let Some(art) = crate::catalog_art::patched_picture(
+        &crate::build_view::overview_release(),
+        module,
+        id,
+        text(i, "name"),
+        sz,
+        texture,
+    ) {
+        return Some(art);
+    }
     i["art"]
         .as_str()
         .and_then(|a| boxed_art_scaled(a, text(i, "name"), sz, texture))

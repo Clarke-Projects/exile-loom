@@ -29,9 +29,19 @@ fn mode(which: u32) -> Browse {
     MODES.get(which as usize).unwrap_or(&MODES[0]).1
 }
 
-fn art(e: &Entry, size: i32) -> Option<gtk::Widget> {
+fn art(
+    release: &Path,
+    mode: Browse,
+    e: &Entry,
+    size: i32,
+) -> Option<(gtk::Widget, Option<&'static str>)> {
+    let module = match mode {
+        Browse::Items(_) if e.id.starts_with("unique:") => Module::Uniques,
+        Browse::Items(_) => Module::Bases,
+        Browse::Records(module) => module,
+    };
     let v = serde_json::from_str::<serde_json::Value>(&e.detail).ok()?;
-    catalog_art::codex_picture(v["art"].as_str()?, &e.name, size)
+    catalog_art::codex_picture(release, module, &e.id, v["art"].as_str(), &e.name, size)
 }
 
 fn populate(
@@ -63,7 +73,7 @@ fn populate(
                 row.set_margin_bottom(6);
                 row.set_margin_start(8);
                 row.set_margin_end(8);
-                if let Some(pic) = art(e, 32) {
+                if let Some((pic, _)) = art(release, mode, e, 32) {
                     row.append(&pic);
                 }
                 let b = vertical(3);
@@ -505,6 +515,7 @@ pub(super) fn page(release: &Path) -> gtk::Box {
     {
         let rows = rows.clone();
         let reply_release = release.to_owned();
+        let art_scope = picker.downgrade();
         list.connect_row_selected(move |_, row| {
             let r = rows.borrow();
             let selected = row.and_then(|selected| r.get(selected.index() as usize));
@@ -512,10 +523,15 @@ pub(super) fn page(release: &Path) -> gtk::Box {
                 artwork.remove(&w);
             }
             if let Some(e) = selected {
-                let paint = art(e, 150);
+                let paint = art_scope
+                    .upgrade()
+                    .and_then(|p| art(&reply_release, mode(p.selected()), e, 150));
                 artwork.set_visible(paint.is_some());
-                if let Some(p) = paint {
+                if let Some((p, source)) = paint {
                     artwork.append(&p);
+                    if let Some(source) = source {
+                        artwork.append(&gtk::LinkButton::with_label(source, "Patch art source"));
+                    }
                 }
             } else {
                 artwork.set_visible(false);
