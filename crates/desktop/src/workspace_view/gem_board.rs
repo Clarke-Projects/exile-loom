@@ -854,7 +854,7 @@ mod tests {
             search.emit_by_name::<()>("activate", &[]);
             d
         };
-        let save = |d: &gtk::Window| {
+        let save = |d: &gtk::Widget| {
             find(d, "draft-socket-picker-save")
                 .unwrap()
                 .downcast::<gtk::Button>()
@@ -902,7 +902,7 @@ mod tests {
         save(&d);
         for root in [&overview, &skill_page] {
             assert_eq!(node_text(root, "draft-gem-level-0"), "Base gem level 10");
-            assert!(!node_text(root, "draft-gem-base-cost-0").contains("9 Mana"));
+            assert!(node_text(root, "draft-gem-base-cost-0").contains("32 Mana"));
         }
         // The sword lives in Set II; it must not affect Set I calculations.
         ctrl.edit(|w, r| {
