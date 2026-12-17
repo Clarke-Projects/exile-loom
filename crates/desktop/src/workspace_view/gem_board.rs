@@ -220,7 +220,10 @@ fn summary(
                 verified_ids,
                 Some(&detail),
                 &items,
-                passives,
+                calc::damage::DraftEffects {
+                    passive_hits: passives,
+                    rank: Some(&projected.rank),
+                },
             );
             card.append(&skill_result(
                 i, &detail, level, report, &projected, passives,

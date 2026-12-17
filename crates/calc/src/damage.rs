@@ -231,6 +231,12 @@ fn note_sources(report: &mut SkillReport, supports: &[String], allowed: &[&str])
     );
 }
 
+#[derive(Clone, Copy)]
+pub struct DraftEffects<'a> {
+    pub passive_hits: &'a HitModifiers,
+    pub rank: Option<&'a crate::skill_system::SkillRank>,
+}
+
 /// A selected draft gem needs a recorded base level. All returned rows are
 /// base references or explicitly labeled partial projections, never the
 /// complete build's effective damage or activation/requirement verification.
@@ -259,7 +265,10 @@ pub fn draft_with_weapon(
         catalog_detail,
         main_hand,
         &[],
-        &HitModifiers::default(),
+        DraftEffects {
+            passive_hits: &HitModifiers::default(),
+            rank: None,
+        },
     )
 }
 
@@ -280,7 +289,10 @@ pub fn draft_from_equipment(
         supports,
         catalog_detail,
         equipment,
-        &HitModifiers::default(),
+        DraftEffects {
+            passive_hits: &HitModifiers::default(),
+            rank: None,
+        },
     )
 }
 
@@ -292,7 +304,7 @@ pub fn draft_with_build_effects(
     supports: &[String],
     catalog_detail: Option<&Value>,
     equipment: &[Value],
-    passive_hits: &HitModifiers,
+    effects: DraftEffects<'_>,
 ) -> Result<SkillReport, &'static str> {
     let mut slots = std::collections::BTreeSet::new();
     if equipment
@@ -310,7 +322,7 @@ pub fn draft_with_build_effects(
         catalog_detail,
         main_hand,
         equipment,
-        passive_hits,
+        effects,
     )
 }
 
@@ -370,8 +382,9 @@ fn draft_calculation(
     catalog_detail: Option<&Value>,
     main_hand: Option<&Value>,
     equipment: &[Value],
-    passive_hits: &HitModifiers,
+    effects: DraftEffects<'_>,
 ) -> Result<SkillReport, &'static str> {
+    let passive_hits = effects.passive_hits;
     let level = base_level.ok_or("Record this skill’s base gem level to calculate a result.")?;
     if !(1..=20).contains(&level) {
         return Err("Base gem level must be from 1 to 20.");
@@ -380,44 +393,89 @@ fn draft_calculation(
     if supports.iter().any(|id| !seen.insert(id.as_str())) {
         return Err("The draft contains a duplicate support.");
     }
-    let attack_multiplier = passive_hits.physical_attack_multiplier();
-    if skill_id == BLADE_PLUNGE {
-        return blade_plunge_draft(level, supports, catalog_detail, main_hand, passive_hits);
-    }
     if let Some(attack) = weapon_attacks::curve(skill_id) {
-        if attack_multiplier == 1.0 {
-            return weapon_attacks::evaluate(attack, level, supports, main_hand, equipment);
+        let wide = passive_hits.attack_wide_multiplier();
+        let physical = passive_hits.physical_attack_multiplier();
+        let modeled: &[&str] = if effects.rank.is_some_and(|rank| {
+            rank.sources
+                .iter()
+                .any(|s| s.starts_with("Physical Mastery:"))
+        }) {
+            &[PHYSICAL_MASTERY]
+        } else {
+            &[]
+        };
+        let report = if let Some(rank) = effects.rank {
+            weapon_attacks::evaluate_with_rank(
+                attack,
+                rank.effective,
+                rank.sources.clone(),
+                supports,
+                modeled,
+                main_hand,
+                equipment,
+                wide,
+                physical,
+            )
+        } else if physical != 1. {
+            weapon_attacks::evaluate_with_multiplier(
+                attack, level, supports, main_hand, equipment, physical,
+            )
+        } else {
+            weapon_attacks::evaluate(attack, level, supports, main_hand, equipment)
         }
-        let mut report = weapon_attacks::evaluate_with_multiplier(
-            attack,
-            level,
-            supports,
-            main_hand,
-            equipment,
-            attack_multiplier,
-        )?;
-        report.sources.push(
-            "Recognized unconditional passive lines (scope-filtered for the attack subtotal):"
-                .into(),
-        );
-        report
-            .sources
-            .extend(passive_hits.sources().iter().cloned());
-        return Ok(report);
+        .map(|mut report| {
+            if wide != 1. || physical != 1. {
+                report.sources.push(
+                    "Recognized unconditional passive lines (scope-filtered for this subtotal):"
+                        .into(),
+                );
+                report
+                    .sources
+                    .extend(passive_hits.sources().iter().cloned());
+            }
+            report
+        });
+        if skill_id == BLADE_PLUNGE {
+            let effective = effects.rank.map_or_else(
+                || report.as_ref().map_or(level, |r| r.effective_level),
+                |r| r.effective,
+            );
+            return blade_plunge_draft(effective, catalog_detail, report);
+        }
+        return report;
     }
     if skill_id != ENTANGLE {
-        let mut r = base_reference(skill_id, level)
+        let effective = effects.rank.map_or(level, |r| r.effective);
+        let mut r = base_reference(skill_id, effective)
             .ok_or("No checked damage curve is available for this exact skill and level.")?;
+        if let Some(rank) = effects.rank {
+            r.sources.extend(rank.sources.iter().cloned());
+        }
         note_sources(&mut r, supports, &[]);
         return Ok(r);
     }
-    let (gear_levels, gear_sources) = entangle_gear_levels(equipment);
-    let mastery = seen.contains(PHYSICAL_MASTERY);
-    let effective = level + gear_levels + u64::from(mastery);
+    let (effective, gear_sources, mastery) = if let Some(rank) = effects.rank {
+        (
+            rank.effective,
+            rank.sources.clone(),
+            rank.sources
+                .iter()
+                .any(|s| s.starts_with("Physical Mastery:")),
+        )
+    } else {
+        let (gear_levels, gear_sources) = entangle_gear_levels(equipment);
+        let mastery = seen.contains(PHYSICAL_MASTERY);
+        (
+            level + gear_levels + u64::from(mastery),
+            gear_sources,
+            mastery,
+        )
+    };
     let mut r = base_reference(ENTANGLE, effective)
         .ok_or("No checked Entangle damage curve is available at the resulting effective level.")?;
     r.sources.extend(gear_sources);
-    if mastery {
+    if mastery && effects.rank.is_none() {
         r.sources.push("Physical Mastery: +1 to Level of Supported Physical Skills (pinned RePoE 1.0.0.4 and PoB2 v0.26.0).".into());
     }
     let heft = seen.contains(HEFT);
@@ -494,19 +552,12 @@ fn draft_calculation(
     Ok(r)
 }
 
-// PathOfBuilding-PoE2 v0.26.0, src/Data/Skills/act_str.lua,
-// BladePlungePlayer.levels[1..20].baseMultiplier, in whole percentages.
-// The same exact record requires Two Hand Sword; no axe or sword-name heuristic.
-const BLADE_PLUNGE_COEFFICIENTS: [u8; 20] = [
-    30, 33, 36, 40, 43, 46, 49, 52, 55, 57, 60, 63, 66, 70, 73, 77, 81, 85, 89, 94,
-];
-
+// Blood Ground is an exact stance-dependent DoT component, independent
+// of whether a weapon hit could be calculated in the active set.
 fn blade_plunge_draft(
     level: u64,
-    supports: &[String],
     detail: Option<&Value>,
-    main_hand: Option<&Value>,
-    passive_hits: &HitModifiers,
+    weapon_report: Result<SkillReport, &'static str>,
 ) -> Result<SkillReport, &'static str> {
     let effect = draft_effect(detail, "BladePlungePlayer")
         .ok_or("No verified Blade Plunge catalog action was supplied.")?;
@@ -540,67 +591,24 @@ fn blade_plunge_draft(
     blood.dps_kind = Some(DpsKind::BaseDamageOverTime);
     blood.kind = Basis::BaseReference;
     blood.note = Some("Base physical damage over time while in Blood Stance, not a hit or assumed stance/encounter uptime.".into());
-    let coefficient = BLADE_PLUNGE_COEFFICIENTS[(level - 1) as usize];
-    let mut r = SkillReport {
+    let mut r = weapon_report.unwrap_or_else(|reason| SkillReport {
         name: "Blade Plunge".into(),
         actor: Actor::Player,
         effective_level: level,
         count: None,
-        parts: vec![blood],
-        sources: vec![
-            format!(
-                "Pinned RePoE 1.0.0.4 Blade Plunge / Blood Ground level {level}: {blood_dps} base physical damage per second."
-            ),
-            format!(
-                "Pinned PoB2 v0.26.0 BladePlungePlayer: Two Hand Sword required, {coefficient}% weapon base hit at level {level}."
-            ),
-        ],
-    };
+        parts: Vec::new(),
+        sources: vec![format!("No Plunge attack hit shown: {reason}")],
+    });
+    r.parts.push(blood);
+    r.sources.push(format!(
+        "Pinned RePoE 1.0.0.4 Blade Plunge / Blood Ground level {level}: {blood_dps} base physical damage per second."
+    ));
     if let Some(cost) = row["costs"]["ManaPerMinute"]
         .as_u64()
         .filter(|&n| n <= 100_000)
     {
         r.sources.push(format!("Catalog base cost: {cost} Mana/minute while channeling ({:.2} Mana/s before attack speed or any modifiers).", cost as f64 / 60.));
     }
-    let weapon = main_hand.filter(|w| {
-        w["slot"] == "main" && w["category"] == "Two Hand Swords" && w["catalog_base_units"] == true
-    });
-    let base_damage = weapon.and_then(|w| {
-        let min = w["properties"]["physical_damage_min"].as_f64()?;
-        let max = w["properties"]["physical_damage_max"].as_f64()?;
-        if (0.0..=10_000.).contains(&min) && (min..=10_000.).contains(&max) {
-            Some((min, max))
-        } else {
-            None
-        }
-    });
-    if let (Some((min, max)), Some(weapon)) = (base_damage, weapon) {
-        let passive_mult = passive_hits.physical_attack_multiplier();
-        let scale = f64::from(coefficient) / 100. * passive_mult;
-        let (low, high) = ((min * scale).round(), (max * scale).round());
-        if passive_mult != 1.0 {
-            r.sources.push(format!(
-                "Verified unconditional Physical attack passives: ×{passive_mult:.2}."
-            ));
-            r.sources.extend(passive_hits.sources().iter().cloned());
-        }
-        let mut p = hit(
-            "Plunge · base weapon hit".into(),
-            low,
-            high,
-            Some((low + high) / 2.),
-        );
-        p.kind = Basis::DraftSubtotal;
-        p.note = Some("Only the selected sword’s base Physical weapon damage; excludes local rolls, other damage types, supports, crit and Buried Blade hits.".into());
-        r.parts.insert(0, p);
-        r.sources.push(format!(
-            "{}: {min}–{max} verified base Physical weapon damage × {coefficient}%.",
-            weapon["name"].as_str().unwrap_or("Selected sword")
-        ));
-    } else {
-        r.sources.push("No Plunge attack hit shown: select a two-handed sword with verified base Physical damage in the active weapon set.".into());
-    }
-    note_sources(&mut r, supports, &[]);
     Ok(r)
 }
 

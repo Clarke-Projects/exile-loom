@@ -69,6 +69,10 @@ impl HitModifiers {
         self.multiplier(self.spell, damage)
     }
 
+    pub fn attack_wide_multiplier(&self) -> f64 {
+        (1. + (self.global + self.attack) / 100.).max(0.)
+    }
+
     pub fn physical_attack_multiplier(&self) -> f64 {
         self.multiplier(self.attack, DamageType::Physical)
     }

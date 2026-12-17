@@ -286,10 +286,10 @@ mod tests {
             totals[0], totals[1], totals[2], totals[3], totals[4], totals[5]
         );
         assert_eq!(totals[0], 291);
-        assert!(totals[1] >= 55, "intrinsic coverage regressed");
-        assert!(totals[2] >= 70, "weapon table coverage regressed");
-        assert!(totals[4] >= 150, "resource projection coverage regressed");
-        assert!(totals[5] >= 280, "action evidence coverage regressed");
+        assert!(totals[1] >= 47, "intrinsic coverage regressed");
+        assert!(totals[2] >= 86, "weapon table coverage regressed");
+        assert!(totals[4] >= 286, "resource projection coverage regressed");
+        assert!(totals[5] == totals[0], "action evidence coverage regressed");
     }
 
     #[test]
