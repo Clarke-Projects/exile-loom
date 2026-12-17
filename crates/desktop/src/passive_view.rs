@@ -2531,18 +2531,13 @@ fn page_inner(
                             let outcome = file
                                 .path()
                                 .ok_or_else(|| "Select a local .json file.".to_string())
-                                .and_then(|path| {
-                                    std::fs::read(&path).map_err(|e| e.to_string())
-                                })
+                                .and_then(|path| std::fs::read(&path).map_err(|e| e.to_string()))
                                 .and_then(|bytes| parse_route_import(&bytes));
                             match outcome {
                                 Ok(imported) => {
                                     if let Err(e) = g.validate(&imported) {
                                         if let Some(n) = notice.upgrade() {
-                                            n.set_text(&format!(
-                                                "Import rejected: {}",
-                                                e.note()
-                                            ));
+                                            n.set_text(&format!("Import rejected: {}", e.note()));
                                         }
                                         return;
                                     }
@@ -3749,7 +3744,10 @@ mod gtk_tests {
         );
         assert!(after.marks.contains("44871"), "reset keeps marks");
         assert_eq!(after.budget, Some(3), "reset keeps the planning budget");
-        assert!(after.attributes.is_empty(), "reset clears attribute choices");
+        assert!(
+            after.attributes.is_empty(),
+            "reset clears attribute choices"
+        );
         assert!(
             all.iter().any(|w| w
                 .downcast_ref::<gtk::Label>()
@@ -3772,11 +3770,10 @@ mod gtk_tests {
         );
         let ro = widgets(read_only.upcast_ref());
         assert!(
-            ro.iter()
-                .all(|w| !matches!(
-                    w.widget_name().as_str(),
-                    "passive-reset-tree" | "passive-export-route" | "passive-import-route"
-                )),
+            ro.iter().all(|w| !matches!(
+                w.widget_name().as_str(),
+                "passive-reset-tree" | "passive-export-route" | "passive-import-route"
+            )),
             "read-only projections expose no reset/export/import"
         );
         win.close();
