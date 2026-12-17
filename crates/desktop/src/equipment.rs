@@ -499,12 +499,12 @@ pub fn page(
                 match result {
                     Ok(next) => {
                         build.replace(next.clone());
-                        updated(next);
-                        s.set_text(if apply {
+                        let success = if apply {
                             "Verified ordinary runes saved and applied to this build."
                         } else {
                             "Applied runes cleared. Worksheet entries preserved."
-                        });
+                        };
+                        s.set_text(&updated(next).err().unwrap_or_else(|| success.into()));
                     }
                     Err(e) => s.set_text(&e.to_string()),
                 }
