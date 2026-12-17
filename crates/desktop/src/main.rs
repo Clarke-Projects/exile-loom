@@ -2065,7 +2065,7 @@ mod session_tests {
         };
         let headhunter = show_record("Headhunter");
         for expected in [
-            "Path of Building template\nBase type: Heavy Belt",
+            "Verified current variant\nBase type: Heavy Belt",
             "Implicit modifiers",
             "Has (1-3) Charm Slot",
             "(20-30)% increased Stun Threshold",
