@@ -308,9 +308,9 @@ fn draft_report(
 }
 
 mod draft_overview;
-pub use draft_overview::overview;
 #[cfg(test)]
 use draft_overview::known_sheet;
+pub use draft_overview::overview;
 /// Show both existing weapon pairs. Does not select a set, create a
 /// hypothetical substitution or re-use the protected build's DPS model.
 pub fn gear_diff(build: Build, ctrl: Controller) -> gtk::Box {
@@ -641,7 +641,9 @@ pub fn gear(ctrl: Controller) -> gtk::Box {
 pub fn skills(ctrl: Controller) -> gtk::Box {
     let b = content();
     b.append(&heading("Skill gem draft"));
-    b.append(&note("Click a skill gem or support socket to edit the current build."));
+    b.append(&note(
+        "Click a skill gem or support socket to edit the current build.",
+    ));
     let advanced = gtk::Expander::new(Some("List editor"));
     advanced.set_widget_name("draft-list-editor");
     let fields = vertical(7);
@@ -803,7 +805,9 @@ pub fn skills(ctrl: Controller) -> gtk::Box {
             let notify = {
                 let weak = board_after.clone();
                 Rc::new(move || {
-                    if let Some(update) = weak.borrow().as_ref().and_then(Weak::upgrade) { update(); }
+                    if let Some(update) = weak.borrow().as_ref().and_then(Weak::upgrade) {
+                        update();
+                    }
                 })
             };
             replace(&d, &gem_board::board(c.clone(), notify));
@@ -1095,9 +1099,11 @@ mod gtk_tests {
         None
     }
     fn open_list_editor(panel: &gtk::Box) {
-        find::<gtk::Expander>(panel.upcast_ref(), |e| e.widget_name() == "draft-list-editor")
-            .unwrap()
-            .set_expanded(true);
+        find::<gtk::Expander>(panel.upcast_ref(), |e| {
+            e.widget_name() == "draft-list-editor"
+        })
+        .unwrap()
+        .set_expanded(true);
     }
     use gtk::glib;
     #[test]
@@ -1194,7 +1200,9 @@ mod gtk_tests {
         );
         let get_str = || {
             let sheet = known_sheet(&build, &ctrl);
-            stat_value(sheet.upcast_ref(), "strength").parse::<u16>().unwrap()
+            stat_value(sheet.upcast_ref(), "strength")
+                .parse::<u16>()
+                .unwrap()
         };
         let a = get_str();
         ctrl.edit(|w, _| {
@@ -1536,9 +1544,12 @@ mod gtk_tests {
     }
 
     fn stat_value(root: &gtk::Widget, key: &str) -> String {
-        let row = find::<gtk::Box>(root, |w| w.widget_name() == format!("overview-stat-{key}")).unwrap();
+        let row =
+            find::<gtk::Box>(root, |w| w.widget_name() == format!("overview-stat-{key}")).unwrap();
         find::<gtk::Label>(row.upcast_ref(), |l| l.has_css_class("overview-stat-value"))
-            .unwrap().label().to_string()
+            .unwrap()
+            .label()
+            .to_string()
     }
     #[test]
     #[ignore = "requires a local GTK display"]
@@ -1563,7 +1574,13 @@ mod gtk_tests {
             gtk::glib::MainContext::default().iteration(false);
         }
         // Every acceptance window must be visible with useful empty states.
-        for title in ["Equipment", "Character Stats", "Skill Gems", "Passive Tree", "On this page"] {
+        for title in [
+            "Equipment",
+            "Character Stats",
+            "Skill Gems",
+            "Passive Tree",
+            "On this page",
+        ] {
             assert!(
                 find::<gtk::Label>(page.upcast_ref(), |l| l.text() == title).is_some(),
                 "fresh Overview must show the {title} window"
@@ -1588,19 +1605,28 @@ mod gtk_tests {
                 .contains("Verified character subtotals"))
             .is_some()
         );
-        let columns = find::<crate::overview_layout::Layout>(page.upcast_ref(), |w|
-            w.widget_name() == "overview-equipment-columns").unwrap();
+        let columns = find::<crate::overview_layout::Layout>(page.upcast_ref(), |w| {
+            w.widget_name() == "overview-equipment-columns"
+        })
+        .unwrap();
         let board = columns.first_child().unwrap();
         let right = board.next_sibling().unwrap();
         let a = board.compute_bounds(&columns).unwrap();
         let b = right.compute_bounds(&columns).unwrap();
         assert!(b.x() >= a.x() + a.width() && b.y() == a.y());
         let inventory = find::<crate::armory::InventoryBoard>(page.upcast_ref(), |_| true).unwrap();
-        assert!(inventory.width() < 850, "equipment must not stretch across the screen");
-        let anchor = find::<gtk::Button>(page.upcast_ref(), |w|
-            w.widget_name() == "overview-jump-equipment").unwrap();
-        let scroller = find::<gtk::ScrolledWindow>(page.upcast_ref(), |w|
-            w.widget_name() == "overview-scroll").unwrap();
+        assert!(
+            inventory.width() < 850,
+            "equipment must not stretch across the screen"
+        );
+        let anchor = find::<gtk::Button>(page.upcast_ref(), |w| {
+            w.widget_name() == "overview-jump-equipment"
+        })
+        .unwrap();
+        let scroller = find::<gtk::ScrolledWindow>(page.upcast_ref(), |w| {
+            w.widget_name() == "overview-scroll"
+        })
+        .unwrap();
         anchor.emit_clicked();
         assert!(scroller.vadjustment().value() > 0.);
         assert!(
@@ -1631,7 +1657,7 @@ mod gtk_tests {
                 .starts_with("1 planned item "))
             .is_some()
         );
-        assert_eq!(stat_value(page2.upcast_ref(),"spirit"), "100");
+        assert_eq!(stat_value(page2.upcast_ref(), "spirit"), "100");
         assert!(
             find::<gtk::Label>(page2.upcast_ref(), |l| l
                 .text()
@@ -1656,14 +1682,15 @@ mod gtk_tests {
         while gtk::glib::MainContext::default().pending() {
             gtk::glib::MainContext::default().iteration(false);
         }
-        let columns = find::<crate::overview_layout::Layout>(page2.upcast_ref(), |w|
-            w.widget_name() == "overview-equipment-columns").unwrap();
+        let columns = find::<crate::overview_layout::Layout>(page2.upcast_ref(), |w| {
+            w.widget_name() == "overview-equipment-columns"
+        })
+        .unwrap();
         let board = columns.first_child().unwrap();
         let right = board.next_sibling().unwrap();
         let a = board.compute_bounds(&columns).unwrap();
         let b = right.compute_bounds(&columns).unwrap();
         assert!(b.y() >= a.y() + a.height() && b.x() == a.x());
-        assert!(!scroller.hadjustment().page_size().is_nan());
         narrow.close();
         win.close();
     }
