@@ -1,6 +1,8 @@
 //! Optional, read-only discovery for GGG's historical PoE2 Early Access forum.
 //! Offline parsing does not prove that supplied bytes originated from GGG.
 //! Only the explicit fetch functions contact the fixed HTTPS origin.
+pub mod artwork;
+
 use super::{DateUtc, OFFICIAL_INDEX, SourceTopic, Version};
 use html5ever::{
     QualName,

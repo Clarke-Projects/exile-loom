@@ -277,6 +277,8 @@ fn current_note_preview(
 }
 
 type PullFn = Arc<dyn Fn(HistoryScope, Arc<AtomicBool>) -> HistoryPull + Send + Sync>;
+type ArtworkFn =
+    Arc<dyn Fn(&Path, &dyn Fn() -> bool) -> crate::patch_artwork::ArtReport + Send + Sync>;
 
 fn work<T: Send + 'static>(
     request: impl FnOnce() -> T + Send + 'static,
@@ -407,6 +409,41 @@ impl PatchUpdate {
             }
         }
         root.append(&receipt);
+        if active {
+            let count = crate::patch_artwork::cached_count(data);
+            root.append(&note_label(&format!(
+                "Replacement artwork: {count}/3 verified. {}",
+                if count == 3 {
+                    "Cached from Poe2DB."
+                } else {
+                    "Pull patch notes to check Poe2DB for missing icons."
+                }
+            )));
+            if count > 0 {
+                let artwork = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+                artwork.set_widget_name("verified-patch-artwork");
+                for icon in patches::discovery::artwork::SanguarArt::ALL {
+                    let Some(verified) =
+                        crate::patch_artwork::cached_art(data, catalog::Module::Bases, icon.id())
+                    else {
+                        continue;
+                    };
+                    let Ok(pixels) = gtk::gdk_pixbuf::Pixbuf::from_file(&verified.path) else {
+                        continue;
+                    };
+                    let texture = gtk::gdk::Texture::for_pixbuf(&pixels);
+                    let widget = crate::catalog_art::contained(texture.upcast(), 32);
+                    widget.update_property(&[gtk::accessible::Property::Label(icon.name())]);
+                    widget.set_tooltip_text(Some(&format!(
+                        "{} · verified Poe2DB artwork\n{}",
+                        icon.name(),
+                        verified.source
+                    )));
+                    artwork.append(&widget);
+                }
+                root.append(&artwork);
+            }
+        }
         let details = gtk::Expander::new(Some("Pull options and details"));
         let inner = vertical(8);
         let full = gtk::CheckButton::with_label("Include full Early Access history");
@@ -430,6 +467,7 @@ impl PatchUpdate {
             report,
             receipt,
             active_at_open: active,
+            artwork_release: active.then(|| data.to_path_buf()),
         }
     }
 
@@ -439,6 +477,7 @@ impl PatchUpdate {
         baseline: PathBuf,
         activated: Rc<dyn Fn(PathBuf)>,
         source: PullFn,
+        artwork: ArtworkFn,
         refresh: Rc<dyn Fn()>,
     ) {
         use crate::patch_recipe::{PreparedPatch, install, prepare_official};
@@ -452,6 +491,7 @@ impl PatchUpdate {
             report,
             receipt,
             active_at_open,
+            artwork_release,
         } = self;
         let has_early = |archive: Archive| {
             archive
@@ -487,6 +527,8 @@ impl PatchUpdate {
                 receipt.downgrade(),
                 ready.clone(),
             );
+            let artwork = artwork.clone();
+            let activated = activated.clone();
             pull.connect_clicked(move |b| {
                 let (Some(a), Some(c), Some(s), Some(f), Some(t)) =
                     (apply.upgrade(), cancel.upgrade(), status.upgrade(), full.upgrade(), report.upgrade())
@@ -511,6 +553,9 @@ impl PatchUpdate {
                     (stop.clone(), source.clone(), db.clone(), refresh.clone(), ready.clone());
                 let (b, a, c, s, f, t) = (b.downgrade(), a.downgrade(), c.downgrade(), s.downgrade(), f.downgrade(), t.downgrade());
                 let live_cancel = stop.clone();
+                let (artwork, artwork_release, activated) = (
+                    artwork.clone(), artwork_release.clone(), activated.clone()
+                );
                 work(
                     move || {
                         let report = source(scope, stop.clone());
@@ -522,7 +567,13 @@ impl PatchUpdate {
                             )).cloned().collect::<Vec<_>>();
                             prepare_official(&current).map_err(|e| e.to_string())
                         };
-                        (report, preparatory, stop.load(Ordering::Relaxed))
+                        let art = if !stop.load(Ordering::Relaxed) {
+                            artwork_release.map(|path| {
+                                let report = artwork(&path, &|| stop.load(Ordering::Relaxed));
+                                (path, report)
+                            })
+                        } else { None };
+                        (report, preparatory, art, stop.load(Ordering::Relaxed))
                     },
                     move |response| {
                         let (Some(b), Some(a), Some(c), Some(s), Some(f), Some(t)) =
@@ -531,7 +582,7 @@ impl PatchUpdate {
                         b.set_sensitive(true);
                         f.set_sensitive(true);
                         c.set_visible(false);
-                        let Ok((report, prepared, canceled)) = response else {
+                        let Ok((report, prepared, art, canceled)) = response else {
                             s.set_text("The patch pull stopped unexpectedly. Nothing was archived or applied.");
                             return;
                         };
@@ -586,7 +637,19 @@ impl PatchUpdate {
                                         summary.push_str(&format!(" Apply unavailable: {e}"));
                                     }
                                 }
-                                s.set_text(&summary);
+                                if let Some((path, art)) = art {
+                                    summary.push(' ');
+                                    summary.push_str(&art.summary());
+                                    s.set_text(&summary);
+                                    // Refresh the other catalog/editor surfaces in the
+                                    // same window, except while a new patch is ready to
+                                    // apply: a refresh would discard that pending plan.
+                                    if art.downloaded > 0 && !a.is_sensitive() {
+                                        activated(path);
+                                    }
+                                } else {
+                                    s.set_text(&summary);
+                                }
                             }
                             Err(e) => s.set_text(&format!("Patch archive rejected the pull. Nothing was applied: {e}")),
                         }
@@ -606,19 +669,22 @@ impl PatchUpdate {
                 button.set_sensitive(false);
                 pull_button.set_sensitive(false);
                 f.set_sensitive(false);
-                s.set_text("Applying the verified changes in release order…");
-                let (baseline, activated) = (baseline.clone(), activated.clone());
+                s.set_text("Applying the verified changes, then checking replacement artwork…");
+                let (baseline, activated, artwork) = (baseline.clone(), activated.clone(), artwork.clone());
                 let (p, s, f) = (pull_button.downgrade(), s.downgrade(), f.downgrade());
                 work(
-                    move || install(prepared, &baseline).map_err(|e| e.to_string()),
+                    move || install(prepared, &baseline).map(|outcome| {
+                        let art = artwork(&outcome.path, &|| false);
+                        (outcome, art)
+                    }).map_err(|e| e.to_string()),
                     move |response| {
                         if let Some(p) = p.upgrade() { p.set_sensitive(true); }
                         if let Some(f) = f.upgrade() { f.set_sensitive(true); }
                         let status = s.upgrade();
                         match response {
-                            Ok(Ok(outcome)) if outcome.changed || !active_at_open => {
+                            Ok(Ok((outcome, art))) if outcome.changed || !active_at_open || art.downloaded > 0 => {
                                 if let Some(s) = &status {
-                                    s.set_text("Applied. Refreshing the active catalog…");
+                                    s.set_text(&format!("Applied. {} Refreshing the active catalog…", art.summary()));
                                 }
                                 // Apply can finish after navigating elsewhere. The
                                 // window should still reload the installed data.
@@ -626,7 +692,7 @@ impl PatchUpdate {
                             }
                             other => if let Some(s) = status {
                                 match other {
-                                    Ok(Ok(_)) => s.set_text("The supported catalog update is already active. Nothing changed."),
+                                    Ok(Ok((_, art))) => s.set_text(&format!("The supported catalog update is already active. {}", art.summary())),
                                     Ok(Err(e)) => s.set_text(&format!("Nothing was applied: {e}. Pull again to retry.")),
                                     Err(()) => s.set_text("The patch worker stopped without a result. Pull again to retry."),
                                 }
@@ -649,6 +715,7 @@ struct PatchUpdate {
     report: gtk::TextView,
     receipt: gtk::Box,
     active_at_open: bool,
+    artwork_release: Option<PathBuf>,
 }
 
 pub fn page(
@@ -663,6 +730,7 @@ pub fn page(
         baseline,
         activated,
         Arc::new(|scope, stop| pull_history(scope, || stop.load(Ordering::Relaxed))),
+        Arc::new(|path, cancel| crate::patch_artwork::fetch_missing(path, cancel)),
     )
 }
 
@@ -674,7 +742,14 @@ pub(crate) fn page_with_pull(
     activated: Rc<dyn Fn(PathBuf)>,
     pull: impl Fn(HistoryScope, Arc<AtomicBool>) -> HistoryPull + Send + Sync + 'static,
 ) -> gtk::Box {
-    page_with_worker(win, data, baseline, activated, Arc::new(pull))
+    page_with_worker(
+        win,
+        data,
+        baseline,
+        activated,
+        Arc::new(pull),
+        Arc::new(|_, _| crate::patch_artwork::ArtReport::default()),
+    )
 }
 
 fn page_with_worker(
@@ -683,6 +758,7 @@ fn page_with_worker(
     baseline: &Path,
     activated: Rc<dyn Fn(PathBuf)>,
     source: PullFn,
+    artwork: ArtworkFn,
 ) -> gtk::Box {
     let b = content();
     let update = PatchUpdate::new(data, baseline);
@@ -1005,6 +1081,13 @@ fn page_with_worker(
     d.set_child(Some(&area));
     advanced.append(&d);
     refresh();
-    update.connect(db, baseline.to_path_buf(), activated, source, refresh);
+    update.connect(
+        db,
+        baseline.to_path_buf(),
+        activated,
+        source,
+        artwork,
+        refresh,
+    );
     b
 }

@@ -24,6 +24,7 @@ mod options_view;
 mod overview_layout;
 mod passive_diff_view;
 mod passive_view;
+mod patch_artwork;
 mod patch_discovery_view;
 mod patch_recipe;
 mod patch_view;
