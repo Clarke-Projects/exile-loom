@@ -1590,12 +1590,27 @@ mod gtk_tests {
             .unwrap();
             assert!(replace.is_sensitive());
             replace.emit_clicked();
+            // The seeded draft already has Thunderstorm in a different
+            // socket; attempting the duplicate must leave the saved gem alone.
+            assert_eq!(
+                ctrl.snapshot().loadout.groups()[1],
+                read.loadout.groups()[1]
+            );
+            assert!(
+                find::<gtk::Label>(editor.upcast_ref(), |l| l
+                    .label()
+                    .contains("already occupies a main skill slot"))
+                .is_some()
+            );
+            search.set_text("Spark");
+            search.emit_by_name::<()>("activate", &[]);
+            assert!(replace.is_sensitive());
+            replace.emit_clicked();
             let changed = ctrl.snapshot();
             assert_eq!(changed.loadout.groups().len(), first.loadout.groups().len());
-            assert!(
-                changed.loadout.groups()[1]
-                    .gem()
-                    .ends_with("SkillGemThunderstorm")
+            assert_eq!(
+                changed.loadout.groups()[1].gem(),
+                "Metadata/Items/Gems/SkillGemSpark"
             );
             assert!(changed.loadout.groups()[1].level().is_none());
             assert!(changed.loadout.groups()[1].supports().is_empty());
