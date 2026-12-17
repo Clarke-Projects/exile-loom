@@ -9,6 +9,9 @@ use std::cell::Cell;
 use std::f64::consts::TAU;
 use std::rc::Rc;
 
+#[path = "passive_hub/portraits.rs"]
+mod portraits;
+
 // Dec 17 owner capture, 2048 × 1536. Trace centres against the portrait
 // (855, 800), radius 548. Keep the first 14 slots in legacy web order.
 const SLOTS: [(f64, f64, &str); campaign::HUB_SLOTS] = [
@@ -31,14 +34,14 @@ const SLOTS: [(f64, f64, &str); campaign::HUB_SLOTS] = [
 ];
 const CENTRE: (f64, f64) = (855., 800.);
 const REF_RADIUS: f64 = 548.;
+pub(super) const DIAMETER: f64 = 3000.;
+pub(super) const RIM_RATIO: f64 = 4008. / 3000.;
 
 thread_local! {
     static HUB_FRAME: (Texture, Texture) = (
         texture(include_bytes!("../../../assets/passive-tree/hub-frame.webp"), 2200),
         texture(include_bytes!("../../../assets/passive-tree/hub-active.webp"), 2200)
     );
-    static INFERNALIST: Texture =
-        texture(include_bytes!("../../../assets/passive-tree/hub-infernalist.webp"), 1500);
 }
 fn texture(data: &'static [u8], side: i32) -> Texture {
     let stream = gtk::gio::MemoryInputStream::from_bytes(&gtk::glib::Bytes::from_static(data));
@@ -69,8 +72,7 @@ pub(crate) struct HubAccess {
 }
 #[derive(Clone)]
 pub(super) struct Hub {
-    width: f64,
-    portrait: Option<Texture>,
+    portrait: Texture,
     socket: Option<Texture>,
     lit_socket: Option<Texture>,
     access: Option<HubAccess>,
@@ -78,7 +80,15 @@ pub(super) struct Hub {
     choices: Rc<Cell<[u8; campaign::HUB_SLOTS]>>,
 }
 impl Hub {
-    pub fn new(art: &Art, key: &str, width: f64, access: Option<HubAccess>) -> Self {
+    pub fn new(
+        art: &Art,
+        class: &str,
+        ascendancy: Option<&str>,
+        access: Option<HubAccess>,
+    ) -> Option<Self> {
+        // IDs come from the pinned catalog. Never borrow another class's
+        // portrait just to fill the centre if no artwork is available.
+        let portrait = texture(portraits::bytes(ascendancy.unwrap_or(class))?, 1500);
         let socket = |name| {
             let [x, y, w, h] = art.rect("frame", name)?;
             Some(Texture::for_pixbuf(
@@ -86,12 +96,7 @@ impl Hub {
             ))
         };
         let hub = Self {
-            width,
-            portrait: if key == "Witch1" {
-                Some(INFERNALIST.with(Clone::clone))
-            } else {
-                art.images.get(key).map(Texture::for_pixbuf)
-            },
+            portrait,
             socket: socket("frame:AscendancyFrameNotableUnallocated"),
             lit_socket: socket("frame:AscendancyFrameNotableAllocated"),
             access,
@@ -99,7 +104,7 @@ impl Hub {
             choices: Default::default(),
         };
         hub.reload();
-        hub
+        Some(hub)
     }
     pub fn reload(&self) {
         let mut states = [Marker::Unmatched; campaign::HUB_SLOTS];
@@ -136,7 +141,7 @@ impl Hub {
         self.choices.set(choices);
     }
     pub fn width(&self) -> f64 {
-        self.width
+        DIAMETER
     }
     fn rect(cx: f64, cy: f64, r: f64) -> gtk::graphene::Rect {
         gtk::graphene::Rect::new(
@@ -146,9 +151,9 @@ impl Hub {
             (2. * r) as f32,
         )
     }
-    fn slots(&self, p: Projection) -> impl Iterator<Item = (usize, f64, f64, f64)> {
+    fn slots(p: Projection) -> impl Iterator<Item = (usize, f64, f64, f64)> {
         let (x, y) = p.to_screen(0., 0.);
-        let r = p.z * self.width / 2.;
+        let r = p.z * DIAMETER / 2.;
         let sr = (r * 0.052).clamp(7., 32.);
         SLOTS
             .iter()
@@ -161,26 +166,27 @@ impl Hub {
             })
     }
     pub fn hit(&self, p: Projection, x: f64, y: f64) -> Option<usize> {
-        self.slots(p)
+        Self::slot_at(p, x, y)
+    }
+    fn slot_at(p: Projection, x: f64, y: f64) -> Option<usize> {
+        Self::slots(p)
             .find(|&(_, cx, cy, r)| (x - cx).hypot(y - cy) <= r)
             .map(|(i, ..)| i)
     }
     pub fn background(&self, target: &gtk::Snapshot, p: Projection) {
         let (x, y) = p.to_screen(0., 0.);
-        let r = p.z * self.width / 2.;
-        let clip = r * 4008. / 3000.;
+        let r = p.z * DIAMETER / 2.;
+        let clip = r * RIM_RATIO;
         if r < 0.7 || x + clip < 0. || x - clip > p.w || y + clip < 0. || y - clip > p.h {
             return;
         }
         let rect = Self::rect(x, y, r);
         target.push_rounded_clip(&gtk::gsk::RoundedRect::from_rect(rect, r as f32));
         target.append_color(&gtk::gdk::RGBA::new(0.055, 0.043, 0.037, 1.), &rect);
-        if let Some(art) = &self.portrait {
-            target.append_texture(art, &rect);
-        }
+        target.append_texture(&self.portrait, &rect);
         target.pop();
 
-        let ring = Self::rect(x, y, r * 4008. / 3000.);
+        let ring = Self::rect(x, y, r * RIM_RATIO);
         HUB_FRAME.with(|images| {
             target.append_texture(&images.1, &ring);
             target.append_texture(&images.0, &ring);
@@ -198,7 +204,7 @@ impl Hub {
         let Some(reward) = campaign::hub_reward(slot) else {
             return;
         };
-        let Some((_, x, y, r)) = self.slots(p).find(|&(i, ..)| i == slot) else {
+        let Some((_, x, y, r)) = Self::slots(p).find(|&(i, ..)| i == slot) else {
             return;
         };
         let max_width = (p.w - 32.).min(365.).max(60.) as i32;
@@ -285,7 +291,7 @@ impl Hub {
     }
     pub fn foreground(&self, t: &gtk::Snapshot, p: Projection, hover: Option<usize>) {
         let states = self.states.get();
-        for (i, x, y, r) in self.slots(p) {
+        for (i, x, y, r) in Self::slots(p) {
             let claimed = states[i] == Marker::Claimed;
             let highlight = hover == Some(i);
             let rect = Self::rect(x, y, r);
@@ -675,15 +681,6 @@ mod tests {
     use super::*;
     #[test]
     fn hub_socket_positions_round_trip_and_hide_at_overview_zoom() {
-        let hub = Hub {
-            width: 3000.,
-            portrait: None,
-            socket: None,
-            lit_socket: None,
-            access: None,
-            states: Default::default(),
-            choices: Default::default(),
-        };
         let mut p = Projection {
             x: 0.,
             y: 0.,
@@ -691,11 +688,36 @@ mod tests {
             h: 900.,
             z: 0.19,
         };
-        let all = hub.slots(p).collect::<Vec<_>>();
+        let all = Hub::slots(p).collect::<Vec<_>>();
         assert_eq!(all.len(), 16);
-        assert!(all.iter().all(|&(i, x, y, _)| hub.hit(p, x, y) == Some(i)));
-        assert_eq!(hub.hit(p, 500., 450.), None);
+        assert!(
+            all.iter()
+                .all(|&(i, x, y, _)| Hub::slot_at(p, x, y) == Some(i))
+        );
+        assert_eq!(Hub::slot_at(p, 500., 450.), None);
         p.z = 0.03;
-        assert!(hub.slots(p).next().is_none());
+        assert!(Hub::slots(p).next().is_none());
+    }
+}
+
+#[cfg(test)]
+mod art_tests {
+    use super::*;
+    #[test]
+    fn exact_artwork_covers_all_pinned_build_choices() {
+        let release = catalog::default_release();
+        for (class, choices) in builds::CLASSES_BY_NAME.iter() {
+            assert!(portraits::bytes(class).is_some(), "{class} base portrait");
+            for choice in choices {
+                let key = catalog::ascendancy_id(&release, class, choice)
+                    .unwrap()
+                    .unwrap();
+                assert!(
+                    portraits::bytes(&key).is_some(),
+                    "{class} / {choice} ({key})"
+                );
+            }
+        }
+        assert!(portraits::bytes("Unknown").is_none());
     }
 }

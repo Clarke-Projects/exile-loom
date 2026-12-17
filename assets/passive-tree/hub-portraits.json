@@ -1,0 +1,228 @@
+{
+  "schema": 1,
+  "entries": [
+    {
+      "id": "Witch",
+      "file": "portraits/portrait-witch.webp",
+      "sha256": "655c3e67ac3316c7c871432a5843a5fb3ef21caa4ec10abbd1a7d1f193ccbc88",
+      "source": "https://poe2.rajtik.com/tree/current/assets/centre/portrait-witch.webp"
+    },
+    {
+      "id": "Witch3b",
+      "file": "portraits/ascendancy-abyssal-lich.webp",
+      "sha256": "da4ad6904f7597751dc97af53e433499c3e9391f350da4e4ccba21f16eb12722",
+      "source": "https://poe2.rajtik.com/tree/current/assets/centre/ascendancy-abyssal-lich.webp"
+    },
+    {
+      "id": "Witch2",
+      "file": "portraits/ascendancy-blood-mage.webp",
+      "sha256": "31583827c7a31cd265af7ae630d81114b6102451171412e50adf7fdc15d2c19b",
+      "source": "https://poe2.rajtik.com/tree/current/assets/centre/ascendancy-blood-mage.webp"
+    },
+    {
+      "id": "Witch1",
+      "file": "hub-infernalist.webp",
+      "sha256": "2339e905f908e21a8923f2f3e923b1953cece8ea83f3c14250738efa32a1287f",
+      "source": "https://poe2.rajtik.com/tree/current/assets/centre/ascendancy-infernalist.webp"
+    },
+    {
+      "id": "Witch3",
+      "file": "portraits/ascendancy-lich.webp",
+      "sha256": "0ef24759882b8ec49d1b8f779f517ab0175d222ee9796d02dc441f46282b6a6d",
+      "source": "https://poe2.rajtik.com/tree/current/assets/centre/ascendancy-lich.webp"
+    },
+    {
+      "id": "Ranger",
+      "file": "portraits/portrait-ranger.webp",
+      "sha256": "6ef9d5a76d4326d472168aa8598e04fd64356fb35492fd8b6441f9f81cd57fcc",
+      "source": "https://poe2.rajtik.com/tree/current/assets/centre/portrait-ranger.webp"
+    },
+    {
+      "id": "Ranger1",
+      "file": "portraits/ascendancy-deadeye.webp",
+      "sha256": "a38105b559124742705d5c084d82d81318536a154091019875f6e7c60e5459b0",
+      "source": "https://poe2.rajtik.com/tree/current/assets/centre/ascendancy-deadeye.webp"
+    },
+    {
+      "id": "Ranger3",
+      "file": "portraits/ascendancy-pathfinder.webp",
+      "sha256": "794bb22537b878153b38721169d7fa640145c806144969e26686e1147a08ffd8",
+      "source": "https://poe2.rajtik.com/tree/current/assets/centre/ascendancy-pathfinder.webp"
+    },
+    {
+      "id": "Duelist",
+      "file": "portraits/portrait-duelist.webp",
+      "sha256": "ac7f468ad3a622d4903fa5a7283182b246a74c1864e1438c55a56b5996fb6288",
+      "source": "https://poe2.rajtik.com/tree/current/assets/centre/portrait-duelist.webp"
+    },
+    {
+      "id": "Duelist2",
+      "file": "portraits/ascendancy-knight.webp",
+      "sha256": "2efbed502e51ecf94ce64b372351f12880245417e6dd6db708fa6ed7cff50ad8",
+      "source": "https://poe2.rajtik.com/tree/current/assets/centre/ascendancy-knight.webp"
+    },
+    {
+      "id": "Duelist1",
+      "file": "portraits/ascendancy-master-at-arms.webp",
+      "sha256": "6ebeb797bffee181715621a4dfd8b9920cc17c0d1b51f39a9e42ff652ec34f29",
+      "source": "https://poe2.rajtik.com/tree/current/assets/centre/ascendancy-master-at-arms.webp"
+    },
+    {
+      "id": "Shadow",
+      "file": "portraits/portrait-shadow.webp",
+      "sha256": "be6d500836189b47030a9e763c921b70432f1031ab38d2e8277a5cef2220b015",
+      "source": "https://poe2.rajtik.com/tree/current/assets/centre/portrait-shadow.webp"
+    },
+    {
+      "id": "Shadow1",
+      "file": "portraits/ascendancy-assassin.webp",
+      "sha256": "c32a6866dfa4d3164dc93ef88e5894105826763270e2bff14feb85eaaa0929ef",
+      "source": "https://poe2.rajtik.com/tree/current/assets/centre/ascendancy-assassin.webp"
+    },
+    {
+      "id": "Shadow2",
+      "file": "portraits/ascendancy-infiltrator.webp",
+      "sha256": "e3c299f055cdd6a2c04cb8999ae95517e3abb5158ed3b7788006c49944092ca7",
+      "source": "https://poe2.rajtik.com/tree/current/assets/centre/ascendancy-infiltrator.webp"
+    },
+    {
+      "id": "Warrior",
+      "file": "portraits/portrait-warrior.webp",
+      "sha256": "a556c53f3a991c2bcf807a978fd43a09053ee64991b08548e3fa1aa8c99599f1",
+      "source": "https://poe2.rajtik.com/tree/current/assets/centre/portrait-warrior.webp"
+    },
+    {
+      "id": "Warrior3",
+      "file": "portraits/ascendancy-smith-of-kitava.webp",
+      "sha256": "0ed6c6764280cc0c10a1ad7a4f9b5dc480ea36244a0a9f1ceeea1eea2db2a5b3",
+      "source": "https://poe2.rajtik.com/tree/current/assets/centre/ascendancy-smith-of-kitava.webp"
+    },
+    {
+      "id": "Warrior1",
+      "file": "portraits/ascendancy-titan.webp",
+      "sha256": "6a67dd8e6c238e2541d1b01fbd34e7cfbc08048d883fade21403b7e48b7bc4ce",
+      "source": "https://poe2.rajtik.com/tree/current/assets/centre/ascendancy-titan.webp"
+    },
+    {
+      "id": "Warrior2",
+      "file": "portraits/ascendancy-warbringer.webp",
+      "sha256": "b6e74890f66167265b8968377d7ea0bf43d0dc1f04ec63675d7d4ca709207778",
+      "source": "https://poe2.rajtik.com/tree/current/assets/centre/ascendancy-warbringer.webp"
+    },
+    {
+      "id": "Sorceress",
+      "file": "portraits/portrait-sorceress.webp",
+      "sha256": "d3735958d424e6a43a5f363193f76cfcc4fe0bc9e7c669828b783d0de801e749",
+      "source": "https://poe2.rajtik.com/tree/current/assets/centre/portrait-sorceress.webp"
+    },
+    {
+      "id": "Sorceress2",
+      "file": "portraits/ascendancy-chronomancer.webp",
+      "sha256": "62ba8d030fce9c24afc3a5d6ad9edfc9d02c7bc91c614af502d07a009d6de0dd",
+      "source": "https://poe2.rajtik.com/tree/current/assets/centre/ascendancy-chronomancer.webp"
+    },
+    {
+      "id": "Sorceress3",
+      "file": "portraits/ascendancy-disciple-of-varashta.webp",
+      "sha256": "0a267098b64f650796ed4b3772b50144b3fe20c76d931db315030d4ea2c9912d",
+      "source": "https://poe2.rajtik.com/tree/current/assets/centre/ascendancy-disciple-of-varashta.webp"
+    },
+    {
+      "id": "Sorceress1",
+      "file": "portraits/ascendancy-stormweaver.webp",
+      "sha256": "a615fb946d7f683412563d4995abf91c6b059aa9c394ad2d319d11a8cf71b8e7",
+      "source": "https://poe2.rajtik.com/tree/current/assets/centre/ascendancy-stormweaver.webp"
+    },
+    {
+      "id": "Huntress",
+      "file": "portraits/portrait-huntress.webp",
+      "sha256": "a89cad7616603d5b1d58155413e5d7a4b42dbac308fc955c90b3c4e2d98d08c0",
+      "source": "https://poe2.rajtik.com/tree/current/assets/centre/portrait-huntress.webp"
+    },
+    {
+      "id": "Huntress1",
+      "file": "portraits/ascendancy-amazon.webp",
+      "sha256": "6020d762c1365e55e68ecdeb54ac0187ab2791257dde4e1f4326223ada7988ff",
+      "source": "https://poe2.rajtik.com/tree/current/assets/centre/ascendancy-amazon.webp"
+    },
+    {
+      "id": "Huntress3",
+      "file": "portraits/ascendancy-ritualist.webp",
+      "sha256": "3e05824722a2d2b634073454867e8569851a0985ca986bf7334ac59aa94144c2",
+      "source": "https://poe2.rajtik.com/tree/current/assets/centre/ascendancy-ritualist.webp"
+    },
+    {
+      "id": "Huntress2",
+      "file": "portraits/ascendancy-spirit-walker.webp",
+      "sha256": "a0da2be37c286d756132cb23d1129bf68facea767ee7e723ca11f646ffc349e5",
+      "source": "https://poe2.rajtik.com/tree/current/assets/centre/ascendancy-spirit-walker.webp"
+    },
+    {
+      "id": "Mercenary",
+      "file": "portraits/portrait-mercenary.webp",
+      "sha256": "8fa0ec9253b2acf18fee0cf4c994ca94c257b7672e8e5d521fd956753e013652",
+      "source": "https://poe2.rajtik.com/tree/current/assets/centre/portrait-mercenary.webp"
+    },
+    {
+      "id": "Mercenary3",
+      "file": "portraits/ascendancy-gemling-legionnaire.webp",
+      "sha256": "e32c3e54015a9c45713053f1b08b6d164814e1e0ac5aad196cbb7d303199270b",
+      "source": "https://poe2.rajtik.com/tree/current/assets/centre/ascendancy-gemling-legionnaire.webp"
+    },
+    {
+      "id": "Mercenary1",
+      "file": "portraits/ascendancy-tactician.webp",
+      "sha256": "092b1c392f4c69cb63d74bd7509f30b1012ae9064e79a10e03df6c680c9b52fd",
+      "source": "https://poe2.rajtik.com/tree/current/assets/centre/ascendancy-tactician.webp"
+    },
+    {
+      "id": "Mercenary2",
+      "file": "portraits/ascendancy-witchhunter.webp",
+      "sha256": "82df93d3fc89b34013ff6d79864f5c7ce755e126b9f55c9f3eb9ba0f938432a9",
+      "source": "https://poe2.rajtik.com/tree/current/assets/centre/ascendancy-witchhunter.webp"
+    },
+    {
+      "id": "Monk",
+      "file": "portraits/portrait-monk.webp",
+      "sha256": "3ba76110f3b61a3566ca943016418e81b8cc780273788087928e48fe6ad7fc32",
+      "source": "https://poe2.rajtik.com/tree/current/assets/centre/portrait-monk.webp"
+    },
+    {
+      "id": "Monk3",
+      "file": "portraits/ascendancy-acolyte-of-chayula.webp",
+      "sha256": "e7000a01929b1ef43970743ccd64cd1a20e04f4c035a54d15ab406805674b268",
+      "source": "https://poe2.rajtik.com/tree/current/assets/centre/ascendancy-acolyte-of-chayula.webp"
+    },
+    {
+      "id": "Monk2",
+      "file": "portraits/ascendancy-invoker.webp",
+      "sha256": "9e8c8ea72eccb774a33c688a418afa852cab2c6415cb345ebb9020a1cc2651c5",
+      "source": "https://poe2.rajtik.com/tree/current/assets/centre/ascendancy-invoker.webp"
+    },
+    {
+      "id": "Monk1",
+      "file": "portraits/ascendancy-martial-artist.webp",
+      "sha256": "8d33e5ca771d87eb4b2158d6b89658b5abf178927e4017d041ed7252c57480a9",
+      "source": "https://poe2.rajtik.com/tree/current/assets/centre/ascendancy-martial-artist.webp"
+    },
+    {
+      "id": "Druid",
+      "file": "portraits/portrait-druid.webp",
+      "sha256": "f17dfa7a4acbce730c68ffe04dc3a1aed51716426abffb471d91555449e6edc5",
+      "source": "https://poe2.rajtik.com/tree/current/assets/centre/portrait-druid.webp"
+    },
+    {
+      "id": "Druid1",
+      "file": "portraits/ascendancy-oracle.webp",
+      "sha256": "e9489c9dd7b6d4a71db7d7369b20bc56da7c381254279b76694a0665e49246e5",
+      "source": "https://poe2.rajtik.com/tree/current/assets/centre/ascendancy-oracle.webp"
+    },
+    {
+      "id": "Druid2",
+      "file": "portraits/ascendancy-shaman.webp",
+      "sha256": "b339f1f50106505cb994c1b6b8d9ffd18252101dbdc6545d36f55b4ccd6eb03b",
+      "source": "https://poe2.rajtik.com/tree/current/assets/centre/ascendancy-shaman.webp"
+    }
+  ],
+  "index_source": "https://poe2.rajtik.com/tree/current/classes.json"
+}

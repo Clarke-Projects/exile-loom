@@ -586,19 +586,7 @@ fn page_inner(
         &mut centers,
     ));
     let art = PINNED_ART.with(Clone::clone);
-    let hub = active_ascendancy.as_deref().and_then(|key| {
-        let placement: Value = serde_json::from_str(include_str!(
-            "../../../assets/passive-tree/portrait-placements.json"
-        ))
-        .expect("pinned portrait coordinates");
-        let row = placement.as_array()?.iter().find(|row| row["id"] == key)?;
-        Some(passive_hub::Hub::new(
-            &art,
-            key,
-            row["atlasDiameter"].as_f64()?,
-            access,
-        ))
-    });
+    let hub = passive_hub::Hub::new(&art, class, active_ascendancy.as_deref(), access);
     let hub_hover = Rc::new(Cell::new(None));
 
     let index: Rc<Vec<_>> = Rc::new(
@@ -761,7 +749,7 @@ fn page_inner(
         history_tools.append(&undo_btn);
         history_tools.append(&redo_btn);
     }
-    if edit.is_some() || (!inline && hub.is_some()) {
+    if edit.is_some() || hub.is_some() {
         shell.append(&history_tools);
     }
     let editor_controls = edit.as_ref().map(|(_, state, _)| {
@@ -1230,13 +1218,22 @@ fn page_inner(
                 && std::env::var_os("PASSIVE_PERF").is_none()
             {
                 if inline {
-                    let mut b =
-                        bounds(&data, |n| ids.borrow().contains(&n.id)).unwrap_or(map_bounds);
-                    if let Some(hub) = &hub {
-                        let r = hub.width() * 0.55;
-                        b = (b.0.min(-r), b.1.min(-r), b.2.max(r), b.3.max(r));
-                    }
-                    view.set(fit(b, w, h, extent));
+                    let allocated = bounds(&data, |n| ids.borrow().contains(&n.id));
+                    let camera = match (allocated, hub.as_ref()) {
+                        (None, Some(hub)) => hub_camera(hub.width(), w, h, extent),
+                        (Some(b), Some(hub)) => {
+                            let r = hub.width() / 2. * passive_hub::RIM_RATIO;
+                            fit(
+                                (b.0.min(-r), b.1.min(-r), b.2.max(r), b.3.max(r)),
+                                w,
+                                h,
+                                extent,
+                            )
+                        }
+                        (None, None) => fit(map_bounds, w, h, extent),
+                        (Some(b), None) => fit(b, w, h, extent),
+                    };
+                    view.set(camera);
                 } else {
                     let base = Projection::new(
                         View {
@@ -1953,7 +1950,7 @@ fn page_inner(
                 redraw();
             }
         });
-        if !inline {
+        {
             let tools = gtk::Box::new(gtk::Orientation::Horizontal, 4);
             let centre = gtk::Button::with_label("Center hub");
             centre.connect_clicked({
@@ -1987,13 +1984,15 @@ fn page_inner(
                     redraw();
                 }
             });
-            let select = gtk::Button::with_label("Reward sockets");
-            select.connect_clicked({
-                let (hub, redraw) = (hub.clone(), redraw.clone());
-                move |b| hub.inspect(b, 0, redraw.clone())
-            });
             tools.append(&centre);
-            tools.append(&select);
+            if !inline {
+                let select = gtk::Button::with_label("Reward sockets");
+                select.connect_clicked({
+                    let (hub, redraw) = (hub.clone(), redraw.clone());
+                    move |b| hub.inspect(b, 0, redraw.clone())
+                });
+                tools.append(&select);
+            }
             history_tools.append(&tools);
         }
     }
@@ -2882,6 +2881,124 @@ mod gtk_tests {
         }
         out
     }
+    #[test]
+    #[ignore = "requires a local GTK display"]
+    fn native_class_hub_portraits_and_fresh_overview_framing() {
+        gtk::init().unwrap();
+        let db = catalog::default_release();
+        let windows = [
+            ("Sorceress", "Disciple of Varashta", "varashta"),
+            ("Witch", "Infernalist", "infernalist"),
+            ("Warrior", "Titan", "titan"),
+            ("Sorceress", "", "sorceress-no-ascendancy"),
+        ];
+        let store = Rc::new(builds::Store::memory().unwrap());
+        for (class, ascendancy, id) in windows {
+            let b = store.create(id, class, ascendancy, false).unwrap();
+            let doc = b.model(calc::planned());
+            assert!(parse_planned(&doc).is_empty());
+            for inline in [false, true] {
+                let saves = Rc::new(Cell::new(0));
+                let view = if inline {
+                    overview_preview(&db, &doc)
+                } else {
+                    with_hub(
+                        &db,
+                        &doc,
+                        Some(PassiveEdit {
+                            state: RouteState::default(),
+                            save: {
+                                let saves = saves.clone();
+                                Rc::new(move |_| {
+                                    saves.set(saves.get() + 1);
+                                    Ok(())
+                                })
+                            },
+                        }),
+                        None,
+                    )
+                };
+                let win = gtk::Window::builder()
+                    .default_width(1230)
+                    .default_height(800)
+                    .build();
+                if inline {
+                    // The real Overview puts the document, including the
+                    // natural-height tree preview, inside a scroll container.
+                    let scroll = crate::scrolled(&view);
+                    scroll.set_policy(gtk::PolicyType::Never, gtk::PolicyType::Automatic);
+                    win.set_child(Some(&scroll));
+                } else {
+                    win.set_child(Some(&view));
+                }
+                crate::build_view::install_theme(&win);
+                win.present();
+                let all = widgets(view.upcast_ref());
+                assert!(all.iter().any(|w| {
+                    w.downcast_ref::<gtk::Button>()
+                        .is_some_and(|b| b.label().as_deref() == Some("Center hub"))
+                }));
+                let area = all
+                    .iter()
+                    .find_map(|w| w.downcast_ref::<TreeCanvas>())
+                    .unwrap();
+                let pp = gtk::WidgetPaintable::new(Some(area));
+                let context = gtk::glib::MainContext::default();
+                let until = std::time::Instant::now() + std::time::Duration::from_secs(3);
+                let node = loop {
+                    while context.iteration(false) {}
+                    let snap = gtk::Snapshot::new();
+                    if area.width() > 0 && area.height() > 0 {
+                        pp.snapshot(&snap, f64::from(area.width()), f64::from(area.height()));
+                    }
+                    if let Some(node) = snap.to_node() {
+                        break node;
+                    }
+                    assert!(
+                        std::time::Instant::now() < until,
+                        "no painted graph for {id}"
+                    );
+                    std::thread::sleep(std::time::Duration::from_millis(12));
+                };
+                let image = win
+                    .renderer()
+                    .unwrap()
+                    .render_texture(&node, None::<&gtk::graphene::Rect>);
+                let (w, h) = (image.width() as usize, image.height() as usize);
+                let mut pixels = vec![0_u8; w * h * 4];
+                image.download(&mut pixels, w * 4);
+                // A fresh build's initial position must show a sizeable,
+                // colorful portrait in its center, not just ordinary nodes
+                // over flat green. Do not click Center hub before capture.
+                let side = w.min(h) / 6;
+                let mut colours = std::collections::BTreeSet::new();
+                for y in h / 2 - side..h / 2 + side {
+                    for x in w / 2 - side..w / 2 + side {
+                        let j = (y * w + x) * 4;
+                        if pixels[j + 3] != 0 {
+                            colours.insert([pixels[j], pixels[j + 1], pixels[j + 2]]);
+                        }
+                    }
+                }
+                assert!(
+                    colours.len() > 1000,
+                    "{id} inline={inline}, only {} center colours",
+                    colours.len()
+                );
+                if let Ok(directory) = std::env::var("EXILE_CLASS_HUB_QA_CAPTURES") {
+                    let pane = if inline { "overview" } else { "tree" };
+                    image
+                        .save_to_png(
+                            std::path::Path::new(&directory).join(format!("{id}-{pane}.png")),
+                        )
+                        .unwrap();
+                }
+                assert_eq!(saves.get(), 0, "initial camera must not save a route");
+                win.close();
+            }
+        }
+    }
+
     #[test]
     #[ignore = "requires a local GTK display"]
     fn native_inspector_art_respects_source_pixels() {

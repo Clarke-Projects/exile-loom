@@ -217,6 +217,18 @@ def stage(binary, release, images, bundle, mcp_binary=None, layouts=None, source
             copy(src, share / "assets/catalog-art" / relative)
         copy(catalogue / "manifest.json", share / "assets/catalog-art/manifest.json")
     copy(ROOT / "assets/passive-tree/hub-rewards.json", share / "assets/hub-rewards.json")
+    hub_art = ROOT / "assets/passive-tree"
+    portraits = json.loads((hub_art / "hub-portraits.json").read_text())
+    if portraits.get("schema") != 1:
+        raise ValueError("unrecognized passive hub portrait manifest")
+    for portrait in portraits["entries"]:
+        relative = portrait["file"]
+        if not re.fullmatch(r"hub-infernalist\.webp|portraits/[a-z0-9-]+\.webp", relative):
+            raise ValueError(f"unverified portrait path: {relative}")
+        if checksum(hub_art / relative) != portrait["sha256"]:
+            raise ValueError(f"bundled portrait has changed: {relative}")
+    # Public attribution only; image bytes are already embedded in Exile Loom.
+    copy(hub_art / "hub-portraits.json", bundle / "hub-portraits.json")
     copy(ROOT / "assets/passive-tree/HUB_ART.md", bundle / "PASSIVE-HUB-ART.md")
     if layouts is not None:
         copy_layouts(layouts, share / "layouts")
