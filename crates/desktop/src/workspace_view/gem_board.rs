@@ -120,6 +120,8 @@ fn summary(
                 })
             } else if j > count {
                 Some("Fill the preceding planned socket first.")
+            } else if j >= 2 {
+                Some("Plan extra support · in-game unlock not recorded")
             } else {
                 None
             };
@@ -190,10 +192,10 @@ fn socket_button(
 ) -> gtk::Button {
     let b = gtk::Button::new();
     let is_main = matches!(socket, Socket::Main(_));
-    let name = gem.map(|(_, n)| n).unwrap_or(if is_main {
-        "Empty skill slot"
-    } else {
-        "Empty support socket"
+    let name = gem.map(|(_, n)| n).unwrap_or(match socket {
+        Socket::Main(_) => "Empty skill slot",
+        Socket::Support(_, slot) if slot >= 2 => "Plan extra support",
+        Socket::Support(_, _) => "Empty support socket",
     });
     b.add_css_class(if is_main {
         "skill-browser-compact-group"
@@ -271,6 +273,11 @@ fn picker(
             .gem_label(g.gem(), false)
             .unwrap_or_else(|| g.gem().into());
         b.append(&note(&format!("{n} · support socket {}", l + 1)));
+        if l >= 2 {
+            b.append(&note(
+                "Planned extra support. The in-game unlock is not recorded.",
+            ));
+        }
     }
     if main && old.is_some() {
         b.append(&note("Replacing the skill clears its existing supports. Keeping it only updates its recorded level."));

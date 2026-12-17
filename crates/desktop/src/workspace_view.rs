@@ -643,6 +643,7 @@ pub fn skills(ctrl: Controller) -> gtk::Box {
     b.append(&heading("Skill gem draft"));
     b.append(&note("Click a skill gem or support socket to edit the current build."));
     let advanced = gtk::Expander::new(Some("List editor"));
+    advanced.set_widget_name("draft-list-editor");
     let fields = vertical(7);
     advanced.set_child(Some(&fields));
     let groups = gtk::DropDown::from_strings(&[]);
@@ -708,8 +709,8 @@ pub fn skills(ctrl: Controller) -> gtk::Box {
     let status = note("");
     fields.append(&status);
     let deck = vertical(0);
-    b.append(&deck);
     b.append(&advanced);
+    b.append(&deck);
     let board_after: Rc<RefCell<Option<Weak<dyn Fn()>>>> = Rc::new(RefCell::new(None));
     let entries = Rc::new(RefCell::new(Vec::<catalog::GemMatch>::new()));
     let paint_links: Rc<dyn Fn()> = {
@@ -1069,7 +1070,9 @@ pub fn skills(ctrl: Controller) -> gtk::Box {
         repaint();
         search_gems();
     });
-    b
+    let panel = vertical(0);
+    panel.append(&scrolled(&b));
+    panel
 }
 
 #[cfg(test)]
@@ -1090,6 +1093,11 @@ mod gtk_tests {
             next = w.next_sibling();
         }
         None
+    }
+    fn open_list_editor(panel: &gtk::Box) {
+        find::<gtk::Expander>(panel.upcast_ref(), |e| e.widget_name() == "draft-list-editor")
+            .unwrap()
+            .set_expanded(true);
     }
     use gtk::glib;
     #[test]
@@ -1248,6 +1256,7 @@ mod gtk_tests {
             ));
             let editor = skills(ctrl.clone());
             window.set_child(Some(&editor));
+            open_list_editor(&editor);
             let search = find::<gtk::SearchEntry>(editor.upcast_ref(), |f| {
                 f.widget_name() == "draft-gem-search"
             })
@@ -1415,6 +1424,7 @@ mod gtk_tests {
         assert_eq!(ctrl.snapshot().weapon_view, 1);
         let panel = skills(ctrl.clone());
         win.set_child(Some(&panel));
+        open_list_editor(&panel);
         let field = find::<gtk::SearchEntry>(panel.upcast_ref(), |w| {
             w.widget_name() == "draft-gem-search"
         })
@@ -1462,6 +1472,7 @@ mod gtk_tests {
         let panel = skills(ctrl.clone());
         let win = gtk::Window::builder().child(&panel).build();
         win.present();
+        open_list_editor(&panel);
         let field = find::<gtk::SearchEntry>(panel.upcast_ref(), |w| {
             w.widget_name() == "draft-gem-search"
         })
