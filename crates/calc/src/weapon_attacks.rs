@@ -128,7 +128,7 @@ fn base_physical_range(item: &Value) -> Option<[u64; 2]> {
 }
 
 fn percentage(bps: u64) -> String {
-    if bps % 100 == 0 {
+    if bps.is_multiple_of(100) {
         format!("{}%", bps / 100)
     } else {
         format!("{}.{:02}%", bps / 100, bps % 100)
@@ -319,9 +319,14 @@ mod tests {
             "craft_exact":true, "craft_stats":[["attack_skill_gem_level_+",1,"Verified attack level"],
                 ["spell_skill_gem_level_+",4,"Ignored: spell levels"],["projectile_skill_gem_level_+",2,"Ignored: projectile levels"]]});
         let support = [PHYSICAL_MASTERY.into()];
-        let r =
-            super::super::draft_from_equipment(RAKE, Some(19), &support, None, &[spear.clone()])
-                .unwrap();
+        let r = super::super::draft_from_equipment(
+            RAKE,
+            Some(19),
+            &support,
+            None,
+            std::slice::from_ref(&spear),
+        )
+        .unwrap();
         assert_eq!(r.effective_level, 21);
         assert!(
             r.sources
@@ -421,7 +426,7 @@ mod tests {
             &[],
             &[],
             Some(&mace),
-            &[mace.clone()],
+            std::slice::from_ref(&mace),
             1.2,
             1.5,
         )
