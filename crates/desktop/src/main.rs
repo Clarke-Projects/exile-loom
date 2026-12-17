@@ -1796,6 +1796,12 @@ mod session_tests {
         let root = window.child().unwrap();
         settle();
         let panel = find(&root, |w| w.widget_name() == "poe-point-panel").unwrap();
+        for _ in 0..30 {
+            if panel.width() > 0 {
+                break;
+            }
+            settle();
+        }
         assert!(
             (220..=275).contains(&panel.width()),
             "the point panel cannot steal canvas width: {}",
