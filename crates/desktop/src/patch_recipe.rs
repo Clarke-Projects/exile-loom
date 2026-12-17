@@ -456,7 +456,7 @@ impl PreparedPatch {
                     receipt.items.push(change("Igniferis", before, after));
                 }
                 PatchRow::CurrentUniqueTemplateLine { before, after, .. } => {
-                    receipt.items.push(change("Atsak’s Sight", before, after));
+                    receipt.items.push(change("Atsak's Sight", before, after));
                 }
                 PatchRow::SkillEvidence { id, .. } => {
                     if let Some((_, name, _, _, before, after)) =
