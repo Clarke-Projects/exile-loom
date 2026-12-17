@@ -85,6 +85,13 @@ static MINION_CATALOG: LazyLock<Value> = LazyLock::new(|| {
     v
 });
 
+static EXTRA_MINION_BASICS: LazyLock<Value> = LazyLock::new(|| {
+    let v: Value = serde_json::from_str(include_str!("minion-extra-basic.json"))
+        .expect("pinned additional minion basic attacks");
+    assert_eq!(v["schema"], 1);
+    v
+});
+
 fn minion_base_reference(input: &str, level: u64) -> Option<SkillReport> {
     let alias = match input {
         "Spectre: Plague Harvester" => "Plague Harvester",
@@ -105,10 +112,24 @@ fn minion_base_reference(input: &str, level: u64) -> Option<SkillReport> {
         }
         _ => input,
     };
-    let (name, raw) = MINION_CATALOG["rows"]
-        .as_object()?
+    let candidates = MINION_CATALOG["rows"].as_object()?;
+    let (name, raw, extra) = if let Some((name, raw)) = candidates
         .iter()
-        .find(|(name, _)| name.eq_ignore_ascii_case(alias))?;
+        .find(|(name, _)| name.eq_ignore_ascii_case(alias))
+    {
+        (name, raw, false)
+    } else {
+        let (name, raw) = EXTRA_MINION_BASICS["rows"]
+            .as_object()?
+            .iter()
+            .find(|(name, raw)| {
+                name.eq_ignore_ascii_case(input)
+                    || raw["aliases"]
+                        .as_array()
+                        .is_some_and(|ids| ids.iter().any(|id| id.as_str() == Some(input)))
+            })?;
+        (name, raw, true)
+    };
     let [minimum, maximum] = range(raw, level)?;
     let intrinsic = raw["levels"][level.to_string()][2].as_f64()?;
     let minimum = (minimum * intrinsic).round();
@@ -129,13 +150,24 @@ fn minion_base_reference(input: &str, level: u64) -> Option<SkillReport> {
     p.note = Some(format!(
         "Intrinsic {ty} basic-action hit, before supports, player/minion modifiers and crit weighting. No modeled DPS."
     ));
-    Some(SkillReport {
-        name: name.clone(),
-        actor: Actor::Minion,
-        effective_level: level,
-        count: None,
-        parts: vec![p],
-        sources: vec![
+    let sources = if extra {
+        let context = raw["note"].as_str()?;
+        p.note.as_mut()?.push(' ');
+        p.note.as_mut()?.push_str(context);
+        vec![
+            format!(
+                "{} · {} → {}",
+                EXTRA_MINION_BASICS["source"].as_str()?,
+                raw["actor"].as_str()?,
+                raw["action"].as_str()?,
+            ),
+            format!(
+                "Data/Minions.lua SHA-256: {}",
+                EXTRA_MINION_BASICS["sha256"]["Minions.lua"].as_str()?,
+            ),
+        ]
+    } else {
+        vec![
             format!(
                 "{} · pinned minion basic-action data",
                 MINION_CATALOG["source"].as_str()?
@@ -144,7 +176,15 @@ fn minion_base_reference(input: &str, level: u64) -> Option<SkillReport> {
                 "Data/Skills/minion.lua SHA-256: {}",
                 MINION_CATALOG["hashes"]["Data/Skills/minion.lua"].as_str()?
             ),
-        ],
+        ]
+    };
+    Some(SkillReport {
+        name: name.clone(),
+        actor: Actor::Minion,
+        effective_level: level,
+        count: None,
+        parts: vec![p],
+        sources,
     })
 }
 
@@ -996,6 +1036,48 @@ mod tests {
         ] {
             assert!(base_reference(unresolved, 20).is_none());
         }
+    }
+
+    #[test]
+    fn extra_minion_basics_do_not_replace_hybrid_or_command_damage() {
+        for (exact, bounds, condition) in [
+            (
+                "Metadata/Items/Gems/SkillGemRaiseZombie",
+                (107., 198.),
+                "Normal zombie",
+            ),
+            (
+                "Metadata/Items/Gems/SkillGemSkeletalSniper",
+                (164., 304.),
+                "excludes the gas arrow",
+            ),
+            (
+                "Metadata/Items/Gems/SkillGemSkeletalWarrior",
+                (164., 304.),
+                "excludes the gas arrow",
+            ),
+            (
+                "Metadata/Items/Gems/SkillGemRhoaMount",
+                (326., 489.),
+                "Unridden companion",
+            ),
+            (
+                "Bone Crawler",
+                (107., 198.),
+                "distinct from the player's spell hit",
+            ),
+        ] {
+            let report = base_reference(exact, 20).unwrap();
+            let part = &report.parts[0];
+            assert_eq!(report.actor, Actor::Minion);
+            assert_eq!((part.minimum, part.maximum), bounds);
+            assert_eq!(part.kind, Basis::BaseReference);
+            assert!(part.dps.is_none() && report.count.is_none());
+            assert!(part.note.as_deref().unwrap().contains(condition));
+        }
+        let player = base_reference("Metadata/Items/Gem/SkillGemUnearth", 20).unwrap();
+        assert_ne!(player.actor, Actor::Minion);
+        assert!(base_reference("CommandSkeletalSniperPlayer", 20).is_none());
     }
 
     #[test]
