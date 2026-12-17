@@ -60,15 +60,60 @@ struct TileSpec {
     hazard: bool,
 }
 const TILES: &[TileSpec] = &[
-    TileSpec { idx: 0, label: "Exalted", full: "Exalted Orb", hazard: false },
-    TileSpec { idx: 1, label: "Regal", full: "Regal Orb", hazard: false },
-    TileSpec { idx: 2, label: "Transmute", full: "Orb of Transmutation", hazard: false },
-    TileSpec { idx: 3, label: "Augment", full: "Orb of Augmentation", hazard: false },
-    TileSpec { idx: 4, label: "Annul", full: "Orb of Annulment", hazard: false },
-    TileSpec { idx: 5, label: "Chaos", full: "Chaos Orb", hazard: false },
-    TileSpec { idx: 6, label: "Vaal", full: "Vaal Orb", hazard: true },
-    TileSpec { idx: 7, label: "Chance", full: "Orb of Chance", hazard: true },
-    TileSpec { idx: 8, label: "Architect", full: "Architect's Orb", hazard: true },
+    TileSpec {
+        idx: 0,
+        label: "Exalted",
+        full: "Exalted Orb",
+        hazard: false,
+    },
+    TileSpec {
+        idx: 1,
+        label: "Regal",
+        full: "Regal Orb",
+        hazard: false,
+    },
+    TileSpec {
+        idx: 2,
+        label: "Transmute",
+        full: "Orb of Transmutation",
+        hazard: false,
+    },
+    TileSpec {
+        idx: 3,
+        label: "Augment",
+        full: "Orb of Augmentation",
+        hazard: false,
+    },
+    TileSpec {
+        idx: 4,
+        label: "Annul",
+        full: "Orb of Annulment",
+        hazard: false,
+    },
+    TileSpec {
+        idx: 5,
+        label: "Chaos",
+        full: "Chaos Orb",
+        hazard: false,
+    },
+    TileSpec {
+        idx: 6,
+        label: "Vaal",
+        full: "Vaal Orb",
+        hazard: true,
+    },
+    TileSpec {
+        idx: 7,
+        label: "Chance",
+        full: "Orb of Chance",
+        hazard: true,
+    },
+    TileSpec {
+        idx: 8,
+        label: "Architect",
+        full: "Architect's Orb",
+        hazard: true,
+    },
 ];
 fn currency_for_idx(idx: u32) -> Currency {
     match idx {
@@ -556,7 +601,8 @@ impl View {
         self.choose_remove.set_sensitive(false);
         self.choose_remove.set_visible(self.supports_removal());
         self.undo.set_sensitive(!self.history.borrow().is_empty());
-        self.redo.set_sensitive(!self.redo_stack.borrow().is_empty());
+        self.redo
+            .set_sensitive(!self.redo_stack.borrow().is_empty());
         self.sync_tiles();
         let pool = self.pool.borrow();
         let item = self.item.borrow();
@@ -888,12 +934,13 @@ impl View {
                 .set_text("Drag a currency orb here, or click a tile to select it.");
             return;
         };
-        let rows = catalog::search(&self.release, Module::Bases, &pool.base_name)
-            .unwrap_or_default();
+        let rows =
+            catalog::search(&self.release, Module::Bases, &pool.base_name).unwrap_or_default();
         if let Some(entry) = rows.iter().find(|r| r.name == pool.base_name) {
             if let Ok(detail) = serde_json::from_str::<serde_json::Value>(&entry.detail) {
                 if let Some(art) = detail["art"].as_str() {
-                    if let Some(pic) = crate::catalog_art::picture_scaled(art, &pool.base_name, 64, 64)
+                    if let Some(pic) =
+                        crate::catalog_art::picture_scaled(art, &pool.base_name, 64, 64)
                     {
                         self.card_art.append(&pic);
                     }
@@ -1384,8 +1431,11 @@ fn new_view(release: &Path) -> (gtk::Box, Rc<View>) {
                             Ok(()) => (true, "release to inspect verified outcomes".to_string()),
                             Err(e) => (false, e),
                         };
-                        v.card
-                            .add_css_class(if ok { "craft-drop-ok" } else { "craft-drop-bad" });
+                        v.card.add_css_class(if ok {
+                            "craft-drop-ok"
+                        } else {
+                            "craft-drop-bad"
+                        });
                         v.card_hint.set_text(&format!("{name}: {note}"));
                     }
                 }
@@ -1783,14 +1833,23 @@ mod gtk_tests {
             assert_eq!(spec.idx, i as u32);
         }
         for idx in [6u32, 7, 8] {
-            assert!(TILES[idx as usize].hazard, "tile {idx} must be hazard-flagged");
+            assert!(
+                TILES[idx as usize].hazard,
+                "tile {idx} must be hazard-flagged"
+            );
             assert!(matches!(currency_for_idx(idx), Currency::Evidence(_)));
         }
         for idx in [0u32, 1, 2, 3, 4, 5] {
             assert!(!TILES[idx as usize].hazard, "tile {idx} must be draggable");
         }
-        assert!(matches!(currency_for_idx(0), Currency::Legacy(Operation::Exalted)));
-        assert!(matches!(currency_for_idx(1), Currency::Legacy(Operation::Regal)));
+        assert!(matches!(
+            currency_for_idx(0),
+            Currency::Legacy(Operation::Exalted)
+        ));
+        assert!(matches!(
+            currency_for_idx(1),
+            Currency::Legacy(Operation::Regal)
+        ));
         for idx in [2u32, 3, 4, 5] {
             assert!(matches!(currency_for_idx(idx), Currency::Extended(_)));
         }
@@ -1809,7 +1868,12 @@ mod gtk_tests {
         crate::build_view::install_theme(&win);
         win.present();
         let all = widgets(root.upcast_ref());
-        let find = |name: &str| all.iter().find(|w| w.widget_name() == name).unwrap().clone();
+        let find = |name: &str| {
+            all.iter()
+                .find(|w| w.widget_name() == name)
+                .unwrap()
+                .clone()
+        };
         // The currency shelf exposes one tile per planner currency.
         for idx in 0..9u32 {
             let tile = find(&format!("craft-tile-{idx}"));
