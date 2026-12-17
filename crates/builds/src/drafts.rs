@@ -255,16 +255,17 @@ impl<'a> Catalog<'a> {
     /// A gem that can be put into a general draft skill socket. Granted skills
     /// require the granting item/ascendancy and do not belong in this picker.
     pub fn socketable_skill(&self, id: &str) -> Option<GemSpec> {
-        const DEMON_MAGUS: &str = "Metadata/Items/Gems/SkillGemDemonMagus";
         let row = rules::row(id)?;
-        if id.contains("/SkillGemAscendancy")
-            || id == DEMON_MAGUS
-            || id == skill_slots::ITEM_TRIGGERED_SPARK
-            || row["role"] == "item"
-        {
+        if row["role"] != "skill" || row["refOnly"] == true {
             return None;
         }
-        self.gem(id).filter(|g| g.kind == GemKind::Skill)
+        let detail = self.skill_detail(id)?;
+        (detail["state"] == "released" && skill_slots::cutting_tier(&detail).is_some()).then(|| {
+            GemSpec {
+                id: id.into(),
+                kind: GemKind::Skill,
+            }
+        })
     }
     pub fn patched_skill_lines(&self, id: &str) -> Vec<String> {
         self.skill_detail(id)
@@ -356,6 +357,30 @@ impl Resolver for Catalog<'_> {
             Some(false) => Compatibility::Incompatible,
             Some(true) => Compatibility::Verified,
             None => Compatibility::Unverified,
+        }
+    }
+    fn compatibility_with_links(
+        &self,
+        skill: &GemSpec,
+        support: &GemSpec,
+        siblings: &[String],
+    ) -> Compatibility {
+        let baseline = self.compatibility(skill, support);
+        if baseline == Compatibility::Verified
+            || skill.kind != GemKind::Skill
+            || support.kind != GemKind::Support
+        {
+            return baseline;
+        }
+        let links = siblings
+            .iter()
+            .filter(|id| *id != &support.id)
+            .map(|id| json!(id))
+            .collect::<Vec<_>>();
+        if crate::gem_picker::compatible_slot(&skill.id, &links, &support.id) {
+            Compatibility::Verified
+        } else {
+            baseline
         }
     }
 }

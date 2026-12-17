@@ -181,6 +181,16 @@ pub trait Resolver {
     fn compatibility(&self, _skill: &GemSpec, _support: &GemSpec) -> Compatibility {
         Compatibility::Unverified
     }
+    /// Check a proposed link in the context of other sockets in its group.
+    /// Resolvers with only base skill-type evidence keep their prior behavior.
+    fn compatibility_with_links(
+        &self,
+        skill: &GemSpec,
+        support: &GemSpec,
+        _other_supports: &[String],
+    ) -> Compatibility {
+        self.compatibility(skill, support)
+    }
 }
 
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
@@ -468,7 +478,7 @@ impl Draft {
                         return Err(Error::DuplicateCategory(family));
                     }
                 }
-                let status = r.compatibility(&s, &u);
+                let status = r.compatibility_with_links(&s, &u, &g.supports);
                 match status {
                     Compatibility::Verified => {}
                     Compatibility::Unverified => diagnostics.push(LinkDiagnostic {

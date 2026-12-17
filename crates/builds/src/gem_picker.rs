@@ -11,6 +11,16 @@ static RECORDS: LazyLock<Value> = LazyLock::new(|| {
         .expect("pinned gem picker")
 });
 
+static CUTTING: LazyLock<Value> = LazyLock::new(|| {
+    serde_json::from_str(include_str!(
+        "../../../assets/preview/gem-cutting-tiers.json"
+    ))
+    .expect("pinned player cutting tiers")
+});
+pub fn planned_minimum(id: &str) -> Option<u8> {
+    u8::try_from(CUTTING["tiers"][id].as_u64()?).ok()
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Target {
     pub group: usize,
@@ -227,9 +237,10 @@ pub fn candidates_in(v: &Value, t: Target, mode: SlotKind, query: &str) -> Vec<C
             continue;
         }
         let allowed = match mode {
-            SlotKind::Active => active(id),
+            SlotKind::Active => active(id) && planned_minimum(id).is_some(),
             SlotKind::SocketedSpell => {
                 magus_spell(id)
+                    && planned_minimum(id).is_some()
                     && links
                         .iter()
                         .enumerate()
@@ -460,6 +471,14 @@ pub(super) fn apply(raw: &mut Value, t: Target, id: Option<&str>, level: u8) -> 
     match t.socket {
         Some(i) if mixed_socket(&view, t) && id.is_some_and(magus_spell) => {
             let id = id.ok_or("Choose a socketed spell.")?;
+            if current["links"][i]["id"] != id && planned_minimum(id).is_none() {
+                return Err("This spell has no verified player cutting tier.".into());
+            }
+            if current["links"][i]["lv"] != level
+                && planned_minimum(id).is_some_and(|min| level < min)
+            {
+                return Err("Choose a base level at or above this gem's cutting tier.".into());
+            }
             let old = &original["links"][i];
             links[i] = if old["id"] == id && old["lv"] == level {
                 json!(id)
@@ -470,7 +489,15 @@ pub(super) fn apply(raw: &mut Value, t: Target, id: Option<&str>, level: u8) -> 
         Some(i) => links[i] = id.map_or(Value::Null, |id| json!(id)),
         None => {
             let id = id.ok_or("Choose a skill gem.")?;
-            if *id != current["id"] {
+            let replacing = *id != current["id"];
+            let min = planned_minimum(id);
+            if replacing && min.is_none() {
+                return Err("This skill has no verified player cutting tier.".into());
+            }
+            if (replacing || current["lv"] != level) && min.is_some_and(|min| level < min) {
+                return Err("Choose a base level at or above this gem's cutting tier.".into());
+            }
+            if replacing {
                 for link in links {
                     if link
                         .as_str()

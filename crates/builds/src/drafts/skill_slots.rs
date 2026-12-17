@@ -7,8 +7,6 @@ use std::collections::BTreeSet;
 pub const BASE_SKILL_SLOTS: usize = 9;
 pub const UNSET_RING: &str = "Metadata/Items/Rings/FourRing11";
 const BURSTING_DECAY: &str = "unique:362";
-pub(super) const ITEM_TRIGGERED_SPARK: &str =
-    "Metadata/Items/Gem/SkillGemUniqueEarthboundTriggeredSpark";
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum SlotState {
@@ -25,24 +23,24 @@ pub struct SkillSlots {
     pub rows: Vec<SlotState>,
 }
 
+/// Acquisition evidence, not a damage-table coverage check. Gem cut level
+/// need not have an exported stat curve (e.g. Raging Spirits).
+pub(super) fn cutting_tier(detail: &serde_json::Value) -> Option<u8> {
+    let tier = u8::try_from(detail["tier"].as_u64()?).ok()?;
+    ((1..=20).contains(&tier)
+        && detail["cutting"]
+            .as_array()?
+            .iter()
+            .any(|name| name.as_str().is_some_and(|s| !s.trim().is_empty())))
+    .then_some(tier)
+}
+
 impl Catalog<'_> {
-    /// Start a new planned gem at its pinned cutting tier, not the
-    /// character's level. A raw level table alone can include levels below
-    /// the first cuttable gem and is not sufficient evidence for the tier.
+    /// Start a new planned gem at its pinned cutting tier, never the character's
+    /// level or a nearby row of the game-data stat table.
     pub fn planned_gem_minimum(&self, id: &str) -> Option<u8> {
         self.socketable_skill(id)?;
-        let detail = self.skill_detail(id)?;
-        let tier = u8::try_from(detail["tier"].as_u64()?).ok()?;
-        if detail["cutting"].as_array()?.is_empty() {
-            return None;
-        }
-        let key = tier.to_string();
-        ((1..=20).contains(&tier)
-            && detail["effects"]
-                .as_array()?
-                .iter()
-                .any(|e| e["levels"][&key].is_object()))
-        .then_some(tier)
+        cutting_tier(&self.skill_detail(id)?)
     }
 }
 
@@ -105,7 +103,14 @@ impl Workspace {
             return Err("This skill gem already occupies a main skill slot.".into());
         }
         let slots = self.skill_slots(catalog);
-        if index == groups.len() && slots.used >= slots.capacity {
+        let already_uses_slot = groups.get(index).is_some_and(|prior| {
+            catalog.socketable_skill(prior.gem()).is_some()
+                && groups
+                    .iter()
+                    .enumerate()
+                    .all(|(i, other)| i == index || other.gem() != prior.gem())
+        });
+        if !already_uses_slot && slots.used >= slots.capacity {
             return Err(format!(
                 "All {} skill gem slots are in use. Remove a group or equip a slot-granting ring.",
                 slots.capacity
@@ -143,6 +148,7 @@ impl Workspace {
 mod tests {
     use super::*;
     use loadout::Draft;
+    const ITEM_TRIGGERED_SPARK: &str = "Metadata/Items/Gem/SkillGemUniqueEarthboundTriggeredSpark";
 
     #[test]
     fn new_gems_record_the_pinned_cutting_level() {
@@ -156,6 +162,81 @@ mod tests {
             w.place_skill(index, id, &c).unwrap();
             assert_eq!(w.loadout.groups()[index].level(), Some(expected), "{id}");
         }
+    }
+
+    #[test]
+    fn exact_cutting_evidence_partitions_every_pinned_skill() {
+        let path = catalog::default_release();
+        let c = Catalog::new(&path);
+        let all = catalog::search_gems(&path, catalog::Module::Skills, "").unwrap();
+        assert_eq!(all.len(), 644);
+        let eligible = all
+            .iter()
+            .filter_map(|row| c.planned_gem_minimum(&row.id).map(|min| (row, min)))
+            .collect::<Vec<_>>();
+        assert_eq!(eligible.len(), 291);
+        for row in &all {
+            assert_eq!(
+                c.planned_gem_minimum(&row.id),
+                crate::gem_picker::planned_minimum(&row.id),
+                "{}",
+                row.id
+            );
+        }
+        let count = |name| eligible.iter().filter(|(row, _)| row.name == name).count();
+        assert_eq!(count("Ember Fusillade"), 1);
+        assert_eq!(count("Herald of Ash"), 1);
+        assert_eq!(count("Parry"), 0);
+        assert_eq!(count("Mana Drain"), 0);
+        assert_eq!(count("Called Shots"), 0);
+        assert_eq!(count("Cast on Freeze"), 0);
+        assert_eq!(count("Cast on Elemental Ailment"), 1);
+        assert_eq!(count("Projected Mirage"), 1);
+        for (gem, tier) in [
+            ("Raging Spirits", 4),
+            ("Herald of Ice", 4),
+            ("Rhoa Mount", 14),
+            ("Savage Fury", 4),
+        ] {
+            let (row, minimum) = eligible.iter().find(|(row, _)| row.name == gem).unwrap();
+            assert_eq!(*minimum, tier, "{gem}");
+            let mut work = Workspace::default();
+            work.place_skill(0, &row.id, &c).unwrap();
+            assert_eq!(work.loadout.groups()[0].level(), Some(tier));
+            assert!(work.set_planned_gem_level(0, Some(tier - 1), &c).is_err());
+        }
+    }
+
+    #[test]
+    fn verified_minion_effect_context_enables_support_in_new_draft() {
+        use loadout::{Compatibility, Resolver};
+        let path = catalog::default_release();
+        let c = Catalog::new(&path);
+        let frost = catalog::search_gems(&path, catalog::Module::Skills, "Skeletal Frost Mage")
+            .unwrap()
+            .into_iter()
+            .find(|g| g.name == "Skeletal Frost Mage" && c.socketable_skill(&g.id).is_some())
+            .unwrap()
+            .id;
+        let pierce = catalog::search_gems(&path, catalog::Module::Supports, "Pierce II")
+            .unwrap()
+            .into_iter()
+            .find(|g| g.name == "Pierce II")
+            .unwrap()
+            .id;
+        let casting = "Metadata/Items/Gem/SupportGemConsideredCasting";
+        let skill = c.gem(&frost).unwrap();
+        let support = c.gem(&pierce).unwrap();
+        assert_ne!(c.compatibility(&skill, &support), Compatibility::Verified);
+        assert_eq!(
+            c.compatibility_with_links(&skill, &support, &[]),
+            Compatibility::Verified
+        );
+        let mut work = Workspace::default();
+        work.place_skill(0, &frost, &c).unwrap();
+        work.loadout = work.loadout.add_support(0, &pierce, &c).unwrap();
+        assert!(work.loadout.add_support(0, casting, &c).is_err());
+        assert_eq!(Workspace::from_json(&work.to_json(), &path).unwrap(), work);
     }
 
     #[test]
@@ -189,6 +270,12 @@ mod tests {
         }
         assert_eq!(w.skill_slots(&c).capacity, 9);
         assert!(w.place_skill(9, &ids[9], &c).is_err());
+        let mut old = w.clone();
+        let drain = "Metadata/Items/Gem/SkillGemManaDrain";
+        old.loadout = old.loadout.set_skill_group(9, drain, &c).unwrap();
+        assert_eq!(old.skill_slots(&c).rows[9], SlotState::GrantedSkill);
+        assert!(old.place_skill(9, &ids[9], &c).is_err());
+        assert_eq!(Workspace::from_json(&old.to_json(), &root).unwrap(), old);
         assert!(w.place_skill(1, &ids[0], &c).is_err());
         assert!(w.place_skill(0, ITEM_TRIGGERED_SPARK, &c).is_err());
         assert!(
