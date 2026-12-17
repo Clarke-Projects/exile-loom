@@ -192,9 +192,13 @@ fn walk_current(
     report.gap("Current feed reached the safety page limit; later pages were not pulled.");
 }
 
-fn legacy_title(title: &str) -> bool {
-    let title = title.to_ascii_lowercase();
-    title.contains("patch") || title.contains("hotfix") || title.starts_with("content update ")
+fn legacy_title(topic: &discovery::DiscoveredTopic) -> bool {
+    let title = topic.title.to_ascii_lowercase();
+    title.contains("patch")
+        || title.contains("hotfix")
+        || title.starts_with("content update ")
+        || (topic.title_version.is_some()
+            && (title.contains("restart") || title.contains("maintenance")))
 }
 
 fn walk_legacy(
@@ -230,9 +234,15 @@ fn walk_legacy(
             }
         };
         let sources = page.topics.iter().map(|t| t.topic).collect::<BTreeSet<_>>();
-        if sources.is_empty() || !seen_pages.insert(sources) {
+        if sources.is_empty() {
             report.gap(format!(
-                "Historical index page {index} was empty or repeated; stopped at that page."
+                "Historical index page {index} has no staff topics despite being linked by the preceding page. Stopped rather than assuming later pages cover missing history."
+            ));
+            break;
+        }
+        if !seen_pages.insert(sources) {
+            report.gap(format!(
+                "Historical index page {index} repeated a previous page; stopped at that page."
             ));
             break;
         }
@@ -244,7 +254,7 @@ fn walk_legacy(
             ));
         }
         for topic in page.topics {
-            if !legacy_title(&topic.title) || conflicted.contains(&topic.topic) {
+            if !legacy_title(&topic) || conflicted.contains(&topic.topic) {
                 continue;
             }
             if let Some(old) = topics.get(&topic.topic) {
@@ -535,7 +545,20 @@ mod tests {
             eprintln!("{gap}");
         }
         assert!(report.current_index_end);
-        assert_eq!(report.legacy_index_end, Some(true));
+        assert!(report.legacy_pages >= 10);
+        assert!(report.legacy_index_end == Some(true) || !report.gaps.is_empty());
+        assert!(
+            report
+                .notes
+                .iter()
+                .any(|entry| entry.note.source() == SourceTopic::LegacyForum(3740562))
+        );
+        assert!(
+            report
+                .notes
+                .iter()
+                .any(|entry| entry.note.source() == SourceTopic::LegacyForum(4000864))
+        );
         assert!(
             report
                 .notes

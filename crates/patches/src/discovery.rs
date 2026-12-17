@@ -578,10 +578,16 @@ fn posted(e: &Node, official_zone: Option<&str>) -> Posted {
 }
 fn title_version(s: &str) -> Option<Version> {
     s.split_ascii_whitespace().find_map(|token| {
-        token
-            .trim_matches(|c: char| matches!(c, '(' | ')' | ':' | ',' | '—'))
-            .parse()
-            .ok()
+        let version = token.trim_matches(|c: char| matches!(c, '(' | ')' | ':' | ',' | '—'));
+        version.parse().ok().or_else(|| {
+            // The official 0.3.1.d heading has an extra dot before a
+            // letter. Keep its exact title, normalize only this spelling
+            // for the structured version, and never permit invented IDs.
+            let (base, suffix) = version.rsplit_once('.')?;
+            (suffix.len() == 1 && suffix.as_bytes()[0].is_ascii_lowercase())
+                .then(|| format!("{base}{suffix}").parse().ok())
+                .flatten()
+        })
     })
 }
 fn table_rows(e: &Node) -> Vec<&Node> {
@@ -608,7 +614,9 @@ pub fn parse_index(bytes: &[u8], page: u16) -> Result<IndexPage, Error> {
     let tables = root.find(|n| {
         n.name == "table" && n.attr("id") == Some("view_forum_table") && n.class("viewForumTable")
     });
-    if tables.len() != 1 {
+    let missing =
+        root.find(|n| n.name == "h3" && n.class("strip-heading") && norm(&n.text) == "No Threads");
+    if !((tables.len() == 1 && missing.is_empty()) || (tables.is_empty() && missing.len() == 1)) {
         return Err(Error::NotOfficialForum);
     }
     // The real index breadcrumb ends in a text node, not a link to itself.
@@ -631,7 +639,10 @@ pub fn parse_index(bytes: &[u8], page: u16) -> Result<IndexPage, Error> {
     let mut topics = Vec::new();
     let mut skipped_non_staff = 0;
     let mut ambiguous_rows = 0;
-    for row in table_rows(tables[0]) {
+    for row in tables
+        .first()
+        .map_or_else(Vec::new, |table| table_rows(table))
+    {
         let Some(cell) = row.child(|n| n.name == "td" && n.class("thread")) else {
             continue;
         };
@@ -719,47 +730,93 @@ fn community_post(s: &str) -> Option<String> {
 /// Extract only the expected initial staff post from a local HTML document.
 pub fn parse_topic(bytes: &[u8], expected: &DiscoveredTopic) -> Result<TopicPost, Error> {
     let root = read_html(bytes)?;
-    let breadcrumb = root.find(|n| n.name == "div" && n.class("breadcrumb"));
-    if !breadcrumb.iter().any(|n| {
-        !n.find(|a| {
-            a.name == "a" && a.attr("href").and_then(site_path) == Some("/forum/view-forum/2212")
-        })
-        .is_empty()
-    }) {
-        return Err(Error::NotOfficialForum);
-    }
-    if !breadcrumb.iter().any(|n| {
-        !n.find(|a| a.name == "a" && a.attr("href").and_then(topic_path) == Some(expected.topic))
-            .is_empty()
-    }) {
-        return Err(Error::TopicMismatch);
-    }
-    let titles = root.find(|n| n.name == "h1" && n.class("layoutBoxTitle"));
-    if titles.len() != 1 || plain(&titles[0].text, MEDIUM).as_deref() != Some(&expected.title) {
-        return Err(Error::TopicMismatch);
-    }
     let tables = root.find(|n| n.name == "table" && n.class("forumPostListTable"));
     if tables.len() != 1 {
         return Err(Error::MissingStaffPost);
     }
-    let row = table_rows(tables[0])
-        .into_iter()
-        .next()
-        .filter(|r| r.class("staff"))
-        .ok_or(Error::MissingStaffPost)?;
-    let by = row
-        .child(|n| n.name == "td" && n.class("post_info"))
-        .and_then(|n| n.child(|n| n.name == "div" && n.class("post_info_content")))
-        .and_then(|n| n.child(|n| n.name == "div" && n.class("posted-by")))
-        .ok_or(Error::MissingStaffPost)?;
+    let rows = table_rows(tables[0]);
+    let row = rows.first().ok_or(Error::MissingStaffPost)?;
+    let (by, content) = if row.class("newsPost") && !row.class("newsPostInfo") {
+        // Several major official patches use a news layout without the
+        // normal topic header/breadcrumb or a staff class on the body row.
+        // Verify the exact forum/title and requested thread's page-1
+        // navigation, then its immediately following staff attribution.
+        let expected_title = format!(
+            "Early Access Patch Notes - {} - Forum - Path of Exile",
+            expected.title
+        );
+        let document_title =
+            root.find(|n| n.name == "meta" && n.attr("property") == Some("og:title"));
+        if document_title.len() != 1
+            || document_title[0].attr("content") != Some(expected_title.as_str())
+        {
+            return Err(Error::NotOfficialForum);
+        }
+        let first = format!("{}/page/1", expected.topic);
+        let first = site_path(&first).ok_or(Error::TopicMismatch)?;
+        let controls = root.find(|n| n.name == "div" && n.class("forumControls"));
+        let selected = controls
+            .iter()
+            .flat_map(|n| n.find(|a| a.name == "a" && a.class("current")))
+            .map(|a| a.attr("href").and_then(site_path))
+            .collect::<BTreeSet<_>>();
+        if selected != BTreeSet::from([Some(first)]) {
+            return Err(Error::TopicMismatch);
+        }
+        let info = rows
+            .get(1)
+            .filter(|r| r.class("newsPost") && r.class("newsPostInfo"))
+            .ok_or(Error::MissingStaffPost)?;
+        let by = info
+            .child(|n| n.name == "td")
+            .and_then(|n| n.child(|n| n.name == "div" && n.class("posted-by")))
+            .ok_or(Error::MissingStaffPost)?;
+        let content = row
+            .child(|n| n.name == "td")
+            .and_then(|n| n.child(|n| n.name == "div" && n.class("content")))
+            .ok_or(Error::InvalidHtml)?;
+        (by, content)
+    } else {
+        let breadcrumb = root.find(|n| n.name == "div" && n.class("breadcrumb"));
+        if !breadcrumb.iter().any(|n| {
+            !n.find(|a| {
+                a.name == "a"
+                    && a.attr("href").and_then(site_path) == Some("/forum/view-forum/2212")
+            })
+            .is_empty()
+        }) {
+            return Err(Error::NotOfficialForum);
+        }
+        if !breadcrumb.iter().any(|n| {
+            !n.find(|a| {
+                a.name == "a" && a.attr("href").and_then(topic_path) == Some(expected.topic)
+            })
+            .is_empty()
+        }) {
+            return Err(Error::TopicMismatch);
+        }
+        let titles = root.find(|n| n.name == "h1" && n.class("layoutBoxTitle"));
+        if titles.len() != 1 || plain(&titles[0].text, MEDIUM).as_deref() != Some(&expected.title) {
+            return Err(Error::TopicMismatch);
+        }
+        if !row.class("staff") {
+            return Err(Error::MissingStaffPost);
+        }
+        let by = row
+            .child(|n| n.name == "td" && n.class("post_info"))
+            .and_then(|n| n.child(|n| n.name == "div" && n.class("post_info_content")))
+            .and_then(|n| n.child(|n| n.name == "div" && n.class("posted-by")))
+            .ok_or(Error::MissingStaffPost)?;
+        let content = row
+            .child(|n| n.name == "td" && n.class("content-container"))
+            .and_then(|n| n.child(|n| n.name == "div" && n.class("content")))
+            .ok_or(Error::InvalidHtml)?;
+        (by, content)
+    };
     let (author, path) = staff(by).ok_or(Error::MissingStaffPost)?;
     if author != expected.author || path != expected.profile_path {
         return Err(Error::TopicMismatch);
     }
-    let content = row
-        .child(|n| n.name == "td" && n.class("content-container"))
-        .and_then(|n| n.child(|n| n.name == "div" && n.class("content")))
-        .ok_or(Error::InvalidHtml)?;
     let text = content
         .text
         .lines()
@@ -1110,6 +1167,82 @@ mod tests {
         );
         assert_eq!(post.posted.date_utc.unwrap().to_string(), "2026-12-07");
         assert!(!post.text.is_empty());
+
+        let major = page
+            .topics
+            .iter()
+            .find(|t| t.topic == SourceTopic::LegacyForum(4000864))
+            .unwrap();
+        let launch = fetch_topic(major).unwrap();
+        assert_eq!(
+            launch.posted.explicit_datetime,
+            major.posted.explicit_datetime
+        );
+        assert!(launch.text.contains("The Forbidden Rites Event League"));
+        // Public site currently renders contradictory pagination beyond the
+        // launch-era pages. Whether fixed later or empty, identity must hold.
+        let page_eleven = fetch_index_page(11).unwrap();
+        assert!(page_eleven.pagination_verified);
+    }
+    #[test]
+    fn news_layout_requires_exact_metadata_thread_and_adjacent_staff_byline() {
+        let topic = parse_index(HTML.as_bytes(), 1).unwrap().topics.remove(0);
+        let news = r#"<meta property="og:title" content="Early Access Patch Notes - 0.6.1b Patch &amp; Notes - Forum - Path of Exile">
+            <table class="forumPostListTable"><tr class="newsPost"><td><div class="content">A major note.</div></td></tr>
+            <tr class="newsPost newsPostInfo"><td><div class="posted-by">
+           <span class="profile-link staff post_by_account"><a href="/account/view-profile/Test_GGG-0000">Test_GGG</a></span>
+           <span class="post_date"><time datetime="2026-12-08T00:01:35+02:00">Dec 8 appearance</time></span>
+           </div></td></tr>
+           <tr><td>Reply not included</td></tr></table>
+           <div class="forumControls"><a class="current" href="/forum/view-thread/1234/page/1">1</a></div>"#;
+        let found = parse_topic(news.as_bytes(), &topic).unwrap();
+        assert_eq!(found.text, "A major note.");
+        assert_eq!(found.posted.date_utc.unwrap().to_string(), "2026-12-07");
+        assert!(
+            parse_topic(
+                news.replace("/1234/page/1", "/1235/page/1").as_bytes(),
+                &topic
+            )
+            .is_err()
+        );
+        assert!(
+            parse_topic(
+                news.replace("staff post_by_account", "post_by_account")
+                    .as_bytes(),
+                &topic
+            )
+            .is_err()
+        );
+        assert!(
+            parse_topic(
+                news.replace("Early Access Patch Notes", "Wrong forum")
+                    .as_bytes(),
+                &topic
+            )
+            .is_err()
+        );
+        assert_eq!(
+            title_version("0.3.1.d Patch Notes").unwrap().to_string(),
+            "0.3.1d"
+        );
+    }
+
+    #[test]
+    fn declared_no_threads_page_is_identified_without_admitting_bodyless_html() {
+        let start = HTML
+            .find(r#"<table id="view_forum_table" class="forumTable viewForumTable">"#)
+            .unwrap();
+        let end = HTML.rfind("</table>").unwrap() + "</table>".len();
+        let empty = format!(
+            "{}<h3 class='strip-heading centered'>No Threads</h3>{}",
+            &HTML[..start],
+            &HTML[end..]
+        );
+        let verified = parse_index(empty.as_bytes(), 1).unwrap();
+        assert!(verified.pagination_verified);
+        assert!(verified.topics.is_empty());
+        assert_eq!(verified.next_page, Some(2));
+        assert!(parse_index(empty.replace("No Threads", "Other page").as_bytes(), 1).is_err());
     }
     #[test]
     fn bounds_urls_sampling_and_ambiguity_without_live_io() {
