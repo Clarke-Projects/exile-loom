@@ -148,12 +148,27 @@ impl<'a> Catalog<'a> {
             "innate":innate,"lines":lines
         });
         match kind {
-            ItemKind::Unique if external_unique => {}
             ItemKind::Unique => {
-                // Lines from the resolved current or sole unambiguous template.
-                // Keep presentation lines separate from calculation inputs.
-                let explicit = lines.as_array().into_iter().flatten();
-                let implicit = innate.as_array().into_iter().flatten();
+                // A reference can supply fresher display lines without
+                // suppressing known calculations from the prior PoB template.
+                // Never promote newly imported reference lines to equipped rolls.
+                let pinned_display = if external_unique {
+                    Self::single_unique_template(&item_d)
+                        .filter(|t| t["base"].as_str() == Some(base.name.as_str()))
+                        .filter(|t| t["source"].as_str().is_some_and(|url| {
+                            url.starts_with("https://github.com/PathOfBuildingCommunity/PathOfBuilding-PoE2/blob/v0.26.0/")
+                        }))
+                        .map(|t| &t["lines"])
+                        .unwrap_or(&Value::Null)
+                } else {
+                    lines
+                };
+                let explicit = pinned_display.as_array().into_iter().flatten();
+                let implicit = (!external_unique)
+                    .then(|| innate.as_array())
+                    .flatten()
+                    .into_iter()
+                    .flatten();
                 let current = implicit.chain(explicit).filter_map(Value::as_str);
                 let lines = current
                     .filter_map(|line| {
@@ -165,7 +180,9 @@ impl<'a> Catalog<'a> {
                     })
                     .filter(|line| !line.contains(['{', '}']))
                     .collect::<Vec<_>>();
-                outcome["verified_template_lines"] = json!(lines);
+                if !external_unique || !lines.is_empty() {
+                    outcome["verified_template_lines"] = json!(lines);
+                }
             }
             ItemKind::Base => {
                 let mut fixed = Vec::new();
