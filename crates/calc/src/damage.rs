@@ -88,8 +88,21 @@ static MINION_CATALOG: LazyLock<Value> = LazyLock::new(|| {
 fn minion_base_reference(input: &str, level: u64) -> Option<SkillReport> {
     let alias = match input {
         "Spectre: Plague Harvester" => "Plague Harvester",
-        "Infernal Hound" => "Summon Infernal Hound",
-        "Skeletal Warriors" => "Skeletal Warrior",
+        "Infernal Hound"
+        | "Metadata/Items/Gem/SkillGemAscendancySummonInfernalHound"
+        | "SummonInfernalHoundPlayer" => "Summon Infernal Hound",
+        "Skeletal Warriors"
+        | "Metadata/Items/Gems/SkillGemSkeletalWarriorWeaponSkill"
+        | "SummonSkeletalWarriorsPlayer" => "Skeletal Warrior",
+        "Metadata/Items/Gems/SkillGemSkeletalReaver" | "SummonSkeletalReaversPlayer" => {
+            "Skeletal Reaver"
+        }
+        "Metadata/Items/Gems/SkillGemSkeletalBrute" | "SummonSkeletalBrutesPlayer" => {
+            "Skeletal Brute"
+        }
+        "Metadata/Items/Gems/SkillGemSkeletalFrostMage" | "SummonSkeletalFrostMagesPlayer" => {
+            "Skeletal Frost Mage"
+        }
         _ => input,
     };
     let (name, raw) = MINION_CATALOG["rows"]
@@ -929,6 +942,60 @@ mod tests {
         assert_eq!((two.parts[0].minimum, two.parts[0].maximum), (8., 13.));
         assert_eq!(one.parts[1].dps, two.parts[1].dps);
         assert!(draft_with_weapon(BLADE_PLUNGE, None, &[], Some(&detail), Some(&sword)).is_err());
+    }
+
+    #[test]
+    fn exact_native_minion_gem_ids_resolve_to_intrinsic_actions_only() {
+        for (exact, summon, name) in [
+            (
+                "Metadata/Items/Gem/SkillGemAscendancySummonInfernalHound",
+                "SummonInfernalHoundPlayer",
+                "Summon Infernal Hound",
+            ),
+            (
+                "Metadata/Items/Gems/SkillGemSkeletalWarriorWeaponSkill",
+                "SummonSkeletalWarriorsPlayer",
+                "Skeletal Warrior",
+            ),
+            (
+                "Metadata/Items/Gems/SkillGemSkeletalReaver",
+                "SummonSkeletalReaversPlayer",
+                "Skeletal Reaver",
+            ),
+            (
+                "Metadata/Items/Gems/SkillGemSkeletalBrute",
+                "SummonSkeletalBrutesPlayer",
+                "Skeletal Brute",
+            ),
+            (
+                "Metadata/Items/Gems/SkillGemSkeletalFrostMage",
+                "SummonSkeletalFrostMagesPlayer",
+                "Skeletal Frost Mage",
+            ),
+        ] {
+            let named = base_reference(name, 20).unwrap();
+            for id in [exact, summon] {
+                let report = base_reference(id, 20).unwrap();
+                assert_eq!(report.name, name);
+                assert_eq!(report.actor, Actor::Minion);
+                assert_eq!(report.count, None);
+                assert_eq!(report.parts.len(), 1);
+                let actual = &report.parts[0];
+                assert_eq!(actual.name, named.parts[0].name, "{id}");
+                assert_eq!(actual.minimum, named.parts[0].minimum, "{id}");
+                assert_eq!(actual.maximum, named.parts[0].maximum, "{id}");
+                assert!(actual.dps.is_none());
+            }
+        }
+        for unresolved in [
+            "Metadata/Items/Gems/SkillGemBindSpectre",
+            "CommandSkeletalFrostMagePlayer",
+            "CommandSkeletalBrutesPlayer",
+            "CommandSkeletalReaversPlayer",
+            "CommandInfernalHoundPlayer",
+        ] {
+            assert!(base_reference(unresolved, 20).is_none());
+        }
     }
 
     #[test]
