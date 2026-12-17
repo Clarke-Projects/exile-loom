@@ -1,5 +1,5 @@
 //! Native GTK what-if crafting worksheet. Engine owns all eligibility checks.
-use crate::{clear, content, heading, label, scrolled, vertical};
+use crate::{clear, content, label, scrolled, vertical};
 use catalog::{Entry, Module};
 use crafting::workbench::{
     self as bench, Affix, Block, Exclusion, ExtendedOperation, Hazard, Item, Operation, Pool,
@@ -50,6 +50,65 @@ fn erase(widget: &gtk::Box) {
         widget.remove(&w);
     }
 }
+/// Tile order mirrors the currency dropdown indices (0-8). Orb names, artwork
+/// and descriptions are looked up in the pinned catalog at build time; this
+/// table is presentation only and asserts no game mechanics.
+struct TileSpec {
+    idx: u32,
+    label: &'static str,
+    full: &'static str,
+    hazard: bool,
+}
+const TILES: &[TileSpec] = &[
+    TileSpec { idx: 0, label: "Exalted", full: "Exalted Orb", hazard: false },
+    TileSpec { idx: 1, label: "Regal", full: "Regal Orb", hazard: false },
+    TileSpec { idx: 2, label: "Transmute", full: "Orb of Transmutation", hazard: false },
+    TileSpec { idx: 3, label: "Augment", full: "Orb of Augmentation", hazard: false },
+    TileSpec { idx: 4, label: "Annul", full: "Orb of Annulment", hazard: false },
+    TileSpec { idx: 5, label: "Chaos", full: "Chaos Orb", hazard: false },
+    TileSpec { idx: 6, label: "Vaal", full: "Vaal Orb", hazard: true },
+    TileSpec { idx: 7, label: "Chance", full: "Orb of Chance", hazard: true },
+    TileSpec { idx: 8, label: "Architect", full: "Architect's Orb", hazard: true },
+];
+fn currency_for_idx(idx: u32) -> Currency {
+    match idx {
+        1 => Currency::Legacy(Operation::Regal),
+        2 => Currency::Extended(ExtendedOperation::Transmutation),
+        3 => Currency::Extended(ExtendedOperation::Augmentation),
+        4 => Currency::Extended(ExtendedOperation::Annulment),
+        5 => Currency::Extended(ExtendedOperation::Chaos),
+        6 => Currency::Evidence(Hazard::Vaal),
+        7 => Currency::Evidence(Hazard::Chance),
+        8 => Currency::Evidence(Hazard::Architect),
+        _ => Currency::Legacy(Operation::Exalted),
+    }
+}
+fn esc_markup(s: &str) -> String {
+    s.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
+}
+fn rarity_color(rarity: Rarity) -> &'static str {
+    match rarity {
+        Rarity::Normal => "#dddddd",
+        Rarity::Magic => "#8888ff",
+        Rarity::Rare => "#ffff77",
+        Rarity::Unique => "#af6025",
+    }
+}
+/// Drag-icon texture from a pinned catalog art binding. Mirrors the
+/// catalog_art scope validation so arbitrary paths are never opened.
+fn orb_texture(binding: &str, size: i32) -> Option<gtk::gdk::Texture> {
+    let rel = crate::catalog_art::relative_path(binding)?;
+    let root = std::env::var_os("DEMON_CATALOG_ART_DIR")
+        .map(PathBuf::from)
+        .filter(|p| p.is_absolute())
+        .unwrap_or_else(|| Path::new(catalog::ROOT).join("assets/catalog-art"));
+    let pixbuf =
+        gtk::gdk_pixbuf::Pixbuf::from_file_at_scale(&root.join(rel), size, size, true).ok()?;
+    Some(gtk::gdk::Texture::for_pixbuf(&pixbuf))
+}
 struct View {
     release: PathBuf,
     pool: RefCell<Option<Pool>>,
@@ -90,20 +149,20 @@ struct View {
     status: gtk::Label,
     detail: gtk::Label,
     change: gtk::Label,
+    card: gtk::Box,
+    card_art: gtk::Box,
+    card_title: gtk::Label,
+    card_meta: gtk::Label,
+    card_hint: gtk::Label,
+    tile_buttons: RefCell<Vec<gtk::Button>>,
+    dragging: Cell<Option<u32>>,
+    history_list: gtk::ListBox,
+    redo: gtk::Button,
+    redo_stack: RefCell<Vec<Item>>,
 }
 impl View {
     fn operation(&self) -> Currency {
-        match self.op.selected() {
-            1 => Currency::Legacy(Operation::Regal),
-            2 => Currency::Extended(ExtendedOperation::Transmutation),
-            3 => Currency::Extended(ExtendedOperation::Augmentation),
-            4 => Currency::Extended(ExtendedOperation::Annulment),
-            5 => Currency::Extended(ExtendedOperation::Chaos),
-            6 => Currency::Evidence(Hazard::Vaal),
-            7 => Currency::Evidence(Hazard::Chance),
-            8 => Currency::Evidence(Hazard::Architect),
-            _ => Currency::Legacy(Operation::Exalted),
-        }
+        currency_for_idx(self.op.selected())
     }
     fn rarity(&self) -> Rarity {
         match self.rarity.selected() {
@@ -212,6 +271,8 @@ impl View {
             Vec::new(),
         );
         self.history.borrow_mut().clear();
+        self.redo_stack.borrow_mut().clear();
+        clear(&self.history_list);
         self.selected_removal.take();
         self.change
             .set_text("New isolated scratch item; no existing affixes recorded.");
@@ -252,6 +313,8 @@ impl View {
             match result {
                 Ok((item, pool)) => {
                     v.history.borrow_mut().clear();
+                    v.redo_stack.borrow_mut().clear();
+                    clear(&v.history_list);
                     v.selected_removal.take();
                     v.change.set_text("Restored exact ordinary rolls from a saved item. No build or game gear changed.");
                     v.pool.replace(Some(pool));
@@ -436,6 +499,7 @@ impl View {
             return;
         };
         let prior = item.clone();
+        let logged = format!("Recorded existing modifier {}.", a.id);
         item.explicits.push(RecordedAffix {
             id: a.id,
             rolls: vals,
@@ -455,10 +519,12 @@ impl View {
         match proof {
             Ok(_) | Err(Block::Full | Block::NoKnownCandidate) => {
                 self.history.borrow_mut().push(prior);
+                self.redo_stack.borrow_mut().clear();
                 self.item.replace(Some(item));
                 self.change.set_text(
                     "Recorded an existing explicit modifier as entered. No roll was generated.",
                 );
+                self.log_history(&logged);
                 self.refresh();
             }
             Err(e) => self.status.set_text(&e.to_string()),
@@ -476,10 +542,12 @@ impl View {
             return;
         }
         self.history.borrow_mut().push(item.clone());
+        self.redo_stack.borrow_mut().clear();
         item.explicits.remove(i);
         self.item.replace(Some(item));
         self.change
             .set_text("Removed a scratch entry. This is not a simulated annulment.");
+        self.log_history("Removed a scratch entry (not a simulated annulment).");
         self.refresh();
     }
     fn refresh(&self) {
@@ -488,15 +556,19 @@ impl View {
         self.choose_remove.set_sensitive(false);
         self.choose_remove.set_visible(self.supports_removal());
         self.undo.set_sensitive(!self.history.borrow().is_empty());
+        self.redo.set_sensitive(!self.redo_stack.borrow().is_empty());
+        self.sync_tiles();
         let pool = self.pool.borrow();
         let item = self.item.borrow();
         let (Some(pool), Some(item)) = (pool.as_ref(), item.as_ref()) else {
+            self.update_item_card(None, None);
             self.selection
                 .set_text("Open a supported base to start an independent scenario.");
             self.cached.replace(None);
             self.rebuild_results();
             return;
         };
+        self.update_item_card(Some(pool), Some(item));
         let names = pool
             .natural_affixes()
             .map(|a| (&a.id, &a.text))
@@ -678,8 +750,7 @@ impl View {
                     .map(|p| {
                         format!(
                             "{}
-{}
-Select a result to inspect ranges or reasons it was excluded.",
+{}",
                             crate::clean_game_text(&p.provenance.currency.description),
                             p.provenance.currency.native_id
                         )
@@ -762,6 +833,7 @@ Select a result to inspect ranges or reasons it was excluded.",
             Ok((before, after, added, removed, provenance, note)) => {
                 let old = before.rarity;
                 self.history.borrow_mut().push(before);
+                self.redo_stack.borrow_mut().clear();
                 let mut lines = vec![format!(
                     "{}: {:?} → {:?}.",
                     provenance.currency.name, old, after.rarity
@@ -774,6 +846,7 @@ Select a result to inspect ranges or reasons it was excluded.",
                 }
                 lines.push(note.into());
                 self.change.set_text(&lines.join(" "));
+                self.log_history(&lines.join(" "));
                 self.item.replace(Some(after));
                 self.selected_removal.take();
                 self.sync_controls_from_item();
@@ -787,12 +860,132 @@ Select a result to inspect ranges or reasons it was excluded.",
             Err(e) => self.status.set_text(&e.to_string()),
         }
     }
+    fn apply_op_index(&self, idx: u32) {
+        if self.op.selected() == idx {
+            self.refresh();
+        } else {
+            self.op.set_selected(idx);
+        }
+    }
+    fn sync_tiles(&self) {
+        let selected = self.op.selected();
+        for (i, tile) in self.tile_buttons.borrow().iter().enumerate() {
+            if i as u32 == selected {
+                tile.add_css_class("suggested-action");
+            } else {
+                tile.remove_css_class("suggested-action");
+            }
+        }
+    }
+    fn update_item_card(&self, pool: Option<&Pool>, item: Option<&Item>) {
+        erase(&self.card_art);
+        let (Some(pool), Some(item)) = (pool, item) else {
+            self.card_title
+                .set_markup("<span foreground=\"#dddddd\">No item open</span>");
+            self.card_meta
+                .set_text("Open a supported base to start a scratch scenario.");
+            self.card_hint
+                .set_text("Drag a currency orb here, or click a tile to select it.");
+            return;
+        };
+        let rows = catalog::search(&self.release, Module::Bases, &pool.base_name)
+            .unwrap_or_default();
+        if let Some(entry) = rows.iter().find(|r| r.name == pool.base_name) {
+            if let Ok(detail) = serde_json::from_str::<serde_json::Value>(&entry.detail) {
+                if let Some(art) = detail["art"].as_str() {
+                    if let Some(pic) = crate::catalog_art::picture_scaled(art, &pool.base_name, 64, 64)
+                    {
+                        self.card_art.append(&pic);
+                    }
+                }
+            }
+        }
+        self.card_title.set_markup(&format!(
+            "<span foreground=\"{}\">{}</span>",
+            rarity_color(item.rarity),
+            esc_markup(&pool.base_name)
+        ));
+        let mut flags = Vec::new();
+        if item.corrupted {
+            flags.push("Corrupted");
+        }
+        if item.mirrored {
+            flags.push("Mirrored");
+        }
+        if item.special_or_unknown_state {
+            flags.push("Special / unverified state");
+        }
+        let flags = if flags.is_empty() {
+            String::new()
+        } else {
+            format!(" · {}", flags.join(" · "))
+        };
+        self.card_meta.set_text(&format!(
+            "ilvl {} · {:?} · {} explicit{}{}",
+            item.item_level,
+            item.rarity,
+            item.explicits.len(),
+            if item.explicits.len() == 1 { "" } else { "s" },
+            flags
+        ));
+        self.card_hint
+            .set_text("Drop a currency orb here, or click a tile to select it.");
+    }
+    fn preview_for_tile(&self, idx: u32) -> Result<(), String> {
+        let pool = self.pool.borrow();
+        let item = self.item.borrow();
+        let (Some(pool), Some(item)) = (pool.as_ref(), item.as_ref()) else {
+            return Err("Open a supported base first.".into());
+        };
+        match currency_for_idx(idx) {
+            Currency::Legacy(op) => bench::preview(pool, item, op)
+                .map(|_| ())
+                .map_err(|e| e.to_string()),
+            Currency::Extended(op) => bench::preview_extended(pool, item, op, None)
+                .map(|_| ())
+                .map_err(|e| e.to_string()),
+            Currency::Evidence(_) => Ok(()),
+        }
+    }
+    fn log_history(&self, text: &str) {
+        let row = gtk::ListBoxRow::new();
+        let l = label(text);
+        l.set_wrap(true);
+        l.set_xalign(0.0);
+        l.set_margin_top(4);
+        l.set_margin_bottom(4);
+        l.set_margin_start(8);
+        l.set_margin_end(8);
+        row.set_child(Some(&l));
+        self.history_list.prepend(&row);
+    }
+    fn redo(&self) {
+        let next = { self.redo_stack.borrow_mut().pop() };
+        let Some(next) = next else {
+            return;
+        };
+        let Some(current) = self.item.borrow().clone() else {
+            self.redo_stack.borrow_mut().push(next);
+            return;
+        };
+        self.history.borrow_mut().push(current);
+        self.item.replace(Some(next));
+        self.selected_removal.take();
+        self.sync_controls_from_item();
+        self.log_history("Redid the last scratch edit.");
+        self.refresh();
+    }
     fn undo(&self) {
         let prev = self.history.borrow_mut().pop();
         if let Some(prev) = prev {
+            let current = self.item.borrow().clone();
+            if let Some(current) = current {
+                self.redo_stack.borrow_mut().push(current);
+            }
             self.item.replace(Some(prev));
             self.sync_controls_from_item();
             self.change.set_text("Undid the last scratch edit only.");
+            self.log_history("Undid the last scratch edit.");
             self.refresh();
         }
     }
@@ -803,8 +996,10 @@ pub fn page(release: &Path) -> gtk::Box {
 }
 fn new_view(release: &Path) -> (gtk::Box, Rc<View>) {
     let root = content();
-    root.append(&heading("Currency workbench"));
-    root.append(&label("Choose verified currency outcomes on an isolated scratch item. No automatic random result, official odds or live game edits."));
+    // The "Currency workbench" sub-tab titles the page and the item card
+    // hint plus tile tooltips teach the drag/click interaction, so the page
+    // opens straight into the picker to keep the workbench above the fold.
+    root.set_spacing(5);
     let filter = gtk::SearchEntry::builder()
         .placeholder_text("Find an ordinary base by name or ID")
         .hexpand(true)
@@ -828,7 +1023,47 @@ fn new_view(release: &Path) -> (gtk::Box, Rc<View>) {
     ));
     scratch_files.append(&load_saved);
     scratch_files.append(&save_scratch);
-    root.append(&scratch_files);
+    // Item card: the drop target. Art, rarity color and state come from the
+    // pinned catalog only; nothing here asserts game mechanics.
+    let card = gtk::Box::new(gtk::Orientation::Horizontal, 12);
+    card.set_widget_name("craft-item-card");
+    card.add_css_class("boxed-list");
+    let card_art = vertical(0);
+    card_art.set_valign(gtk::Align::Center);
+    card.append(&card_art);
+    let card_text = vertical(3);
+    card_text.set_hexpand(true);
+    card_text.set_valign(gtk::Align::Center);
+    let card_title = label("");
+    card_title.set_wrap(true);
+    card_title.set_xalign(0.0);
+    let card_meta = label("");
+    card_meta.add_css_class("dim-label");
+    card_meta.set_wrap(true);
+    card_meta.set_xalign(0.0);
+    let card_hint = label("");
+    card_hint.add_css_class("dim-label");
+    card_hint.set_wrap(true);
+    card_hint.set_xalign(0.0);
+    card_text.append(&card_title);
+    card_text.append(&card_meta);
+    card_text.append(&card_hint);
+    card.append(&card_text);
+    // Scratch file actions ride on the card row: they are item operations,
+    // and the expanding text column keeps the row's minimum width small.
+    card.append(&scratch_files);
+    root.append(&card);
+    // Currency shelf: one tile per planner currency, in dropdown order.
+    // Rule-backed orbs are draggable; hazard orbs are click-to-inspect.
+    let tiles = gtk::FlowBox::new();
+    tiles.set_widget_name("craft-currency-tiles");
+    tiles.set_selection_mode(gtk::SelectionMode::None);
+    tiles.set_homogeneous(true);
+    tiles.set_min_children_per_line(3);
+    tiles.set_max_children_per_line(9);
+    tiles.set_column_spacing(6);
+    tiles.set_row_spacing(6);
+    root.append(&tiles);
     let item_level = gtk::SpinButton::with_range(1., 100., 1.);
     item_level.set_value(80.);
     let rarity =
@@ -847,24 +1082,23 @@ fn new_view(release: &Path) -> (gtk::Box, Rc<View>) {
     ]);
     op.set_widget_name("craft-currency");
     op.set_selected(1);
+    let corrupt = gtk::CheckButton::with_label("Corrupted");
+    let mirror = gtk::CheckButton::with_label("Mirrored");
+    let special = gtk::CheckButton::with_label("Special / unverified state");
     let item_controls = gtk::Box::new(gtk::Orientation::Horizontal, 8);
     item_controls.append(&label("Item level"));
     item_controls.append(&item_level);
     item_controls.append(&label("Rarity"));
     item_controls.append(&rarity);
-    item_controls.append(&op);
+    item_controls.append(&corrupt);
+    item_controls.append(&mirror);
+    item_controls.append(&special);
     root.append(&item_controls);
-    let corrupt = gtk::CheckButton::with_label("Corrupted");
-    let mirror = gtk::CheckButton::with_label("Mirrored");
-    let special = gtk::CheckButton::with_label("Special / unverified state");
-    let locks = gtk::Box::new(gtk::Orientation::Horizontal, 7);
-    locks.append(&corrupt);
-    locks.append(&mirror);
-    locks.append(&special);
-    root.append(&locks);
     let selection = label("");
     selection.add_css_class("title-3");
-    root.append(&selection);
+    // The item card above already shows base, ilvl, rarity and explicit
+    // count, so the selection label stays off-tree (refresh still updates
+    // it for programmatic readers).
     let status = label("");
     status.set_widget_name("craft-status");
     status.set_selectable(true);
@@ -873,7 +1107,7 @@ fn new_view(release: &Path) -> (gtk::Box, Rc<View>) {
     change.set_widget_name("craft-changed");
     change.set_selectable(true);
     root.append(&change);
-    let left = vertical(7);
+    let left = vertical(5);
     left.set_widget_name("craft-existing-pane");
     left.append(&label("Existing exact affixes"));
     let existing_list = gtk::ListBox::new();
@@ -887,9 +1121,14 @@ fn new_view(release: &Path) -> (gtk::Box, Rc<View>) {
     remove.set_sensitive(false);
     let undo = gtk::Button::with_label("Undo scratch edit");
     undo.set_sensitive(false);
+    let redo = gtk::Button::with_label("Redo scratch edit");
+    redo.set_widget_name("craft-redo");
+    redo.set_sensitive(false);
+    redo.set_tooltip_text(Some("Ctrl+Shift+Z"));
     let buttons = gtk::Box::new(gtk::Orientation::Horizontal, 6);
     buttons.append(&remove);
     buttons.append(&undo);
+    buttons.append(&redo);
     left.append(&buttons);
     let choose_remove = gtk::Button::with_label("Choose selected modifier as currency removal");
     choose_remove.set_visible(false);
@@ -906,7 +1145,7 @@ fn new_view(release: &Path) -> (gtk::Box, Rc<View>) {
     let record = gtk::Button::with_label("Record existing modifier");
     record.set_sensitive(false);
     left.append(&record);
-    let right = vertical(7);
+    let right = vertical(5);
     right.set_widget_name("craft-outcomes-pane");
     let result_query = gtk::SearchEntry::builder()
         .placeholder_text("Filter candidate text or blocked reasons")
@@ -919,18 +1158,6 @@ fn new_view(release: &Path) -> (gtk::Box, Rc<View>) {
     right_pick.append(&results_filter);
     right_pick.append(&result_query);
     right.append(&right_pick);
-    let candidates = gtk::ListBox::new();
-    candidates.set_widget_name("craft-candidates");
-    candidates.add_css_class("boxed-list");
-    let results_scroll = scrolled(&candidates);
-    results_scroll.set_min_content_height(85);
-    right.append(&results_scroll);
-    let detail = label("");
-    detail.set_widget_name("craft-branch-detail");
-    detail.set_selectable(true);
-    right.append(&detail);
-    let result_form = vertical(4);
-    right.append(&result_form);
     let use_min = gtk::Button::with_label("Use minimum");
     let use_max = gtk::Button::with_label("Use maximum");
     let apply = gtk::Button::with_label("Apply chosen branch to scratch");
@@ -938,7 +1165,33 @@ fn new_view(release: &Path) -> (gtk::Box, Rc<View>) {
     choose.append(&use_min);
     choose.append(&use_max);
     choose.append(&apply);
+    // Action controls stay above the results list so they remain visible in
+    // short windows; the list absorbs the remaining height and scrolls.
     right.append(&choose);
+    let result_form = vertical(4);
+    right.append(&result_form);
+    let detail = label("");
+    detail.set_widget_name("craft-branch-detail");
+    detail.set_selectable(true);
+    right.append(&detail);
+    // History is an audit trail: collapsed by default and placed above the
+    // list so the results list is the only element that scrolls.
+    let history_expander = gtk::Expander::new(Some("Craft history"));
+    history_expander.set_widget_name("craft-history-expander");
+    let history_list = gtk::ListBox::new();
+    history_list.set_widget_name("craft-history");
+    history_list.add_css_class("boxed-list");
+    let history_scroll = scrolled(&history_list);
+    history_scroll.set_min_content_height(80);
+    history_expander.set_child(Some(&history_scroll));
+    right.append(&history_expander);
+    let candidates = gtk::ListBox::new();
+    candidates.set_widget_name("craft-candidates");
+    candidates.add_css_class("boxed-list");
+    let results_scroll = scrolled(&candidates);
+    results_scroll.set_min_content_height(60);
+    results_scroll.set_vexpand(true);
+    right.append(&results_scroll);
     // A wide workbench keeps the two editors side-by-side; narrow
     // windows stack them once both measured minima cannot fit. A single
     // workbench viewport keeps all controls reachable even when stacked.
@@ -990,6 +1243,16 @@ fn new_view(release: &Path) -> (gtk::Box, Rc<View>) {
         status,
         detail,
         change,
+        card,
+        card_art,
+        card_title,
+        card_meta,
+        card_hint,
+        tile_buttons: RefCell::default(),
+        dragging: Cell::new(None),
+        history_list,
+        redo,
+        redo_stack: RefCell::default(),
     });
     macro_rules! bind {
         ($widget:expr,$method:ident,$f:expr) => {{
@@ -1097,6 +1360,102 @@ fn new_view(release: &Path) -> (gtk::Box, Rc<View>) {
             }
         });
     }
+    bind!(v.redo, connect_clicked, |v: &Rc<View>, _| v.redo());
+    build_tiles(&v, &tiles);
+    {
+        // Drop target on the item card. The drag originates from our own
+        // tiles, so the tile index travels in a Cell set at drag-begin; the
+        // STRING payload keeps the drag format-compatible for GTK.
+        let dt = gtk::DropTarget::new(gtk::glib::types::Type::STRING, gtk::gdk::DragAction::COPY);
+        dt.set_preload(true);
+        {
+            let w = Rc::downgrade(&v);
+            dt.connect_enter(move |_, _, _| {
+                if let Some(v) = w.upgrade() {
+                    v.card.remove_css_class("craft-drop-ok");
+                    v.card.remove_css_class("craft-drop-bad");
+                    if let Some(idx) = v.dragging.get() {
+                        let name = TILES
+                            .iter()
+                            .find(|t| t.idx == idx)
+                            .map(|t| t.full)
+                            .unwrap_or("Currency");
+                        let (ok, note) = match v.preview_for_tile(idx) {
+                            Ok(()) => (true, "release to inspect verified outcomes".to_string()),
+                            Err(e) => (false, e),
+                        };
+                        v.card
+                            .add_css_class(if ok { "craft-drop-ok" } else { "craft-drop-bad" });
+                        v.card_hint.set_text(&format!("{name}: {note}"));
+                    }
+                }
+                gtk::gdk::DragAction::COPY
+            });
+        }
+        {
+            let w = Rc::downgrade(&v);
+            dt.connect_leave(move |_| {
+                if let Some(v) = w.upgrade() {
+                    v.card.remove_css_class("craft-drop-ok");
+                    v.card.remove_css_class("craft-drop-bad");
+                    v.card_hint
+                        .set_text("Drop a currency orb here, or click a tile to select it.");
+                }
+            });
+        }
+        {
+            let w = Rc::downgrade(&v);
+            dt.connect_accept(move |_, _| {
+                let Some(v) = w.upgrade() else {
+                    return false;
+                };
+                match v.dragging.get() {
+                    Some(idx) => {
+                        v.card.remove_css_class("craft-drop-ok");
+                        v.card.remove_css_class("craft-drop-bad");
+                        v.apply_op_index(idx);
+                        true
+                    }
+                    None => false,
+                }
+            });
+        }
+        v.card.add_controller(dt);
+    }
+    {
+        // Ctrl+Z / Ctrl+Shift+Z mirror the undo/redo buttons.
+        let w = Rc::downgrade(&v);
+        let keys = gtk::EventControllerKey::new();
+        keys.connect_key_pressed(move |_, key, _, mods| {
+            if let Some(v) = w.upgrade() {
+                if mods.contains(gtk::gdk::ModifierType::CONTROL_MASK)
+                    && (key == gtk::gdk::Key::z || key == gtk::gdk::Key::Z)
+                {
+                    if mods.contains(gtk::gdk::ModifierType::SHIFT_MASK) {
+                        v.redo();
+                    } else {
+                        v.undo();
+                    }
+                    return gtk::glib::Propagation::Stop;
+                }
+            }
+            gtk::glib::Propagation::Proceed
+        });
+        root.add_controller(keys);
+    }
+    {
+        let css = gtk::CssProvider::new();
+        let _ = css.load_from_data(
+            ".craft-drop-ok { outline: 3px solid #57e389; outline-offset: 2px; }\n.craft-drop-bad { outline: 3px solid #ff7b72; outline-offset: 2px; }",
+        );
+        if let Some(display) = gtk::gdk::Display::default() {
+            gtk::style_context_add_provider_for_display(
+                &display,
+                &css,
+                gtk::STYLE_PROVIDER_PRIORITY_APPLICATION,
+            );
+        }
+    }
     // Root keeps its controller alive, while child signals use only weak handles.
     let retained = v.clone();
     root.connect_map(move |_| {
@@ -1106,6 +1465,105 @@ fn new_view(release: &Path) -> (gtk::Box, Rc<View>) {
     v.find("Bone Wand");
     v.refresh();
     (root, v)
+}
+/// Builds one shelf tile per planner currency. Art, names and descriptions
+/// come from the pinned catalog; hazard orbs stay click-to-inspect only.
+fn build_tiles(v: &Rc<View>, grid: &gtk::FlowBox) {
+    for spec in TILES {
+        let detail = catalog::search(&v.release, Module::Bases, spec.full)
+            .unwrap_or_default()
+            .into_iter()
+            .find(|e| e.name.eq_ignore_ascii_case(spec.full))
+            .and_then(|e| serde_json::from_str::<serde_json::Value>(&e.detail).ok());
+        let art = detail
+            .as_ref()
+            .and_then(|d| d["art"].as_str())
+            .map(str::to_owned);
+        let description = detail
+            .as_ref()
+            .and_then(|d| d["properties"]["description"].as_str())
+            .map(|s| crate::clean_game_text(s))
+            .unwrap_or_default();
+        let hazard_note = if spec.hazard {
+            " Rules only — the planner does not simulate this outcome."
+        } else {
+            ""
+        };
+        let tip = if description.is_empty() {
+            format!(
+                "{}.{hazard_note} Drag onto the item card, or click to select.",
+                spec.full
+            )
+        } else {
+            format!(
+                "{}: {description}.{hazard_note} Drag onto the item card, or click to select.",
+                spec.full
+            )
+        };
+        let tile = gtk::Button::new();
+        tile.set_widget_name(&format!("craft-tile-{}", spec.idx));
+        tile.set_tooltip_text(Some(&tip));
+        tile.set_hexpand(true);
+        let col = vertical(3);
+        match art
+            .as_deref()
+            .and_then(|a| crate::catalog_art::picture_scaled(a, spec.full, 40, 40))
+        {
+            Some(pic) => col.append(&pic),
+            None => {
+                let ph = label(spec.label);
+                ph.add_css_class("title-4");
+                col.append(&ph);
+            }
+        }
+        let name = label(spec.label);
+        name.add_css_class("dim-label");
+        col.append(&name);
+        tile.set_child(Some(&col));
+        {
+            let w = Rc::downgrade(v);
+            let idx = spec.idx;
+            tile.connect_clicked(move |_| {
+                if let Some(v) = w.upgrade() {
+                    v.apply_op_index(idx);
+                }
+            });
+        }
+        if !spec.hazard {
+            let ds = gtk::DragSource::new();
+            ds.set_actions(gtk::gdk::DragAction::COPY);
+            if let Some(tex) = art.as_deref().and_then(|a| orb_texture(a, 48)) {
+                ds.set_icon(Some(&tex), 24, 24);
+            }
+            {
+                let idx = spec.idx;
+                ds.connect_prepare(move |_, _, _| {
+                    let value = gtk::glib::Value::from(idx.to_string());
+                    Some(gtk::gdk::ContentProvider::for_value(&value))
+                });
+            }
+            {
+                let w = Rc::downgrade(v);
+                let idx = spec.idx;
+                ds.connect_drag_begin(move |_, _| {
+                    if let Some(v) = w.upgrade() {
+                        v.dragging.set(Some(idx));
+                    }
+                });
+            }
+            {
+                let w = Rc::downgrade(v);
+                ds.connect_drag_end(move |_, _, _| {
+                    if let Some(v) = w.upgrade() {
+                        v.dragging.set(None);
+                    }
+                });
+            }
+            tile.add_controller(ds);
+        }
+        v.tile_buttons.borrow_mut().push(tile.clone());
+        grid.insert(&tile, -1);
+    }
 }
 
 #[cfg(test)]
@@ -1314,6 +1772,88 @@ mod gtk_tests {
         assert!(e.row_at_index(1).is_none());
         button("Undo scratch edit").emit_clicked();
         assert!(e.row_at_index(0).is_none());
+        win.close();
+    }
+
+    #[test]
+    fn tile_table_matches_currency_mapping() {
+        // Tile order must stay identical to the currency dropdown indices.
+        assert_eq!(TILES.len(), 9);
+        for (i, spec) in TILES.iter().enumerate() {
+            assert_eq!(spec.idx, i as u32);
+        }
+        for idx in [6u32, 7, 8] {
+            assert!(TILES[idx as usize].hazard, "tile {idx} must be hazard-flagged");
+            assert!(matches!(currency_for_idx(idx), Currency::Evidence(_)));
+        }
+        for idx in [0u32, 1, 2, 3, 4, 5] {
+            assert!(!TILES[idx as usize].hazard, "tile {idx} must be draggable");
+        }
+        assert!(matches!(currency_for_idx(0), Currency::Legacy(Operation::Exalted)));
+        assert!(matches!(currency_for_idx(1), Currency::Legacy(Operation::Regal)));
+        for idx in [2u32, 3, 4, 5] {
+            assert!(matches!(currency_for_idx(idx), Currency::Extended(_)));
+        }
+    }
+
+    #[test]
+    #[ignore = "requires a local GTK display"]
+    fn native_workbench_tiles_card_redo_history() {
+        gtk::init().unwrap();
+        let (root, view) = new_view(&catalog::default_release());
+        let win = gtk::Window::builder()
+            .child(&root)
+            .default_width(1280)
+            .default_height(860)
+            .build();
+        crate::build_view::install_theme(&win);
+        win.present();
+        let all = widgets(root.upcast_ref());
+        let find = |name: &str| all.iter().find(|w| w.widget_name() == name).unwrap().clone();
+        // The currency shelf exposes one tile per planner currency.
+        for idx in 0..9u32 {
+            let tile = find(&format!("craft-tile-{idx}"));
+            assert!(
+                tile.downcast::<gtk::Button>().is_ok(),
+                "tile {idx} must be a button"
+            );
+        }
+        view.item_level.set_value(84.);
+        view.rarity.set_selected(2); // Normal.
+        view.load_button.emit_clicked();
+        wait_for(|| view.item.borrow().is_some());
+        // The item card reflects the loaded base from the pinned catalog.
+        assert!(view.card_title.text().contains("Bone Wand"));
+        assert!(view.card_meta.text().contains("ilvl 84"));
+        // Clicking a tile selects that currency exactly like the dropdown.
+        find("craft-tile-2")
+            .downcast::<gtk::Button>()
+            .unwrap()
+            .emit_clicked();
+        assert_eq!(view.op.selected(), 2);
+        wait_for(|| view.cached.borrow().is_some());
+        // Applying a chosen branch logs to the craft history.
+        view.result_query.set_text("mod:MoreSpellDamageOnWeapon8");
+        view.result_query.emit_by_name::<()>("search-changed", &[]);
+        let row = view
+            .candidates
+            .row_at_index(0)
+            .expect("known allowed modifier");
+        view.candidates.select_row(Some(&row));
+        view.use_max.emit_clicked();
+        view.apply.emit_clicked();
+        let magic = view.item.borrow().as_ref().unwrap().clone();
+        assert_eq!(magic.rarity, Rarity::Magic);
+        assert!(
+            view.history_list.row_at_index(0).is_some(),
+            "history must log the applied step"
+        );
+        // Undo then redo round-trips the scratch item.
+        view.undo.emit_clicked();
+        assert!(view.item.borrow().as_ref().unwrap().explicits.is_empty());
+        assert!(view.redo.is_sensitive());
+        view.redo.emit_clicked();
+        assert_eq!(view.item.borrow().as_ref().unwrap(), &magic);
         win.close();
     }
 }
