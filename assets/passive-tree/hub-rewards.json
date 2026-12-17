@@ -64,7 +64,7 @@
     {
       "slot": 5,
       "id": "draught",
-      "title": "Venom Draught of Clarity",
+      "title": "Venom Draught",
       "options": [
         {
           "id": "stone",
@@ -218,6 +218,19 @@
           "id": "res",
           "lines": [
             "+5% to Fire Resistance"
+          ]
+        }
+      ]
+    },
+    {
+      "slot": 14,
+      "id": "vial",
+      "title": "Mysterious Vial",
+      "options": [
+        {
+          "id": "claim",
+          "lines": [
+            "5% increased maximum Life"
           ]
         }
       ]

@@ -17,6 +17,10 @@ pub enum State<'a> {
 #[derive(Clone, Copy, Default, Debug, PartialEq, Eq)]
 pub struct Totals {
     pub spirit: i64,
+    pub maximum_life_flat: i64,
+    pub maximum_life_increased: i64,
+    pub maximum_mana_increased: i64,
+    pub mana_regeneration_increased: i64,
     /// Strength / Dexterity / Intelligence.
     pub attributes: [i64; 3],
     /// Fire / Cold / Lightning / Chaos, before caps and any user-entered penalty.
@@ -85,6 +89,10 @@ fn total(opt: &Value) -> Totals {
     let a = |s: &str, i| opt[s][i].as_i64().expect("pinned bonus array");
     Totals {
         spirit: n("spirit"),
+        maximum_life_flat: opt["maximum_life_flat"].as_i64().unwrap_or(0),
+        maximum_life_increased: opt["maximum_life_increased"].as_i64().unwrap_or(0),
+        maximum_mana_increased: opt["maximum_mana_increased"].as_i64().unwrap_or(0),
+        mana_regeneration_increased: opt["mana_regeneration_increased"].as_i64().unwrap_or(0),
         attributes: std::array::from_fn(|i| a("attributes", i)),
         resistances: std::array::from_fn(|i| a("resistances", i)),
         campaign_weapon_set_points: n("campaign_weapon_set_points")
@@ -97,6 +105,10 @@ fn total(opt: &Value) -> Totals {
 }
 fn add(t: &mut Totals, r: Totals) {
     t.spirit += r.spirit;
+    t.maximum_life_flat += r.maximum_life_flat;
+    t.maximum_life_increased += r.maximum_life_increased;
+    t.maximum_mana_increased += r.maximum_mana_increased;
+    t.mana_regeneration_increased += r.mana_regeneration_increased;
     for i in 0..3 {
         t.attributes[i] += r.attributes[i];
     }
@@ -425,7 +437,7 @@ mod tests {
         let mut document = empty("example").unwrap();
         document["hub_markers"] = json!({"4":"gemrot","7":"una","15":"crowbell"});
         let effective = effective_hub_links(&document).unwrap();
-        assert_eq!(verified_hub_rewards().len(), 14);
+        assert_eq!(verified_hub_rewards().len(), 15);
         assert_eq!(effective.get(&7), Some(&"gemrot"));
         assert_eq!(effective.get(&13), Some(&"ngamahu"));
         assert_eq!(effective.get(&15), Some(&"gemcrust"));
@@ -445,6 +457,49 @@ mod tests {
             marker_links(&after).unwrap(),
             marker_links(&document).unwrap()
         );
+    }
+    #[test]
+    fn vial_is_fixed_and_venom_and_clan_choices_do_not_stack() {
+        let start = empty("hub-audit").unwrap();
+        assert_eq!(evaluate(&start).unwrap().totals, Totals::default());
+        let vial = hub_reward(14).unwrap();
+        assert_eq!(vial.id, "vial");
+        assert_eq!(vial.options.len(), 1);
+        assert!(set(&start, "vial", State::Claimed("clarity")).is_err());
+        let selected = set(&start, "vial", State::Claimed("claim")).unwrap();
+        let selected = set(&selected, "candlemass", State::Claimed("claim")).unwrap();
+        let selected = set(&selected, "navali", State::Claimed("claim")).unwrap();
+        let selected = set(&selected, "draught", State::Claimed("clarity")).unwrap();
+        let selected = set(&selected, "clans", State::Claimed("kabala")).unwrap();
+        let totals = evaluate(&selected).unwrap().totals;
+        assert_eq!(totals.maximum_life_flat, 20);
+        assert_eq!(totals.maximum_life_increased, 5);
+        assert_eq!(totals.maximum_mana_increased, 5);
+        assert_eq!(totals.mana_regeneration_increased, 25);
+        assert_eq!(totals.campaign_weapon_set_points, 0);
+        let selected = set(&selected, "draught", State::Claimed("veil")).unwrap();
+        let selected = set(&selected, "clans", State::Claimed("sun")).unwrap();
+        let report = evaluate(&selected).unwrap();
+        assert_eq!(report.totals.mana_regeneration_increased, 0);
+        assert_eq!(
+            report
+                .rows
+                .iter()
+                .find(|row| row.id == "clans")
+                .unwrap()
+                .state,
+            State::Claimed("sun")
+        );
+        assert_eq!(
+            report
+                .rows
+                .iter()
+                .find(|row| row.id == "draught")
+                .unwrap()
+                .state,
+            State::Claimed("veil")
+        );
+        assert_eq!(report.totals.maximum_life_increased, 5);
     }
     #[test]
     fn hub_links_validate_and_never_grant_stats_or_points() {

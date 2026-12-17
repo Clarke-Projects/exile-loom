@@ -88,7 +88,25 @@ pub fn page(
             let t = r.totals;
             let [st, dx, it] = t.attributes;
             let [f, c, l, z] = t.resistances;
-            m.set_text(&format!("Confirmed: {:+} Spirit · {st:+} Str · {dx:+} Dex · {it:+} Int · {f:+}% Fire · {c:+}% Cold · {l:+}% Lightning · {z:+}% Chaos",t.spirit));
+            let mut shown = format!(
+                "Confirmed: {:+} Spirit · {st:+} Str · {dx:+} Dex · {it:+} Int · {f:+}% Fire · {c:+}% Cold · {l:+}% Lightning · {z:+}% Chaos",
+                t.spirit
+            );
+            for (value, units, name) in [
+                (t.maximum_life_flat, "", "maximum Life"),
+                (t.maximum_life_increased, "%", "increased maximum Life"),
+                (t.maximum_mana_increased, "%", "increased maximum Mana"),
+                (
+                    t.mana_regeneration_increased,
+                    "%",
+                    "increased Mana Regeneration Rate",
+                ),
+            ] {
+                if value != 0 {
+                    shown.push_str(&format!(" · {value:+}{units} {name}"));
+                }
+            }
+            m.set_text(&shown);
             let q = t.campaign_weapon_set_points + t.expedition_weapon_set_points;
             if let Some(b) = level().and_then(|l| r.budget(l).ok()) {
                 p.set_text(&format!("{} confirmed shared passive points ({} from level + {q} recorded rewards). Up to {} points can be assigned per weapon set, not in addition. {} catalogued points still unconfirmed.",b.shared_tree_points,b.level_points,b.per_weapon_set_limit,b.unknown_weapon_set_points));

@@ -17,20 +17,29 @@ const sources = {
   questItems: "https://poe2db.tw/us/Quest_Items",
   quests: "https://poe2db.tw/us/Quest",
   pobBudget: "https://github.com/PathOfBuildingCommunity/PathOfBuilding-PoE2/blob/v0.26.0/src/Modules/Build.lua#L970-L1029",
-  officialSystem: "https://pathofexile2.com/community/post/2895",
+  officialSystem: "https://pathofexile2.com/en/community/post/683",
 };
 const mapped = rows.map(([id,chapter,name,location,opts]) => {
   const options = opts.map(([id,label,stats]) => {
-    const { spirit=0,str=0,dex=0,int=0,fire=0,cold=0,lightning=0,chaos=0,weaponPoints=0,expeditionWeaponPoints=0,...other } = stats;
-    const modeled = !!(spirit||str||dex||int||fire||cold||lightning||chaos||weaponPoints||expeditionWeaponPoints);
+    const { spirit=0,str=0,dex=0,int=0,fire=0,cold=0,lightning=0,chaos=0,weaponPoints=0,expeditionWeaponPoints=0,life=0,lifeInc=0,manaInc=0,manaRegenInc=0,...other } = stats;
+    const modeled = !!(spirit||str||dex||int||fire||cold||lightning||chaos||weaponPoints||expeditionWeaponPoints||life||lifeInc||manaInc||manaRegenInc);
     const point = !!(weaponPoints||expeditionWeaponPoints);
     return {id,label:label.replace(/^Claimed · /,""),modeled,unmodeled:Object.keys(other).length>0,
       source: point ? sources.weaponSet : sources.questItems,
       spirit,attributes:[str,dex,int],resistances:[fire,cold,lightning,chaos],
-      campaign_weapon_set_points:weaponPoints,expedition_weapon_set_points:expeditionWeaponPoints};
+      campaign_weapon_set_points:weaponPoints,expedition_weapon_set_points:expeditionWeaponPoints,
+      ...(life ? {maximum_life_flat:life} : {}),
+      ...(lifeInc ? {maximum_life_increased:lifeInc} : {}),
+      ...(manaInc ? {maximum_mana_increased:manaInc} : {}),
+      ...(manaRegenInc ? {mana_regeneration_increased:manaRegenInc} : {}),
+      ...(Object.keys(other).length ? {record_only:other} : {})};
   });
   assert.equal(new Set(options.map(x=>x.id)).size, options.length);
   assert(options.every(x=>x.modeled||x.unmodeled), id);
+  if(id==="vial") {
+    assert.equal(options.length,1);
+    options[0].label="5% increased maximum Life";
+  }
   return {id,chapter,name,location,options};
 });
 assert.equal(mapped.flatMap(r=>r.options).reduce((a,r)=>a+r.campaign_weapon_set_points,0),24);
