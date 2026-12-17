@@ -384,6 +384,14 @@ fn choice_name(id: &str) -> Option<&'static str> {
             "stone" => Some("Stone"),
             "veil" => Some("Veil"),
             "clarity" => Some("Clarity"),
+            "life" => Some("Life Flask"),
+            "mana" => Some("Mana Flask"),
+            "kaom" => Some("Kaom"),
+            "rakiata" => Some("Rakiata"),
+            "dex" => Some("Dexterity"),
+            "int" => Some("Intelligence"),
+            "str" => Some("Strength"),
+            "res" => Some("Resistance"),
             _ => None,
         })
 }
@@ -452,6 +460,7 @@ impl Hub {
             let effect = opt.lines.join("\n");
             let lines = crate::label(
                 &choice_name(&opt.id)
+                    .filter(|_| reward.id == "draught")
                     .map_or_else(|| effect.clone(), |name| format!("{name}\n{effect}")),
             );
             lines.set_max_width_chars(55);
@@ -476,6 +485,9 @@ impl Hub {
         redraw: Rc<dyn Fn()>,
     ) {
         let Some(access) = self.access.as_ref() else {
+            host.append(&crate::label(
+                "Read-only preview. Open an editable build to record a reward.",
+            ));
             return;
         };
         let Ok((_, doc)) = crate::campaign_view::loaded(&access.store, &access.build) else {
@@ -504,10 +516,15 @@ impl Hub {
                 .position(|o| o.id == id)
                 .map_or(0, |i| i as u32 + 2),
         };
-        if matches!(record.id.as_str(), "clans" | "draught") {
+        if record.options.len() > 1 {
             let group = crate::vertical(5);
             group.append(&crate::label("Choose one option, then save:"));
-            let options = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+            let options = gtk::FlowBox::builder()
+                .selection_mode(gtk::SelectionMode::None)
+                .column_spacing(8)
+                .row_spacing(4)
+                .max_children_per_line(3)
+                .build();
             let records = gtk::Box::new(gtk::Orientation::Horizontal, 8);
             let mut buttons = Vec::new();
             for (i, (id, name)) in [("unknown", "Not recorded"), ("unclaimed", "Not claimed")]
@@ -520,7 +537,12 @@ impl Hub {
                 )
                 .enumerate()
             {
-                let b = gtk::CheckButton::with_label(name);
+                let label = if i < 2 {
+                    name.to_owned()
+                } else {
+                    format!("{} · {name}", i - 1)
+                };
+                let b = gtk::CheckButton::with_label(&label);
                 b.set_widget_name(&format!("campaign-hub-choice-{id}"));
                 if let Some(first) = buttons.first() {
                     b.set_group(Some(first));
@@ -529,7 +551,7 @@ impl Hub {
                 if i < 2 {
                     records.append(&b);
                 } else {
-                    options.append(&b);
+                    options.insert(&b, -1);
                 }
                 buttons.push(b);
             }
@@ -616,7 +638,13 @@ impl Hub {
         });
     }
 
-    pub fn inspect(&self, parent: &impl IsA<gtk::Widget>, initial: usize, redraw: Rc<dyn Fn()>) {
+    pub fn inspect(
+        &self,
+        parent: &impl IsA<gtk::Widget>,
+        fixed: Option<usize>,
+        redraw: Rc<dyn Fn()>,
+    ) {
+        self.reload();
         let w = gtk::Window::builder()
             .title("Campaign reward socket")
             .modal(true)
@@ -628,27 +656,44 @@ impl Hub {
         }
         let b = crate::content();
         b.append(&crate::heading("Campaign reward socket"));
-        let labels = SLOTS
-            .iter()
-            .enumerate()
-            .map(|(i, s)| {
-                if let Some(record) = campaign::hub_reward(i) {
-                    format!("Socket {} · {}", i + 1, reward_title(record))
-                } else if s.2.is_empty() {
-                    format!("Socket {}", i + 1)
-                } else {
-                    format!("Socket {} · {}", i + 1, s.2)
-                }
-            })
-            .collect::<Vec<_>>();
-        let names = labels.iter().map(String::as_str).collect::<Vec<_>>();
-        let slot = gtk::DropDown::from_strings(&names);
-        slot.set_widget_name("campaign-hub-slot");
-        slot.set_selected(initial as u32);
-        slot.update_property(&[gtk::accessible::Property::Label("Campaign socket")]);
-        b.append(&slot);
-        b.append(&crate::label("Verified rewards show the in-game choices. For an unmatched socket, use the tooltip from the game. Viewing a reward never claims it."));
+        b.append(&crate::label(
+            "Each socket has a fixed reward. Only a saved choice changes your campaign checklist.",
+        ));
         let detail = crate::vertical(8);
+        let paint = {
+            let (hub, host) = (self.clone(), detail.downgrade());
+            move |i| {
+                let Some(host) = host.upgrade() else { return };
+                while let Some(c) = host.first_child() {
+                    host.remove(&c);
+                }
+                if let Some(record) = campaign::hub_reward(i) {
+                    let display = crate::vertical(0);
+                    display.append(&hub.reward_details(i).expect("known reward"));
+                    host.append(&display);
+                    hub.claim_controls(&host, record, &display, redraw.clone());
+                }
+            }
+        };
+        if let Some(i) = fixed {
+            paint(i);
+        } else {
+            // Keyboard-accessible browsing only. This never changes the
+            // identity or position of a socket on the hub.
+            let labels = campaign::verified_hub_rewards()
+                .iter()
+                .map(|r| format!("Socket {} · {}", r.slot + 1, reward_title(r)))
+                .collect::<Vec<_>>();
+            let names = labels.iter().map(String::as_str).collect::<Vec<_>>();
+            let slot = gtk::DropDown::from_strings(&names);
+            slot.set_widget_name("campaign-hub-slot");
+            slot.update_property(&[gtk::accessible::Property::Label(
+                "Browse fixed campaign sockets",
+            )]);
+            b.append(&slot);
+            paint(0);
+            slot.connect_selected_notify(move |s| paint(s.selected() as usize));
+        }
         b.append(&detail);
         let done = gtk::Button::with_label("Done");
         done.connect_clicked({
@@ -660,122 +705,6 @@ impl Hub {
             }
         });
         b.append(&done);
-        let paint: Rc<dyn Fn(&gtk::DropDown)> = {
-            let (hub, host) = (self.clone(), detail.downgrade());
-            Rc::new(move |slot| {
-                let Some(host) = host.upgrade() else {
-                    return;
-                };
-                while let Some(c) = host.first_child() {
-                    host.remove(&c);
-                }
-                let i = slot.selected() as usize;
-                if let Some(record) = campaign::hub_reward(i) {
-                    let display = crate::vertical(0);
-                    display.append(&hub.reward_details(i).expect("known reward"));
-                    host.append(&display);
-                    hub.claim_controls(&host, record, &display, redraw.clone());
-                    return;
-                }
-                let Some(a) = hub.access.as_ref() else {
-                    host.append(&crate::label(
-                        "No campaign checklist is attached to this preview.",
-                    ));
-                    return;
-                };
-                let Ok((rev, doc)) = crate::campaign_view::loaded(&a.store, &a.build) else {
-                    host.append(&crate::label("Saved checklist could not be opened safely."));
-                    return;
-                };
-                let Ok(report) = campaign::evaluate(&doc) else {
-                    return;
-                };
-                let links = campaign::marker_links(&doc).unwrap_or_default();
-                let effective = campaign::effective_hub_links(&doc).unwrap_or_default();
-                let current = effective.get(&i).copied();
-                let rows = report
-                    .rows
-                    .into_iter()
-                    .filter(|r| {
-                        !campaign::verified_hub_rewards()
-                            .iter()
-                            .any(|verified| verified.id == r.id)
-                            && !links.iter().any(|(&n, &id)| n != i && id == r.id)
-                    })
-                    .collect::<Vec<_>>();
-                let editable = crate::campaign_view::can_edit(&a.build);
-                let mut choices = vec!["Unmatched".to_owned()];
-                choices.extend(rows.iter().map(|r| format!("{} · {}", r.name, r.location)));
-                let reward = gtk::DropDown::from_strings(
-                    &choices.iter().map(String::as_str).collect::<Vec<_>>(),
-                );
-                reward.set_widget_name("campaign-hub-reward");
-                reward.set_selected(
-                    current
-                        .and_then(|id| rows.iter().position(|r| r.id == id))
-                        .map_or(0, |i| i as u32 + 1),
-                );
-                reward.set_sensitive(editable);
-                reward.update_property(&[gtk::accessible::Property::Label(
-                    "Reward named by the in-game tooltip",
-                )]);
-                host.append(&reward);
-                let status = crate::label("");
-                status.set_text(if editable {"Linking a reward does not change its claim. Record a claim on the Campaign rewards tab."}
-                    else {"The bundled example or reference does not record character claims. Open a local character build to match sockets."});
-                if let Some(id) = current
-                    && let Some(row) = rows.iter().find(|r| r.id == id)
-                {
-                    let state = match row.state {
-                        State::Unknown => "Not recorded",
-                        State::Unclaimed => "Not claimed",
-                        State::Claimed(_) => row.label.unwrap_or("Claimed"),
-                    };
-                    host.append(&crate::label(state));
-                }
-                host.append(&status);
-                if !editable {
-                    return;
-                }
-                let save = gtk::Button::with_label("Save socket match");
-                let (a, hub, redraw) = (a.clone(), hub.clone(), redraw.clone());
-                let (status, reward, slot) =
-                    (status.downgrade(), reward.downgrade(), slot.downgrade());
-                save.connect_clicked(move |btn| {
-                    let (Some(status), Some(reward), Some(_slot)) =
-                        (status.upgrade(), reward.upgrade(), slot.upgrade())
-                    else {
-                        return;
-                    };
-                    let next = usize::try_from(reward.selected())
-                        .ok()
-                        .and_then(|j| j.checked_sub(1))
-                        .and_then(|j| rows.get(j))
-                        .map(|r| r.id);
-                    let result = (|| -> Result<(), Box<dyn std::error::Error>> {
-                        let proposed = campaign::link_marker(&doc, i, next)?;
-                        if proposed != doc {
-                            a.store.save_campaign(&a.build, rev, &proposed)?;
-                            (a.changed)(&proposed);
-                        }
-                        Ok(())
-                    })();
-                    match result {
-                        Ok(()) => {
-                            hub.reload();
-                            redraw();
-                            status.set_text("Socket match saved. No claims changed.");
-                            btn.set_sensitive(false);
-                            reward.set_sensitive(false);
-                        }
-                        Err(e) => status.set_text(&format!("Not saved: {e}")),
-                    }
-                });
-                host.append(&save);
-            })
-        };
-        paint(&slot);
-        slot.connect_selected_notify(move |s| paint(s));
         w.set_child(Some(&b));
         w.present();
     }

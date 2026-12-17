@@ -820,7 +820,7 @@ fn native_overview_character_sheet_evidence() {
         serde_json::from_str(include_str!("../../../assets/preview/planned-input.json")).unwrap();
     model["workspace_id"] = serde_json::json!(0);
     let nav = gtk::Stack::new();
-    let page = overview_campaign(&model, &nav, None, None);
+    let page = overview_campaign(&model, &nav, None, None, None);
     let comparison = find(page.upcast_ref(), "Character-sheet comparison").unwrap();
     comparison.set_expanded(true);
     let body = comparison.child().unwrap();
@@ -830,7 +830,7 @@ fn native_overview_character_sheet_evidence() {
     ghazzy.set_expanded(true);
     assert!(contains_label(&ghazzy.child().unwrap(), "637"));
     model["workspace_id"] = serde_json::json!(42);
-    let independent = overview_campaign(&model, &nav, None, None);
+    let independent = overview_campaign(&model, &nav, None, None, None);
     assert!(find(independent.upcast_ref(), "Character-sheet comparison").is_none());
     assert!(find(independent.upcast_ref(), "Ghazzy reference sheet").is_none());
 }
@@ -862,7 +862,7 @@ fn native_overview_one_page_navigation() {
     gtk::init().unwrap();
     let nav = gtk::Stack::new();
     let model = builds::Build::original().model(calc::planned());
-    let page = overview_campaign(&model, &nav, None, None);
+    let page = overview_campaign(&model, &nav, None, None, None);
     let win = gtk::Window::builder()
         .default_width(1220)
         .default_height(820)
@@ -1194,6 +1194,7 @@ fn mount_overview_tree(
     doc: &gtk::Box,
     host: &gtk::Box,
     data: &Value,
+    access: Option<crate::passive_view::HubAccess>,
 ) {
     let (doc, host) = (doc.downgrade(), host.downgrade());
     let data = data.clone();
@@ -1205,6 +1206,10 @@ fn mount_overview_tree(
         let (Some(doc), Some(host)) = (doc.upgrade(), host.upgrade()) else {
             return;
         };
+        if host.first_child().and_then(|w| w.first_child()).is_some() {
+            done.set(true);
+            return;
+        }
         let Some(bounds) = host.compute_bounds(&doc) else {
             return;
         };
@@ -1214,13 +1219,19 @@ fn mount_overview_tree(
         done.set(true);
         let host = host.downgrade();
         let data = data.clone();
+        let access = access.clone();
         gtk::glib::idle_add_local_once(move || {
             let Some(host) = host.upgrade() else { return };
+            if host.first_child().and_then(|w| w.first_child()).is_some() {
+                return;
+            }
             let release = overview_release();
             while let Some(w) = host.first_child() {
                 host.remove(&w);
             }
-            host.append(&crate::passive_view::overview_preview(&release, &data));
+            host.append(&crate::passive_view::overview_preview(
+                &release, &data, access,
+            ));
         });
     });
 }
@@ -1442,6 +1453,7 @@ pub fn overview_campaign(
     stack: &gtk::Stack,
     ledger: Option<&Value>,
     gem_action: Option<crate::skill_browser::GemEdit>,
+    access: Option<crate::passive_view::HubAccess>,
 ) -> gtk::Widget {
     let projected = builds::socket_projection::evaluate(data);
     let fixture = match projected.as_ref() {
@@ -1820,7 +1832,7 @@ pub fn overview_campaign(
         "Plan preview · scroll here to load the pinned passive graph.",
     ));
     path.append(&graph);
-    mount_overview_tree(&scroller, &out, &graph, data);
+    mount_overview_tree(&scroller, &out, &graph, data, access);
     frame.upcast()
 }
 

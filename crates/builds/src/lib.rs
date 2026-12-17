@@ -592,20 +592,28 @@ impl Store {
         .transpose()
     }
     pub fn save_campaign(&self, build: &Build, expected_rev: i64, next: &Value) -> Result<i64> {
-        if build.id == 0 || build.is_reference() || build.archived {
+        if build.id < 0 || build.is_reference() || build.archived {
             return Err("Choose an editable local build to record campaign claims.".into());
         }
         let text = next.to_string();
         calc::campaign::parse(text.as_bytes(), &Self::campaign_id(build.id))?;
         let tx = self.db.unchecked_transaction()?;
-        let active = tx
-            .query_row(
+        let editable = if build.id == 0 {
+            tx.query_row(
+                "SELECT builtin_visible=1 FROM preferences WHERE id=1",
+                [],
+                |r| r.get::<_, bool>(0),
+            )?
+        } else {
+            tx.query_row(
                 "SELECT archived=0 FROM builds WHERE id=?1",
                 [build.id],
                 |r| r.get::<_, bool>(0),
             )
-            .optional()?;
-        if active != Some(true) {
+            .optional()?
+                == Some(true)
+        };
+        if !editable {
             return Err("This workspace is no longer editable.".into());
         }
         let rev = tx
@@ -1776,6 +1784,41 @@ mod tests {
         let mut bad = undone.payload.unwrap();
         bad["gems"][0]["links"][4]["stat"][0] = json!("Made up bonus");
         assert!(rolls::validate(&bad).is_err());
+    }
+    #[test]
+    fn builtin_campaign_overlay_persists_but_hidden_example_cannot_be_written() {
+        let path = std::env::temp_dir().join(format!(
+            "demon-builtin-campaign-{}.sqlite",
+            std::process::id()
+        ));
+        let campaign = calc::campaign::set(
+            &calc::campaign::empty(&Store::campaign_id(0)).unwrap(),
+            "draught",
+            calc::campaign::State::Claimed("clarity"),
+        )
+        .unwrap();
+        {
+            let store = Store::open(&path).unwrap();
+            let original = store.builtin_plan().unwrap();
+            assert_eq!(store.save_campaign(&original, 0, &campaign).unwrap(), 1);
+            assert!(store.save_campaign(&original, 0, &campaign).is_err());
+            assert_eq!(store.list().unwrap().len(), 1);
+        }
+        {
+            let store = Store::open(&path).unwrap();
+            let original = store.builtin_plan().unwrap();
+            assert_eq!(store.load_campaign(0).unwrap(), Some((1, campaign.clone())));
+            assert_eq!(
+                original.model(calc::planned()),
+                Build::original().model(calc::planned())
+            );
+            store.delete(0).unwrap();
+            assert!(store.save_campaign(&original, 0, &campaign).is_err());
+            assert!(store.load_campaign(0).unwrap().is_none());
+            store.restore_example().unwrap();
+            assert!(store.load_campaign(0).unwrap().is_none());
+        }
+        std::fs::remove_file(path).unwrap();
     }
     #[test]
     fn campaign_portable_rebinds_only_to_new_workspace() {

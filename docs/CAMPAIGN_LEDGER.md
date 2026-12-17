@@ -96,3 +96,18 @@ Verify: `node tools/export_campaign_inputs.mjs --check`;
   This changes the displayed identity only, not saved claims or passive points.
   Existing raw manual associations remain available in saved data.
   [Extracted game tree](https://repoe-fork.github.io/poe2/passive_skill_trees/Default.min.json).
+
+
+## Editing from the passive hub
+
+The sixteen locations are fixed. Clicking a ring icon opens that reward only;
+the separate **Reward sockets** command is a keyboard-accessible browser, not
+a way to reassign positions. Each multi-choice reward has one radio group:
+Clan Relics, Venom Draught, Goddess of Justice, Rakiata’s Lesson and the three
+tattoos. Choosing or closing the dialog does not save; **Save reward choice**
+replaces the previous choice for that reward.
+
+Overview, Passive Tree and the Campaign rewards tab share the same per-build
+ledger, including a separate local ledger for the bundled Demon Magus plan.
+The bundled source, saved route and in-game character are not edited. Imported
+guides and archived builds remain read-only.

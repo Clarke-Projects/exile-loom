@@ -304,6 +304,8 @@ pub fn overview(
     ctrl: Controller,
     links: [gtk::Button; 4],
     edit_slot: crate::armory::SlotPick,
+    access: crate::passive_view::HubAccess,
+    campaign_refresh: &std::cell::OnceCell<std::rc::Weak<dyn Fn()>>,
 ) -> gtk::Widget {
     let [open_equipment, open_skills, open_tree, open_diff] = links;
     let out = vertical(14);
@@ -459,11 +461,12 @@ pub fn overview(
             }
             loaded.replace(Some(data.clone()));
             let (graph, release) = (graph.downgrade(), c.release().to_owned());
+            let access = access.clone();
             gtk::glib::idle_add_local_once(move || {
                 if let Some(graph) = graph.upgrade() {
                     replace(
                         &graph,
-                        &crate::passive_view::overview_preview(&release, &data),
+                        &crate::passive_view::overview_preview(&release, &data, Some(access)),
                     );
                 }
             });
@@ -551,6 +554,7 @@ pub fn overview(
         let r = refresh.clone();
         move |_| r()
     });
+    let _ = campaign_refresh.set(Rc::downgrade(&refresh));
     // Initial content exists even before the page is mapped by the stack.
     refresh();
     for (button, set) in [(set_i, 1), (set_ii, 2)] {
