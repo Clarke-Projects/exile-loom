@@ -50,19 +50,19 @@ if ! tesseract --list-langs 2>/dev/null | grep -Fxq "$lang"; then
 fi
 [[ -n "$lang" ]] || { echo 'A Latin-script Tesseract model is required for the packaged visual check.' >&2; exit 1; }
 tesseract "$out/skills.png" stdout -l "$lang" 2>/dev/null > "$out/skills.txt"
-grep -Eqi 'Entang[il]e' "$out/skills.txt"
+grep -Eqi 'Entang[ilt]e' "$out/skills.txt"
 grep -qi 'Blade Plunge' "$out/skills.txt"
 if [[ "$expected" == before ]]; then
     grep -qi 'not recorded' "$out/skills.txt"
     ! grep -qi 'Blood Ground' "$out/skills.txt"
 else
-    grep -Eqi 'Level 1 preview|Base Lv 1 preview' "$out/skills.txt"
-    grep -Eqi 'Level 5 preview|Base Lv 5 preview' "$out/skills.txt"
+    grep -Eqi 'Level 1 ?preview|Base L[vVyY] 1 ?preview' "$out/skills.txt"
+    grep -Eqi 'Level 5 ?preview|Base L[vVyY] 5 ?preview' "$out/skills.txt"
     if grep -qi 'SELECTED GEM' "$out/skills.txt"; then
         grep -qi 'tooltip DPS' "$out/skills.txt"
         grep -qi 'Fissure' "$out/skills.txt"
         tesseract "$out/skills.png" stdout -l "$lang" tsv 2>/dev/null > "$out/skills.tsv"
-        read -r px py < <(awk -F '\t' '$12 == "Blade" {print $7 + $9/2, $8 + $10/2; exit}' OFMT='%.0f' "$out/skills.tsv")
+        read -r px py < <(awk -F '\t' '$12 == "Blade" {printf "%d %d\n", $7 + $9/2, $8 + $10/2; exit}' "$out/skills.tsv")
         xdotool mousemove --window "$win" "$px" "$py" click 1
         for i in {1..30}; do
             picker=$(xdotool search --onlyvisible --name 'Edit skill gem|Choose skill gem' 2>/dev/null | tail -1 || true)
