@@ -826,6 +826,8 @@ mod tests {
             .default_width(1030)
             .default_height(720)
             .build();
+        win.add_css_class("planner-app");
+        crate::build_view::install_theme(&win);
         win.set_child(Some(&scrolled(&pane)));
         win.present();
         let node_text = |root: &gtk::Box, name: &str| {
