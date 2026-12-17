@@ -463,7 +463,7 @@ pub fn page(
                 detail.replace(view.detail);
                 dst.append(&view.widget);
             }
-            outer(chosen);
+            outer(chosen)
         });
         let flags = gtk::CheckButton::with_label(
             "I confirm these are ordinary socket positions on the planned items",
