@@ -369,6 +369,21 @@ fn visible(n: &Node, filter: Filter, planned: &BTreeSet<String>) -> bool {
         Filter::Allocated => planned.contains(&n.id),
     }
 }
+/// Import size cap mirroring the HTML planner's 500 kB file limit (tree.js).
+const IMPORT_ROUTE_MAX_BYTES: usize = 500_000;
+
+/// Parse an imported route file fail-closed: the size cap, JSON syntax, the
+/// strict schema and the budget checks all run before any state can touch the
+/// UI (HTML import contract, tree.js:1290). Errors are owner-readable.
+fn parse_route_import(bytes: &[u8]) -> Result<RouteState, String> {
+    if bytes.len() > IMPORT_ROUTE_MAX_BYTES {
+        return Err("The imported file is too large (500 kB limit).".into());
+    }
+    let value: Value = serde_json::from_slice(bytes)
+        .map_err(|_| "The imported file is not valid JSON.".to_string())?;
+    RouteState::from_json(&value)
+}
+
 fn parse_planned(build: &Value) -> BTreeSet<String> {
     build["tree"]
         .as_array()
@@ -719,6 +734,26 @@ fn page_inner(
     let redo_btn = gtk::Button::with_label("Redo");
     redo_btn.set_tooltip_text(Some("Redo the undone change (Ctrl+Y or Ctrl+Shift+Z)."));
     redo_btn.set_sensitive(false);
+    // Reset this tree / Export / Import route (HTML tree.js:1362, :172, :1289):
+    // reset clears allocations and attribute choices but keeps marks and the
+    // planning budget, and is recorded like every other commit; export/import
+    // move the RouteState JSON through a file dialog, fail-closed.
+    let reset_btn = gtk::Button::with_label("Reset this tree");
+    reset_btn.set_tooltip_text(Some(
+        "Clear all allocations and attribute choices. Marks and the planning budget stay; Undo restores the plan (Ctrl+Z).",
+    ));
+    reset_btn.set_widget_name("passive-reset-tree");
+    reset_btn.set_sensitive(false);
+    let export_btn = gtk::Button::with_label("Export route…");
+    export_btn.set_tooltip_text(Some("Save the current passive route as a JSON file."));
+    export_btn.set_widget_name("passive-export-route");
+    export_btn.set_sensitive(false);
+    let import_btn = gtk::Button::with_label("Import route…");
+    import_btn.set_tooltip_text(Some(
+        "Replace the current route from an exported JSON file. Malformed, over-budget or invalid files are rejected without changes.",
+    ));
+    import_btn.set_widget_name("passive-import-route");
+    import_btn.set_sensitive(false);
     let undo_cell: Rc<RefCell<Option<Rc<dyn Fn()>>>> = Rc::new(RefCell::new(None));
     let redo_cell: Rc<RefCell<Option<Rc<dyn Fn()>>>> = Rc::new(RefCell::new(None));
     // Find Routes (HTML routeOptions/applyRoute): options computed from the
@@ -748,6 +783,9 @@ fn page_inner(
     if edit.is_some() {
         history_tools.append(&undo_btn);
         history_tools.append(&redo_btn);
+        history_tools.append(&reset_btn);
+        history_tools.append(&export_btn);
+        history_tools.append(&import_btn);
     }
     if edit.is_some() || hub.is_some() {
         shell.append(&history_tools);
@@ -2373,6 +2411,162 @@ fn page_inner(
             redo_btn.connect_clicked(move |_| r2());
         }
         {
+            // Reset this tree (HTML tree.js:1362): allocations, ascendancy
+            // allocations and attribute choices are cleared; marks and the
+            // planning budget stay. Recorded like every other commit, so
+            // Ctrl+Z restores the plan ("Current plan reset. Undo is
+            // available." is the HTML notice).
+            let (state, sync, notice) = (state.clone(), sync.clone(), route_message.downgrade());
+            reset_btn.set_sensitive(true);
+            reset_btn.connect_clicked(move |_| {
+                let reset = {
+                    let current = state.borrow();
+                    RouteState {
+                        budget: current.budget,
+                        allocated: BTreeSet::new(),
+                        ascendancy: BTreeSet::new(),
+                        marks: current.marks.clone(),
+                        attributes: BTreeMap::new(),
+                    }
+                };
+                sync(Ok(reset));
+                if let Some(n) = notice.upgrade() {
+                    n.set_text("Current plan reset. Undo is available.");
+                }
+            });
+        }
+        {
+            // Export route (HTML 'Export current plan', tree.js:172): the same
+            // strict JSON the store keeps, written through a native save dialog.
+            let (state, notice) = (state.clone(), route_message.downgrade());
+            export_btn.set_sensitive(true);
+            export_btn.connect_clicked(move |b| {
+                let doc = state.borrow().to_json();
+                let Some(window) = b.root().and_downcast::<gtk::Window>() else {
+                    return;
+                };
+                let filter = gtk::FileFilter::new();
+                filter.set_name(Some("Passive route JSON (*.json)"));
+                filter.add_suffix("json");
+                let list = gtk::gio::ListStore::new::<gtk::FileFilter>();
+                list.append(&filter);
+                let dialog = gtk::FileDialog::builder()
+                    .title("Export the current passive route")
+                    .modal(true)
+                    .filters(&list)
+                    .build();
+                dialog.set_default_filter(Some(&filter));
+                let notice = notice.clone();
+                dialog.save(
+                    Some(&window),
+                    None::<&gtk::gio::Cancellable>,
+                    move |result| match result {
+                        Ok(file) => {
+                            let outcome = file
+                                .path()
+                                .ok_or_else(|| "Select a local .json file.".to_string())
+                                .and_then(|path| {
+                                    serde_json::to_vec_pretty(&doc)
+                                        .map_err(|e| e.to_string())
+                                        .and_then(|bytes| {
+                                            std::fs::write(&path, bytes).map_err(|e| e.to_string())
+                                        })
+                                        .map(|_| path)
+                                });
+                            match outcome {
+                                Ok(path) => {
+                                    if let Some(n) = notice.upgrade() {
+                                        n.set_text(&format!(
+                                            "Route exported to {}.",
+                                            path.display()
+                                        ));
+                                    }
+                                }
+                                Err(e) => {
+                                    if let Some(n) = notice.upgrade() {
+                                        n.set_text(&format!("Export failed: {e}"));
+                                    }
+                                }
+                            }
+                        }
+                        Err(_) => {
+                            if let Some(n) = notice.upgrade() {
+                                n.set_text("Export cancelled.");
+                            }
+                        }
+                    },
+                );
+            });
+        }
+        {
+            // Import route (HTML importer, tree.js:1289): fail-closed parse and
+            // graph validation run before the commit path, so a rejected file
+            // never changes the plan and an accepted one is undoable like any
+            // other edit. The HTML prunes unreachable nodes; the native
+            // contract is stricter — reject instead of silently altering.
+            let (g, sync, notice) = (g.clone(), sync.clone(), route_message.downgrade());
+            import_btn.set_sensitive(true);
+            import_btn.connect_clicked(move |b| {
+                let Some(window) = b.root().and_downcast::<gtk::Window>() else {
+                    return;
+                };
+                let filter = gtk::FileFilter::new();
+                filter.set_name(Some("Passive route JSON (*.json)"));
+                filter.add_suffix("json");
+                let list = gtk::gio::ListStore::new::<gtk::FileFilter>();
+                list.append(&filter);
+                let dialog = gtk::FileDialog::builder()
+                    .title("Import a passive route")
+                    .modal(true)
+                    .filters(&list)
+                    .build();
+                dialog.set_default_filter(Some(&filter));
+                let (g, sync, notice) = (g.clone(), sync.clone(), notice.clone());
+                dialog.open(
+                    Some(&window),
+                    None::<&gtk::gio::Cancellable>,
+                    move |result| match result {
+                        Ok(file) => {
+                            let outcome = file
+                                .path()
+                                .ok_or_else(|| "Select a local .json file.".to_string())
+                                .and_then(|path| {
+                                    std::fs::read(&path).map_err(|e| e.to_string())
+                                })
+                                .and_then(|bytes| parse_route_import(&bytes));
+                            match outcome {
+                                Ok(imported) => {
+                                    if let Err(e) = g.validate(&imported) {
+                                        if let Some(n) = notice.upgrade() {
+                                            n.set_text(&format!(
+                                                "Import rejected: {}",
+                                                e.note()
+                                            ));
+                                        }
+                                        return;
+                                    }
+                                    sync(Ok(imported));
+                                    if let Some(n) = notice.upgrade() {
+                                        n.set_text("Route imported. Undo is available.");
+                                    }
+                                }
+                                Err(e) => {
+                                    if let Some(n) = notice.upgrade() {
+                                        n.set_text(&format!("Import rejected: {e}"));
+                                    }
+                                }
+                            }
+                        }
+                        Err(_) => {
+                            if let Some(n) = notice.upgrade() {
+                                n.set_text("Import cancelled.");
+                            }
+                        }
+                    },
+                );
+            });
+        }
+        {
             let (state, g, sync) = (state.clone(), g.clone(), sync.clone());
             apply.connect_clicked(move |_| {
                 budget.update();
@@ -2743,6 +2937,43 @@ fn page_inner(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn route_import_parse_is_fail_closed() {
+        let state = RouteState {
+            budget: Some(3),
+            allocated: BTreeSet::from(["44871".to_string()]),
+            ascendancy: BTreeSet::new(),
+            marks: BTreeSet::from(["44871".to_string()]),
+            attributes: BTreeMap::new(),
+        };
+        let bytes = serde_json::to_vec(&state.to_json()).unwrap();
+        let back = parse_route_import(&bytes).unwrap();
+        assert_eq!(back.budget, state.budget);
+        assert_eq!(back.allocated, state.allocated);
+        assert_eq!(back.marks, state.marks);
+        assert_eq!(back.ascendancy, state.ascendancy);
+        assert_eq!(back.attributes, state.attributes);
+        // Size cap, broken JSON, unknown keys and schema violations all fail
+        // closed before any state can reach the UI (HTML tree.js:1290).
+        assert!(parse_route_import(&vec![b' '; IMPORT_ROUTE_MAX_BYTES + 1]).is_err());
+        assert!(parse_route_import(b"{not json").is_err());
+        let unknown_key = serde_json::to_vec(&serde_json::json!({
+            "budget": 1, "allocated": [], "marks": [], "attributes": {}, "extra": true
+        }))
+        .unwrap();
+        assert!(parse_route_import(&unknown_key).is_err());
+        let over_budget = serde_json::to_vec(&serde_json::json!({
+            "budget": 1, "allocated": ["1", "2"], "marks": [], "attributes": {}
+        }))
+        .unwrap();
+        assert!(parse_route_import(&over_budget).is_err());
+        let stray_attribute = serde_json::to_vec(&serde_json::json!({
+            "budget": 1, "allocated": ["44871"], "marks": [], "attributes": {"99999": "Strength"}
+        }))
+        .unwrap();
+        assert!(parse_route_import(&stray_attribute).is_err());
+    }
+
     #[test]
     fn projection_and_build_filter() {
         let p = Projection::new(
@@ -3428,6 +3659,125 @@ mod gtk_tests {
         marked_toggle.set_active(false);
         button("Zoom in").emit_clicked();
         button("Zoom out").emit_clicked();
+        win.close();
+    }
+
+    #[test]
+    #[ignore = "requires a local GTK display"]
+    fn native_passive_reset_and_route_file_actions() {
+        gtk::init().unwrap();
+        let db = catalog::default_release();
+        let saved = Rc::new(RefCell::new(Vec::<RouteState>::new()));
+        let capture = saved.clone();
+        let editable = page_editable(
+            &db,
+            &serde_json::json!({"character_class":"Witch","name":"QA Reset","tree":[]}),
+            Some(PassiveEdit {
+                state: RouteState::default(),
+                save: Rc::new(move |state| {
+                    capture.borrow_mut().push(state.clone());
+                    Ok(())
+                }),
+            }),
+        );
+        let win = gtk::Window::builder()
+            .child(&editable)
+            .default_width(1230)
+            .default_height(770)
+            .build();
+        crate::build_view::install_theme(&win);
+        win.present();
+        let all = widgets(editable.upcast_ref());
+        let by_name = |name: &str| {
+            all.iter()
+                .find(|w| w.widget_name() == name)
+                .cloned()
+                .unwrap_or_else(|| panic!("missing widget {name}"))
+        };
+        let reset = by_name("passive-reset-tree")
+            .downcast::<gtk::Button>()
+            .unwrap();
+        let export = by_name("passive-export-route")
+            .downcast::<gtk::Button>()
+            .unwrap();
+        let import = by_name("passive-import-route")
+            .downcast::<gtk::Button>()
+            .unwrap();
+        assert!(
+            reset.is_sensitive() && export.is_sensitive() && import.is_sensitive(),
+            "route tools are actionable on an editable plan"
+        );
+        let button = |text: &str| {
+            all.iter()
+                .find_map(|w| {
+                    w.clone()
+                        .downcast::<gtk::Button>()
+                        .ok()
+                        .filter(|b| b.label().as_deref() == Some(text))
+                })
+                .unwrap_or_else(|| panic!("missing button {text}"))
+        };
+        let search = all
+            .iter()
+            .find(|w| w.widget_name() == "passive-node-search")
+            .and_then(|w| w.clone().downcast::<gtk::SearchEntry>().ok())
+            .unwrap();
+        let spin = all
+            .iter()
+            .find_map(|w| w.clone().downcast::<gtk::SpinButton>().ok())
+            .unwrap();
+        let pick = |id: &str| {
+            search.set_text(id);
+            search.emit_by_name::<()>("search-changed", &[]);
+            search.emit_by_name::<()>("activate", &[]);
+        };
+        spin.set_value(3.);
+        button("Set cap").emit_clicked();
+        pick("44871");
+        button("Mark passive").emit_clicked();
+        button("Allocate passive").emit_clicked();
+        let before = saved.borrow().last().unwrap().clone();
+        assert!(before.allocated.contains("44871"));
+        assert!(before.marks.contains("44871"));
+        assert_eq!(before.budget, Some(3));
+        reset.emit_clicked();
+        let after = saved.borrow().last().unwrap().clone();
+        assert!(
+            after.allocated.is_empty() && after.ascendancy.is_empty(),
+            "reset clears every allocation pool"
+        );
+        assert!(after.marks.contains("44871"), "reset keeps marks");
+        assert_eq!(after.budget, Some(3), "reset keeps the planning budget");
+        assert!(after.attributes.is_empty(), "reset clears attribute choices");
+        assert!(
+            all.iter().any(|w| w
+                .downcast_ref::<gtk::Label>()
+                .is_some_and(|l| l.text() == "Current plan reset. Undo is available.")),
+            "reset shows the HTML-parity notice"
+        );
+        button("Undo").emit_clicked();
+        let restored = saved.borrow().last().unwrap().clone();
+        assert!(
+            restored.allocated.contains("44871"),
+            "undo restores the allocation after a reset"
+        );
+        // Export/Import open native file dialogs; the fail-closed parse is
+        // covered headlessly, and the destructive tools stay out of
+        // read-only projections.
+        let read_only = page_editable(
+            &db,
+            &serde_json::json!({"character_class":"Witch","name":"QA RO","tree":[]}),
+            None,
+        );
+        let ro = widgets(read_only.upcast_ref());
+        assert!(
+            ro.iter()
+                .all(|w| !matches!(
+                    w.widget_name().as_str(),
+                    "passive-reset-tree" | "passive-export-route" | "passive-import-route"
+                )),
+            "read-only projections expose no reset/export/import"
+        );
         win.close();
     }
 }
