@@ -873,6 +873,7 @@ fn picker(
     dlg.set_child(Some(&b));
     let ids = Rc::new(RefCell::new(Vec::<catalog::GemMatch>::new()));
     let updating_search = Rc::new(Cell::new(false));
+    let edited_level = ui::GemLevelEdit::watch(&level);
     let refresh_pick: Rc<dyn Fn(u32)> = {
         let widget = skill_patch.downgrade();
         let level = level.downgrade();
@@ -903,11 +904,14 @@ fn picker(
                 let saved = (id.is_some() && current_id.as_ref() == id)
                     .then_some(current_level)
                     .flatten();
-                // Keep old/invalid saves unchanged until this editor is saved.
-                // New choices open at the verified minimum, never a stale level
-                // from the last selection.
-                level.set_range(f64::from(min.unwrap_or(0)), 20.);
-                level.set_value(f64::from(saved.or(min).unwrap_or(0)));
+                // Choosing a gem sets its legal minimum, without silently
+                // discarding a level that was explicitly typed in this dialog.
+                edited_level.select(
+                    &level,
+                    f64::from(min.unwrap_or(0)),
+                    20.,
+                    f64::from(saved.or(min).unwrap_or(0)),
+                );
                 shown_id.replace(id.cloned());
             }
         })

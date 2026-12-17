@@ -846,6 +846,33 @@ impl GemEdit {
         }
     }
 }
+/// Keep an explicit edit across search results. The cutting minimum still
+/// clamps it when the newly selected gem cannot legally use that level.
+#[derive(Clone, Default)]
+pub(super) struct GemLevelEdit {
+    entered: Rc<Cell<Option<f64>>>,
+    updating: Rc<Cell<bool>>,
+}
+impl GemLevelEdit {
+    pub(super) fn watch(spin: &gtk::SpinButton) -> Self {
+        let state = Self::default();
+        let observer = state.clone();
+        spin.connect_value_changed(move |spin| {
+            if !observer.updating.get() {
+                observer.entered.set(Some(spin.value()));
+            }
+        });
+        state
+    }
+
+    pub(super) fn select(&self, spin: &gtk::SpinButton, min: f64, max: f64, default: f64) {
+        self.updating.set(true);
+        spin.set_range(min, max);
+        spin.set_value(self.entered.get().unwrap_or(default).clamp(min, max));
+        self.updating.set(false);
+    }
+}
+
 fn open_gem_picker(
     widget: &gtk::Widget,
     model: &Value,
@@ -957,13 +984,14 @@ fn open_gem_picker(
     body.append(&row);
     let choices = Rc::new(RefCell::new(Vec::<gem_picker::Candidate>::new()));
     let filling = Rc::new(Cell::new(false));
+    let edited_level = GemLevelEdit::watch(&level);
     let rank: Rc<dyn Fn(u32)> = {
         let level = level.downgrade();
         let hits = choices.clone();
         let existing_id = existing_id.clone();
         let saved_level = existing["lv"].as_f64();
         let recorded = capture.is_some();
-        let shown_id = RefCell::new(existing_id.clone());
+        let shown_id = RefCell::new(None::<String>);
         Rc::new(move |selected| {
             if recorded {
                 return;
@@ -974,14 +1002,13 @@ fn open_gem_picker(
             let min = id
                 .and_then(|id| gem_picker::planned_minimum(id))
                 .map_or(1., f64::from);
-            level.set_range(min, highest);
             if shown_id.borrow().as_ref() != id {
                 let restored = if existing_id.as_ref() == id {
                     saved_level.unwrap_or(min)
                 } else {
                     min
                 };
-                level.set_value(restored.clamp(min, highest));
+                edited_level.select(&level, min, highest, restored);
                 shown_id.replace(id.cloned());
             }
         })
