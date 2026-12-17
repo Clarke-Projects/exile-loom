@@ -26,13 +26,13 @@ xdotool windowmove "$id" 0 0
 sleep .35
 xdotool windowsize "$id" 1700 950
 sleep 1.5
-# Resizing the top level need not reset its camera. Explicitly fit the hub
-# at the measured 1700×950 allocation (body x22..1428, y339..907).
-xdotool mousemove --window "$id" 176 267 click 1
-sleep .6
-import -window "$id" "$out/native-hub.png"
 db="$out/data/demon-magus/builds-v1.sqlite"
+sqlite3 -readonly "$db" .dump > "$out/builds.before"
 before="$(sqlite3 -readonly "$db" 'select count(*) from route_drafts; select count(*) from campaign_ledgers;')"
+# Center hub in the current toolbar, not Reset this tree.
+xdotool mousemove --window "$id" 545 267 click 1
+sleep .8
+import -window "$id" "$out/native-hub.png"
 # First reward of batch two, Head of the Winter Wolf, offset +80,-206 at 139%.
 xdotool mousemove --window "$id" 805 418
 sleep 1.2
@@ -67,6 +67,42 @@ import -window "$dialog" "$out/native-socket.png"
 if command -v tesseract >/dev/null && tesseract --list-langs 2>/dev/null | grep -qx eng; then
   tesseract "$out/native-socket.png" stdout 2>/dev/null | grep -qi 'Head of the Winter Wolf'
 fi
+# Inspect the newly identified west-upper Gemcrust Skull socket too.
+xdotool windowactivate --sync "$dialog" key alt+F4
+for i in {1..20}; do
+  if ! xdotool search --onlyvisible --name '^Campaign reward socket$' > /dev/null 2>&1; then break; fi
+  sleep .15
+done
+if xdotool search --onlyvisible --name '^Campaign reward socket$' > /dev/null 2>&1; then
+  echo 'Could not close the first viewer.' >&2; exit 1
+fi
+xdotool windowactivate --sync "$id"
+sleep .35
+xdotool mousemove --window "$id" 504 602
+sleep .6
+import -window root "$out/gemcrust-hover.png"
+xdotool click 1
+dialog=''
+for i in {1..20}; do
+  dialog=$(xdotool search --onlyvisible --name '^Campaign reward socket$' 2>/dev/null | tail -1 || true)
+  test -n "$dialog" && break
+  sleep .15
+done
+test -n "$dialog"
+sleep .55
+import -window "$dialog" "$out/gemcrust-socket.png"
+if command -v tesseract >/dev/null; then
+  langs=$(tesseract --list-langs 2>/dev/null)
+  lang=''
+  if grep -qx eng <<<"$langs"; then lang=eng; elif grep -qx afr <<<"$langs"; then lang=afr; fi
+  if [[ -n "$lang" ]]; then
+    tesseract "$out/gemcrust-socket.png" stdout -l "$lang" 2>/dev/null > "$out/gemcrust.txt"
+    grep -Eqi 'Gem[ce]rust Skull' "$out/gemcrust.txt"
+    grep -Eqi '40 to Spirit' "$out/gemcrust.txt"
+  fi
+fi
 after="$(sqlite3 -readonly "$db" 'select count(*) from route_drafts; select count(*) from campaign_ledgers;')"
 test "$before" = "$after"
+sqlite3 -readonly "$db" .dump > "$out/builds.after"
+cmp "$out/builds.before" "$out/builds.after"
 echo 'Packaged hub: actual socket click opened its dialog without spending or claiming.'
