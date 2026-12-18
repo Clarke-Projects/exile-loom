@@ -1,9 +1,9 @@
 # Demon Magus — Linux-Native Planner · MASTER PLAN v2
 
-> **Master Plan v2 (this file)** unifies the owner's full feature spec with the implementation baseline. The authoritative *implementation* docs remain HAL's: [ARCHITECTURE](docs/ARCHITECTURE.md) · [DATA_CONTRACTS](docs/DATA_CONTRACTS.md) · [ROADMAP](docs/ROADMAP.md) · [INTEGRATIONS](docs/INTEGRATIONS.md) · [CRAFTING](docs/CRAFTING.md) / [CRAFTING_WORKBENCH](docs/CRAFTING_WORKBENCH.md). The original Phase-0 plan is preserved in **Appendix A**. The native GTK4 preview runs — follow [README](README.md) to start it.
+> **Master Plan v2 (this file)** unifies the owner's full feature spec with the implementation baseline. The authoritative *implementation* docs remain HAL's: [ARCHITECTURE](docs/ARCHITECTURE.md) · [DATA_CONTRACTS](docs/DATA_CONTRACTS.md) · [ROADMAP](docs/ROADMAP.md) · [INTEGRATIONS](docs/INTEGRATIONS.md) · [CRAFTING](docs/CRAFTING.md) / [CRAFTING_WORKBENCH](docs/CRAFTING_WORKBENCH.md). The binding module/UI contract (single-implementation map, data pipelines, UI rules, anti-drift governance — added 2026-12-17 after the full-app audit) is [UI_FORMALIZATION](docs/UI_FORMALIZATION.md). The original Phase-0 plan is preserved in **Appendix A**. The native GTK4 preview runs — follow [README](README.md) to start it.
 
 **Project:** "Ice Plant Demon Magus" build planner → **Linux-native Rust desktop app**.
-**Status:** Master Plan v2 · 2026-12-16 · supersedes the Phase-0 plan; integrates HAL's architecture baseline.
+**Status:** Master Plan v2 · 2026-12-16, amended 2026-12-17 (full-app audit; binding [UI_FORMALIZATION](docs/UI_FORMALIZATION.md) contract; §7 lesson 11) · supersedes the Phase-0 plan; integrates HAL's architecture baseline.
 **Toolchain (verified on this machine):** `rustc`/`cargo` **1.99.1** · GTK **4.24.2** · libadwaita **1.10.0** · SQLite **3.55.0** · git **2.56.1**.
 **Division of labour:** HAL authors `crates/` + `docs/`; Hermes does QA / verification / planning. This plan is the shared north-star; `docs/` stay the implementation contract.
 
@@ -163,6 +163,7 @@ The owner requires "full compatibility with Steam Deck." Neither ARCHITECTURE no
 | 8 | **Accessibility gaps** | Unlabeled controls, contrast | Labeled controls, ≥ AAA contrast, keyboard nav, AT-SPI | a11y audit per release: 100% buttons labeled, contrast ≥ 7:1, keyboard-only critical path |
 | 9 | **Dev CLI noise** (web console spam) | Debug output in normal runs | Log hygiene; warnings only | Startup-log review (no stray debug; the Vulkan-layer skip is documented, not hidden) |
 | 10 | **Numbers drifting from verified canon** | Calc edited without parity check | Golden fixtures locked | CI: `cargo test` reproduces 25,195.15 / 149.08 / 249-147-102 / 9,517.20 / 11,619.56 / 12,390.68 exactly; tolerance only on declared internal floats |
+| 11 | **Shared-system drift** (2026-12-17 full-app audit: two skill-gem UIs with different results, build-conditional "Edit planned Entangle" editor, workbench docs describing a superseded shelf layout, phantom `domain` crate in the architecture table) | No formalized module-ownership map; pages free-forked domain views; docs drifted from shipped UI | Binding contract `docs/UI_FORMALIZATION.md` (§1 owner rules, §2 single-implementation map, §3 pipeline contract, §4 UI rules, §5 governance) + ARCHITECTURE §7 | **Board-decision rule** (a second implementation of an existing domain requires a board entry first), shared-surface display tests (`native_qa.sh` craft gates), and consistency claims require two-surface bundle-probe evidence (footer revision + screenshots of every surface showing the domain) — single-surface or boot-check-only claims are rejected |
 
 ---
 

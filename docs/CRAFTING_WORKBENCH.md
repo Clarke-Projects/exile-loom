@@ -42,3 +42,19 @@ again, preserves exact rolls in the portable build backup, and includes only
 verified player-stat contributions in the Overview. There is no live game edit
 or asserted corruption/chance outcome. Vaal, Chance and Architect currently
 show verified rules without inventing property outcomes or probabilities.
+
+## Native workbench UI (current, 2026-12-17)
+
+The native Crafting page is a **ring workbench** (`desktop/src/crafting_view.rs`; reworked 2026-12-17 in commits `a84f764`, `a072826`, `cdb5c69`, `2ce694a`). The former FlowBox shelf below the card is superseded; the engine contract above is unchanged.
+
+- **Layout:** the item card sits centered as a panel (art ≥ 88 px); the nine currency tiles form a symmetric ring around it (Exalted/Transmute/Augment/Annul left, Regal top-center, Chaos/Vaal/Chance/Architect right). Item state (level/rarity/flags, Open saved/Save exact scratch) is a **vertical panel on the right** (`craft-stats-panel`), never a horizontal strip under the card.
+- **Apply semantics:** clicking a tile selects it; **dropping a tile on the item card applies it** — the picked candidate if one is selected, otherwise the first eligible outcome at minimum verified rolls (`use_orb`, commit `a072826`). Every apply is auditable and undoable; nothing is sampled, and nothing reaches the build without an explicit action.
+- **Extended operations:** Transmute/Augment/Annul/Chaos run through `preview_extended`. Vaal, Chance and Architect are hazard tiles — click-to-inspect verified rules only; no invented outcomes or probabilities (`has_verified_server_odds() == false`; the status line ends "server odds unavailable").
+- **Undo/redo + history:** Ctrl+Z / Ctrl+Shift+Z, always-enabled undo/redo buttons, and a Craft-history expander listing every applied step.
+- **Status split:** `craft-status` (headline: operation, prefix/suffix counts, eligible/excluded) + `craft-status-detail` (ruleset id, pool size) — dim, wrapping, selectable.
+- **Empty states explain themselves:** "No matching outcomes — adjust the filter or pick another currency." / "Open a base above to see eligible outcomes."
+- **Widget names are public API:** `craft-item-card`, `craft-currency-tiles`, `craft-tile-{idx}`, `craft-stats-panel`, `craft-candidates`, `craft-existing-*`, `craft-branch-detail`, `craft-status`, `craft-status-detail`, `craft-controls-strip` — CSS and the five display-test gates in `tools/native_qa.sh` depend on them.
+- **Art policy:** tile and card art come only from pinned game exports (`assets/catalog-art/poe2-codex/<hash>.webp`, 108×108 sources); no generated or interpolated substitutes.
+- **Layout budget:** the ring's fixed top content must leave the app footer visible in a 900 px-high window (viewport `min_content_height` 110; the 2026-12-17 footer-clipping regression is the cautionary case).
+
+Full UI contract (layout patterns, naming, governance): [UI_FORMALIZATION](UI_FORMALIZATION.md).

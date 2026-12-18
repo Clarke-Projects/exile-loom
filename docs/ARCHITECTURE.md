@@ -1,5 +1,5 @@
 # Exile Loom: architecture
-Status: proposed implementation baseline, 2026-12-16. [Hermess’s initial plan](../PLAN.md) is preserved. Use this document and [the roadmap](ROADMAP.md) for the next implementation. The existing offline planner remains usable and unchanged.
+Status: proposed implementation baseline, 2026-12-16; **amended 2026-12-17** (owner-directed: crate table corrected to the real workspace; binding module/UI contract added as §7 → [UI_FORMALIZATION](UI_FORMALIZATION.md)). [Hermess’s initial plan](../PLAN.md) is preserved. Use this document and [the roadmap](ROADMAP.md) for the next implementation. The existing offline planner remains usable and unchanged.
 
 **Open native parity work:** [Equipment tooltips and stats, Codex artwork and item-type sorting, database coverage, Passive Tree UI, minion stats, and Spectre catalog](NATIVE_PARITY_TASKS.md).
 
@@ -9,22 +9,25 @@ A compiled Rust Linux desktop app. No Electron, Tauri, WebKit, WebView, browser 
 **Choose GTK4 through gtk-rs for the first implementation.** Use native file chooser/portals, actions, keyboard navigation, accessible labels, virtualized lists, system theming and native widgets. The branded dark palette uses a GTK widget style provider only (no web runtime or HTML styling). Keep libadwaita optional; test KDE Plasma as well as GNOME. Use a GTK DrawingArea and Cairo initially for the tree; cache layout geometry and textures, cull nodes/edges outside the view, spatial-index hit testing, draw in layers, and provide a keyboard-accessible node list/inspector. Profile real zoom/pan before replacing the painter with lower-level GSK primitives. egui/eframe is the fallback to investigate only if the GTK spike misses acceptance after profiling; renderer choice cannot affect data or calculations. See [gtk-rs](https://gtk-rs.org/gtk4-rs/stable/latest/book/) and [DrawingArea](https://gtk-rs.org/gtk4-rs/stable/latest/docs/gtk4/struct.DrawingArea.html). Local prereqs observed: Rust 1.99.1, GTK 4.24.2, libadwaita 1.10.0, SQLite 3.55.0; these are workstation versions, not minimum supported versions. Verify minimum versions in the packaging job.
 
 ## 2. Cargo workspace and dependency direction
-| Crate | Owns |
+| Crate | Owns (verified against source 2026-12-17) |
 |---|---|
-| `domain` | Stable, typed IDs; build, item, skill, passive and modifier types; units; diagnostics; catalog traits |
-| `catalog` | Read-only SQLite repositories for each domain; immutable release snapshots; search index; validation |
-| `calc` | Pure build validation and evaluation; no SQLite, UI, HTTP, or hidden mutable state |
-| `builds` | Revisioned profile/filter drafts and backups; transactional repository and schema migrations |
-| `filters` | Lossless parser, lint/compiler, simulator and build-to-filter recommendations |
-| `crafting` | Pure item/currency transitions, supported roll distributions and recipe analysis; [full crafting plan](CRAFTING.md) |
-| `imports` | File/code decoders; shared intermediate representation; optional approved provider adapters |
-| `patches` | Patch archive, extracted claims, reconciliation and release promotion/rollback |
-| `app-core` | Explicit use cases; opens a pinned snapshot, composes revisions, runs calculations; command validation |
-| `desktop` | GTK widgets, actions, dialogs and tree canvas; renders app-core results |
-| `mcp` | Separate optional Rust stdio binary; typed app-core calls, no GTK or browser dependency |
+| `app-core` | Headless planner use cases (e.g. `gear_diff`); validates commands; composes revisions; GTK renders the returned reports |
+| `desktop` | GTK widgets, actions, dialogs and tree canvas; renders use-case results; chrome/navigation/footer; per-domain view modules governed by [UI_FORMALIZATION §2](UI_FORMALIZATION.md) |
+| `catalog` | Read-only SQLite repositories for each domain; immutable pinned snapshots (CATALOG_SHA); coverage/validation; art bindings |
+| `calc` | Pure build evaluation (stats, damage, campaign, catalog skills); no SQLite, UI, HTTP, or hidden mutable state; no imported damage totals |
+| `builds` | Revisioned build store (builds-v1.sqlite): workspaces, drafts, socket projection, deletion, backups/migrations; built-in content protected |
+| `crafting` | Pure item/currency transitions and weighted choice primitives (`workbench`); never asserts currency or corruption probabilities |
+| `imports` | Offline decoders (GGG planner-guide `.build` JSON etc.) and shared IR; parsed notes are display data, never calculator inputs |
+| `filters` | Lossless UTF-8 filter documents, conservative PoE2 lint/compiler, simulator and build-to-filter recommendations |
+| `passives` | Passive/ascendancy topology and jewels — deliberately independent of GTK, build storage and calculations |
+| `sockets` | Socket worksheet evidence and compatibility — independent of GTK and storage |
+| `patches` | Review ledger and ordered replay for locally mapped patch evidence; promotion/rollback |
+| `loadout` | Immutable native drafts (loadouts); no inferred requirements, affixes or combat output |
+| `gamepad` | Optional planner-only actions from mapped gamepad buttons; no OS input injection (handheld requirement §6) |
+| `mcp` | Separate optional Rust stdio binary; typed use-case calls, no GTK or browser dependency |
 | `xtask` | Build and verify catalogs, replay fixtures, stage releases and artifacts; Cargo alias defined in workspace |
 
-The dependency direction is desktop/mcp/xtask → use cases → domain, pure calculators and repositories. Calculators consume typed facts; stores never call the UI, engine or MCP. Use modules and database files for content domains, not one Cargo crate for every table. Compile SQLite via a pinned dependency or require a verified distro minimum; use the same release schema in both. Commit lockfile and toolchain pin; make fixture tests runnable without GTK.
+The workspace holds exactly these 15 crates (Cargo.toml `members`). An earlier revision of this table listed a `domain` crate that does not exist — typed shared types live in the crates that own them; do not reintroduce phantom crates in docs. The dependency direction is unchanged: desktop/mcp/xtask → use cases (app-core) → pure calculators and repositories. Calculators consume typed facts; stores never call the UI, engine or MCP. Use modules and database files for content domains, not one Cargo crate for every table. Compile SQLite via a pinned dependency or require a verified distro minimum; use the same release schema in both. Commit lockfile and toolchain pin; make fixture tests runnable without GTK.
 
 **First implemented use case:** `app-core::gear_diff` validates the selected
 slot and exact source/target plan inputs, replaces only that slot, and returns
@@ -59,3 +62,18 @@ First local package: desktop launcher, icon, appdata entry point and offline bas
 
 ## 6. Steam Deck and handheld compatibility
 Full Steam Deck compatibility is a first-class owner requirement, not an afterthought of desktop Linux. Support SteamOS (Arch, Gamescope/KWin session) alongside desktop GNOME and KDE. The handheld profile is a 7″ 1280×800 touch display with a 4-core Zen 2 APU and 8-CU GPU, and no discrete GPU is assumed: software rasterization is a realistic rendering path (a Vulkan layer can be absent — e.g. a skipped overlay/LSFG-style layer), so per-node draw cost must stay low enough to run comfortably on that fallback. Requirements: controller-first navigation of every page — extend the keyboard-only critical-path gate to gamepad; touch targets ≈ 48 px or larger; responsive layout with no overflow at 1280×800; the performance budget (warm load ≤ 2 s, tree pan/zoom p95 ≤ 16.7 ms) measured on Deck-class hardware and not only the dev workstation; Flatpak preferred for SteamOS (portal sandbox) with AppImage and .deb for desktop; loot-filter game-directory access through the file portal, never broad home access by default; editing and calculation offline-first, with network only for explicit import or update. Acceptance gate: the full create/import → edit → calculate → export-filter flow completes on a Deck-profile session (physical device or documented VM), controller-only, at 1280×800, offline, within the performance budget. Full table and rationale: [Master Plan §6](../PLAN.md).
+
+## 7. Module responsibilities & anti-drift (added 2026-12-17, owner-directed)
+
+The 2026-12-17 full-app audit (`../../coordination/AUDIT_FULL_APP_2026-12-17.md`) found shared systems drifting into parallel implementations: two skill-gem UIs producing different results, a build-conditional "Edit planned Entangle" editor (`planned_skill_editor.rs`), a workbench whose documented shelf layout had been superseded by a ring, and a passive-hub overlap left open. The crate table in §2 had also drifted (it listed a `domain` crate that does not exist). Root cause: no formalized statement of which module owns which domain and how UIs must be composed.
+
+The binding formalization is **[UI_FORMALIZATION](UI_FORMALIZATION.md)**:
+
+- **§1 — the two owner rules:** app-wide systems can't differ (one module, one pipeline, same numbers everywhere); nothing is implemented per build (the Demon Magus build is a regression fixture, never a special case).
+- **§2 — single-implementation map:** exactly one owning module per domain (skill gems → `skill_browser`, crafting → `crafting_view` + `crafting::workbench`, passives → `passive_view`/`passive_hub`, …). A new page showing an existing domain mounts the owning module; creating a second editor/view/panel for that domain requires a board decision first.
+- **§3 — data-pipeline contract:** stores never call the UI; one projection per domain display (`socket_projection::evaluate` for gems, `workbench::preview*` for crafting, `app-core::gear_diff` for diffs); fail-closed data; revision-tagged results; no display-text parsing in calculation paths.
+- **§4 — UI formalization:** ring workbench layout, card+inspector gem system with round sockets, vertical right-hand state panels, visible selection, explained empty states, emphasized primary actions, drop-applies in-game semantics, widget names as public API, pinned-art and no-invented-odds policies, 900 px footer budget.
+- **§5 — anti-drift governance:** lane discipline (HAL: equipment/main.rs/passive/skill crates + official publishing; Hermes: crafting UI, QA/verification, tools + local preview bundles only); consistency claims require live two-surface bundle-probe evidence (footer revision + screenshots of every surface showing the domain).
+- **§6 — enforcement gates:** `project_audit.sh` (11 checks), `native_qa.sh` display tests, bundle probes, release check.
+
+Module-ownership or UI-composition changes go through the coordination board and this document pair — never through ad-hoc views. Tracked drift debt lives in `../../coordination/TASKS_BOARD_NATIVE_APP.md` (T1–T7).
