@@ -12,6 +12,8 @@ use std::{
     sync::{Arc, mpsc},
 };
 
+mod overlay_review;
+
 const BEGIN: &str = "# BEGIN NATIVE BUILD TARGETS";
 const END: &str = "# END NATIVE BUILD TARGETS";
 const MAX_BYTES: usize = 2_000_000;
@@ -49,13 +51,7 @@ fn targets(m: &Value, names: &BTreeSet<String>) -> BTreeSet<String> {
         .collect()
 }
 
-/// Preserve unrelated bytes verbatim, including leading BOM. Replace only this
-/// feature's marked block. Match craftable bases, not identified affixes or uniques.
-fn derive(src: &str, names: &BTreeSet<String>) -> Result<String, &'static str> {
-    if names.is_empty() {
-        return Err("The active build has no verified rare equipment bases.");
-    }
-    let clean = src.strip_prefix('\u{feff}').unwrap_or(src);
+fn managed_range(clean: &str) -> Result<Option<std::ops::Range<usize>>, &'static str> {
     let mut markers = Vec::new();
     let mut at = 0;
     for l in clean.split_inclusive('\n') {
@@ -66,6 +62,32 @@ fn derive(src: &str, names: &BTreeSet<String>) -> Result<String, &'static str> {
         }
         at += l.len();
     }
+    match markers.as_slice() {
+        [] => Ok(None),
+        [(true, start, _), (false, _, end)] => Ok(Some(*start..*end)),
+        _ => Err(
+            "The planner rule markers are incomplete or duplicated. Repair them before changing the build overlay.",
+        ),
+    }
+}
+
+fn split_overlay(src: &str) -> Result<(&str, Option<&str>, String), &'static str> {
+    let clean = src.strip_prefix('\u{feff}').unwrap_or(src);
+    let bom = &src[..src.len() - clean.len()];
+    let Some(range) = managed_range(clean)? else {
+        return Ok((bom, None, clean.to_owned()));
+    };
+    let rest = format!("{}{}", &clean[..range.start], &clean[range.end..]);
+    Ok((bom, Some(&clean[range]), rest))
+}
+
+/// Preserve unrelated bytes verbatim and replace only the marked build block.
+fn derive(src: &str, names: &BTreeSet<String>) -> Result<String, &'static str> {
+    if names.is_empty() {
+        return Err("The active build has no verified rare equipment bases.");
+    }
+    let (bom, _, rest) = split_overlay(src)?;
+    let clean = src.strip_prefix('\u{feff}').unwrap_or(src);
     let eol = if clean.contains("\r\n") { "\r\n" } else { "\n" };
     let mut body = Vec::new();
     body.push(BEGIN.into());
@@ -91,23 +113,7 @@ fn derive(src: &str, names: &BTreeSet<String>) -> Result<String, &'static str> {
     body.push(END.into());
     body.push(String::new());
     let prefix = body.join(eol);
-    let rest = match markers.as_slice() {
-        [] => clean.to_owned(),
-        [(true, start, _), (false, _, end)] => format!("{}{}", &clean[..*start], &clean[*end..]),
-        _ => {
-            return Err(
-                "The planner rule markers are incomplete or duplicated. Repair them before deriving targets.",
-            );
-        }
-    };
-    Ok(format!(
-        "{}{prefix}{rest}",
-        if clean.len() == src.len() {
-            ""
-        } else {
-            "\u{feff}"
-        }
-    ))
+    Ok(format!("{bom}{prefix}{rest}"))
 }
 
 fn read_local(p: &Path) -> Result<String, Box<dyn std::error::Error>> {
@@ -227,7 +233,7 @@ fn buffer_text(v: &gtk::TextView) -> String {
 pub fn page(win: &gtk::ApplicationWindow, release: &Path, active: Active) -> gtk::Box {
     let page = content();
     page.append(&heading("Loot Filters"));
-    page.append(&label("Open a local filter, check its rules, or add exact craftable bases from the active build. Export to a new file to try it in game; this editor never installs a filter automatically."));
+    page.append(&label("Open a local filter, check its rules, or review highlights from the active build. Export to a new file to try it in game; this editor never installs a filter automatically."));
     let names = match catalog::base_names(release) {
         Ok(v) => Rc::new(v),
         Err(e) => {
@@ -240,7 +246,8 @@ pub fn page(win: &gtk::ApplicationWindow, release: &Path, active: Active) -> gtk
     let bar = gtk::Box::new(gtk::Orientation::Horizontal, 6);
     let open = gtk::Button::with_label("Open filter");
     let check = gtk::Button::with_label("Check rules");
-    let add = gtk::Button::with_label("Add build bases");
+    let add = gtk::Button::with_label("Review build bases");
+    add.set_widget_name("review-build-bases");
     let visual = gtk::Button::with_label("Rule tools");
     let save = gtk::Button::with_label("Export copy");
     let restore = gtk::Button::with_label("Revert edits");
@@ -292,7 +299,7 @@ pub fn page(win: &gtk::ApplicationWindow, release: &Path, active: Active) -> gtk
     let source_panel = gtk::Overlay::new();
     source_panel.set_child(Some(&scrolled(&editor)));
     let empty = label(
-        "No filter loaded. Open a .filter file, add build bases, or click here to type a rule.",
+        "No filter loaded. Open a .filter file, review build bases, or click here to type a rule.",
     );
     empty.set_widget_name("filter-empty-source");
     empty.set_halign(gtk::Align::Center);
@@ -378,13 +385,21 @@ pub fn page(win: &gtk::ApplicationWindow, release: &Path, active: Active) -> gtk
         })
     };
     let (tools_shell, tools_refresh) =
-        crate::filter_controls::panel(win, names.clone(), source.clone(), apply);
+        crate::filter_controls::panel(win, names.clone(), source.clone(), apply.clone());
     tools_shell.set_widget_name("filter-rule-tools-tab");
     let root_tabs = gtk::Notebook::new();
     root_tabs.set_widget_name("filter-root-tabs");
     root_tabs.set_vexpand(true);
     root_tabs.append_page(&split, Some(&gtk::Label::new(Some("Filter editor"))));
     root_tabs.append_page(&tools_shell, Some(&gtk::Label::new(Some("Rule tools"))));
+    overlay_review::mount(
+        &root_tabs,
+        &add,
+        active,
+        names.clone(),
+        source.clone(),
+        apply,
+    );
     {
         let refresh = tools_refresh.clone();
         root_tabs.connect_switch_page(move |_, _, page_num| {
@@ -511,35 +526,6 @@ pub fn page(win: &gtk::ApplicationWindow, release: &Path, active: Active) -> gtk
         let (n, s, src, l) = (names.clone(), status.clone(), source.clone(), log.clone());
         check.connect_clicked(move |_| {
             lint(&src(), &n, &s, &l);
-        });
-    }
-    {
-        let (n, s, src, set, l, e, dirty) = (
-            names.clone(),
-            status.clone(),
-            source.clone(),
-            set.clone(),
-            log.clone(),
-            editor.clone(),
-            dirty.clone(),
-        );
-        add.connect_clicked(move |_| {
-            let t=targets(&active.borrow(),&n);
-            let initial=src();
-            match derive(&initial,&t) {
-                Ok(x) if x.len()<=MAX_BYTES=>{
-                    if x!=initial {
-                        let adjustment=e.buffer();
-                        set(&x,true);
-                        let mut start=adjustment.start_iter();
-                        e.scroll_to_iter(&mut start,0.0,false,0.0,0.0);
-                    }
-                    lint(&x,&n,&s,&l);
-                    if dirty.get() {s.set_text(&format!("{} verified rare base targets at the top. Cyan labels, minimap markers and beams; existing rules preserved below.",t.len()));}
-                },
-                Ok(_)=>s.set_text("The derived filter would exceed the 2 MB limit."),
-                Err(e)=>s.set_text(e),
-            }
         });
     }
     {
@@ -716,7 +702,7 @@ mod tests {
         let root_tabs = named(&all, "filter-root-tabs")
             .downcast::<gtk::Notebook>()
             .unwrap();
-        assert_eq!(root_tabs.n_pages(), 2);
+        assert_eq!(root_tabs.n_pages(), 3);
         let tools = named(&all, "filter-rule-tools-tab");
         let mut anc = tools.parent();
         let mut inside = false;
@@ -1039,6 +1025,100 @@ mod tests {
         bt_entry.set_text("");
         button(&all, "Apply rule conditions").emit_clicked();
         assert_eq!(buffer_text(&source), text);
+        win.close();
+    }
+
+    #[test]
+    #[ignore = "requires a local GTK display"]
+    fn native_review_build_overlay_applies_only_after_review_and_can_remove_it() {
+        gtk::init().unwrap();
+        fn widgets(w: &gtk::Widget) -> Vec<gtk::Widget> {
+            let mut out = vec![w.clone()];
+            let mut child = w.first_child();
+            while let Some(c) = child {
+                out.extend(widgets(&c));
+                child = c.next_sibling();
+            }
+            out
+        }
+        let win = gtk::ApplicationWindow::builder()
+            .default_width(1280)
+            .default_height(800)
+            .build();
+        let active = Rc::new(RefCell::new(serde_json::json!({"items":[
+            {"name":"Bone Wand", "slot":"main", "rarity":"Rare"},
+            {"name":"Clasped Sceptre", "slot":"off", "rarity":"Base target"},
+            {"name":"Bones of Ullr", "slot":"boots", "rarity":"Unique"}
+        ]})));
+        let view = page(&win, &catalog::default_release(), active.clone());
+        win.set_child(Some(&view));
+        win.present();
+        let all = widgets(view.upcast_ref());
+        let by_name = |name| {
+            all.iter()
+                .find(|widget| widget.widget_name() == name)
+                .unwrap()
+        };
+        let tabs = by_name("filter-root-tabs")
+            .downcast_ref::<gtk::Notebook>()
+            .unwrap();
+        let action = |name| by_name(name).downcast_ref::<gtk::Button>().unwrap();
+        let source = all
+            .iter()
+            .find_map(|widget| widget.downcast_ref::<gtk::TextView>())
+            .unwrap();
+        let live_before = "\u{feff}# own rule\r\nHide\r\n    Rarity Normal\r\n";
+        source.buffer().set_text(live_before);
+        assert_eq!(buffer_text(source), live_before);
+        let review = action("review-build-bases");
+        let apply = action("apply-build-filter-overlay");
+        let before = by_name("Current managed block")
+            .downcast_ref::<gtk::TextView>()
+            .unwrap();
+        let after = by_name("Proposed managed block")
+            .downcast_ref::<gtk::TextView>()
+            .unwrap();
+        let message = by_name("build-filter-overlay-status")
+            .downcast_ref::<gtk::Label>()
+            .unwrap();
+        review.emit_clicked();
+        assert_eq!(tabs.current_page(), Some(2));
+        assert_eq!(buffer_text(source), live_before);
+        assert_eq!(buffer_text(before), "(none)");
+        assert!(buffer_text(after).contains("Bone Wand"));
+        assert!(buffer_text(after).contains("Clasped Sceptre"));
+        assert!(!buffer_text(after).contains("Bones of Ullr"));
+        let changed = format!("{live_before}\r\n# unrelated edit");
+        source.buffer().set_text(&changed);
+        apply.emit_clicked();
+        assert!(message.text().contains("changed"));
+        assert_eq!(buffer_text(source), changed);
+        review.emit_clicked();
+        let previous_build = active.borrow().clone();
+        *active.borrow_mut() = Value::Null;
+        apply.emit_clicked();
+        assert!(message.text().contains("changed"));
+        assert_eq!(buffer_text(source), changed);
+        *active.borrow_mut() = previous_build;
+        review.emit_clicked();
+        apply.emit_clicked();
+        let derived = buffer_text(source);
+        assert_eq!(tabs.current_page(), Some(0));
+        assert!(derived.starts_with(&format!("\u{feff}{BEGIN}\r\n")));
+        assert!(derived.ends_with(changed.trim_start_matches('\u{feff}')));
+        review.emit_clicked();
+        assert!(!apply.is_sensitive(), "same overlay is already present");
+        let remove = all
+            .iter()
+            .filter_map(|w| w.downcast_ref::<gtk::Button>())
+            .find(|b| b.label().as_deref() == Some("Preview removal"))
+            .unwrap();
+        remove.emit_clicked();
+        assert!(buffer_text(before).contains("Clasped Sceptre"));
+        assert_eq!(buffer_text(after), "(remove this block)");
+        assert_eq!(buffer_text(source), derived);
+        apply.emit_clicked();
+        assert_eq!(buffer_text(source), changed, "remove only managed bytes");
         win.close();
     }
 

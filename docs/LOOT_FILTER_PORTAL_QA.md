@@ -26,3 +26,17 @@ This is a desktop portal functional fixture, not a Flatpak permission
 acceptance, in-game parser verification, or a Steam Deck/controller
 performance claim. Those require the corresponding packaging and Deck
 acceptance runs defined in the project plan.
+
+## Reviewable build overlay
+
+In **Loot Filters**, choose **Review build bases**. The **Build overlay** tab
+shows the exact current managed rule block and the proposed one without
+changing the editor. The generated Show rules apply to exact eligible
+equipment base names from the active build. They do not predict affixes,
+item level, or unique drops. Applying is a separate draft edit, and if the
+text or target bases change after preview, the app requires a fresh review.
+
+**Preview removal** shows what will be removed. Applying that review
+removes only the managed block, leaving unrelated rules and their original
+line endings intact. Ambiguous marker pairs are refused. Export remains
+explicit and writes a new copy, never the installed filter.
