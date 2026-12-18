@@ -290,6 +290,13 @@ fn headline(reports: &[SkillReport], g: &Value, mode: Source) -> Option<String> 
     damage_headline(r)
 }
 pub(super) fn damage_headline(r: &SkillReport) -> Option<String> {
+    if let Some(total) = r.minion_roster_dps() {
+        return Some(format!(
+            "{} modeled DPS · {} minions",
+            crate::build_view::number(total.total),
+            total.count
+        ));
+    }
     let p = r
         .parts
         .iter()
@@ -547,6 +554,22 @@ pub(crate) fn target_reports(out: &gtk::Box, parts: &[PartReport]) {
     );
 }
 
+pub(super) fn render_minion_roster(out: &gtk::Box, r: &SkillReport) {
+    if let Some(total) = r.minion_roster_dps() {
+        let row = style(
+            &format!(
+                "{} modeled basic-action DPS · {} × {} per minion",
+                crate::build_view::number(total.total),
+                total.count,
+                crate::build_view::number(total.per_minion),
+            ),
+            "skill-browser-result",
+        );
+        row.set_widget_name("skill-minion-roster-dps");
+        out.append(&row);
+    }
+}
+
 fn report_panel(out: &gtk::Box, reports: &[SkillReport], g: &Value) {
     let list = for_group(reports, g);
     if list.is_empty() {
@@ -569,6 +592,7 @@ fn report_panel(out: &gtk::Box, reports: &[SkillReport], g: &Value) {
         for p in &r.parts {
             render_part(out, p);
         }
+        render_minion_roster(out, r);
         target_reports(out, &r.parts);
         sources(out, &r.sources, "Calculation sources");
     }
@@ -1158,6 +1182,9 @@ fn damage_calculator(model: &Value, reports: &Rc<Vec<SkillReport>>) -> gtk::Box 
         if let Some(r) = result {
             if let Some(p) = r.parts.get(b.selected() as usize) {
                 render_part(&e, p);
+                if p.dps_kind == Some(calc::damage::DpsKind::PerMinionAction) {
+                    render_minion_roster(&e, r);
+                }
                 sources(&e, &r.sources, "Calculation sources");
             }
         } else {

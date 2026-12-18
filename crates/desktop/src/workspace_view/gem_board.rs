@@ -878,6 +878,7 @@ fn skill_result(
                 for part in &report.parts {
                     ui::render_part(&headline, part);
                 }
+                ui::render_minion_roster(&headline, &report);
                 out.append(&headline);
                 ui::target_reports(&out, &report.parts);
                 if report.group_id == "Metadata/Items/Gems/SkillGemBladePlunge"

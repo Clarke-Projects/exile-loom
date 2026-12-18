@@ -153,6 +153,45 @@ pub struct SkillReport {
     pub sources: Vec<String>,
 }
 
+/// Repeated basic-action throughput at the explicit active roster count.
+/// This does not include different commands, conditional hits, or enemy mitigation.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct MinionRosterDps {
+    pub count: u64,
+    pub per_minion: f64,
+    pub total: f64,
+}
+
+impl SkillReport {
+    pub fn minion_roster_dps(&self) -> Option<MinionRosterDps> {
+        if self.actor != Actor::Minion {
+            return None;
+        }
+        let count = self.count?;
+        let mut basics = self
+            .parts
+            .iter()
+            .filter(|p| p.dps_kind == Some(DpsKind::PerMinionAction));
+        let part = basics.next()?;
+        // Never assume whether two separately reported actions alternate or
+        // overlap. One verified basic action can be repeated by each minion.
+        if basics.next().is_some()
+            || part.kind == Basis::BaseReference
+            || part.rate_kind.is_none()
+            || !part.rate.is_some_and(|rate| rate.is_finite() && rate > 0.)
+        {
+            return None;
+        }
+        let per_minion = part.dps.filter(|dps| dps.is_finite() && *dps >= 0.)?;
+        let total = per_minion * count as f64;
+        total.is_finite().then_some(MinionRosterDps {
+            count,
+            per_minion,
+            total,
+        })
+    }
+}
+
 static CATALOG: LazyLock<Value> = LazyLock::new(|| {
     let v: Value = serde_json::from_str(include_str!("skill-damage-data.json"))
         .expect("pinned browser skill curves");
@@ -1674,6 +1713,46 @@ pub fn evaluate_actor_groups(b: &Value, options: minions::MinionOptions) -> Vec<
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn known_minion_roster_multiplies_one_repeatable_action_only() {
+        use super::*;
+        let mut part = hit("Basic attack".into(), 98., 102., Some(100.));
+        part.kind = Basis::Modeled;
+        part.rate = Some(2.);
+        part.rate_kind = Some(RateKind::ActionsPerSecond);
+        part.dps = Some(200.);
+        part.dps_kind = Some(DpsKind::PerMinionAction);
+        let mut report = SkillReport {
+            actor: Actor::Minion,
+            group_id: "checked-minion".into(),
+            name: "Checked minion".into(),
+            effective_level: 20,
+            count: Some(12),
+            parts: vec![part.clone()],
+            sources: Vec::new(),
+        };
+        assert_eq!(
+            report.minion_roster_dps(),
+            Some(MinionRosterDps {
+                count: 12,
+                per_minion: 200.,
+                total: 2400.
+            })
+        );
+        report.count = Some(0);
+        assert_eq!(report.minion_roster_dps().unwrap().total, 0.);
+        report.count = None;
+        assert!(report.minion_roster_dps().is_none());
+        report.count = Some(12);
+        report.parts.push(part);
+        assert!(report.minion_roster_dps().is_none());
+        report.parts.pop();
+        report.actor = Actor::TriggeredAction;
+        assert!(report.minion_roster_dps().is_none());
+        report.actor = Actor::Minion;
+        report.parts[0].rate = None;
+        assert!(report.minion_roster_dps().is_none());
+    }
     use super::*;
     #[test]
     fn weapon_rank_support_accounting_uses_id_not_display_text() {
