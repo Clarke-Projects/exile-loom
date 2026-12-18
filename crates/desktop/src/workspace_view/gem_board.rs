@@ -798,6 +798,9 @@ fn requirement_label(id: &str, level: u8) -> Option<String> {
 
 fn resource_cost_label(cost: &calc::skill_resources::Cost) -> String {
     let key = cost.key.as_str();
+    if key == calc::skill_resources::MANA_FLASK_CHARGES {
+        return format!("Base cost: {} Mana Flask charges/use", cost.base);
+    }
     let (unit, rate) = key
         .strip_suffix("PerMinute")
         .map_or((key, false), |u| (u, true));
@@ -2735,6 +2738,37 @@ mod tests {
         assert!(txt(&b, "draft-gem-calculation-0").contains("Lightning"));
         let (_, saved_spell) = db.load_workspace(spell.id, &release).unwrap().unwrap();
         assert_eq!(saved_spell.loadout.groups().len(), 2);
+    }
+
+    #[test]
+    #[ignore = "requires a local GTK display"]
+    fn native_pinned_flask_charge_cost_is_separate_from_mana() {
+        gtk::init().unwrap();
+        let release = catalog::default_release();
+        let catalog = Catalog::new(&release);
+        for skill in [
+            "Bleeding",
+            "Explosive",
+            "Fulminating",
+            "Poisonous",
+            "Shattering",
+        ] {
+            let id = format!("Metadata/Items/Gem/SkillGemAscendancy{skill}Concoction");
+            let detail = catalog.skill_detail(&id).unwrap();
+            let report = calc::skill_resources::evaluate(&detail, Some(20), Some(&[]));
+            let view = skill_numbers(0, &detail, 20, &report);
+            let base_cost = find(view.upcast_ref(), "draft-gem-base-cost-0")
+                .unwrap()
+                .downcast::<gtk::Label>()
+                .unwrap();
+            assert_eq!(base_cost.text(), "Base cost: 5 Mana Flask charges/use");
+            assert!(
+                report.actions[0]
+                    .costs
+                    .iter()
+                    .any(|cost| cost.key == "Mana" && cost.base == 0.)
+            );
+        }
     }
 
     #[test]

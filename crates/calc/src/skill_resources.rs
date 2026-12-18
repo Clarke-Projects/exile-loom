@@ -186,6 +186,35 @@ pub fn reserves_spirit(effect: &Value) -> bool {
                 .any(|row| !row["reservations"]["spirit"].is_null())
         })
 }
+pub const MANA_FLASK_CHARGES: &str = "ManaFlaskCharges";
+
+/// Read only an unconditional, complete charge-use sentence in a known active
+/// action. This base expenditure is separate from ordinary Mana (which can
+/// legitimately be zero) and is never run through Mana efficiency.
+fn mana_flask_charge_cost(effect: &Value) -> Option<u16> {
+    let mut matched = None;
+    for line in effect["always"]
+        .as_array()?
+        .iter()
+        .filter_map(Value::as_str)
+    {
+        let Some(count) = line
+            .strip_prefix("Consumes ")
+            .and_then(|line| line.strip_suffix(" Charges from your Mana Flask"))
+        else {
+            continue;
+        };
+        if !count.bytes().all(|byte| byte.is_ascii_digit()) {
+            return None;
+        }
+        let count = count.parse::<u16>().ok().filter(|count| *count > 0)?;
+        if matched.replace(count).is_some() {
+            return None;
+        }
+    }
+    matched
+}
+
 pub fn evaluate(detail: &Value, level: Option<u64>, links: Option<&[Support<'_>]>) -> Report {
     let mut report = Report::default();
     let mods = support_mods(&mut report, links);
@@ -205,7 +234,7 @@ pub fn evaluate(detail: &Value, level: Option<u64>, links: Option<&[Support<'_>]
         }
         let pinned = &effect["static"];
         let values = |k: &str| row.and_then(|r| r.get(k)).unwrap_or(&pinned[k]);
-        let costs = values("costs")
+        let mut costs = values("costs")
             .as_object()
             .into_iter()
             .flatten()
@@ -231,6 +260,24 @@ pub fn evaluate(detail: &Value, level: Option<u64>, links: Option<&[Support<'_>]
                 })
             })
             .collect::<Vec<_>>();
+        if detail["state"] == "released"
+            && row.is_some_and(Value::is_object)
+            && let Some(id) = effect["id"].as_str().filter(|id| !id.is_empty())
+            && !costs.iter().any(|cost| cost.key == MANA_FLASK_CHARGES)
+            && let Some(base) = mana_flask_charge_cost(effect)
+        {
+            costs.insert(
+                0,
+                Cost {
+                    key: MANA_FLASK_CHARGES.into(),
+                    base: f64::from(base),
+                    mana_with_supports: None,
+                },
+            );
+            report.sources.push(format!(
+                "{id}: base Mana Flask charge consumption from its pinned action. Recharge, effective charge use and activation not modeled."
+            ));
+        }
         let spirit = number(&values("reservations")["spirit"], 100_000.);
         if costs.is_empty() && spirit.is_none() {
             continue;
@@ -270,6 +317,53 @@ pub fn evaluate(detail: &Value, level: Option<u64>, links: Option<&[Support<'_>]
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn exact_charge_expenditure_is_not_mana_or_an_added_charge_per_hit() {
+        let data = |state, lines| {
+            json!({"state": state, "effects":[{
+                "id":"Active","name":"Flask-throwing skill",
+                "always": lines,
+                "static":{"costs":{"Mana":0}},
+                "levels":{"20":{"effects":[{"set":"Base"},{"set":"Alt"}]}}
+            }]})
+        };
+        let exact = data(
+            "released",
+            json!(["Consumes 5 Charges from your Mana Flask"]),
+        );
+        let report = evaluate(&exact, Some(20), Some(&[]));
+        let costs = &report.actions[0].costs;
+        assert_eq!(costs.len(), 2);
+        assert_eq!(
+            (costs[0].key.as_str(), costs[0].base),
+            (MANA_FLASK_CHARGES, 5.)
+        );
+        assert_eq!(costs[0].mana_with_supports, None);
+        assert_eq!((costs[1].key.as_str(), costs[1].base), ("Mana", 0.));
+        assert!(evaluate(&exact, Some(19), Some(&[])).actions.is_empty());
+        for invalid in [
+            data(
+                "unreleased",
+                json!(["Consumes 5 Charges from your Mana Flask"]),
+            ),
+            data(
+                "released",
+                json!(["Consumes 5 Charges from your Mana Flask if Ignited"]),
+            ),
+            data(
+                "released",
+                json!([
+                    "Consumes 5 Charges from your Mana Flask",
+                    "Consumes 7 Charges from your Mana Flask"
+                ]),
+            ),
+        ] {
+            let report = evaluate(&invalid, Some(20), Some(&[]));
+            assert_eq!(report.actions[0].costs.len(), 1);
+            assert_eq!(report.actions[0].costs[0].key, "Mana");
+        }
+    }
 
     #[test]
     fn unrelated_actions_keep_static_reservation_and_level_cost_separate() {
