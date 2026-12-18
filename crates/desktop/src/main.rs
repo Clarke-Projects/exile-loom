@@ -1,4 +1,5 @@
 mod armory;
+mod build_diff;
 mod build_home;
 mod build_view;
 mod campaign_view;

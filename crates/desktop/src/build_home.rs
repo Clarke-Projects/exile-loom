@@ -569,6 +569,9 @@ pub fn page(
     actions.append(&pob);
 
     b.append(&actions);
+    let compare = crate::build_diff::button(win, release, store.clone());
+    compare.set_halign(gtk::Align::Start);
+    b.append(&compare);
     new.set_sensitive(persistent);
     copy.set_sensitive(persistent);
     restore.set_sensitive(persistent);

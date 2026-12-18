@@ -14,7 +14,9 @@ version = "0.1.0"
 dependencies = [
  "builds",
  "calc",
+ "catalog",
  "loadout",
+ "passives",
  "serde_json",
 ]
 
