@@ -1,6 +1,7 @@
 mod gear_reads;
 mod http;
 mod reports;
+mod route_reads;
 mod saved_reads;
 
 use catalog::Module;
@@ -263,6 +264,9 @@ fn tools(lookup: bool, without_calculations: bool, builds: bool, saved: bool) ->
         list.push(tool("compare_gear",
             "Compare planned equipment on two explicitly pinned saved builds using the same weapon set and shared slots. No captured gear or DPS.",
             gear_reads::schema(), json!(["from","to","weapon_set"])));
+        list.push(tool("preview_passive_route",
+            "Preview a bounded connected passive path on the pinned ordinary saved route. Never allocates.",
+            route_reads::schema(), json!(["build_id","expected","target_node_id"])));
     }
     json!({"tools":list})
 }
@@ -630,6 +634,15 @@ impl Server {
                                 "Proposal \"{}\" does not exist.",
                                 a.get("proposal_id").and_then(Value::as_str).unwrap_or("")
                             )),
+                            Err(e) => tool_error(&e),
+                        }
+                    }
+                    Some("preview_passive_route") if self.saved_reads_ready() => {
+                        let outcome = self
+                            .open_read_store()
+                            .and_then(|store| route_reads::read(&store, self.release_path(), &a));
+                        match outcome {
+                            Ok(value) => tool_result(value),
                             Err(e) => tool_error(&e),
                         }
                     }

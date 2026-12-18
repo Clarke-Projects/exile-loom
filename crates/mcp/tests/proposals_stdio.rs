@@ -579,3 +579,68 @@ fn compare_gear_uses_both_pinned_planned_equipment_sides() {
     drop(wire);
     std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
 }
+
+#[test]
+fn preview_passive_route_reuses_budget_graph_and_does_not_allocate() {
+    let path = Wire::temp_db("passive-route-preview");
+    let store = builds::Store::open(&path).unwrap();
+    let mut setup = Wire::launch(&["--builds-db", path.to_str().unwrap(), "--auto-approve"]);
+    setup.session("disposable-route-setup");
+    let made = setup.call(
+        2,
+        "propose_build",
+        json!({
+            "name":"Preview test","class":"Witch","ascendancy":"Infernalist",
+            "ops":[{"op":"set_budget","points":60}]
+        }),
+    );
+    let id = made["result"]["structuredContent"]["applied"]["build_id"]
+        .as_i64()
+        .unwrap();
+    assert!(
+        setup
+            .call(3, "preview_passive_route", json!({}))
+            .get("error")
+            .is_some()
+    );
+    drop(setup);
+    let mut wire = Wire::launch(&[
+        "--builds-db",
+        path.to_str().unwrap(),
+        "--with-saved-calculations",
+    ]);
+    wire.session("disposable-route-reader");
+    let pin=wire.call(2,"get_build",json!({"build_id":id}))["result"]["structuredContent"]["calculation_expected"].clone();
+    let before = std::fs::read(&path).unwrap();
+    let mut args = json!({"build_id":id,"expected":pin,"target_node_id":"4739"});
+    let tested = wire.call(3, "preview_passive_route", args.clone());
+    let route = &tested["result"]["structuredContent"];
+    assert_eq!(route["status"], "preview", "{tested}");
+    assert_eq!(route["cost"], 1);
+    assert_eq!(route["nodes"], json!(["4739"]));
+    assert_eq!(route["main_used_after"], 1);
+    args["target_node_id"] = json!("99999999");
+    let unknown = wire.call(4, "preview_passive_route", args.clone());
+    assert_eq!(
+        unknown["result"]["structuredContent"]["reason"],
+        "unknown_node"
+    );
+    args["target_node_id"] = json!("4739");
+    assert_eq!(std::fs::read(&path).unwrap(), before);
+    let (rev, mut current) = store.load_route(id).unwrap().unwrap();
+    current["budget"] = json!(0);
+    store.save_route(id, rev, &current).unwrap();
+    let after = std::fs::read(&path).unwrap();
+    let stale = wire.call(5, "preview_passive_route", args.clone());
+    assert_eq!(stale["result"]["structuredContent"]["status"], "stale");
+    assert!(stale["result"]["structuredContent"].get("nodes").is_none());
+    args["expected"]["route_rev"] = json!(rev + 1);
+    let unaffordable = wire.call(6, "preview_passive_route", args);
+    assert_eq!(
+        unaffordable["result"]["structuredContent"]["status"], "unaffordable",
+        "{unaffordable}"
+    );
+    assert_eq!(std::fs::read(&path).unwrap(), after);
+    drop(wire);
+    std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
+}

@@ -5,6 +5,7 @@ pub mod captured_diff;
 pub mod default_weapon;
 pub mod game_text;
 pub mod gear_diff;
+pub mod route_preview;
 pub mod saved_calculation;
 pub mod skills;
 pub mod spirit_budget;

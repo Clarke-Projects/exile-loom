@@ -129,3 +129,12 @@ are read together and checked against the supplied pins before returning
 differences. Archived workspaces, missing equipment records, captures,
 imports, and built-in snapshots are not substituted. No build is selected
 or modified, and no DPS or item-impact estimate is inferred.
+
+`preview_passive_route` also uses the saved-read opt-in. Pass an exact
+saved `build_id`, `expected` calculation pins, and a numeric
+`target_node_id` as a string. It previews one shortest ordinary saved
+route, rehearses the ordered allocation against the native graph and
+recorded point budget, and returns at most 64 ordered node IDs. The
+preview never allocates points, assigns an effect or attribute, or writes
+the route. Stale pins, unknown targets, no recorded budget, capture and
+weapon-scoped routes do not fall back to another graph or build.

@@ -36,6 +36,20 @@ pub enum GearRead {
     Unavailable(&'static str),
 }
 
+pub struct RoutePreviewInput {
+    pub class: String,
+    pub ascendancy: String,
+    pub route: Value,
+    pub workspace_rev: Option<i64>,
+    pub route_rev: i64,
+    pub campaign_rev: Option<i64>,
+}
+
+pub enum RoutePreviewRead {
+    Saved(RoutePreviewInput),
+    Unavailable(&'static str),
+}
+
 impl Store {
     /// Reads only the explicit target. The deferred read transaction keeps the
     /// profile, workspace, route and campaign on one SQLite snapshot, even
@@ -105,6 +119,57 @@ impl Store {
         let pair = [read(ids[0])?, read(ids[1])?];
         tx.commit()?;
         Ok(pair)
+    }
+
+    pub fn route_preview_snapshot(&self, id: i64) -> Result<RoutePreviewRead> {
+        if id == 0 {
+            return Ok(RoutePreviewRead::Unavailable("builtin_plan"));
+        }
+        let tx = self.db.unchecked_transaction()?;
+        let read = || -> Result<RoutePreviewRead> {
+            let metadata: Option<(String, String, bool, bool, String, String)> = tx.query_row(
+                "SELECT class,ascendancy,snapshot,archived,dataset,tree FROM builds WHERE id=?1", [id],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?)),
+            ).optional()?;
+            let Some((class, ascendancy, snapshot, archived, dataset, tree)) = metadata else {
+                return Ok(RoutePreviewRead::Unavailable("missing_build"));
+            };
+            if snapshot || archived || dataset != DATASET || tree != TREE {
+                return Ok(RoutePreviewRead::Unavailable("unsupported_build_scope"));
+            }
+            let workspace: Option<(i64, bool)> = tx
+                .query_row(
+                    "SELECT rev, coalesce(json_type(payload,'$.weapon_scope') <> 'null', 0)
+                    FROM workspace_drafts WHERE build_id=?1",
+                    [id],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )
+                .optional()?;
+            if workspace.is_some_and(|(_, scoped)| scoped) {
+                return Ok(RoutePreviewRead::Unavailable("scoped_weapon_route"));
+            }
+            let Some((route_rev, route)) = self.load_route(id)? else {
+                return Ok(RoutePreviewRead::Unavailable("missing_local_route"));
+            };
+            let campaign_rev = tx
+                .query_row(
+                    "SELECT rev FROM campaign_ledgers WHERE build_id=?1",
+                    [id],
+                    |r| r.get(0),
+                )
+                .optional()?;
+            Ok(RoutePreviewRead::Saved(RoutePreviewInput {
+                class,
+                ascendancy,
+                route,
+                workspace_rev: workspace.map(|(r, _)| r),
+                route_rev,
+                campaign_rev,
+            }))
+        };
+        let result = read()?;
+        tx.commit()?;
+        Ok(result)
     }
 
     fn calculation_snapshot_on(
