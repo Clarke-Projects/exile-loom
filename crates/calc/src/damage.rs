@@ -62,6 +62,7 @@ pub struct PartReport {
 
 #[derive(Clone, Debug)]
 pub struct SkillReport {
+    pub group_id: String,
     pub name: String,
     pub actor: Actor,
     pub effective_level: u64,
@@ -179,6 +180,7 @@ fn minion_base_reference(input: &str, level: u64) -> Option<SkillReport> {
         ]
     };
     Some(SkillReport {
+        group_id: input.into(),
         name: name.clone(),
         actor: Actor::Minion,
         effective_level: level,
@@ -242,6 +244,7 @@ pub fn base_reference(name_or_id: &str, level: u64) -> Option<SkillReport> {
         return None;
     }
     Some(SkillReport {
+        group_id: id.clone(),
         name: row["name"].as_str()?.into(),
         actor: Actor::Player,
         effective_level: level,
@@ -576,6 +579,7 @@ fn draft_calculation(
             weapon_attacks::evaluate(attack, level, supports, main_hand, equipment)
         }
         .map(|mut report| {
+            report.group_id = skill_id.into();
             if wide != 1. || physical != 1. {
                 report.sources.push(
                     "Recognized unconditional passive lines (scope-filtered for this subtotal):"
@@ -781,6 +785,7 @@ fn blade_plunge_draft(
     blood.kind = Basis::BaseReference;
     blood.note = Some("Base physical damage over time while in Blood Stance, not a hit or assumed stance/encounter uptime.".into());
     let mut r = weapon_report.unwrap_or_else(|reason| SkillReport {
+        group_id: BLADE_PLUNGE.into(),
         name: "Blade Plunge".into(),
         actor: Actor::Player,
         effective_level: level,
@@ -843,6 +848,7 @@ pub fn evaluate(b: &Value, options: minions::MinionOptions) -> Vec<SkillReport> 
             parts.push(p);
         }
         out.push(SkillReport {
+            group_id: ENTANGLE.into(),
             name: "Entangle".into(),
             actor: Actor::Player,
             effective_level: r.effective,
@@ -852,9 +858,17 @@ pub fn evaluate(b: &Value, options: minions::MinionOptions) -> Vec<SkillReport> 
         });
     }
     use spell_parts::PlayerSpell::{ThrashingVines, Thunderstorm};
-    for (skill, name) in [
-        (ThrashingVines, "Thrashing Vines"),
-        (Thunderstorm, "Thunderstorm"),
+    for (skill, name, id) in [
+        (
+            ThrashingVines,
+            "Thrashing Vines",
+            "Metadata/Items/Gem/SkillGemThrashingVines",
+        ),
+        (
+            Thunderstorm,
+            "Thunderstorm",
+            "Metadata/Items/Gems/SkillGemThunderstorm",
+        ),
     ] {
         if let Ok(r) = spell_parts::evaluate(b, skill) {
             let project = |name, h: &spell_parts::Hit| {
@@ -871,6 +885,7 @@ pub fn evaluate(b: &Value, options: minions::MinionOptions) -> Vec<SkillReport> 
                 parts.push(project(format!("{} · Overgrown", r.part), h));
             }
             out.push(SkillReport {
+                group_id: id.into(),
                 name: name.into(),
                 actor: Actor::Player,
                 effective_level: r.effective_level,
@@ -892,6 +907,7 @@ pub fn evaluate(b: &Value, options: minions::MinionOptions) -> Vec<SkillReport> 
             p.crit_bonus = h.crit_bonus;
             p.note = Some("Per minion for this action; does not assume target uptime.".into());
             out.push(SkillReport {
+                group_id: a.gem_id,
                 name: a.name,
                 actor: Actor::Minion,
                 effective_level: a.effective_level,
@@ -922,6 +938,7 @@ pub fn evaluate(b: &Value, options: minions::MinionOptions) -> Vec<SkillReport> 
                     })
                     .collect();
                 out.push(SkillReport {
+                    group_id: "Metadata/Items/Gems/SkillGemDemonMagus".into(),
                     name: s.name,
                     actor: Actor::DemonMagus,
                     effective_level: s.effective_level,

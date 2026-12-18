@@ -1,9 +1,8 @@
 //! Audited player-only primary hit and Mana/use estimates for the pinned profile.
 //! No Magus contribution, overlap, recast DPS, Drench assumptions, or duration.
+use crate::gear_projection;
 use serde_json::Value;
 use std::collections::BTreeSet;
-#[path = "gear_projection.rs"]
-mod gear_projection;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum PlayerSpell {

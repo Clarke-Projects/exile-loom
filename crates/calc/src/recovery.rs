@@ -369,17 +369,18 @@ fn rates(
     campaign: super::campaign::Totals,
     high: bool,
 ) -> Result<Rates, &'static str> {
-    let lv = b["level"]
+    let base = b["level"]
         .as_u64()
-        .filter(|v| (1..=100).contains(v))
-        .ok_or("Enter a character level from 1 to 100")? as f64;
+        .and_then(|n| u8::try_from(n).ok())
+        .and_then(crate::character_level::base_pools)
+        .ok_or("Enter a character level from 1 to 100")?;
     let items = b["items"].as_array().ok_or("Missing equipment")?;
     let tree = b["tree"].as_array().ok_or("Missing passive tree")?;
     let mut m = Mods {
         str_: 7.,
         int: 15.,
-        mana: 30. + 4. * lv,
-        life: 16. + 12. * lv + campaign.maximum_life_flat as f64,
+        mana: base.mana as f64,
+        life: base.life as f64 + campaign.maximum_life_flat as f64,
         life_inc: campaign.maximum_life_increased as f64,
         mana_inc: campaign.maximum_mana_increased as f64,
         mana_regen_inc: campaign.mana_regeneration_increased as f64,

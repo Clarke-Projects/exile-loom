@@ -242,16 +242,12 @@ pub(super) fn render_part(out: &gtk::Box, p: &PartReport) {
     out.append(&b);
 }
 fn for_group<'a>(reports: &'a [SkillReport], g: &Value) -> Vec<&'a SkillReport> {
-    let name = group_name(g);
+    let Some(id) = g["id"].as_str() else {
+        return Vec::new();
+    };
     reports
         .iter()
-        .filter(|r| {
-            if name == "Demon Magus" {
-                matches!(r.actor, Actor::DemonMagus)
-            } else {
-                !matches!(r.actor, Actor::DemonMagus) && r.name == name
-            }
-        })
+        .filter(|report| report.group_id == id)
         .collect()
 }
 fn headline(reports: &[SkillReport], g: &Value, mode: Source) -> Option<String> {
@@ -428,12 +424,15 @@ fn chosen_inspector(
         let calc = card("skill-browser-calc");
         let matches = for_group(reports, group);
         let nonplayer = matches.iter().any(|r| !matches!(r.actor, Actor::Player));
+        let modeled_minion = matches
+            .iter()
+            .any(|r| r.actor != Actor::Player && r.parts.iter().any(|p| p.kind == Basis::Modeled));
         calc.append(&title(if nonplayer {
             "Calculated minion damage"
         } else {
             "Skill damage"
         }));
-        if nonplayer {
+        if modeled_minion {
             if group_name(group) == "Demon Magus" {
                 calc.append(&minor("Per-hit and per-cast values only. Magus cadence and sustained DPS are not inferred."));
             }
@@ -748,14 +747,18 @@ fn damage_calculator(model: &Value, reports: &Rc<Vec<SkillReport>>) -> gtk::Box 
         .enumerate()
         .map(|(i, r)| CalcChoice {
             label: format!("{} · {}", r.name, actor(&r.actor)),
-            key: r.name.clone(),
+            key: if r.actor == Actor::DemonMagus {
+                r.name.clone()
+            } else {
+                r.group_id.clone()
+            },
             estimated: r.effective_level,
             index: Some(i),
         })
         .collect::<Vec<_>>();
     for g in array(&model["gems"]) {
         let n = group_name(g);
-        if !choices.iter().any(|c| c.key == n) {
+        if !reports.iter().any(|r| r.group_id == t(g, "id")) {
             choices.push(CalcChoice {
                 label: n.into(),
                 key: t(g, "id").into(),
@@ -1184,101 +1187,6 @@ fn open_gem_picker(
     search.grab_focus();
 }
 
-/// Reviewed detailed reports are optional. Any other recorded gem uses the
-/// same pinned action/level projection as an editable draft, without
-/// borrowing another build's weapon, links, or passive totals.
-fn with_catalog_preview(data: &Value, mut reports: Vec<SkillReport>) -> Vec<SkillReport> {
-    use calc::catalog_skill::{Activity, IntrinsicDamage};
-    let root = crate::build_view::overview_release();
-    let catalog = builds::drafts::Catalog::new(&root);
-    for group in array(&data["gems"]) {
-        let Some(id) = group["id"].as_str() else {
-            continue;
-        };
-        let Some(level) = group["lv"].as_u64().filter(|n| (1..=40).contains(n)) else {
-            continue;
-        };
-        let Some(name) = catalog.gem_label(id, false) else {
-            continue;
-        };
-        if reports.iter().any(|r| r.name == name) {
-            continue;
-        }
-        let Some(detail) = catalog.skill_detail(id) else {
-            continue;
-        };
-        let checked = calc::skill_system::evaluate(calc::skill_system::Input {
-            detail: &detail,
-            base: level,
-            equipment: &[],
-            links: None,
-            passives: &Default::default(),
-        });
-        let parts = checked
-            .parts
-            .into_iter()
-            .filter_map(|row| {
-                if !matches!(row.activity, Activity::Spell | Activity::Attack) {
-                    return None;
-                }
-                let (minimum, maximum, note, dps, dps_kind) = match row.amount {
-                    IntrinsicDamage::Hit { element, low, high } => (
-                        low,
-                        high,
-                        format!("Pinned {element:?} base hit."),
-                        None,
-                        None,
-                    ),
-                    IntrinsicDamage::DamageOverTime {
-                        element,
-                        per_second,
-                    } => (
-                        per_second,
-                        per_second,
-                        format!("Pinned intrinsic {element:?} damage over time."),
-                        Some(per_second),
-                        Some(calc::damage::DpsKind::BaseDamageOverTime),
-                    ),
-                    IntrinsicDamage::BaseContribution { .. } => return None,
-                };
-                let part = if row.component == row.action {
-                    row.action
-                } else {
-                    format!("{} · {}", row.action, row.component)
-                };
-                Some(PartReport {
-                    name: part,
-                    minimum,
-                    maximum,
-                    average: None,
-                    dps,
-                    dps_kind,
-                    rate: None,
-                    rate_kind: None,
-                    mana_per_use: None,
-                    crit_chance: None,
-                    crit_bonus: None,
-                    kind: Basis::BaseReference,
-                    note: Some(note),
-                })
-            })
-            .collect::<Vec<_>>();
-        if !parts.is_empty() {
-            reports.push(SkillReport {
-                name,
-                actor: Actor::Player,
-                effective_level: level,
-                count: None,
-                parts,
-                sources: vec![
-                    "Pinned catalog at recorded base gem level, without linked modifiers.".into(),
-                ],
-            });
-        }
-    }
-    reports
-}
-
 pub(super) fn page(
     data: &Value,
     req: Option<calc::requirements::Report>,
@@ -1308,9 +1216,10 @@ pub(super) fn page(
         .and_then(|e| e.resume);
 
     let model = Rc::new(data.clone());
-    let reports = Rc::new(with_catalog_preview(
+    let reports = Rc::new(app_core::skills::evaluate_snapshot_groups(
         data,
-        calc::damage::evaluate(data, MinionOptions::default()),
+        &crate::build_view::overview_release(),
+        MinionOptions::default(),
     ));
     let req = Rc::new(req);
     let controls = crate::skill_layout::Rows::wrap(true);
@@ -1975,5 +1884,28 @@ mod socket_geometry_tests {
             }
         }
         w.close();
+    }
+}
+
+#[cfg(test)]
+mod shared_calculation_tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn same_display_name_never_matches_another_exact_gem() {
+        let mut reports = calc::damage::evaluate(&calc::planned(), MinionOptions::default());
+        let mut other = reports
+            .iter()
+            .find(|r| r.name == "Entangle")
+            .unwrap()
+            .clone();
+        let other_id = "TestOtherGem";
+        other.group_id = other_id.into();
+        reports.push(other);
+        let selected = for_group(&reports, &json!({"id":other_id,"name":"Entangle"}));
+        assert_eq!(selected.len(), 1);
+        assert_eq!(selected[0].group_id, other_id);
+        assert!(for_group(&reports, &json!({"id":"UnknownGem","name":"Entangle"})).is_empty());
     }
 }

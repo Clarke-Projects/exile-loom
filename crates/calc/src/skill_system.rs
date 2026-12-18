@@ -183,6 +183,52 @@ fn damage_type(t: DamageType) -> skill_modifiers::DamageType {
     }
 }
 
+/// A complete calculation for one exact gem and its selected build inputs.
+pub struct GroupReport {
+    pub catalog: Report,
+    pub damage: Result<crate::damage::SkillReport, &'static str>,
+}
+
+impl GroupReport {
+    pub fn prefers_catalog(&self) -> bool {
+        use crate::damage::{Actor, Basis};
+        !self.catalog.parts.is_empty()
+            && self.damage.as_ref().map_or_else(
+                |_| true,
+                |report| {
+                    report.group_id != "Metadata/Items/Gems/SkillGemBladePlunge"
+                        && report.actor != Actor::Minion
+                        && report
+                            .parts
+                            .iter()
+                            .all(|part| part.kind == Basis::BaseReference)
+                },
+            )
+    }
+}
+
+pub fn evaluate_group(skill_id: &str, input: Input<'_>) -> GroupReport {
+    let catalog = evaluate(Input { ..input });
+    let support_ids = input
+        .links
+        .into_iter()
+        .flatten()
+        .map(|link| link.id.to_owned())
+        .collect::<Vec<_>>();
+    let damage = crate::damage::draft_with_build_effects(
+        skill_id,
+        Some(input.base),
+        &support_ids,
+        Some(input.detail),
+        input.equipment,
+        crate::damage::DraftEffects {
+            passive_hits: input.passives,
+            rank: Some(&catalog.rank),
+        },
+    );
+    GroupReport { catalog, damage }
+}
+
 pub fn evaluate(input: Input<'_>) -> Report {
     let rank = rank(&input);
     let mut parts = Vec::new();

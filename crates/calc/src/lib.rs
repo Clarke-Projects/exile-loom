@@ -2,8 +2,10 @@
 use serde_json::Value;
 pub mod campaign;
 pub mod catalog_skill;
+mod character_level;
 pub mod damage;
 pub mod defences;
+mod gear_projection;
 pub mod gem_requirements;
 pub mod minions;
 pub mod recovery;
@@ -17,6 +19,12 @@ pub mod spell_parts;
 pub fn planned() -> Value {
     serde_json::from_str(include_str!("../../../assets/preview/planned-input.json"))
         .expect("bundled input fixture")
+}
+
+/// Equivalent reviewed gear for the legacy snapshot input format. The full
+/// row/roll/socket evidence is rebuilt before the adapter consumes any stats.
+pub fn checked_snapshot_equipment(snapshot: &Value) -> Result<Vec<Value>, &'static str> {
+    gear_projection::verify(snapshot, &planned()).map(|g| g.items)
 }
 
 #[derive(Debug)]

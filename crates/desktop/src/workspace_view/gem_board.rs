@@ -289,32 +289,22 @@ fn summary(
                     detail: detail.as_ref(),
                 })
                 .collect::<Vec<_>>();
-            let projected = calc::skill_system::evaluate(calc::skill_system::Input {
-                detail: &detail,
-                base: u64::from(level),
-                equipment: &items,
-                links: links_verified.then_some(links.as_slice()),
-                passives,
-            });
+            let result = calc::skill_system::evaluate_group(
+                group.gem(),
+                calc::skill_system::Input {
+                    detail: &detail,
+                    base: u64::from(level),
+                    equipment: &items,
+                    links: links_verified.then_some(links.as_slice()),
+                    passives,
+                },
+            );
+            let prefers_catalog = result.prefers_catalog();
+            let projected = result.catalog;
             if is_bind {
                 panel.append(&skill_numbers(i, &detail, level, &projected.resources));
             } else {
-                let verified_ids = if links_verified {
-                    group.supports()
-                } else {
-                    &[]
-                };
-                let report = calc::damage::draft_with_build_effects(
-                    group.gem(),
-                    Some(u64::from(level)),
-                    verified_ids,
-                    Some(&detail),
-                    &items,
-                    calc::damage::DraftEffects {
-                        passive_hits: passives,
-                        rank: Some(&projected.rank),
-                    },
-                );
+                let report = result.damage;
                 let calc = ui::card("skill-browser-calc");
                 calc.append(&ui::title(
                     if report
@@ -333,7 +323,13 @@ fn summary(
                     ));
                 }
                 calc.append(&skill_result(
-                    i, &detail, level, report, &projected, passives,
+                    i,
+                    &detail,
+                    level,
+                    report,
+                    &projected,
+                    passives,
+                    prefers_catalog,
                 ));
                 panel.append(&calc);
             }
@@ -584,18 +580,10 @@ fn skill_result(
     report: std::result::Result<calc::damage::SkillReport, &'static str>,
     projected: &calc::skill_system::Report,
     passives: &calc::skill_modifiers::HitModifiers,
+    prefer_catalog: bool,
 ) -> gtk::Box {
-    use calc::damage::{Basis, DpsKind};
+    use calc::damage::DpsKind;
     let out = vertical(5);
-    let prefer_catalog = !projected.parts.is_empty()
-        && report.as_ref().map_or_else(
-            |_| true,
-            |r| {
-                r.name != "Blade Plunge"
-                    && r.actor != calc::damage::Actor::Minion
-                    && r.parts.iter().all(|p| p.kind == Basis::BaseReference)
-            },
-        );
     if prefer_catalog {
         out.append(&catalog_results(index, level, projected, passives));
     } else {

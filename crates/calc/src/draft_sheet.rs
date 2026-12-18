@@ -488,18 +488,18 @@ pub fn evaluate(i: Input<'_>) -> Result<Sheet, &'static str> {
     }
     let scales = |base: i64, percent: i64| base.max(0) * (100 + percent).max(0) / 100;
     let attributes = std::array::from_fn(|j| scales(mods.flat[j], mods.inc[j]));
-    let lvl = i.level.map(i64::from);
+    let pools = i.level.and_then(crate::character_level::base_pools);
     Ok(Sheet {
         attributes,
-        known_life: lvl.map(|n| {
+        known_life: pools.as_ref().map(|base| {
             scales(
-                16 + 12 * n + 2 * attributes[0] + mods.pool[0],
+                base.life + 2 * attributes[0] + mods.pool[0],
                 mods.pool_inc[0],
             )
         }),
-        known_mana: lvl.map(|n| {
+        known_mana: pools.map(|base| {
             scales(
-                30 + 4 * n + 2 * attributes[2] + mods.pool[1],
+                base.mana + 2 * attributes[2] + mods.pool[1],
                 mods.pool_inc[1],
             )
         }),

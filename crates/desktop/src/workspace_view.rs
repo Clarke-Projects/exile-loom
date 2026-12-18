@@ -169,28 +169,34 @@ impl Controller {
             .ok()?;
         Some((b.shared_tree_points, b.per_weapon_set_limit))
     }
+    fn active_passives(
+        &self,
+        draft: &Workspace,
+        saved: &passives::RouteState,
+    ) -> Result<std::collections::BTreeSet<String>> {
+        let Some(scope) = &draft.weapon_scope else {
+            return Ok(saved.all_allocated());
+        };
+        let graph = self.weapon_graph()?;
+        let routes = passives::weapon_sets::WeaponRoutes::from_json(scope, &graph)?;
+        let set = if draft.weapon_view == 2 {
+            passives::weapon_sets::Set::II
+        } else {
+            passives::weapon_sets::Set::I
+        };
+        Ok(routes
+            .active(set)
+            .into_iter()
+            .chain(saved.ascendancy.iter().map(String::as_str))
+            .map(str::to_owned)
+            .collect())
+    }
+
     pub(crate) fn skill_modifiers(
         &self,
         draft: &Workspace,
     ) -> Result<calc::skill_modifiers::HitModifiers> {
-        let saved = self.ordinary()?;
-        let active = if let Some(scope) = &draft.weapon_scope {
-            let g = self.weapon_graph()?;
-            let routes = passives::weapon_sets::WeaponRoutes::from_json(scope, &g)?;
-            let set = if draft.weapon_view == 2 {
-                passives::weapon_sets::Set::II
-            } else {
-                passives::weapon_sets::Set::I
-            };
-            routes
-                .active(set)
-                .into_iter()
-                .chain(saved.ascendancy.iter().map(String::as_str))
-                .map(str::to_owned)
-                .collect()
-        } else {
-            saved.all_allocated()
-        };
+        let active = self.active_passives(draft, &self.ordinary()?)?;
         if active.is_empty() {
             return Ok(Default::default());
         }
@@ -286,23 +292,11 @@ fn draft_report(
         .map(|(_, x)| passives::RouteState::from_json(&x))
         .transpose()?
         .unwrap_or_default();
-    let (active, chosen, unassigned, route_label) = if let Some(routes) = w.weapon_scope.as_ref() {
-        let wg = ctrl.weapon_graph()?;
-        let paths = passives::weapon_sets::WeaponRoutes::from_json(routes, &wg)?;
-        let set = if w.weapon_view == 2 {
-            passives::weapon_sets::Set::II
-        } else {
-            passives::weapon_sets::Set::I
-        };
-        let ids = paths
-            .active(set)
-            .into_iter()
-            .chain(saved.ascendancy.iter().map(String::as_str))
-            .map(str::to_owned)
-            .collect::<std::collections::BTreeSet<_>>();
+    let active = ctrl.active_passives(&w, &saved)?;
+    let (chosen, unassigned, route_label) = if w.weapon_scope.is_some() {
         let mut selected = [0u64; 3];
         let mut blank = 0;
-        for id in &ids {
+        for id in &active {
             if let Some(n) = graph.attribute_point_value(id) {
                 if let Some(a) = w
                     .scope_attributes
@@ -321,7 +315,6 @@ fn draft_report(
             }
         }
         (
-            ids,
             selected,
             blank,
             Some(if w.weapon_view == 2 {
@@ -332,7 +325,7 @@ fn draft_report(
         )
     } else {
         let (totals, unknown) = graph.attributes(&saved).map_err(|e| e.note())?;
-        (saved.all_allocated(), totals, unknown, None)
+        (totals, unknown, None)
     };
     let ordinary = data
         .nodes
