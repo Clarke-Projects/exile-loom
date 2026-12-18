@@ -76,3 +76,40 @@ Three unique records have no bound native art in this snapshot: Zalatl’s Ire,
 Gatecrasher and Silver Wolves Heirloom. Keep them explicitly unillustrated
 until an exact asset is verified. Complete patch-aware lifecycle, mechanics
 coverage and field-level provenance remain separate from seed equality.
+
+### Offline installed artwork proof
+
+Run `python3 tools/codex_art_coverage.py <bundle>` (Pillow required).
+The audit opens only the packaged seed and local artwork. It checks every
+row's binding path and exact source against the bundled manifest, hashes
+the bytes before decoding, and reports original dimensions relative to
+the UI slot at each backing scale. Image dimensions smaller than a slot
+are not a corruption finding; the Codex intentionally avoids enlarging
+them beyond their original backing pixels. Unused manifest assets and
+malformed, unsupported, or mismatched bindings fail the audit.
+
+The 39bc0bf archive matches 5,706 bound records to 3,579 decoded exact
+manifest assets. Only three unique images are absent: unique:493 Zalatl’s
+Ire (FourUniqueTalisman15_), unique:504 Gatecrasher (FourUniqueCrossbow3),
+and unique:511 Silver Wolves Heirloom (FourUniqueOneHandSword16). Their
+pinned visual identifiers are known, but their artwork bytes were absent
+from the verified packaged manifest and sibling archived cache. This is
+not proof that no image exists upstream. The artifacts for Requiem
+(unique:459) resolve to an exact 212×316 original, but neither Requiem nor
+Silver Wolves Heirloom has a verified gameplay sword subtype beyond the
+broad Sword class in the current pin. The two missing-art but otherwise
+known Talismans and Crossbows remain in their exact type filters.
+
+The hash audit proves consistency of this package, not redistribution
+rights, an independent live patch cache, or completeness of the live game
+database. No artwork was downloaded, replaced or authorized for sharing.
+
+The native GTK fixture verifies that the Lesser Life Flask list and detail
+widgets hold the same exact 105×212 texture. It then snapshots their real
+GSK geometry. In a virtual KWin Wayland session, the 150 logical-pixel
+detail slot draws approximately 74.292×150 at 1× and 52.5×106 at 2×; at
+the latter scale it draws exactly 105×212 backing pixels. The odd
+dimension used to center at x=97.5 backing pixels at 2×; it now starts
+at x=98 without enlarging or cropping the image. A virtual 1.5× output
+also passed the GTK backing-scale check (GTK reports 2); compositor
+presentation resampling is outside this test.

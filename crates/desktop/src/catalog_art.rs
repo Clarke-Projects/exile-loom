@@ -120,6 +120,20 @@ fn crisp_display_width(layout_width: f64, source_width: i32, scale: i32) -> f64 
     }
 }
 
+/// At the backing surface's native resolution, keep odd-sized image bounds
+/// off half pixels. A half-pixel translation can make even an unscaled
+/// texture resample. Upscale is still limited separately.
+fn pixel_aligned_center(cell: f64, drawn: f64, scale: i32) -> f64 {
+    let center = ((cell - drawn) / 2.).max(0.);
+    let scale = f64::from(scale.max(1));
+    let offset = (center * scale).round() / scale;
+    if offset + drawn <= cell {
+        offset
+    } else {
+        center
+    }
+}
+
 mod art_cell {
     use gtk::glib;
     use gtk::prelude::*;
@@ -162,11 +176,17 @@ mod art_cell {
                 iw = super::crisp_display_width(iw, image.intrinsic_width(), obj.scale_factor());
             }
             let ih = iw / r;
+            let (x, y) = if self.native_pixels.get() {
+                let scale = obj.scale_factor();
+                (
+                    super::pixel_aligned_center(w, iw, scale),
+                    super::pixel_aligned_center(h, ih, scale),
+                )
+            } else {
+                ((w - iw) / 2., (h - ih) / 2.)
+            };
             snapshot.save();
-            snapshot.translate(&gtk::graphene::Point::new(
-                ((w - iw) / 2.) as f32,
-                ((h - ih) / 2.) as f32,
-            ));
+            snapshot.translate(&gtk::graphene::Point::new(x as f32, y as f32));
             image.snapshot(snapshot, iw, ih);
             snapshot.restore();
         }
@@ -202,6 +222,121 @@ mod tests {
         assert_eq!(crisp_display_width(104., 212, 2), 104.);
         assert_eq!(crisp_display_width(18., 212, 2), 18.);
     }
+
+    #[test]
+    fn native_pixel_origin_does_not_blur_odd_width_originals() {
+        use super::pixel_aligned_center;
+        assert_eq!(pixel_aligned_center(150., 105., 1), 23.);
+        assert_eq!(pixel_aligned_center(150., 52.5, 2), 49.);
+        assert_eq!(pixel_aligned_center(150., 150., 2), 0.);
+    }
+
+    #[test]
+    #[ignore = "requires a local GTK display"]
+    fn native_codex_flask_list_and_detail_share_original_texture_and_aligned_bounds() {
+        use super::{ContainedArt, codex_picture};
+        use gtk::prelude::*;
+        use gtk::subclass::prelude::{ObjectSubclassIsExt, WidgetImpl};
+        use gtk4 as gtk;
+
+        gtk::init().unwrap();
+        let release = catalog::default_release();
+        let id = "Metadata/Items/Flasks/FourFlaskLife1";
+        let entries = catalog::codex_search_items(
+            &release,
+            catalog::ItemScope::Bases,
+            id,
+            Some("Life Flasks"),
+            catalog::ItemOrder::Type,
+        )
+        .unwrap();
+        let exact = entries.iter().find(|row| row.id == id).unwrap();
+        let detail: serde_json::Value = serde_json::from_str(&exact.detail).unwrap();
+        let binding = detail["art"].as_str().unwrap();
+        assert_eq!(binding, "assets/poe2-gear/732fec7092d01b4209ea.webp");
+        let art = |size| {
+            let (node, patch) = codex_picture(
+                &release,
+                catalog::Module::Bases,
+                id,
+                Some(binding),
+                &exact.name,
+                size,
+            )
+            .unwrap();
+            assert!(patch.is_none());
+            node.downcast::<ContainedArt>().unwrap()
+        };
+        let list = art(32);
+        let detail = art(150);
+        let view = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+        view.append(&list);
+        view.append(&detail);
+        let window = gtk::Window::builder().child(&view).build();
+        window.present();
+        let ctx = gtk::glib::MainContext::default();
+        for _ in 0..100 {
+            while ctx.iteration(false) {}
+            if detail.width() == 150 && list.width() == 32 {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        let scale = detail.scale_factor();
+        if let Ok(expected) = std::env::var("CODEX_ART_EXPECTED_SCALE") {
+            assert_eq!(scale, expected.parse::<i32>().unwrap());
+        }
+        let paint = |item: &ContainedArt| {
+            let bound = item.imp().image.borrow().as_ref().unwrap().clone();
+            assert_eq!(
+                (bound.intrinsic_width(), bound.intrinsic_height()),
+                (105, 212)
+            );
+            let snapshot = gtk::Snapshot::new();
+            item.imp().snapshot(&snapshot);
+            (bound, snapshot.to_node().unwrap())
+        };
+        let (shared_list, thumbnail) = paint(&list);
+        let (shared_detail, inspector) = paint(&detail);
+        assert_eq!(
+            shared_list, shared_detail,
+            "not a thumbnail upscaled into detail"
+        );
+        let scale = scale as f32;
+        for rect in [thumbnail.bounds(), inspector.bounds()] {
+            for origin in [rect.x(), rect.y()] {
+                assert_eq!(
+                    (origin * scale).fract(),
+                    0.,
+                    "art origin crossed backing pixels"
+                );
+            }
+            assert!(rect.width() * scale <= 105.001 && rect.height() * scale <= 212.001);
+        }
+        assert_eq!(thumbnail.bounds().height(), 32.);
+        assert!((inspector.bounds().height() - 150.0f32.min(212. / scale)).abs() < 0.001);
+        eprintln!(
+            "backing scale {scale}: original 105x212; list {:?}; detail {:?}",
+            thumbnail.bounds(),
+            inspector.bounds()
+        );
+        if let Some(prefix) = std::env::var_os("CODEX_ART_QA_CAPTURE") {
+            let prefix = std::path::PathBuf::from(prefix);
+            let r = window.renderer().unwrap();
+            assert!(
+                r.render_texture(&thumbnail, None)
+                    .save_to_png(prefix.with_extension("list.png"))
+                    .is_ok()
+            );
+            assert!(
+                r.render_texture(&inspector, None)
+                    .save_to_png(prefix.with_extension("detail.png"))
+                    .is_ok()
+            );
+        }
+        window.close();
+    }
+
     #[test]
     fn only_known_art_paths_are_opened() {
         assert_eq!(

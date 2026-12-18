@@ -668,6 +668,49 @@ mod codex_tests {
     }
 
     #[test]
+    fn codex_does_not_infer_sword_classes_from_exact_art_identity() {
+        let p = default_release();
+        for id in ["unique:459", "unique:511"] {
+            let rows = codex_search_items(
+                &p,
+                ItemScope::Uniques,
+                id,
+                Some("Unclassified (Sword)"),
+                ItemOrder::Type,
+            )
+            .unwrap();
+            assert_eq!(rows.len(), 1);
+            assert_eq!(rows[0].id, id);
+            for unsupported in ["One Hand Swords", "Two Hand Swords"] {
+                assert!(
+                    codex_search_items(
+                        &p,
+                        ItemScope::Uniques,
+                        id,
+                        Some(unsupported),
+                        ItemOrder::Name,
+                    )
+                    .unwrap()
+                    .is_empty()
+                );
+            }
+        }
+        for (id, exact) in [("unique:493", "Talismans"), ("unique:504", "Crossbows")] {
+            let rows = codex_search_items(&p, ItemScope::Uniques, id, Some(exact), ItemOrder::Type)
+                .unwrap();
+            assert_eq!(
+                rows.len(),
+                1,
+                "{id} remains classifiable despite missing art"
+            );
+            assert!(
+                serde_json::from_str::<serde_json::Value>(&rows[0].detail).unwrap()["art"]
+                    .is_null()
+            );
+        }
+    }
+
+    #[test]
     fn codex_browse_uses_exact_item_types_before_the_display_limit() {
         let p = default_release();
         for class in [

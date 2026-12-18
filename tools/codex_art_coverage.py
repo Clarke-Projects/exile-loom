@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """Read the installed catalog and verify offline art bindings, without loading user settings."""
 import argparse
+import hashlib
+import io
 import json
 import re
 import sqlite3
@@ -18,8 +20,29 @@ MODULES = ("base-items", "uniques", "prefixes", "suffixes", "special-mods",
 SIZES = {"Codex thumbnail": 32, "Codex detail": 150, "gem card": 40,
          "equipment socket": 17, "editor socket": 28}
 
+def check_bitmap(art, rel, record):
+    path = art / rel
+    if not path.resolve(strict=True).is_relative_to(art) or path.is_symlink():
+        raise ValueError("outside root or symlinked artwork")
+    payload = path.read_bytes()
+    if hashlib.sha256(payload).hexdigest() != record["sha256"]:
+        raise ValueError("asset bytes differ from the packaged manifest SHA-256")
+    with Image.open(io.BytesIO(payload)) as image:
+        if image.format != "WEBP":
+            raise ValueError("asset is not WebP")
+        image.load()
+        return image.size
+
+
 def audit(seed, art):
+    art = art.resolve(strict=True)
+    metadata = json.loads((art / "manifest.json").read_text())
+    manifest = metadata.get("verified_bindings")
+    if metadata.get("schema") != 1 or not isinstance(manifest, dict):
+        raise ValueError("Unknown packaged artwork manifest format")
     images = {}
+    failures = {}
+    used = set()
     report = {}
     for module in MODULES:
         with sqlite3.connect((seed / (module + ".sqlite")).resolve(strict=True).as_uri()
@@ -44,21 +67,24 @@ def audit(seed, art):
                     continue
                 rel = match[1]
                 bindings[rel] += 1
-                if rel not in images:
+                used.add(rel)
+                record = manifest.get(rel)
+                if (not isinstance(record, dict)
+                    or not isinstance(record.get("sha256"), str)
+                    or not isinstance(record.get("source"), str)):
+                    bad.append({**example, "binding": binding, "reason": "missing manifest record"})
+                    continue
+                if row.get("artSource") != record["source"]:
+                    bad.append({**example, "binding": binding, "reason": "catalog/manifest source mismatch"})
+                    continue
+                if rel not in images and rel not in failures:
                     try:
-                        path = (art / rel).resolve(strict=True)
-                        if not path.is_relative_to(art):
-                            raise ValueError("outside artwork root")
-                        with Image.open(path) as image:
-                            image.load()
-                            if image.format != "WEBP":
-                                raise ValueError("not WebP")
-                            images[rel] = image.size
-                    except (OSError, ValueError):
-                        images[rel] = None
-                dims = images[rel]
+                        images[rel] = check_bitmap(art, rel, record)
+                    except (OSError, ValueError) as error:
+                        failures[rel] = str(error)
+                dims = images.get(rel)
                 if dims is None:
-                    bad.append({**example, "binding": binding, "reason": "missing/unreadable file"})
+                    bad.append({**example, "binding": binding, "reason": failures[rel]})
                     continue
                 counts["decoded"] += 1
                 for target, edge in SIZES.items():
@@ -78,7 +104,10 @@ def audit(seed, art):
                 "missing_art_records": missing,
                 "broken_bindings": bad,
             }
-    return {"modules": report, "decoded_distinct_assets": sum(v is not None for v in images.values()),
+    return {"modules": report, "decoded_distinct_assets": len(images),
+            "manifest_assets": len(manifest),
+            "manifest_without_catalog_binding": sorted(set(manifest) - used),
+            "decoded_originals_require_exact_manifest_bytes_and_source": True,
             "asset_folders": {parent.name: len(list(parent.glob("*.webp"))) for parent in art.iterdir()
                               if parent.is_dir() and parent.name.startswith("poe2-")}}
 
@@ -92,4 +121,5 @@ if __name__ == "__main__":
     data["baseline_sha256"] = json.loads(manifest.read_text())["catalog_sha256"]
     data["source_commit"] = (args.bundle / "SOURCE-COMMIT").read_text().strip()
     print(json.dumps(data, indent=2, sort_keys=True))
-    raise SystemExit(any(m["broken_bindings"] for m in data["modules"].values()))
+    raise SystemExit(bool(data["manifest_without_catalog_binding"]) or
+                     any(m["broken_bindings"] for m in data["modules"].values()))
