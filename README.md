@@ -20,15 +20,19 @@
 
 ## Getting started
 
-**Source development:** Use Rust 1.99 or later, GTK 4.10 or later, SQLite and libwebp development libraries, and Python 3 for the packaging and audit tools. GTK runs natively on Wayland or X11; no Electron or browser runtime is required.
+**Requirements:** Rust 1.99 or later, GTK 4.10 or later, SQLite and libwebp development libraries, and Python 3 for the packaging and audit tools. GTK runs natively on Wayland or X11; no Electron or browser runtime is required.
 
-The runtime dataset (the hash-pinned catalog modules and passive layouts the calculator reads) is a build product, so it ships as a checksum-verified release asset instead of living in git. From a clean clone, one command installs everything — it fetches and verifies the dataset, builds the desktop app **and** the MCP server together, stages the runtime layout, and registers the desktop entry (replacing any earlier registration):
+**Install from the repository** — one command fetches and verifies the runtime dataset (a build product that ships as a checksum-verified release asset instead of living in git), builds the desktop app **and** the MCP server together, stages the runtime layout, and registers the desktop entry (replacing any earlier registration):
 
 ```sh
+git clone https://github.com/Clarke-Projects/exile-loom
+cd exile-loom
 ./tools/install.sh
 ```
 
-Then launch **Exile Loom** from the application launcher. For a development run instead of an install:
+Then launch **Exile Loom** from the application launcher.
+
+**Development runs** (instead of an install):
 
 ```sh
 ./tools/fetch-data.sh https://github.com/Clarke-Projects/exile-loom/releases/latest/download/exile-loom-data.tar.zst
