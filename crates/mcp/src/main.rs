@@ -101,6 +101,9 @@ struct Server {
     phase: Phase,
     without_calculations: bool,
     catalog: Option<Catalog>,
+    release: Option<PathBuf>,
+    builds_db: Option<PathBuf>,
+    client: String,
 }
 fn err(id: Value, code: i64, message: &str) -> Value {
     json!({"jsonrpc":"2.0","id":id,"error":{"code":code,"message":message}})
@@ -134,11 +137,28 @@ fn bounded(x: &Value, max: usize) -> Option<&str> {
     x.as_str()
         .filter(|s| !s.trim().is_empty() && s.len() <= max && !s.chars().any(char::is_control))
 }
-fn tools(lookup: bool, without_calculations: bool) -> Value {
+fn tools(lookup: bool, without_calculations: bool, builds: bool) -> Value {
     fn tool(n: &str, d: &str, p: Value, r: Value) -> Value {
+        tool_annotated(n, d, p, r, true)
+    }
+    fn tool_annotated(n: &str, d: &str, p: Value, r: Value, ro: bool) -> Value {
         json!({"name":n,"description":d,"inputSchema":{"type":"object","properties":p,
             "required":r,"additionalProperties":false},
-            "annotations":{"readOnlyHint":true,"destructiveHint":false,"idempotentHint":true,"openWorldHint":false}})
+            "annotations":{"readOnlyHint":ro,"destructiveHint":false,"idempotentHint":ro,"openWorldHint":false}})
+    }
+    fn op_schema() -> Value {
+        json!({"type":"array","maxItems":64,"items":{"type":"object",
+            "properties":{
+                "op":{"type":"string","enum":["equip","allocate_passive","set_level","set_budget","clear_equipment"]},
+                "slot":{"type":"string","description":"mainHand, offHand, helmet, body, gloves, boots, belt, amulet, ringLeft, ringRight, lifeFlask, manaFlask, charm1, charm2, charm3"},
+                "item_id":{"type":"string","description":"Exact catalog item ID (catalog_lookup, mode id or name)."},
+                "node_id":{"type":"string","description":"Node ID from the pinned tree."},
+                "level":{"type":"integer","minimum":1,"maximum":100},
+                "points":{"type":"integer","minimum":0,"maximum":999}},
+            "required":["op"],"additionalProperties":false}})
+    }
+    fn expected_schema() -> Value {
+        json!({"type":"object","properties":{"workspace_rev":{"type":"integer","minimum":0},"route_rev":{"type":"integer","minimum":0}},"required":["workspace_rev","route_rev"],"additionalProperties":false})
     }
     let mut list = vec![
         tool(
@@ -163,6 +183,45 @@ fn tools(lookup: bool, without_calculations: bool) -> Value {
                 "mode":{"type":"string","enum":["id","name","namePrefix"]},
                 "value":{"type":"string","minLength":1,"maxLength":160},
                 "limit":{"type":"integer","minimum":1,"maximum":10,"default":5}}),json!(["module","mode","value"])));
+    }
+    if builds {
+        let ops = op_schema();
+        let expected = expected_schema();
+        let note = json!({"type":"string","maxLength":2000});
+        list.push(tool("list_builds",
+            "List the owner's saved local builds with their current revisions. Read-only: build changes happen only through an owner-approved proposal.",
+            json!({}), json!([])));
+        list.push(tool("get_build",
+            "Read one build: level, equipped base IDs, route summary and the exact workspace/route revisions propose_build_edits must pin.",
+            json!({"build_id":{"type":"integer","minimum":0}}), json!(["build_id"])));
+        list.push(tool("validate_build",
+            "Dry-run a build proposal against the pinned catalog, tree and current revisions. Writes nothing.",
+            json!({"kind":{"type":"string","enum":["new_build","edit_build"]},
+                "name":{"type":"string","minLength":1,"maxLength":64},
+                "class":{"type":"string","maxLength":32},
+                "ascendancy":{"type":"string","maxLength":32},
+                "copy_source":{"type":"boolean"},
+                "budget":{"type":"integer","minimum":0,"maximum":999},
+                "build_id":{"type":"integer","minimum":0},
+                "expected":expected,"ops":ops,"note":note}),
+            json!(["kind","ops"])));
+        list.push(tool_annotated("propose_build",
+            "Submit a new-build proposal to the owner's inbox. The owner approves or rejects it in the app; nothing is applied without that approval.",
+            json!({"name":{"type":"string","minLength":1,"maxLength":64},
+                "class":{"type":"string","maxLength":32},
+                "ascendancy":{"type":"string","maxLength":32},
+                "copy_source":{"type":"boolean"},
+                "budget":{"type":"integer","minimum":0,"maximum":999},
+                "ops":ops,"note":note}),
+            json!(["name","class","ops"]), false));
+        list.push(tool_annotated("propose_build_edits",
+            "Submit edit operations for an existing build, pinned to the revisions get_build reports. The owner approves or rejects it in the app.",
+            json!({"build_id":{"type":"integer","minimum":0},
+                "expected":expected,"ops":ops,"note":note}),
+            json!(["build_id","expected","ops"]), false));
+        list.push(tool("get_proposal",
+            "Read a proposal's status (pending, approved, rejected, applied, failed) and the recorded owner decision.",
+            json!({"proposal_id":{"type":"string","minLength":1,"maxLength":96}}), json!(["proposal_id"])));
     }
     json!({"tools":list})
 }
@@ -217,6 +276,9 @@ impl Server {
                     return Some(err(id, -32600, "Session already initialized."));
                 }
                 self.phase = Phase::AwaitReady;
+                if let Some(name) = info.and_then(|v| bounded(&v["name"], 128)) {
+                    self.client = name.to_owned();
+                }
                 let version = if p["protocolVersion"] == OLDER {
                     OLDER
                 } else {
@@ -234,7 +296,11 @@ impl Server {
                 if !only(&p, &["_meta", "cursor"]) || p.contains_key("cursor") {
                     return Some(err(id, -32602, "No pagination cursor is supported."));
                 }
-                tools(self.catalog.is_some(), self.without_calculations)
+                tools(
+                    self.catalog.is_some(),
+                    self.without_calculations,
+                    self.release.is_some() && self.builds_db.is_some(),
+                )
             }
             "tools/call" => {
                 if !only(&p, &["_meta", "name", "arguments"]) {
@@ -291,12 +357,200 @@ impl Server {
                             Err(()) => tool_error("Local catalog lookup failed."),
                         }
                     }
+                    Some("list_builds") if self.builds_ready() && a.is_empty() => {
+                        match self.list_builds() {
+                            Ok(v) => tool_result(v),
+                            Err(e) => tool_error(&e),
+                        }
+                    }
+                    Some("get_build") if self.builds_ready() => {
+                        if !only(&a, &["build_id"]) {
+                            return Some(err(id, -32602, "get_build accepts only: build_id."));
+                        }
+                        match a
+                            .get("build_id")
+                            .and_then(Value::as_i64)
+                            .filter(|n| *n >= 0)
+                        {
+                            Some(build_id) => match self.get_build(build_id) {
+                                Ok(v) => tool_result(v),
+                                Err(e) => tool_error(&e),
+                            },
+                            None => {
+                                return Some(err(
+                                    id,
+                                    -32602,
+                                    "\"build_id\" must be a non-negative integer.",
+                                ));
+                            }
+                        }
+                    }
+                    Some("validate_build") if self.builds_ready() => {
+                        if !only(
+                            &a,
+                            &[
+                                "kind",
+                                "name",
+                                "class",
+                                "ascendancy",
+                                "copy_source",
+                                "budget",
+                                "build_id",
+                                "expected",
+                                "ops",
+                                "note",
+                            ],
+                        ) {
+                            return Some(err(
+                                id,
+                                -32602,
+                                "validate_build accepts only: kind, name, class, ascendancy, copy_source, budget, build_id, expected, ops, note.",
+                            ));
+                        }
+                        match self.validate_spec("validate_build", &Value::Object(a.clone())) {
+                            Ok(v) => tool_result(v),
+                            Err(e) => tool_error(&e),
+                        }
+                    }
+                    Some("propose_build") if self.builds_ready() => {
+                        if !only(
+                            &a,
+                            &[
+                                "name",
+                                "class",
+                                "ascendancy",
+                                "copy_source",
+                                "budget",
+                                "ops",
+                                "note",
+                            ],
+                        ) {
+                            return Some(err(
+                                id,
+                                -32602,
+                                "propose_build accepts only: name, class, ascendancy, copy_source, budget, ops, note.",
+                            ));
+                        }
+                        match self.submit_spec("propose_build", &Value::Object(a.clone())) {
+                            Ok(v) => tool_result(v),
+                            Err(e) => tool_error(&e),
+                        }
+                    }
+                    Some("propose_build_edits") if self.builds_ready() => {
+                        if !only(&a, &["build_id", "expected", "ops", "note"]) {
+                            return Some(err(
+                                id,
+                                -32602,
+                                "propose_build_edits accepts only: build_id, expected, ops, note.",
+                            ));
+                        }
+                        match self.submit_spec("propose_build_edits", &Value::Object(a.clone())) {
+                            Ok(v) => tool_result(v),
+                            Err(e) => tool_error(&e),
+                        }
+                    }
+                    Some("get_proposal") if self.builds_ready() => {
+                        if !only(&a, &["proposal_id"]) {
+                            return Some(err(
+                                id,
+                                -32602,
+                                "get_proposal accepts only: proposal_id.",
+                            ));
+                        }
+                        match a.get("proposal_id").and_then(|v| bounded(v, 96)) {
+                            Some(pid) => match self.get_proposal(pid) {
+                                Ok(v) => tool_result(v),
+                                Err(e) => tool_error(&e),
+                            },
+                            None => {
+                                return Some(err(
+                                    id,
+                                    -32602,
+                                    "\"proposal_id\" must be a string of 1..=96 characters.",
+                                ));
+                            }
+                        }
+                    }
                     _ => return Some(err(id, -32602, "Unknown tool or invalid tool arguments.")),
                 }
             }
             _ => return Some(err(id, -32601, "Method not found.")),
         };
         Some(ok(id, result))
+    }
+}
+impl Server {
+    fn builds_ready(&self) -> bool {
+        self.release.is_some() && self.builds_db.is_some()
+    }
+    fn release_path(&self) -> &Path {
+        self.release.as_ref().unwrap()
+    }
+    fn open_store(&self) -> Result<builds::Store, String> {
+        builds::Store::open(self.builds_db.as_ref().unwrap())
+            .map_err(|e| format!("The local build store could not be opened: {e}"))
+    }
+    fn list_builds(&self) -> Result<Value, String> {
+        let store = self.open_store()?;
+        let active = store.active().map_err(|e| e.to_string())?;
+        let mut out = Vec::new();
+        for b in store.list().map_err(|e| e.to_string())? {
+            out.push(builds::proposals::build_summary(
+                &store,
+                self.release_path(),
+                &b,
+                active,
+            )?);
+        }
+        Ok(json!({"dataset": catalog::DATASET, "builds": out,
+            "note": "Read-only view. Build changes happen only through an owner-approved proposal (propose_build / propose_build_edits)."}))
+    }
+    fn get_build(&self, build_id: i64) -> Result<Value, String> {
+        let store = self.open_store()?;
+        let active = store.active().map_err(|e| e.to_string())?;
+        let build = store
+            .list()
+            .map_err(|e| e.to_string())?
+            .into_iter()
+            .find(|b| b.id == build_id)
+            .ok_or_else(|| {
+                format!("Build {build_id} does not exist; list_builds shows the current IDs.")
+            })?;
+        let mut summary =
+            builds::proposals::build_summary(&store, self.release_path(), &build, active)?;
+        summary["expect"] = json!({"workspace_rev": summary["workspace_rev"],
+            "route_rev": summary["route"]["rev"],
+            "hint": "propose_build_edits must pin these exact revisions."});
+        Ok(summary)
+    }
+    fn validate_spec(&self, tool: &str, a: &Value) -> Result<Value, String> {
+        let store = self.open_store()?;
+        let spec = builds::proposals::parse_spec(tool, a).map_err(|e| e.to_string())?;
+        let (errors, warnings) = builds::proposals::validate(&store, self.release_path(), &spec);
+        Ok(
+            json!({"valid": errors.is_empty(), "errors": errors, "warnings": warnings,
+            "note": "Dry run: nothing was written. A valid spec can be submitted with the matching propose tool; the owner then approves it in the app."}),
+        )
+    }
+    fn submit_spec(&self, tool: &str, a: &Value) -> Result<Value, String> {
+        let store = self.open_store()?;
+        let spec = builds::proposals::parse_spec(tool, a).map_err(|e| e.to_string())?;
+        let doc = builds::proposals::submit(
+            &store,
+            self.builds_db.as_ref().unwrap(),
+            self.release_path(),
+            &spec,
+            &self.client,
+        )
+        .map_err(|e| e.to_string())?;
+        Ok(json!({"proposal": doc,
+            "next": "The owner sees this proposal under Builds · Proposals and approves or rejects it in the app. Nothing changes until then; get_proposal reports the outcome."}))
+    }
+    fn get_proposal(&self, pid: &str) -> Result<Value, String> {
+        let dir = builds::proposals::inbox_dir(self.builds_db.as_ref().unwrap());
+        builds::proposals::get(&dir, pid)
+            .map_err(|e| e.to_string())?
+            .ok_or_else(|| format!("Proposal \"{pid}\" does not exist."))
     }
 }
 fn run(mut input: impl BufRead, mut output: impl Write, mut server: Server) -> io::Result<()> {
@@ -343,6 +597,7 @@ fn run(mut input: impl BufRead, mut output: impl Write, mut server: Server) -> i
 #[derive(Default)]
 struct Cli {
     release: Option<PathBuf>,
+    builds_db: Option<PathBuf>,
     port: Option<u16>,
     exit_on_stdin_eof: bool,
     without_calculations: bool,
@@ -353,6 +608,8 @@ fn cli() -> Result<Cli, ()> {
     while let Some(a) = args.next() {
         if a == "--release" && c.release.is_none() {
             c.release = Some(args.next().filter(|v| !v.is_empty()).ok_or(())?.into());
+        } else if a == "--builds-db" && c.builds_db.is_none() {
+            c.builds_db = Some(args.next().filter(|v| !v.is_empty()).ok_or(())?.into());
         } else if a == "--http-port" && c.port.is_none() {
             c.port = Some(
                 args.next()
@@ -370,21 +627,28 @@ fn cli() -> Result<Cli, ()> {
     if c.exit_on_stdin_eof && c.port.is_none() {
         return Err(());
     }
+    if c.builds_db.is_some() && c.release.is_none() {
+        // Build tools validate against the pinned tree; without a catalog
+        // release there is nothing honest to offer.
+        return Err(());
+    }
     Ok(c)
 }
 fn main() -> std::process::ExitCode {
     let Ok(Cli {
         release: path,
+        builds_db,
         port,
         without_calculations,
         exit_on_stdin_eof,
     }) = cli()
     else {
         eprintln!(
-            "Usage: demon-planner-mcp [--release CATALOG_DIR] [--http-port PORT] [--without-calculations] [--exit-on-stdin-eof]"
+            "Usage: demon-planner-mcp [--release CATALOG_DIR] [--builds-db BUILDS_SQLITE] [--http-port PORT] [--without-calculations] [--exit-on-stdin-eof]"
         );
         return std::process::ExitCode::FAILURE;
     };
+    let release_dir = path.clone();
     let catalog = match path {
         None => None,
         Some(p) => match Catalog::open(&p) {
@@ -398,6 +662,8 @@ fn main() -> std::process::ExitCode {
     let server = Server {
         catalog,
         without_calculations,
+        release: release_dir,
+        builds_db,
         ..Default::default()
     };
     if let Some(port) = port {
