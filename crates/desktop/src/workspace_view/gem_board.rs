@@ -538,6 +538,14 @@ fn summary(
                 .map(u64::from),
             ctrl.release(),
         );
+        ui::staged_release_evidence(
+            &panel,
+            group.gem(),
+            legal_level
+                .filter(|_| slots.rows[i] == SlotState::Equipped)
+                .map(u64::from),
+            ctrl.release(),
+        );
         ui::minion_command_evidence(
             &panel,
             group.gem(),
@@ -2282,6 +2290,56 @@ mod tests {
         assert_eq!(after.reservation_count(2, BRUTE), None);
         window.close();
         drain();
+    }
+
+    #[test]
+    #[ignore = "requires a local GTK display"]
+    fn native_staged_spell_observation_never_records_a_stage_or_assumes_one() {
+        gtk::init().unwrap();
+        let db = Rc::new(Store::memory().unwrap());
+        let release = catalog::default_release();
+        for (class, id, maximum, first, last) in [
+            (
+                "Sorceress",
+                "Metadata/Items/Gems/SkillGemFlameblast",
+                10,
+                "427.00–642.25",
+                "2074.00–3119.50",
+            ),
+            (
+                "Druid",
+                "Metadata/Items/Gems/SkillGemVolcano",
+                4,
+                "129.00–194.00",
+                "709.50–1067.00",
+            ),
+        ] {
+            let build = db.create("Staged QA", class, "", false).unwrap();
+            let ctrl = Controller::open(&build, &release, db.clone(), Rc::new(|_| {})).unwrap();
+            ctrl.edit(|w, r| {
+                w.place_skill(0, id, r)?;
+                w.set_planned_gem_level(0, Some(20), r)
+            })
+            .unwrap();
+            let initial = db.export_backup(build.id).unwrap();
+            let board = gem_board(ctrl.clone());
+            let picker = find(board.upcast_ref(), "staged-release-selection")
+                .and_downcast::<gtk::DropDown>()
+                .unwrap();
+            let value = find(board.upcast_ref(), "staged-release-result")
+                .and_downcast::<gtk::Label>()
+                .unwrap();
+            assert_eq!(value.text(), "No release stage selected.");
+            picker.set_selected(1);
+            assert!(value.text().contains(first));
+            picker.set_selected(maximum);
+            assert!(value.text().contains(last));
+            assert!(!value.text().contains("DPS"));
+            picker.set_selected(0);
+            assert_eq!(value.text(), "No release stage selected.");
+            assert_eq!(db.export_backup(build.id).unwrap(), initial);
+            assert!(find(board.upcast_ref(), "repeatable-player-hit-dps").is_none());
+        }
     }
 
     #[test]

@@ -1880,3 +1880,72 @@ fn exact_item_grant_has_presence_chill_and_no_hit_with_verified_owner() {
             .all(|report| report.group_id != HEART_OF_ICE)
     );
 }
+
+#[cfg(test)]
+#[test]
+fn staged_flameblast_and_volcano_are_not_a_channel_loop_or_projectile_sum() {
+    use calc::staged_release::{StageOrigin, reference};
+    let root = catalog::default_release();
+    let data = builds::drafts::Catalog::new(&root);
+    let flame = "Metadata/Items/Gems/SkillGemFlameblast";
+    let volcano = "Metadata/Items/Gems/SkillGemVolcano";
+    let cases = [
+        (
+            flame,
+            "FlameblastPlayer",
+            StageOrigin::IncludesFirst,
+            10,
+            250.,
+            [244., 367.],
+            [427., 642.25],
+            [2074., 3119.5],
+        ),
+        (
+            volcano,
+            "VolcanoPlayer",
+            StageOrigin::AfterFirst,
+            4,
+            800.,
+            [129., 194.],
+            [129., 194.],
+            [709.5, 1067.],
+        ),
+    ];
+    for (gem, id, origin, cap, unit, base, first, last) in cases {
+        let detail = data.skill_detail(gem).unwrap();
+        let proved = reference(gem, &detail, 20).unwrap();
+        assert_eq!(
+            (proved.exact_action, proved.origin, proved.base),
+            (id, origin, base)
+        );
+        assert_eq!(
+            (proved.base_crit_percent, proved.listed_unit_ms),
+            (8., unit)
+        );
+        assert!(proved.at_stage(0).is_none());
+        assert_eq!(proved.at_stage(1).unwrap().damage, first);
+        assert_eq!(proved.at_stage(cap).unwrap().damage, last);
+        assert!(proved.at_stage(cap + 1).is_none());
+        assert!(reference(gem, &detail, 0).is_none());
+        assert!(reference(gem, &detail, 41).is_none());
+        let mut changed = detail.clone();
+        changed["effects"][0]["always"] = serde_json::json!([]);
+        assert!(reference(gem, &changed, 20).is_none());
+        changed = detail.clone();
+        changed["effects"][0]["id"] = serde_json::json!("unrelated");
+        assert!(reference(gem, &changed, 20).is_none());
+        let report = calc::skill_system::evaluate_group(
+            gem,
+            calc::skill_system::Input {
+                detail: &detail,
+                base: 20,
+                equipment: calc::skill_system::GearContext::from_recorded(&[]),
+                links: Some(&[]),
+                passives: &Default::default(),
+            },
+        );
+        assert!(
+            report.damage.as_ref().is_ok_and(|r| r.repeatable.is_none()) || report.damage.is_err()
+        );
+    }
+}

@@ -17,11 +17,13 @@ mod herald_view;
 mod minion_command_view;
 mod remnant_view;
 mod secondary_trigger_view;
+mod staged_release_view;
 pub(crate) use curse_view::curse_evidence;
 pub(crate) use herald_view::append as herald_evidence;
 pub(crate) use minion_command_view::append as minion_command_evidence;
 pub(crate) use remnant_view::append as remnant_evidence;
 pub(crate) use secondary_trigger_view::append as secondary_trigger_evidence;
+pub(crate) use staged_release_view::append as staged_release_evidence;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Source {
@@ -866,6 +868,12 @@ fn chosen_inspector(
             &crate::build_view::overview_release(),
         );
         minion_command_evidence(
+            &panel,
+            id,
+            event_rank,
+            &crate::build_view::overview_release(),
+        );
+        staged_release_evidence(
             &panel,
             id,
             event_rank,

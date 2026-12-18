@@ -71,6 +71,9 @@ source_integrity() {
         --pob-archive "$PWD/../My build/skill-editor/pob-skill-sources.tar.gz" \
         --pob-gear-archive "$PWD/../My build/gear-editor/pob-gear-sources.tar.gz" \
         --repoe-archive "$PWD/../My build/poe2-data/source_snapshot.tar.gz" --check &&
+    python3 tools/export_staged_releases.py \
+        --pob-archive "$PWD/../My build/skill-editor/pob-skill-sources.tar.gz" \
+        --repoe-archive "$PWD/../My build/poe2-data/source_snapshot.tar.gz" --check &&
     python3 tools/export_support_reservation.py \
         --pob-archive "$PWD/../My build/skill-editor/pob-skill-sources.tar.gz" --check &&
     python3 tools/export_secondary_triggers.py \
