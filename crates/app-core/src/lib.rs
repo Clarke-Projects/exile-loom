@@ -1,6 +1,7 @@
 //! Headless planner use cases. GTK renders the returned reports.
 pub mod ascendancy_grants;
 pub mod build_diff;
+pub mod default_weapon;
 pub mod game_text;
 pub mod gear_diff;
 pub mod saved_calculation;

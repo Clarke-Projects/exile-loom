@@ -1,0 +1,150 @@
+#!/usr/bin/env python3
+"""Replay ordinary weapon-granted actions, natural ranks, and hit coefficients."""
+
+import argparse
+import hashlib
+import json
+import re
+import sqlite3
+import tarfile
+from decimal import Decimal
+from pathlib import Path
+
+from export_secondary_triggers import PIN_GEMS, PIN_SKILLS
+from export_weapon_attack_curves import block_after, direct_table, po_actions
+from source_archive import read_member
+
+ROOT = Path(__file__).resolve().parents[1]
+OUT = ROOT / "crates/calc/src/default-weapon-data.json"
+POB_PINS = {
+    "Gems.lua": "d9c7d090de75bb19af9b77a2aaf2ad89e5de6c36653a6e8fac894710013b702b",
+    "ItemTools.lua": "013407e2e214189721889a01e5c796f80994700121578a8e7ab04ba9b2f135fe",
+    "CharacterMeleeSkills.lua": "1ad8b4fdfbaa1d85e9e9c40f13a5fe63459de7afd14cbef936e6e3b8b5647d1a",
+    "CalcSetup.lua": "725d5acde42bba832c5c4ae8e6a59caeb51195a5bb8a96ce0e0a638e5492b1c9",
+}
+# Exact reviewed ordinary main-hand combinations only. Pair-granted
+# attacks, spear's offhand variant, swords/coating, and crossbow reload
+# are deliberately not given this rule.
+CLASSES = (
+    ("Bow", "Bows", "Bow", "MeleeBowPlayer", "Quivers"),
+    ("One Hand Mace", "One Hand Maces", "1HMace", "Melee1HMacePlayer", None),
+    ("Two Hand Mace", "Two Hand Maces", "2HMace", "Melee2HMacePlayer", None),
+    ("Warstaff", "Quarterstaves", "Quarterstaff", "MeleeQuarterstaffPlayer", None),
+)
+BAD = {
+    "Buff", "Cooldown", "DualWieldOnly", "HasReservation", "Limit", "Triggered",
+    "TriggeredByTrap", "InbuiltTrigger", "Minion", "UsedByProxy", "Sustained",
+    "ConsumesCharges", "ConsumesCoating", "Channel", "CrossbowSkill", "Movement",
+}
+
+
+def named_table(src: str, key: str, indent: int) -> str:
+    hit, = re.finditer(r"^" + "\t" * indent + r'\["' + re.escape(key) + r'"\] = \{', src, re.MULTILINE)
+    return block_after(src, hit.end() - 1)
+
+
+def export(catalog: Path, pob: Path, repoe: Path, source: Path) -> dict:
+    src_actions, hashes = po_actions(pob)
+    sources = {}
+    for filename, pin in POB_PINS.items():
+        data = (source / filename).read_bytes()
+        if hashlib.sha256(data).hexdigest() != pin:
+            raise ValueError(f"{filename}: unexpected PoB pin")
+        sources[filename] = data.decode()
+    if any(fragment not in sources["CalcSetup.lua"] for fragment in (
+        "for level = maxLevel, 1, -1 do",
+        "levelRequirement <= characterLevel",
+        "getGrantedSkillLevel(gemData, gemData.naturalMaxLevel, build.characterLevel)",
+        "itemLib.getDefaultSkills(mainItem, offItem)",
+    )):
+        raise ValueError("Unexpected PoB default-rank selection")
+    with tarfile.open(repoe, "r:gz") as src:
+        bs = read_member(src, "rep-skills.min.json")
+        bg = read_member(src, "rep-skill_gems.min.json")
+    if (hashlib.sha256(bs).hexdigest(), hashlib.sha256(bg).hexdigest()) != (PIN_SKILLS, PIN_GEMS):
+        raise ValueError("Unexpected RePoE pin")
+    skills, gems = json.loads(bs), json.loads(bg)
+    db_path = catalog / "skill-gems.sqlite"
+    db_hash = hashlib.sha256(db_path.read_bytes()).hexdigest()
+    if db_hash != json.loads((catalog / "manifest.json").read_text())["files"][db_path.name]:
+        raise ValueError("Unexpected native skill database pin")
+
+    contracts = []
+    with sqlite3.connect(db_path.resolve().as_uri() + "?mode=ro&immutable=1", uri=True) as db:
+        for cls, category, suffix, action, offhand in CLASSES:
+            canonical = f"Metadata/Items/Gem/SkillGemPlayerDefault{suffix}"
+            pair = named_table(sources["CharacterMeleeSkills.lua"], cls, 1)
+            any_hand = named_table(pair, "Any", 2)
+            if re.findall(r'"([^"]+)"', any_hand) != [canonical]:
+                raise ValueError(f"{canonical}: unexpected default action for weapon pairing")
+            if '"Unarmed"' in pair or (offhand is not None and '"Quiver"' in pair):
+                raise ValueError(f"{canonical}: explicit empty/offhand override")
+            g = named_table(sources["Gems.lua"], f"Metadata/Items/Gems/SkillGemPlayerDefault{suffix}", 1)
+            expected = (f'gameId = "{canonical}"', f'grantedEffectId = "{action}"',
+                        "naturalMaxLevel = 20", "reqStr = 0", "reqDex = 0", "reqInt = 0", "Tier = 0")
+            if not all(token in g for token in expected) or gems[canonical]["grants_skills"] != [action]:
+                raise ValueError(f"{canonical}: unexpected provider or natural rank cap")
+            raw, = db.execute("SELECT detail_json FROM entries WHERE id=?", (canonical,)).fetchone()
+            detail = json.loads(raw)
+            native, = detail["effects"]
+            flags = set(native["types"])
+            if (detail["state"] != "released" or detail["cutting"] or native["id"] != action
+                    or not {"Attack", "Hit"} <= flags or flags & BAD):
+                raise ValueError(f"{canonical}: unsupported native behavior")
+            re_skill = skills[action]
+            ss, = re_skill["stat_sets"]
+            if (ss["id"] != action or not re_skill["active_skill"]["is_manually_casted"]
+                    or re_skill["active_skill"]["is_skill_totem"]
+                    or flags != set(re_skill["active_skill"]["types"])
+                    or re_skill["static"]["costs"] != {"Mana": 0}
+                    or any(name in re_skill["static"] for name in (
+                        "attack_speed_multiplier", "additional_attack_time", "cooldown", "stored_uses"
+                    ))):
+                raise ValueError(f"{canonical}: unmatched native / RePoE scope")
+            file, lua = src_actions[action]
+            if "fromItem = true" not in lua or "attack = true" not in lua:
+                raise ValueError(f"{canonical}: PoB lacks default attack ownership")
+            level_tables = direct_table(lua, 1, "levels")
+            ranks = []
+            for rank in range(1, 21):
+                row = re.search(rf"\[{rank}\] = \{{ (.*) \}},", level_tables)
+                if (row is None or re.search(r"cooldown|storedUses|attackSpeedMultiplier|additionalAttackTime", row[1])
+                        or "cost = { Mana = 0, }" not in row[1]):
+                    raise ValueError(f"{canonical}/{rank}: unreviewed speed/cost")
+                req = re.search(r"levelRequirement = (\d+),", row[1])
+                mul = re.search(r"baseMultiplier = ([\d.]+),", row[1])
+                raw_mul = ss["per_level"][str(rank)].get("damage_multiplier")
+                if req is None or (mul is None and (raw_mul is not None or rank != 1)):
+                    raise ValueError(f"{canonical}/{rank}: unverified rank")
+                pob_bps = int(Decimal(mul[1]) * 10000) if mul else 10000
+                if pob_bps != (100 if raw_mul is None else raw_mul) * 100:
+                    raise ValueError(f"{canonical}/{rank}: different attack hit coefficient")
+                ranks.append([int(req[1]), pob_bps])
+            if ranks != sorted(ranks) or ranks[0][0] != 0:
+                raise ValueError(f"{canonical}: rank thresholds not ordered")
+            contracts.append({"gem": canonical, "action": action, "category": category,
+                              "allowed_offhand": offhand, "ranks": ranks,
+                              "poB_file": file, "poB_sha256": hashes[file]})
+    return {"contracts": contracts, "pob_source_sha256": POB_PINS, "skills_sqlite_sha256": db_hash}
+
+
+def main() -> None:
+    p = argparse.ArgumentParser(description=__doc__)
+    p.add_argument("--catalog", type=Path, required=True)
+    p.add_argument("--pob-archive", type=Path, required=True)
+    p.add_argument("--pob-source-dir", type=Path, required=True)
+    p.add_argument("--repoe-archive", type=Path, required=True)
+    p.add_argument("--check", action="store_true")
+    args = p.parse_args()
+    result = json.dumps(export(args.catalog, args.pob_archive, args.repoe_archive, args.pob_source_dir),
+                        sort_keys=True, separators=(",", ":")) + "\n"
+    if args.check:
+        if result != OUT.read_text():
+            raise SystemExit("Pinned default attack evidence differs")
+    else:
+        OUT.write_text(result)
+    print("Ordinary default weapon attacks: 4 exact providers, 80 natural ranks verified")
+
+
+if __name__ == "__main__":
+    main()

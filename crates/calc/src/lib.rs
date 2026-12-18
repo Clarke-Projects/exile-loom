@@ -6,6 +6,7 @@ mod character_level;
 mod character_stats;
 pub mod curse_preview;
 pub mod damage;
+pub mod default_weapon;
 pub mod defences;
 mod gear_projection;
 pub mod gem_requirements;
