@@ -127,6 +127,46 @@ pub(super) fn known_sheet(build: &Build, ctrl: &Controller) -> gtk::Box {
     } else {
         "Verified subtotal before unsupported effects."
     };
+    let rating = |name, armour: bool| {
+        let Some(defences) = r.map(|r| &r.defences) else {
+            return stat(
+                name,
+                "—",
+                "",
+                Vec::new(),
+                "Verified defence subtotal unavailable.",
+            );
+        };
+        match defences {
+            Ok(report) => {
+                let [low, high] = if armour {
+                    report.armour
+                } else {
+                    report.evasion
+                };
+                let value = if low == high {
+                    int(low)
+                } else {
+                    format!("{}–{}", int(low), int(high))
+                };
+                let mut lines = report
+                    .sources
+                    .iter()
+                    .filter(|row| (if armour { row.armour } else { row.evasion }) != [0; 2])
+                    .map(|row| format!("{}: {}", row.source, row.modifier))
+                    .collect::<Vec<_>>();
+                lines.extend(report.notes.iter().cloned());
+                stat(name, &value, "", lines, "")
+            }
+            Err(reason) => stat(
+                name,
+                "—",
+                "",
+                vec![format!("Verified defence subtotal unavailable: {reason}")],
+                "",
+            ),
+        }
+    };
     let defence_basis = "Recorded item bases only; not final defences.";
     let spirit = defence(
         "Spirit",
@@ -155,17 +195,8 @@ pub(super) fn known_sheet(build: &Build, ctrl: &Controller) -> gtk::Box {
             life_mana,
         ),
         spirit,
-        defence(
-            "Armour",
-            base(0),
-            &["armour"],
-            if r.is_some_and(|r| r.item_bases[0] == [0, 0]) {
-                ""
-            } else {
-                defence_basis
-            },
-        ),
-        defence("Evasion Rating", base(1), &["evasion"], defence_basis),
+        rating("Armour", true),
+        rating("Evasion Rating", false),
     ];
     let placeholder = |name, key| stat(name, "—", "", Vec::new(), key);
     let recovery = [
@@ -793,6 +824,8 @@ mod stats_layout_tests {
         }
         assert_eq!(value(&custom, "Dexterity"), "11");
         assert_eq!(value(&reference, "Intelligence"), "195");
+        assert_eq!(value(&custom, "Armour"), "0");
+        assert_eq!(value(&custom, "Evasion Rating"), "7");
         assert_eq!(value(&custom, "Maximum Mana"), "—");
         assert_eq!(value(&custom, "Mana regen"), "—");
         assert_ne!(value(&reference, "Mana regen"), "—");
@@ -833,7 +866,7 @@ mod stats_layout_tests {
                     out.push((bounds.y(), bounds.height()));
                 }
             });
-            assert_eq!(out.len(), 2);
+            assert_eq!(out.len(), 3);
             out
         };
         assert_eq!(bounds(&reference), bounds(&custom), "panel sections align");

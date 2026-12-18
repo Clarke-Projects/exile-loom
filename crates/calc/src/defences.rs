@@ -333,94 +333,194 @@ pub fn evaluate(b: &Value, o: Options) -> R<Report> {
         let imp = table["base_implicits"][id]
             .as_array()
             .ok_or("Base armour/evasion rules not reviewed for this item.")?;
-        let properties = item["properties"]
-            .as_object()
-            .ok_or("Missing item properties.")?;
-        let captured =
-            properties.contains_key("Armour") || properties.contains_key("Evasion Rating");
-        if captured {
-            return Err("Captured rating headers cannot be combined with planned local rolls.");
-        }
-        if properties.contains_key("ward") || properties.contains_key("Runic Ward") {
-            m.notes.push(format!(
-                "{name}: Runic Ward is outside planned rating calculation."
-            ));
-        }
-        let mut base = [
-            optional(&item["properties"]["armour"])?,
-            optional(&item["properties"]["evasion"])?,
-        ];
-        let mut inc = [[0; 2]; 2];
-        let mut mapped_labels = BTreeSet::new();
-        let mut apply_stat = |key: &str, v: Range, label: &str| -> R<()> {
-            if let Some((local, is_inc, mask)) = typed(key) {
-                mapped_labels.insert(label.to_ascii_lowercase());
-                let x = apply(mask, v);
-                if local {
-                    if !mode(slot) {
-                        return Err("Item-local defence modifier on a non-armour slot.");
-                    }
-                    add(if is_inc { &mut inc } else { &mut base }, x);
-                } else {
-                    m.add(name, label, is_inc, x);
-                }
-            } else if relevant(key) {
-                return Err("An active typed equipment defence modifier is outside checked scope.");
-            }
-            Ok(())
-        };
-        for e in imp {
-            let key = e[2].as_str().ok_or("Malformed base implicit ID.")?;
-            let a = range(&e[0])?[0];
-            let b = range(&e[1])?[1];
-            if a > b {
-                return Err("Reversed implicit range.");
-            }
-            apply_stat(key, [a, b], key)?;
-        }
-        for e in item["stats"]
-            .as_array()
-            .ok_or("Missing typed equipment modifiers.")?
-        {
-            let key = e[0].as_str().ok_or("Malformed equipment stat ID.")?;
-            if typed(key).is_some() || relevant(key) {
-                apply_stat(key, range(&e[1])?, e[2].as_str().unwrap_or(key))?;
-            }
-        }
-        for line in lines(item, "lines") {
-            if relevant(line) && !mapped_labels.contains(&line.to_ascii_lowercase()) {
-                return Err("An equipment defence line has no checked typed modifier.");
-            }
-        }
-        let quality = item["quality"].as_i64().unwrap_or(0);
-        if !(0..=30).contains(&quality)
-            || (!item["quality"].is_null() && !item["quality"].is_i64())
-            || (quality != 0 && !mode(slot))
-        {
-            return Err("Unsupported equipment defence quality.");
-        }
-        let rating =
-            std::array::from_fn(|i| std::array::from_fn(|j| scale(base[i][j], inc[i][j], quality)));
-        if rating != [[0, 0]; 2] {
-            m.add(
-                name,
-                &format!("Item after local bases {base:?}, increases {inc:?}, {quality}% quality"),
-                false,
-                rating,
-            );
-        }
-        if item["sockets"]
-            .as_array()
-            .is_some_and(|s| s.iter().any(|r| r["state"] != "empty"))
-        {
-            m.partial = true;
-            m.notes
-                .push(format!("{name}: unverified socket effects not applied."));
-        }
+        planned_item(&mut m, item, name, slot, imp)?;
     }
     m.notes.push("Runic Ward, block, chance to evade, and hit mitigation are not derived by this calculation.".into());
     Ok(m.finish())
 }
+/// Consume normalized planned gear. Local and quality rounding happens
+/// before global increases for both draft and snapshot adapters.
+fn planned_item(m: &mut Model, item: &Value, name: &str, slot: &str, imp: &[Value]) -> R<()> {
+    let properties = item["properties"]
+        .as_object()
+        .ok_or("Missing item properties.")?;
+    let captured = properties.contains_key("Armour") || properties.contains_key("Evasion Rating");
+    if captured {
+        return Err("Captured rating headers cannot be combined with planned local rolls.");
+    }
+    if properties.contains_key("ward") || properties.contains_key("Runic Ward") {
+        m.notes.push(format!(
+            "{name}: Runic Ward is outside planned rating calculation."
+        ));
+    }
+    let mut base = [
+        optional(&item["properties"]["armour"])?,
+        optional(&item["properties"]["evasion"])?,
+    ];
+    let mut inc = [[0; 2]; 2];
+    let mut mapped_labels = BTreeSet::new();
+    let mut apply_stat = |key: &str, v: Range, label: &str| -> R<()> {
+        if let Some((local, is_inc, mask)) = typed(key) {
+            mapped_labels.insert(label.to_ascii_lowercase());
+            let x = apply(mask, v);
+            if local {
+                if !mode(slot) {
+                    return Err("Item-local defence modifier on a non-armour slot.");
+                }
+                add(if is_inc { &mut inc } else { &mut base }, x);
+            } else {
+                m.add(name, label, is_inc, x);
+            }
+        } else if relevant(key) {
+            return Err("An active typed equipment defence modifier is outside checked scope.");
+        }
+        Ok(())
+    };
+    for e in imp {
+        let key = e[2].as_str().ok_or("Malformed base implicit ID.")?;
+        let a = range(&e[0])?[0];
+        let b = range(&e[1])?[1];
+        if a > b {
+            return Err("Reversed implicit range.");
+        }
+        apply_stat(key, [a, b], key)?;
+    }
+    for e in item["stats"]
+        .as_array()
+        .ok_or("Missing typed equipment modifiers.")?
+    {
+        let key = e[0].as_str().ok_or("Malformed equipment stat ID.")?;
+        if typed(key).is_some() || relevant(key) {
+            apply_stat(key, range(&e[1])?, e[2].as_str().unwrap_or(key))?;
+        }
+    }
+    for line in lines(item, "lines") {
+        if relevant(line) && !mapped_labels.contains(&line.to_ascii_lowercase()) {
+            return Err("An equipment defence line has no checked typed modifier.");
+        }
+    }
+    let quality = item["quality"].as_i64().unwrap_or(0);
+    if !(0..=30).contains(&quality)
+        || (!item["quality"].is_null() && !item["quality"].is_i64())
+        || (quality != 0 && !mode(slot))
+    {
+        return Err("Unsupported equipment defence quality.");
+    }
+    let rating =
+        std::array::from_fn(|i| std::array::from_fn(|j| scale(base[i][j], inc[i][j], quality)));
+    if rating != [[0, 0]; 2] {
+        m.add(
+            name,
+            &format!("Item after local bases {base:?}, increases {inc:?}, {quality}% quality"),
+            false,
+            rating,
+        );
+    }
+    if item["sockets"]
+        .as_array()
+        .is_some_and(|s| s.iter().any(|r| r["state"] != "empty"))
+    {
+        m.partial = true;
+        m.notes
+            .push(format!("{name}: unverified socket effects not applied."));
+    }
+    Ok(())
+}
+
+pub(crate) fn evaluate_draft(
+    gear: &[Value],
+    passive_rows: &[crate::draft_sheet::PassiveInput],
+) -> R<Report> {
+    let mut m = Model::new(Options::default())?;
+    for node in passive_rows {
+        let source = format!("{} · #{}", node.name, node.id);
+        for line in node
+            .stats
+            .iter()
+            .flat_map(|text| text.lines())
+            .map(str::trim)
+        {
+            if m.line(&source, line)? {
+                crate::passive_coverage::record(&mut m.applied_passives, &node.id, line);
+            } else if relevant(line) {
+                m.partial = true;
+                m.notes.push(format!(
+                    "{source}: not included in the defence subtotal: {line}"
+                ));
+            }
+        }
+    }
+    let mut seen = BTreeSet::new();
+    for item in gear {
+        let name = item["name"].as_str().unwrap_or("Equipment");
+        let Some(slot) = item["slot"].as_str() else {
+            // Callers without a trusted slot cannot contribute local or global
+            // ratings. Record the omission rather than attaching the item to
+            // an invented slot.
+            m.partial = true;
+            m.notes.push(format!(
+                "{name}: equipment slot is not verified for defence."
+            ));
+            continue;
+        };
+        if !seen.insert(slot) {
+            return Err("Duplicate equipment slot.");
+        }
+        if ["life", "mana"].contains(&slot) || slot.starts_with("charm") {
+            continue;
+        }
+        if !EQUIPMENT.contains(&slot) || item["catalog_base_units"] != true {
+            m.partial = true;
+            m.notes
+                .push(format!("{name}: no verified planned base properties."));
+            continue;
+        }
+        let mut stats = Vec::new();
+        for field in ["fixed_implicit_stats", "craft_stats", "socket_stats"] {
+            if field == "craft_stats" && item["craft_exact"] != true {
+                continue;
+            }
+            for entry in item[field].as_array().into_iter().flatten() {
+                let key = entry[0].as_str().ok_or("Malformed draft item stat ID.")?;
+                if typed(key).is_some() {
+                    stats.push(entry.clone());
+                } else if relevant(key) {
+                    m.partial = true;
+                    m.notes
+                        .push(format!("{name}: unmodeled defence stat {key}."));
+                }
+            }
+        }
+        if item["rarity"] == "Unique"
+            && (item["lines"].is_null() || lines(item, "lines").any(relevant))
+        {
+            m.partial = true;
+            m.notes.push(format!(
+                "{name}: unselected unique defence rolls are not included."
+            ));
+        }
+        if mode(slot) && item["quality"].is_null() {
+            m.partial = true;
+            m.notes
+                .push(format!("{name}: no quality added; no quality is recorded."));
+        }
+        planned_item(
+            &mut m,
+            &serde_json::json!({
+                "properties": item["properties"], "stats": stats, "quality": item["quality"],
+            }),
+            name,
+            slot,
+            &[],
+        )?;
+    }
+    m.notes.push(
+        "Armour and Evasion Rating are verified subtotals; block and mitigation are not derived."
+            .into(),
+    );
+    Ok(m.finish())
+}
+
 fn lines<'a>(item: &'a Value, k: &str) -> impl Iterator<Item = &'a str> {
     item[k]
         .as_array()
@@ -623,5 +723,52 @@ mod tests {
         );
         c["slots"]["body"]["properties"]["Armour"] = json!({"min":435,"max":439});
         assert!(evaluate_capture(&c, CaptureSet::II, Options::default()).is_err());
+    }
+}
+
+#[cfg(test)]
+mod shared_draft_tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn exact_armour_evasion_inputs_match_across_formats_without_double_scaling() {
+        let properties = json!({"armour":{"min":100,"max":120},"evasion":40});
+        let stats = json!([
+            ["local_base_armour", 10, "+10 local Armour"],
+            ["local_armour_+%", 50, "50% increased local Armour"]
+        ]);
+        let armour = "Metadata/Items/Armours/Helmets/FourHelmetInt8Endgame";
+        let mut snapshot = crate::planned();
+        snapshot["items"] = json!([{
+            "id":armour,"name":"Test helmet","slot":"head","properties":properties,
+            "stats":stats,"quality":20
+        }]);
+        snapshot["tree"] =
+            json!([{"id":"test-arm","name":"Training", "stats":["50% increased Armour"]}]);
+        snapshot["instill"] = Value::Null;
+        let draft_nodes = [crate::draft_sheet::PassiveInput {
+            id: "test-arm".into(),
+            name: "Training".into(),
+            stats: vec!["50% increased Armour".into()],
+        }];
+        let draft_gear = json!({
+            "id":armour,"name":"Test helmet","slot":"head","properties":properties,
+            "craft_stats":stats,"quality":20,"craft_exact":true,"catalog_base_units":true
+        });
+        let old = evaluate(&snapshot, Options::default()).unwrap();
+        let same = evaluate_draft(std::slice::from_ref(&draft_gear), &draft_nodes).unwrap();
+        assert_eq!((same.armour, same.evasion), ([297, 351], [55; 2]));
+        assert_eq!((same.armour, same.evasion), (old.armour, old.evasion));
+        assert_eq!(same.applied_passives, old.applied_passives);
+        let mut unknown = draft_gear.clone();
+        unknown["craft_exact"] = json!(false);
+        unknown["quality"] = Value::Null;
+        let base = evaluate_draft(&[unknown], &draft_nodes).unwrap();
+        assert!(base.partial);
+        assert_eq!((base.armour, base.evasion), ([150, 180], [47; 2]));
+        let mut final_rating = draft_gear;
+        final_rating["properties"] = json!({"Armour":198,"Evasion Rating":48});
+        assert!(evaluate_draft(&[final_rating], &draft_nodes).is_err());
     }
 }

@@ -70,6 +70,7 @@ pub struct Sheet {
     /// Sums of selected ordinary item base Armour/Evasion/Energy Shield.
     /// These are not final character defences.
     pub item_bases: [[i64; 2]; 4],
+    pub defences: Result<crate::defences::Report, &'static str>,
     pub sources: Vec<String>,
     pub omitted: Vec<String>,
     pub omitted_passives: Vec<crate::passive_coverage::OmittedLine>,
@@ -444,6 +445,14 @@ pub fn evaluate(i: Input<'_>) -> Result<Sheet, &'static str> {
         sources.push(mods.mana_recovery.inherent_description().into());
         mods.mana_recovery.per_second(mana as f64, 0.0, 0.0)
     });
+    let defences = crate::defences::evaluate_draft(i.gear, i.ordinary);
+    if let Ok(verified) = &defences {
+        omitted_passives.retain(|row| {
+            !verified
+                .applied_passives
+                .contains(&(row.id.clone(), row.text.clone()))
+        });
+    }
     Ok(Sheet {
         attributes,
         known_life: max_life,
@@ -459,6 +468,7 @@ pub fn evaluate(i: Input<'_>) -> Result<Sheet, &'static str> {
         resistance_contributions: core.resistances.map(|r| r.uncapped[0]),
         max_resistance_contributions: mods.character.maximum_resistance,
         item_bases: bases,
+        defences,
         sources,
         omitted,
         omitted_passives,

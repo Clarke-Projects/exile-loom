@@ -19,10 +19,12 @@ skill groups and ordinary snapshot skill groups call the same headless
 adapters. The reviewed legacy advanced spell, minion, and character-sheet
 paths remain until the common service can reproduce their verified results.
 The shared Character Stats core now handles recognized attributes, resistance
-contributions and caps, maximum Life/Mana, and Mana regeneration from scoped
-inputs. Drafts show a sourced unconditional Mana regeneration subtotal once
-level is known. Conditional recovery, final defences, and Spirit reservation
-coverage are still incomplete across save formats.
+contributions and caps, maximum Life/Mana, Mana regeneration and planned
+Armour/Evasion from scoped inputs. Drafts show sourced unconditional recovery
+and verified defence subtotals. Both formats show allocated lines outside
+their current sheet calculation. Conditional recovery, final Energy Shield,
+Spirit reservation, and special redirects are still incomplete across save
+formats.
 
 One row per domain. A domain has exactly one owning module; every page that shows the domain mounts that module. Forking a second editor/view/panel for the same domain is prohibited.
 
