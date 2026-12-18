@@ -55,7 +55,6 @@ struct Mods {
     spirit: f64,
     spirit_inc: f64,
     mana_recovery: crate::mana_recovery::ManaRecovery,
-    mana_from_life: f64,
     flask_amount: f64,
     flask_rate: f64,
     flask_mana_rate: f64,
@@ -480,9 +479,13 @@ fn rates(
             "Selected Clarity active: +{clarity}% Mana regeneration"
         ));
     }
-    let mana_regen =
-        m.mana_recovery
-            .per_second(mana, life * m.mana_from_life / 100.0, presence + clarity);
+    let mana_regen = m
+        .mana_recovery
+        .per_second(Some(mana), Some(life), presence + clarity)
+        .ok_or("Verified resource pools are required for Mana regeneration.")?;
+    if let Some(description) = m.mana_recovery.life_description(Some(life)) {
+        sources.push(description);
+    }
     let flask = items
         .iter()
         .find(|i| i["slot"] == "mana")

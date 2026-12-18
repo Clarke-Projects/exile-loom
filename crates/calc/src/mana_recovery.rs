@@ -6,6 +6,7 @@ pub(crate) struct ManaRecovery {
     pub recovery_rate: f64,
     per_second_pct: f64,
     per_second_flat: f64,
+    per_second_max_life_pct: f64,
     no_inherent: bool,
     cannot_regenerate: bool,
 }
@@ -47,6 +48,15 @@ impl ManaRecovery {
             }
             _ => {}
         }
+        if let Some(value) = lower
+            .strip_prefix("regenerate mana equal to ")
+            .and_then(|line| line.strip_suffix("% of maximum life per second"))
+            .and_then(|number| number.parse::<u16>().ok())
+            .filter(|value| *value <= 1000)
+        {
+            self.per_second_max_life_pct += f64::from(value);
+            return true;
+        }
         let Some((number, effect)) = lower.split_once("% ") else {
             return false;
         };
@@ -70,21 +80,48 @@ impl ManaRecovery {
         self.typed(key, value)
     }
 
-    /// Percentage increases to regeneration and to recovery are separate
-    /// factors. Additional Mana regenerated as a function of Life and
-    /// conditional increases must be supplied explicitly by the caller.
-    pub(crate) fn per_second(self, maximum_mana: f64, from_life: f64, conditional: f64) -> f64 {
+    /// Life-derived regeneration is a flat BASE term. PoB2 v0.26.0
+    /// CalcDefence L1616–1633 sums Regen and RecoveryRate INC together.
+    /// No-inherent suppresses only the default maximum-Mana base.
+    pub(crate) fn per_second(
+        self,
+        maximum_mana: Option<f64>,
+        maximum_life: Option<f64>,
+        conditional: f64,
+    ) -> Option<f64> {
         if self.cannot_regenerate {
-            return 0.0;
+            return Some(0.0);
         }
+        let scaled_pool = |pool: Option<f64>, percent: f64| {
+            if percent == 0.0 {
+                Some(0.0)
+            } else {
+                pool.filter(|value| value.is_finite() && *value >= 0.0)
+                    .map(|value| value * percent / 100.0)
+            }
+        };
         let inherent = if self.no_inherent { 0.0 } else { 4.0 };
-        let base = (maximum_mana * (inherent + self.per_second_pct) / 100.0
-            + self.per_second_flat
-            + from_life)
-            .max(0.0);
-        let factor = |percent: f64| (1.0_f64 + percent / 100.0).max(0.0);
-        let per_second = base * factor(self.increased + conditional) * factor(self.recovery_rate);
-        ((per_second + 1e-8) * 10.0).round() / 10.0
+        let mana = scaled_pool(maximum_mana, inherent + self.per_second_pct)?;
+        let life = scaled_pool(maximum_life, self.per_second_max_life_pct)?;
+        let base = (mana + self.per_second_flat + life).max(0.0);
+        let factor = (1.0 + (self.increased + conditional + self.recovery_rate) / 100.0).max(0.0);
+        Some(((base * factor + 1e-8) * 10.0).round() / 10.0)
+    }
+
+    pub(crate) fn life_description(self, maximum_life: Option<f64>) -> Option<String> {
+        if self.per_second_max_life_pct == 0.0 || self.cannot_regenerate {
+            return None;
+        }
+        let percent = self.per_second_max_life_pct;
+        Some(match maximum_life {
+            Some(life) => format!(
+                "Mana regeneration from maximum Life: {:.1}/s base ({percent}% of {life} Life).",
+                life * percent / 100.0
+            ),
+            None => {
+                "Mana regeneration from maximum Life unavailable: maximum Life is unknown.".into()
+            }
+        })
     }
 
     pub(crate) fn inherent_description(self) -> &'static str {
@@ -95,5 +132,30 @@ impl ManaRecovery {
         } else {
             "Inherent Mana regeneration: 4% of maximum Mana per second."
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn exact_life_regen_is_base_not_inherent_and_adds_recovery_increases() {
+        let mut regen = ManaRecovery::default();
+        assert!(regen.passive("Regenerate Mana equal to 6% of maximum Life per second"));
+        assert!(
+            !regen.passive(
+                "Regenerate Mana equal to 6% of maximum Life per second while Hit Recently"
+            )
+        );
+        assert_eq!(regen.per_second(Some(250.), Some(1770.), 0.), Some(116.2));
+        assert!(regen.passive("No inherent Mana Regeneration"));
+        assert_eq!(regen.per_second(None, Some(1770.), 0.), Some(106.2));
+        assert_eq!(regen.per_second(Some(250.), None, 0.), None);
+        assert!(regen.typed("mana_regeneration_rate_+%", 50.));
+        assert!(regen.typed("mana_recovery_rate_+%", 25.));
+        assert_eq!(regen.per_second(Some(250.), Some(1770.), 0.), Some(185.9));
+        assert_eq!(regen.per_second(Some(250.), Some(1770.), 10.), Some(196.5));
+        assert!(regen.passive("You cannot Regenerate Mana"));
+        assert_eq!(regen.per_second(None, None, 0.), Some(0.));
     }
 }

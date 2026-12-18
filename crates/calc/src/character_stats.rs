@@ -358,10 +358,86 @@ mod tests {
             assert_eq!(draft.known_mana_regen, Some(expected));
             assert_eq!(saved.mana_regen, [expected; 2]);
         };
-        assert_rate(&passive, &mut snapshot, 20.3);
+        assert_rate(&passive, &mut snapshot, 21.0);
         passive[0].1.push("No inherent Mana Regeneration".into());
-        assert_rate(&passive, &mut snapshot, 2.6);
+        assert_rate(&passive, &mut snapshot, 2.7);
         passive[0].1.push("You cannot Regenerate Mana".into());
         assert_rate(&passive, &mut snapshot, 0.0);
+    }
+    #[test]
+    fn exact_soulless_form_resource_contribution_is_shared_and_needs_known_life() {
+        let official_lines = [
+            "10% of Damage taken bypasses [EnergyShield|Energy Shield]",
+            "No inherent Mana Regeneration",
+            "Regenerate Mana equal to 6% of maximum Life per second",
+        ];
+        let draft_node = || draft_sheet::PassiveInput {
+            id: "33570".into(),
+            name: "Soulless Form".into(),
+            stats: official_lines.map(str::to_owned).to_vec(),
+        };
+        let campaign = Totals {
+            maximum_life_flat: 540,
+            ..Default::default()
+        };
+        let draft = |ordinary, level, unassigned| {
+            draft_sheet::evaluate(draft_sheet::Input {
+                class: [7, 7, 15],
+                level,
+                chosen: [0; 3],
+                unassigned,
+                ordinary,
+                campaign,
+                mana_from_one_sixth_of_life: false,
+                gear: crate::skill_system::GearContext::from_recorded(&[]),
+            })
+        };
+        let rows = [draft_node()];
+        let sheet = draft(&rows, Some(100), 0).unwrap();
+        assert_eq!(sheet.known_life, Some(1770));
+        assert_eq!(sheet.known_mana_regen, Some(106.2));
+        assert!(
+            sheet
+                .sources
+                .iter()
+                .any(|source| source.contains("106.2/s base (6% of 1770 Life)"))
+        );
+        assert!(
+            sheet
+                .omitted_passives
+                .iter()
+                .any(|source| source.text.contains("bypasses"))
+        );
+        assert_eq!(draft(&rows, None, 0).unwrap().known_mana_regen, None);
+        let incomplete = draft(&rows, Some(100), 1).unwrap();
+        assert_eq!(incomplete.known_mana_regen, None);
+        assert!(
+            incomplete
+                .sources
+                .iter()
+                .any(|source| source.contains("maximum Life is unknown"))
+        );
+        assert!(draft(&[draft_node(), draft_node()], Some(100), 0).is_err());
+
+        // The legacy snapshot engine remains gated to its reviewed schema.
+        // Replay the exact stat line in a neutral fixture of that format.
+        let mut snapshot = crate::planned();
+        snapshot["level"] = json!(100);
+        snapshot["items"] = json!([]);
+        snapshot["gems"] = json!([]);
+        snapshot["instill"] = serde_json::Value::Null;
+        snapshot["tree"] = json!([{"id":"33570","name":"Soulless Form","stats":official_lines}]);
+        let saved =
+            recovery::evaluate_with_campaign(&snapshot, Default::default(), campaign).unwrap();
+        assert_eq!(saved.maximum_life, 1770.);
+        assert_eq!(saved.mana_regen, [106.2; 2]);
+        assert!(
+            saved
+                .applied_passives
+                .contains(&("33570".into(), official_lines[2].into()))
+        );
+        let duplicate = snapshot["tree"][0].clone();
+        snapshot["tree"].as_array_mut().unwrap().push(duplicate);
+        assert!(recovery::evaluate_with_campaign(&snapshot, Default::default(), campaign).is_err());
     }
 }

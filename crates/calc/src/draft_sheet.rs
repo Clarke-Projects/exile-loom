@@ -288,7 +288,11 @@ pub fn evaluate(i: Input<'_>) -> Result<Sheet, &'static str> {
         )
     };
     let mut omitted_passives = Vec::new();
+    let mut seen_nodes = std::collections::BTreeSet::new();
     for node in i.ordinary {
+        if !seen_nodes.insert(node.id.as_str()) {
+            return Err("Duplicate passive in character stat input.");
+        }
         for line in node
             .stats
             .iter()
@@ -517,10 +521,20 @@ pub fn evaluate(i: Input<'_>) -> Result<Sheet, &'static str> {
         });
         (Some(life as i64), Some(mana as i64))
     });
-    let known_mana_regen = max_mana.map(|mana| {
+    let mana = max_mana.map(|value| value as f64);
+    // A generic unassigned attribute may become Strength; the current
+    // maximum Life subtotal cannot then establish a Life-derived base.
+    let life = (i.unassigned == 0)
+        .then_some(max_life)
+        .flatten()
+        .map(|value| value as f64);
+    let known_mana_regen = mods.mana_recovery.per_second(mana, life, 0.0);
+    if known_mana_regen.is_some() {
         sources.push(mods.mana_recovery.inherent_description().into());
-        mods.mana_recovery.per_second(mana as f64, 0.0, 0.0)
-    });
+    }
+    if let Some(description) = mods.mana_recovery.life_description(life) {
+        sources.push(description);
+    }
     let defences = crate::defences::evaluate_draft(gear, i.ordinary);
     if let Ok(verified) = &defences {
         omitted_passives.retain(|row| {

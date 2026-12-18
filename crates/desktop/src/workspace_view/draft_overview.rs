@@ -234,9 +234,15 @@ pub(super) fn known_sheet(build: &Build, ctrl: &Controller) -> gtk::Box {
             let mana_regen = r.and_then(|r| r.known_mana_regen);
             if mana_regen.is_some() {
                 sources.push("Verified unconditional subtotal. Unmodeled Mana and conditional recovery effects are not included.".into());
-            } else {
+            } else if workspace.level.is_none()
+                && !sources
+                    .iter()
+                    .any(|source| source.contains("maximum Life is unknown"))
+            {
                 sources
                     .push("Record a level to show a verified Mana regeneration subtotal.".into());
+            } else if sources.is_empty() {
+                sources.push("The required resource pools are not verified for this Mana regeneration subtotal.".into());
             }
             let value = mana_regen.map_or_else(|| "—".into(), |n| format!("{n:.1}/s"));
             let row = stat("Mana regen", &value, "", sources, "");
@@ -733,6 +739,56 @@ pub fn overview(
 #[cfg(test)]
 mod stats_layout_tests {
     use super::*;
+
+    #[test]
+    #[ignore = "requires a local GTK display"]
+    fn native_lich_soulless_form_calculates_life_based_mana_regeneration() {
+        gtk::init().unwrap();
+        let db = Rc::new(builds::Store::memory().unwrap());
+        let release = catalog::default_release();
+        let build = db
+            .create("Lich resource QA", "Witch", "Lich", false)
+            .unwrap();
+        let mut workspace = builds::drafts::Workspace::default();
+        workspace.level = Some(60);
+        db.save_workspace(build.id, 0, &workspace, &release)
+            .unwrap();
+        let ctrl = Controller::open(&build, &release, db.clone(), Rc::new(|_| {})).unwrap();
+        let graph = ctrl.route_graph().unwrap();
+        let empty = passives::RouteState::default();
+        let path = graph.shortest_route(&empty, "33570").unwrap().unwrap();
+        let allocated = graph.apply_route(&empty, &path).unwrap();
+        assert!(allocated.ascendancy.contains("33570"));
+        db.save_route_at(build.id, 0, &allocated.to_json(), &release)
+            .unwrap();
+        fn labels(w: &gtk::Widget, selected: bool, rows: &mut Vec<String>) {
+            let selected = selected || w.widget_name() == "overview-stat-mana-regen";
+            if selected && let Some(label) = w.downcast_ref::<gtk::Label>() {
+                rows.push(label.text().to_string());
+            }
+            let mut cursor = w.first_child();
+            while let Some(child) = cursor {
+                labels(&child, selected, rows);
+                cursor = child.next_sibling();
+            }
+        }
+        let sheet = known_sheet(&build, &ctrl);
+        let mut rows = Vec::new();
+        labels(sheet.upcast_ref(), false, &mut rows);
+        // Level 60 Witch base life = 750; the ascendancy's 3% travel node
+        // floors the legal allocated Life pool to 772 before Soulless Form.
+        assert!(rows.iter().any(|row| row == "46.3/s"), "{rows:?}");
+        ctrl.edit(|w, _| {
+            w.level = None;
+            Ok(())
+        })
+        .unwrap();
+        let unknown = known_sheet(&build, &ctrl);
+        rows.clear();
+        labels(unknown.upcast_ref(), false, &mut rows);
+        assert!(rows.iter().any(|row| row == "—"), "{rows:?}");
+        assert!(!rows.iter().any(|row| row == "0.0/s"), "{rows:?}");
+    }
 
     #[test]
     #[ignore = "requires a local GTK display"]
