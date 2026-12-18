@@ -293,7 +293,7 @@ fn draft_character(
     let base = ctrl.base_attributes()?;
     let mut w = ctrl.snapshot();
     if let Some(set) = set {
-        w.weapon_view = set.clamp(1, 2);
+        w.weapon_view = set;
     }
     let data = ctrl.tree_data()?;
     let graph = ctrl.route_graph()?;
@@ -373,6 +373,7 @@ fn draft_character(
         .map(|(_, v)| calc::campaign::evaluate(&v).map(|p| p.totals))
         .transpose()?
         .unwrap_or_default();
+    let active_set = calc::skill_system::ActiveWeaponSet::try_from(w.weapon_view)?;
     let items = w.calculation_items(&ctrl.release);
     let mut result = calc::draft_sheet::evaluate(calc::draft_sheet::Input {
         class: base,
@@ -382,7 +383,7 @@ fn draft_character(
         ordinary: &ordinary,
         campaign,
         mana_from_one_sixth_of_life: active.contains(calc::BEIDATS_GAZE_PASSIVE),
-        gear: &items,
+        gear: calc::skill_system::GearContext::from_selected_set(active_set, &items),
     })?;
     if let Some(scope) = route_label {
         result.sources.push(format!(

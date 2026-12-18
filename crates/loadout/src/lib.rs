@@ -42,6 +42,26 @@ impl Slot {
         Self::Charm2,
         Self::Charm3,
     ];
+    /// Legacy calculation rows have stable slot keys distinct from the save schema.
+    pub fn calculation_key(self) -> &'static str {
+        match self {
+            Self::MainHand => "main",
+            Self::OffHand => "off",
+            Self::Helmet => "head",
+            Self::Body => "body",
+            Self::Gloves => "gloves",
+            Self::Boots => "boots",
+            Self::Belt => "belt",
+            Self::Amulet => "amulet",
+            Self::RingLeft => "ring1",
+            Self::RingRight => "ring2",
+            Self::LifeFlask => "life",
+            Self::ManaFlask => "mana",
+            Self::Charm1 => "charm1",
+            Self::Charm2 => "charm2",
+            Self::Charm3 => "charm3",
+        }
+    }
     pub fn key(self) -> &'static str {
         match self {
             Self::MainHand => "mainHand",

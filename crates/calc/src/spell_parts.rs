@@ -144,7 +144,8 @@ pub fn evaluate(b: &Value, spell: PlayerSpell) -> Result<SpellReport, &'static s
             rune.item_name, rune.socket_number, rune.rune_name, rune.source_label
         ));
     }
-    for item in &gear.items {
+    let equipment = crate::skill_system::GearContext::checked_recorded(&gear.items)?;
+    for item in equipment.wearer_rows() {
         for stat in item["stats"]
             .as_array()
             .ok_or("Missing audited item stats")?

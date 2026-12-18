@@ -400,7 +400,7 @@ pub(super) fn passive_coverage_panel(omitted: &[calc::passive_coverage::OmittedL
     expander.set_child(Some(&scroll));
     if omitted
         .iter()
-        .any(|row| row.id == calc::passive_coverage::NECROMANTIC_TALISMAN)
+        .any(calc::passive_coverage::OmittedLine::is_necromantic_talisman_ownership)
     {
         let warning = note_line(
             "Necromantic Talisman is not modeled here. The sheet still counts the equipped amulet on the player; it does not transfer those bonuses to minions.",

@@ -53,6 +53,40 @@ impl<'a> GearContext<'a> {
         Self { rows, scope }
     }
 
+    /// Legacy recorded builds have no active-set selector, but still must
+    /// contain at most one owner record per exact equipment position.
+    /// This validates identity/shape, not the mod rolls or item ID.
+    pub fn from_snapshot(snapshot: &'a Value) -> Result<Self, &'static str> {
+        Self::checked_recorded(
+            snapshot["items"]
+                .as_array()
+                .ok_or("Missing recorded equipment.")?,
+        )
+    }
+
+    pub(crate) fn checked_recorded(rows: &'a [Value]) -> Result<Self, &'static str> {
+        let mut seen = std::collections::BTreeSet::new();
+        for row in rows {
+            let slot = row["slot"]
+                .as_str()
+                .ok_or("Recorded equipment is missing a slot.")?;
+            if !loadout::Slot::ALL
+                .into_iter()
+                .any(|known| known.calculation_key() == slot)
+            {
+                return Err("Unknown recorded equipment slot.");
+            }
+            if !seen.insert(slot) {
+                return Err("Duplicate recorded equipment slot.");
+            }
+        }
+        Ok(Self::from_recorded(rows))
+    }
+
+    pub(crate) fn validate_slots(self) -> Result<(), &'static str> {
+        Self::checked_recorded(self.rows).map(|_| ())
+    }
+
     pub fn from_recorded(rows: &'a [Value]) -> Self {
         Self {
             rows,

@@ -262,7 +262,9 @@ mod tests {
                 ..Default::default()
             },
             mana_from_one_sixth_of_life: false,
-            gear: &[json!({"slot":"amulet","craft_exact":true,"craft_stats":stats})],
+            gear: crate::skill_system::GearContext::from_recorded(&[
+                json!({"slot":"amulet","craft_exact":true,"craft_stats":stats}),
+            ]),
         })
         .unwrap();
         let snapshot_exact = requirements::evaluate(&snapshot, options).unwrap();
@@ -343,7 +345,7 @@ mod tests {
                 ordinary: &draft_passives,
                 campaign,
                 mana_from_one_sixth_of_life: false,
-                gear: &gear,
+                gear: crate::skill_system::GearContext::from_recorded(&gear),
             })
             .unwrap();
             let saved = recovery::evaluate_with_campaign(

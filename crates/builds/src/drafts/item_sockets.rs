@@ -678,7 +678,10 @@ mod tests {
                 ordinary: &[],
                 campaign: Default::default(),
                 mana_from_one_sixth_of_life: false,
-                gear: &w.items(&path),
+                gear: calc::skill_system::GearContext::from_selected_set(
+                    calc::skill_system::ActiveWeaponSet::try_from(w.weapon_view).unwrap(),
+                    &w.items(&path),
+                ),
             })
             .unwrap()
             .resistance_contributions[0]

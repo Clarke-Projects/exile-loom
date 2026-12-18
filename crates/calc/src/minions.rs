@@ -354,7 +354,8 @@ fn passive(m: &mut Mods, raw: &str, src: &str, o: MinionOptions) {
 fn modifiers(b: &Value, o: MinionOptions) -> Result<Mods, &'static str> {
     let mut m = Mods::default();
     let mut slots = BTreeSet::new();
-    for item in b["items"].as_array().ok_or("Missing minion equipment")? {
+    let equipment = crate::skill_system::GearContext::from_snapshot(b)?;
+    for item in equipment.wearer_grant_sources() {
         let slot = text(item, "slot");
         if slot.is_empty() || !slots.insert(slot) {
             return Err("Missing or repeated equipment slot in minion input");

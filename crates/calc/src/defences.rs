@@ -317,7 +317,8 @@ pub fn evaluate(b: &Value, o: Options) -> R<Report> {
         }
     }
     let mut seen = BTreeSet::new();
-    for item in b["items"].as_array().ok_or("Missing planned equipment.")? {
+    let equipment = crate::skill_system::GearContext::from_snapshot(b)?;
+    for item in equipment.wearer_rows() {
         let slot = item["slot"].as_str().ok_or("Item has no slot.")?;
         if !seen.insert(slot) {
             return Err("Duplicate equipment slot.");

@@ -1,0 +1,21 @@
+# Equipment ownership and the T8 redirect
+
+A calculation receives one selected weapon-set projection or a recorded snapshot; the snapshot is never relabelled as Set I. Row slot identity is distinct from the persisted loadout key. The current mechanic still treats ordinary item bonuses as wearer-owned, and reads only explicitly supported grants for minions. A minion-only effect on the player's equipment is not equivalent to equipping that item on the minion.
+
+The native Character Stats sheet and its derived ratings use the same scoped input as native shared skills. The legacy planned Entangle, Vines/Storm, minion, recovery, requirement, armour/evasion and freeze reports enter through the checked recorded boundary. Checked snapshots reject duplicate, missing and unknown slots. The boundary does not authenticate modifier rolls; existing provenance and exact-roll gates remain in each consumer. Historical observed in-game sheets remain evidence, not recomputed equipment.
+
+## Necromantic Talisman
+
+The official tree pin `73854d1d3484e99dac5a4f82f3b6e0ab9ee45c18` supplies keystone 39935. The omission warning matches its exact ID, name and stat line, including the native display variant. Path of Building Community PoE2 v0.26.0 [moves the amulet modifier list off the player](https://raw.githubusercontent.com/PathOfBuildingCommunity/PathOfBuilding-PoE2/v0.26.0/src/Modules/CalcSetup.lua#L1518) and [puts it in the minion modifier DB](https://raw.githubusercontent.com/PathOfBuildingCommunity/PathOfBuilding-PoE2/v0.26.0/src/Modules/CalcPerform.lua#L1274). Its item-granted skill collection is separate. This does not establish that item-granted skills, instilled passive allocation or effect conditions can be redirected with the same numeric transform.
+
+| Check | Evidence or open requirement |
+| --- | --- |
+| Canonical no-keystone draft/snapshot | Preserve existing readouts and exact weapon-set inputs. |
+| Scoped gear ownership | One slot at most; no merge across weapon sets; exact known slot IDs; original save schema unchanged. |
+| Allocated node 39935 | Draft and snapshot show the exact omitted effect; same-name/different-ID and same-ID/different-text are not accepted as the rule. |
+| Planned Lunar Amulet transfer, off/on/off | **Open**: wearer loses raw +50 Spirit, +189 flat Mana, +45% increased Spell Damage, +24% increased Cast Speed, +3 spell rank, +39 Crit Damage Bonus; compare to the unmodified snapshot and restore all values on deallocation. Test exact player resources and rank, not just DPS. |
+| Recipient applicability | **Open**: a spell minion can use applicable generic spell/cast modifiers; a physical basic attack cannot. Crit bonus must not be duplicated or granted to the player. Gem-level properties must not leak back to the player's summon-gem rank. |
+| Both sets; shared body slots | **Open**: persisted route-set selection must drive redirect eligibility while the same amulet remains visible in Equipment. |
+| Reservation, granted and instilled effects, conditional effects | **Open**: resolve independent provenance, characterize behavior from source and in-game/PoB evidence, and reject unsupported recipients instead of inventing results. |
+
+The redirect remains **disabled**. The report explicitly identifies it as unmodeled, not as a verified partial transfer.

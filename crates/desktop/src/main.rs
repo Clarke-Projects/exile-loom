@@ -1677,7 +1677,7 @@ mod session_tests {
                 ordinary: &[],
                 campaign: Default::default(),
                 mana_from_one_sixth_of_life: false,
-                gear: items,
+                gear: calc::skill_system::GearContext::from_recorded(items),
             })
             .unwrap()
         };
@@ -3688,7 +3688,7 @@ mod session_tests {
             ordinary: &[],
             campaign: Default::default(),
             mana_from_one_sixth_of_life: false,
-            gear: &gear,
+            gear: calc::skill_system::GearContext::from_recorded(&gear),
         })
         .unwrap();
         assert_eq!(sheet.known_spirit, 60);

@@ -283,7 +283,8 @@ fn rates(
         .and_then(|n| u8::try_from(n).ok())
         .and_then(crate::character_level::base_pools)
         .ok_or("Enter a character level from 1 to 100")?;
-    let items = b["items"].as_array().ok_or("Missing equipment")?;
+    let equipment = crate::skill_system::GearContext::from_snapshot(b)?;
+    let items = equipment.wearer_rows();
     let tree = b["tree"].as_array().ok_or("Missing passive tree")?;
     let mut m = Mods {
         primary: crate::character_stats::Modifiers {
@@ -531,7 +532,8 @@ pub fn evaluate_with_campaign(
     let mut reservations = Vec::new();
     let mut base_total = 0.;
     let mut spent = 0.;
-    let items = b["items"].as_array().ok_or("Missing equipment")?;
+    let equipment = crate::skill_system::GearContext::from_snapshot(b)?;
+    let items = equipment.wearer_rows();
     for (index, g) in b["gems"]
         .as_array()
         .ok_or("Missing skills")?

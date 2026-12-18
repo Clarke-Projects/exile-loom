@@ -13,6 +13,20 @@ pub struct OmittedLine {
     pub text: String,
 }
 
+impl OmittedLine {
+    /// Official pinned tree #39935, including the native display text after
+    /// the editor removes game markup. This identifies the omission only.
+    pub fn is_necromantic_talisman_ownership(&self) -> bool {
+        self.id == NECROMANTIC_TALISMAN
+            && self.name == "Necromantic Talisman"
+            && matches!(
+                self.text.trim(),
+                "All bonuses from [Equipped] Amulet apply to your [Minion|Minions] instead of you"
+                    | "All bonuses from Equipped Amulet apply to your Minions instead of you"
+            )
+    }
+}
+
 pub(crate) fn record(applied: &mut Applied, id: &str, text: &str) {
     applied.insert((id.into(), text.trim().into()));
 }
@@ -78,6 +92,25 @@ mod tests {
                 text: line.into()
             }]
         );
+        assert!(omissions[0].is_necromantic_talisman_ownership());
+        for (id, name, text) in [
+            ("40000", "Necromantic Talisman", line),
+            (NECROMANTIC_TALISMAN, "Different node", line),
+            (
+                NECROMANTIC_TALISMAN,
+                "Necromantic Talisman",
+                "Other amulet effect",
+            ),
+        ] {
+            assert!(
+                !OmittedLine {
+                    id: id.into(),
+                    name: name.into(),
+                    text: text.into()
+                }
+                .is_necromantic_talisman_ownership()
+            );
+        }
         let mut actual = crate::planned();
         actual["tree"]
             .as_array_mut()

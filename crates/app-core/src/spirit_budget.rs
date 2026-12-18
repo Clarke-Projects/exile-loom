@@ -320,7 +320,7 @@ mod tests {
             ordinary: &[],
             campaign: Default::default(),
             mana_from_one_sixth_of_life: false,
-            gear: &gear,
+            gear: calc::skill_system::GearContext::from_recorded(&gear),
         })
         .unwrap();
         draft_budget(w, root, &gear, &HitModifiers::default(), &sheet, false)

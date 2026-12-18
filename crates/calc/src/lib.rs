@@ -91,7 +91,8 @@ pub(crate) fn evaluate_entangle(b: &Value, fissure: bool) -> Result<Report, &'st
     {
         return Err("Calculator only accepts the reviewed Witch/Infernalist fixture");
     }
-    let items = b["items"].as_array().ok_or("Missing equipment")?;
+    let equipment = crate::skill_system::GearContext::from_snapshot(b)?;
+    let items = equipment.wearer_rows();
     let tree = b["tree"].as_array().ok_or("Missing passive tree")?;
     let mut groups = b["gems"]
         .as_array()
@@ -335,6 +336,38 @@ pub(crate) fn evaluate_entangle(b: &Value, fissure: bool) -> Result<Report, &'st
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn ambiguous_snapshot_gear_is_rejected_by_all_migrated_actor_projections() {
+        let mut fixture = planned();
+        let amulet = fixture["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["slot"] == "amulet")
+            .unwrap()
+            .clone();
+        fixture["items"].as_array_mut().unwrap().push(amulet);
+        let expected = "Duplicate recorded equipment slot.";
+        assert_eq!(evaluate(&fixture).err(), Some(expected));
+        assert_eq!(
+            recovery::evaluate(&fixture, Default::default()).err(),
+            Some(expected)
+        );
+        assert_eq!(
+            requirements::evaluate(&fixture, Default::default()).err(),
+            Some(expected)
+        );
+        assert_eq!(
+            defences::evaluate(&fixture, Default::default()).err(),
+            Some(expected)
+        );
+        assert_eq!(
+            minions::inspect(&fixture, Default::default()).err(),
+            Some(expected)
+        );
+        assert!(spell_parts::evaluate(&fixture, spell_parts::PlayerSpell::ThrashingVines).is_err());
+    }
+
     #[test]
     fn planned_entangle_and_resources_match() {
         let r = evaluate(&planned()).unwrap();

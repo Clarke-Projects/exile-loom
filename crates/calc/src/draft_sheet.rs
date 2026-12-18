@@ -92,7 +92,7 @@ pub struct Input<'a> {
     pub ordinary: &'a [PassiveInput],
     pub campaign: super::campaign::Totals,
     pub mana_from_one_sixth_of_life: bool,
-    pub gear: &'a [Value],
+    pub gear: crate::skill_system::GearContext<'a>,
 }
 
 const RESOURCE: [&str; 3] = ["maximum life", "maximum mana", "spirit"];
@@ -203,7 +203,9 @@ pub fn evaluate(i: Input<'_>) -> Result<Sheet, &'static str> {
     {
         return Err("Invalid base class, level or allocation range.");
     }
-    if i.gear.len() > loadout::Slot::ALL.len() {
+    i.gear.validate_slots()?;
+    let gear = i.gear.wearer_rows();
+    if gear.len() > loadout::Slot::ALL.len() {
         return Err("More items than equipment positions in the selected weapon set.");
     }
     // The public calculator accepts caller-supplied aggregates as well as validated
@@ -318,7 +320,7 @@ pub fn evaluate(i: Input<'_>) -> Result<Sheet, &'static str> {
         }
     }
     let mut bases = [[0_i64; 2]; 4];
-    for item in i.gear {
+    for item in gear {
         let name = item["name"].as_str().unwrap_or("Unnamed item");
         if matches!(
             item["category"].as_str(),
@@ -496,7 +498,7 @@ pub fn evaluate(i: Input<'_>) -> Result<Sheet, &'static str> {
             }
         }
     }
-    if !i.gear.is_empty() {
+    if !gear.is_empty() {
         omitted.push("Only recorded ordinary rolls and supported fixed template modifiers are counted. Quality, missing rolls and unsupported effects are not inferred.".into());
     }
     let core = character_stats::project([mods.character; 2]);
@@ -519,7 +521,7 @@ pub fn evaluate(i: Input<'_>) -> Result<Sheet, &'static str> {
         sources.push(mods.mana_recovery.inherent_description().into());
         mods.mana_recovery.per_second(mana as f64, 0.0, 0.0)
     });
-    let defences = crate::defences::evaluate_draft(i.gear, i.ordinary);
+    let defences = crate::defences::evaluate_draft(gear, i.ordinary);
     if let Ok(verified) = &defences {
         omitted_passives.retain(|row| {
             !verified
@@ -527,11 +529,8 @@ pub fn evaluate(i: Input<'_>) -> Result<Sheet, &'static str> {
                 .contains(&(row.id.clone(), row.text.clone()))
         });
     }
-    let energy_shield = crate::energy_shield::evaluate_draft(
-        i.gear,
-        i.ordinary,
-        max_life.map(|value| value as f64),
-    );
+    let energy_shield =
+        crate::energy_shield::evaluate_draft(gear, i.ordinary, max_life.map(|value| value as f64));
     if let Ok(verified) = &energy_shield {
         omitted_passives.retain(|row| {
             !verified
@@ -579,10 +578,7 @@ pub fn evaluate(i: Input<'_>) -> Result<Sheet, &'static str> {
         spirit_pool,
         spirit_efficiency: mods.spirit_efficiency,
         spirit_efficiency_verified,
-        periodic_life_recovery: i
-            .gear
-            .iter()
-            .find_map(PeriodicLifeRecovery::equipped_record),
+        periodic_life_recovery: gear.iter().find_map(PeriodicLifeRecovery::equipped_record),
         cast_speed_increased: mods.cast_speed,
         minion_damage_increased: mods.minion_damage,
         resistance_contributions: core.resistances.map(|r| r.uncapped[0]),
@@ -614,7 +610,7 @@ mod tests {
                 ordinary: &[],
                 campaign,
                 mana_from_one_sixth_of_life: false,
-                gear: &[],
+                gear: crate::skill_system::GearContext::from_recorded(&[]),
             })
             .unwrap_err(),
             "Campaign contribution is outside the calculator input range."
@@ -637,7 +633,7 @@ mod tests {
                 ordinary: &passive,
                 campaign,
                 mana_from_one_sixth_of_life: false,
-                gear: &[],
+                gear: crate::skill_system::GearContext::from_recorded(&[]),
             })
             .unwrap()
         };
@@ -753,7 +749,7 @@ mod tests {
                 ..Default::default()
             },
             mana_from_one_sixth_of_life: false,
-            gear: &gear,
+            gear: crate::skill_system::GearContext::from_recorded(&gear),
         })
         .unwrap();
         assert_eq!(r.attributes, [12, 7, 20]);

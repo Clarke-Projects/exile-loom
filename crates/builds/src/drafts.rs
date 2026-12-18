@@ -122,23 +122,7 @@ impl<'a> Catalog<'a> {
         let (item, base, kind) = self.gear_info(id)?;
         let base_d: Value = serde_json::from_str(&base.detail).ok()?;
         let item_d: Value = serde_json::from_str(&item.detail).ok()?;
-        let slot = match slot {
-            loadout::Slot::MainHand => "main",
-            loadout::Slot::OffHand => "off",
-            loadout::Slot::Helmet => "head",
-            loadout::Slot::Body => "body",
-            loadout::Slot::Gloves => "gloves",
-            loadout::Slot::Boots => "boots",
-            loadout::Slot::Belt => "belt",
-            loadout::Slot::Amulet => "amulet",
-            loadout::Slot::RingLeft => "ring1",
-            loadout::Slot::RingRight => "ring2",
-            loadout::Slot::LifeFlask => "life",
-            loadout::Slot::ManaFlask => "mana",
-            loadout::Slot::Charm1 => "charm1",
-            loadout::Slot::Charm2 => "charm2",
-            loadout::Slot::Charm3 => "charm3",
-        };
+        let slot = slot.calculation_key();
         let external_unique = kind == ItemKind::Unique
             && item_d["currentTemplate"]["source"]
                 .as_str()
@@ -1131,7 +1115,7 @@ mod crafted_tests {
                 ordinary: &[],
                 campaign: Default::default(),
                 mana_from_one_sixth_of_life: false,
-                gear,
+                gear: calc::skill_system::GearContext::from_recorded(gear),
             })
             .unwrap()
         };

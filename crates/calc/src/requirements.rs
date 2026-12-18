@@ -136,7 +136,8 @@ pub fn evaluate(b: &Value, options: Options) -> Result<Report, &'static str> {
         }
     }
     let tree = b["tree"].as_array().ok_or("Missing tree allocation")?;
-    let items = b["items"].as_array().ok_or("Missing equipment")?;
+    let equipment = crate::skill_system::GearContext::from_snapshot(b)?;
+    let items = equipment.wearer_rows();
     let gs = b["gems"].as_array().ok_or("Missing gems")?;
     let mut m = [Modifiers::default(), Modifiers::default()];
     for side in &mut m {
