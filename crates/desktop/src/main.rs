@@ -36,6 +36,7 @@ mod reading_view;
 mod skill_browser;
 mod skill_layout;
 mod spectre_view;
+mod startup_timing;
 mod weapon_view;
 mod workspace_view;
 use catalog::{Entry, Module};
@@ -646,6 +647,7 @@ fn render_window(
     gamepad_enabled: bool,
     existing_store: Option<Rc<builds::Store>>,
 ) {
+    let compose_phase = startup_timing::phase("compose_window");
     build_view::set_overview_release(p);
     let outer = vertical(0);
     let stack = gtk::Stack::builder()
@@ -654,8 +656,13 @@ fn render_window(
         .vhomogeneous(false)
         .build();
     outer.append(&stack);
-    match catalog::verify(p) {
+    let verification = {
+        let _phase = startup_timing::phase("verify_catalog");
+        catalog::verify(p)
+    };
+    match verification {
         Ok(()) => {
+            let store_phase = startup_timing::phase("open_build_store");
             let (store, persistent, warning) = if let Some(store) = existing_store {
                 (store, true, String::new())
             } else {
@@ -674,6 +681,7 @@ fn render_window(
             let current = store
                 .active_build()
                 .unwrap_or_else(|_| builds::Build::no_active());
+            drop(store_phase);
             let overview_slot = vertical(0);
             let minion_slot = vertical(0);
             let diff_slot = vertical(0);
@@ -1278,6 +1286,7 @@ fn render_window(
             stack.add_titled(&diff_slot, Some("gear-diff"), "Gear Diff");
             stack.add_titled(&skills_slot, Some("skills"), "Skill Gems");
             stack.add_titled(&minion_slot, Some("minions"), "Minions");
+            let codex_phase = startup_timing::phase("construct_codex");
             let codex_tabs = gtk::Notebook::new();
             codex_tabs.set_vexpand(true);
             codex_tabs.append_page(
@@ -1325,7 +1334,9 @@ fn render_window(
             if preview_page == Some("patch-archive") {
                 codex_tabs.set_current_page(Some(1));
             }
+            drop(codex_phase);
             stack.add_titled(&tree_slot, Some("tree"), "Passive Tree");
+            let crafting_phase = startup_timing::phase("construct_crafting");
             let crafting = gtk::Notebook::new();
             crafting.set_vexpand(true);
             crafting.append_page(
@@ -1337,13 +1348,16 @@ fn render_window(
                 Some(&gtk::Label::new(Some("Raw affix pool"))),
             );
             stack.add_titled(&crafting, Some("crafting"), "Crafting");
+            drop(crafting_phase);
             stack.add_titled(
                 &filter_view::page(win, p, filter_active),
                 Some("loot-filters"),
                 "Loot Filters",
             );
             outer.append(&context);
+            let change_phase = startup_timing::phase("build_active_workspace");
             change(current, false);
+            drop(change_phase);
             stack.set_visible_child_name("builds");
         }
         Err(e) => {
@@ -1372,6 +1386,8 @@ fn render_window(
         stack.set_visible_child_name(page);
     }
     win.set_child(Some(&outer));
+    drop(compose_phase);
+    startup_timing::window(win, &stack);
     win.present();
     if smoke_mode {
         let step = Rc::new(Cell::new(0));
@@ -1409,6 +1425,7 @@ fn render_window(
 }
 
 fn main() -> std::process::ExitCode {
+    startup_timing::start();
     // Default to the normal GTK fallback chain without Vulkan. On this Linux
     // desktop the Vulkan loader can discover an injected third-party layer
     // that lacks vkGetInstanceProcAddr. Leave explicit renderer/debug choices
