@@ -456,6 +456,9 @@ pub fn evaluate(input: Input<'_>) -> Report {
     let mut spell_dot_sources = std::collections::BTreeSet::new();
     if let Ok(catalog) = catalog_skill::evaluate(input.detail, rank.effective) {
         for action in catalog.actions {
+            if crate::secondary_trigger::scenario_only(&action.id) {
+                continue;
+            }
             if let Some(timing) = action.timing() {
                 action_timing.push(timing);
             }

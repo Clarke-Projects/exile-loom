@@ -354,6 +354,58 @@ fn catalog_groups(
 
 #[cfg(test)]
 #[test]
+fn arcane_wave_is_an_observed_secondary_not_a_buff_or_passive_hit() {
+    use calc::secondary_trigger::{ARCANE_PARRY, TriggerObservation as Event, observed_hit};
+    let root = catalog::default_release();
+    let catalog = builds::drafts::Catalog::new(&root);
+    let detail = catalog.skill_detail(ARCANE_PARRY).unwrap();
+    let calculate = |event| observed_hit(ARCANE_PARRY, &detail, 20, event);
+    assert!(calculate(Event::NotObserved).is_none());
+    let wave = calculate(Event::SuccessfulFullyImbuedParry).unwrap();
+    assert_eq!(wave.actor, calc::damage::Actor::TriggeredAction);
+    assert_eq!(wave.parts.len(), 1);
+    let hit = &wave.parts[0];
+    assert_eq!([hit.minimum, hit.maximum], [94.0, 141.0]);
+    assert!(hit.dps.is_none() && hit.rate.is_none() && hit.crit_chance.is_none());
+    let report = calc::skill_system::evaluate(calc::skill_system::Input {
+        detail: &detail,
+        base: 20,
+        equipment: calc::skill_system::GearContext::from_recorded(&[]),
+        links: Some(&[]),
+        passives: &Default::default(),
+    });
+    assert!(
+        report.parts.is_empty(),
+        "Parent/non-event cannot report the triggered hit."
+    );
+    let mut invalid = detail.clone();
+    invalid["effects"][1]["id"] = serde_json::json!("AnotherAction");
+    assert!(
+        observed_hit(
+            ARCANE_PARRY,
+            &invalid,
+            20,
+            Event::SuccessfulFullyImbuedParry
+        )
+        .is_none()
+    );
+    let mut conflicting = detail.clone();
+    conflicting["effects"][1]["levels"]["20"]["effects"][0]["lines"][0] =
+        serde_json::json!("1000 to 2000 base Physical Damage");
+    assert!(
+        observed_hit(
+            ARCANE_PARRY,
+            &conflicting,
+            20,
+            Event::SuccessfulFullyImbuedParry
+        )
+        .is_none()
+    );
+    assert!(observed_hit(ARCANE_PARRY, &detail, 41, Event::SuccessfulFullyImbuedParry).is_none());
+}
+
+#[cfg(test)]
+#[test]
 fn pinned_mace_proxy_hit_is_distinct_from_the_wearers_attack() {
     use calc::damage::Actor;
     use calc::skill_system::{ActiveWeaponSet, GearContext};

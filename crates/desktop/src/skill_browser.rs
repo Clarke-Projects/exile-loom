@@ -14,8 +14,10 @@ use std::{
 
 mod curse_view;
 mod remnant_view;
+mod secondary_trigger_view;
 pub(crate) use curse_view::curse_evidence;
 pub(crate) use remnant_view::append as remnant_evidence;
+pub(crate) use secondary_trigger_view::append as secondary_trigger_evidence;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Source {
@@ -687,6 +689,15 @@ fn chosen_inspector(
                 group["recordedOutsideSet"] != true && group["userEditedCapture"] != true
             })
         };
+        let event_rank = group["lv"]
+            .as_u64()
+            .filter(|_| group["recordedOutsideSet"] != true && group["userEditedCapture"] != true);
+        secondary_trigger_evidence(
+            &panel,
+            id,
+            event_rank,
+            &crate::build_view::overview_release(),
+        );
         remnant_evidence(
             &panel,
             id,

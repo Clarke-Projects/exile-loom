@@ -1503,7 +1503,7 @@ fn blade_plunge_draft(
     Ok(r)
 }
 
-fn hit(name: String, minimum: f64, maximum: f64, average: Option<f64>) -> PartReport {
+pub(crate) fn hit(name: String, minimum: f64, maximum: f64, average: Option<f64>) -> PartReport {
     PartReport {
         name,
         minimum,

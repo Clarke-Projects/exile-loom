@@ -16,6 +16,7 @@ pub mod passive_coverage;
 pub mod recovery;
 pub mod remnant_evidence;
 pub mod requirements;
+pub mod secondary_trigger;
 pub mod skill_modifiers;
 pub mod skill_resources;
 pub mod skill_system;

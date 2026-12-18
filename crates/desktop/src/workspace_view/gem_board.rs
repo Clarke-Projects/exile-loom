@@ -497,6 +497,14 @@ fn summary(
             ));
             panel.append(&calc);
         }
+        ui::secondary_trigger_evidence(
+            &panel,
+            group.gem(),
+            legal_level
+                .filter(|_| slots.rows[i] == SlotState::Equipped)
+                .map(u64::from),
+            ctrl.release(),
+        );
         ui::remnant_evidence(
             &panel,
             group.gem(),
@@ -2011,6 +2019,48 @@ fn picker(host: &gtk::Window, ctrl: Controller, socket: Socket) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    #[ignore = "requires a local GTK display"]
+    fn native_secondary_trigger_is_separate_on_the_actual_draft_board() {
+        gtk::init().unwrap();
+        let db = Rc::new(Store::memory().unwrap());
+        let release = catalog::default_release();
+        let build = db.create("Arcane Parry QA", "Warrior", "", false).unwrap();
+        let ctrl = Controller::open(&build, &release, db.clone(), Rc::new(|_| {})).unwrap();
+        let id = calc::secondary_trigger::ARCANE_PARRY;
+        ctrl.edit(|work, catalog| {
+            work.place_skill(0, id, catalog)?;
+            work.set_planned_gem_level(0, Some(20), catalog)
+        })
+        .unwrap();
+        let base = db.load_workspace(build.id, &release).unwrap().unwrap().1;
+        let board = gem_board(ctrl);
+        let result = find(board.upcast_ref(), "secondary-trigger-result")
+            .unwrap()
+            .downcast::<gtk::Label>()
+            .unwrap();
+        assert!(result.text().contains("No active hit"));
+        let check = find(board.upcast_ref(), "secondary-trigger-confirmed")
+            .unwrap()
+            .downcast::<gtk::CheckButton>()
+            .unwrap();
+        check.set_active(true);
+        assert!(
+            result
+                .text()
+                .contains("94–141 base Physical damage / triggered hit"),
+            "{}",
+            result.text()
+        );
+        check.set_active(false);
+        assert!(result.text().contains("No active hit"));
+        assert_eq!(
+            base,
+            db.load_workspace(build.id, &release).unwrap().unwrap().1,
+            "The event preview must never edit the build"
+        );
+    }
 
     #[test]
     #[ignore = "requires a local GTK display"]
