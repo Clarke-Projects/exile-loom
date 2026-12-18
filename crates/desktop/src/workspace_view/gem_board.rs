@@ -2140,6 +2140,146 @@ mod tests {
 
     #[test]
     #[ignore = "requires a local GTK display"]
+    fn native_roster_dps_matches_both_skill_entry_points_and_the_selected_set() {
+        gtk::init().unwrap();
+        let db = Rc::new(Store::memory().unwrap());
+        let release = catalog::default_release();
+        let build = db
+            .create("Native roster QA", "Sorceress", "", false)
+            .unwrap();
+        let ctrl = Controller::open(&build, &release, db.clone(), Rc::new(|_| {})).unwrap();
+        const BRUTE: &str = "Metadata/Items/Gems/SkillGemSkeletalBrute";
+        ctrl.edit(|w, catalog| {
+            w.level = Some(92);
+            w.place_skill(0, BRUTE, catalog)?;
+            w.set_planned_gem_level(0, Some(20), catalog)?;
+            w.record_reservation(1, BRUTE, Some(12), catalog)?;
+            w.record_reservation(2, BRUTE, Some(0), catalog)
+        })
+        .unwrap();
+        let original = db.export_backup(build.id).unwrap();
+        let overview = super::super::overview(
+            &build,
+            ctrl.clone(),
+            std::array::from_fn(|_| gtk::Button::new()),
+            Rc::new(|_| {}),
+            crate::passive_view::HubAccess {
+                store: db.clone(),
+                build: build.clone(),
+                changed: Rc::new(|_| {}),
+            },
+            &std::cell::OnceCell::new(),
+        );
+        let skills: gtk::Widget = super::super::skills(ctrl.clone()).upcast();
+        let views = gtk::Stack::new();
+        views.add_named(&overview, Some("overview"));
+        views.add_named(&skills, Some("skills"));
+        let window = gtk::Window::builder()
+            .default_width(1230)
+            .default_height(870)
+            .build();
+        crate::build_view::install_theme(&window);
+        window.set_child(Some(&views));
+        window.present();
+        let drain = || {
+            let ctx = gtk::glib::MainContext::default();
+            while ctx.pending() {
+                ctx.iteration(false);
+            }
+        };
+        fn by_text(w: &gtk::Widget, want: &str) -> bool {
+            if w.downcast_ref::<gtk::Label>()
+                .is_some_and(|label| label.text() == want)
+            {
+                return true;
+            }
+            let mut cursor = w.first_child();
+            while let Some(node) = cursor {
+                if by_text(&node, want) {
+                    return true;
+                }
+                cursor = node.next_sibling();
+            }
+            false
+        }
+        fn toggle(w: &gtk::Widget, name: &str) -> Option<gtk::ToggleButton> {
+            if let Some(b) = w
+                .downcast_ref::<gtk::ToggleButton>()
+                .filter(|b| b.label().as_deref() == Some(name))
+            {
+                return Some(b.clone());
+            }
+            let mut cursor = w.first_child();
+            while let Some(node) = cursor {
+                if let Some(b) = toggle(&node, name) {
+                    return Some(b);
+                }
+                cursor = node.next_sibling();
+            }
+            None
+        }
+        let check_views = |want: Option<&str>, set: &str| {
+            for (page, widget) in [("overview", &overview), ("skills", &skills)] {
+                views.set_visible_child_name(page);
+                drain();
+                assert!(
+                    widget.is_mapped(),
+                    "{page} must be the actual mounted widget"
+                );
+                assert!(by_text(
+                    widget,
+                    &format!("Skill calculations · Weapon Set {set}")
+                ));
+                assert!(
+                    by_text(widget, "Basic Attack · 292.67 modeled DPS / minion"),
+                    "{page} lost the independent basic rate"
+                );
+                let row = find(widget, "skill-minion-roster-dps").and_downcast::<gtk::Label>();
+                assert_eq!(
+                    row.map(|label| label.text().to_string()).as_deref(),
+                    want,
+                    "{page}"
+                );
+            }
+        };
+        // Rank-20 base range 342–636, 5% crit with +100% bonus, and 0.57/s
+        // give 292.6665 before display rounding. Multiply that, not 292.67.
+        check_views(
+            Some("3,512.00 modeled basic-action DPS · 12 × 292.67 per minion"),
+            "I",
+        );
+        assert_eq!(db.export_backup(build.id).unwrap(), original);
+        views.set_visible_child_name("overview");
+        drain();
+        toggle(&overview, "Set II").unwrap().set_active(true);
+        assert_eq!(ctrl.snapshot().weapon_view, 2);
+        check_views(
+            Some("0.00 modeled basic-action DPS · 0 × 292.67 per minion"),
+            "II",
+        );
+
+        ctrl.edit(|w, c| w.record_reservation(2, BRUTE, None, c))
+            .unwrap();
+        let unknown = db.export_backup(build.id).unwrap();
+        check_views(None, "II");
+        assert_eq!(db.export_backup(build.id).unwrap(), unknown);
+        views.set_visible_child_name("overview");
+        drain();
+        toggle(&overview, "Set I").unwrap().set_active(true);
+        check_views(
+            Some("3,512.00 modeled basic-action DPS · 12 × 292.67 per minion"),
+            "I",
+        );
+        let (_, after) = db.load_workspace(build.id, &release).unwrap().unwrap();
+        assert_eq!(after.weapon_view, 1);
+        assert_eq!(after.reservation_count(1, BRUTE), Some(12));
+        assert_eq!(after.reservation_count(2, BRUTE), None);
+        window.close();
+        drain();
+    }
+
+    #[test]
+    #[ignore = "requires a local GTK display"]
     fn native_minion_command_basic_and_recorded_rank_are_distinct() {
         gtk::init().unwrap();
         let db = Rc::new(Store::memory().unwrap());
