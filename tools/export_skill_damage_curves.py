@@ -18,6 +18,11 @@ with tarfile.open(web / "poe2-data/source_snapshot.tar.gz", "r:gz") as src:
     upstream = src.extractfile("rep-skills.min.json")
     assert upstream, "Missing RePoE pinned skill data"
     source_bytes = upstream.read()
+    gem_source = src.extractfile("rep-skill_gems.min.json")
+    assert gem_source, "Missing RePoE pinned gem grant data"
+    gem_bytes = gem_source.read()
+    assert hashlib.sha256(gem_bytes).hexdigest() == "f123f38a9aad62c1836d90b57a8b0290ff047dd8169fca370e5a7618d936f1a8"
+    archived_gems = json.loads(gem_bytes)
     digest = hashlib.sha256(source_bytes).hexdigest()
 assert value["version"] == "1.0.0.4" and value["schema"] == 1
 assert value["sourceSHA256"] == digest, "The browser export has different RePoE provenance"
@@ -32,18 +37,23 @@ for gem, profile in reviewed.items():
     action = archived_skills[profile["action"]]
     active = action["active_skill"]
     assert curve["skill"] == profile["action"]
+    gem_grant = archived_gems[gem]
+    assert gem_grant["base_item"]["release_state"] == "released"
+    assert gem_grant["grants_skills"] == [profile["action"]]
+    assert (gem_grant.get("crafting_level") or 0) > 0
     assert active["is_manually_casted"] and {"Spell", "Hit"} <= set(active["types"])
     assert not set(active["types"]) & {"Triggered", "InbuiltTrigger", "UsedByProxy", "MinionSkill"}
     for index, (entry, part, raw) in enumerate(
         zip(profile["components"], curve["parts"], action["stat_sets"], strict=True), 1
     ):
-        assert entry["id"] == raw["id"] and entry["label"] == raw["label"][0]
-        assert part["label"] == f"Stat set {index}"
-        assert entry.get("hidden", False) == (not raw["label"][2])
-        assert raw["label"][2] == raw["label"][3]
+        label = raw.get("label")
+        assert entry["id"] == raw["id"] and entry["label"] == (label[0] if label else raw["id"])
+        assert part["label"] == ("Base hit" if len(action["stat_sets"]) == 1 else f"Stat set {index}")
+        assert entry.get("hidden", False) == (label is not None and not label[2])
+        assert label is None or label[2] == label[3]
         flags = {s["id"]: s.get("value", 1) for s in raw.get("static", {}).get("stats", [])}
         assert part["area"] == (flags.get("is_area_damage") == 1)
-        assert "tooltip" not in part, "Do not infer cadence for multi-part effects"
+        assert "tooltip" not in part or entry.get("condition") == "child-projectile"
         source_crit = raw.get("static", {}).get("crit_chance")
         assert entry.get("crit") == (source_crit / 100 if source_crit is not None else None)
         typ = part["type"]
@@ -66,6 +76,17 @@ for gem, profile in reviewed.items():
         elif entry.get("condition") == "projectile-contact-unmodeled":
             assert "Projectile" in active["types"] and "Projectiles" == entry["label"]
             assert flags["volcano_fires_projectiles_every_x_ms"] > 0
+        elif entry.get("condition") in {
+            "contact", "seed-detonation", "child-projectile", "delayed-detonation", "terrain-contact"
+        }:
+            phrase = {
+                "contact": "destroyed when enemies touch",
+                "seed-detonation": "causes the seed to explode",
+                "child-projectile": "does not [hit] enemies",
+                "delayed-detonation": "duration ends",
+                "terrain-contact": "colliding with terrain",
+            }[entry["condition"]]
+            assert phrase in active["description"].casefold()
         else:
             assert entry.get("condition") is None
         verified_components += 1
@@ -97,7 +118,21 @@ with tarfile.open(web / "skill-editor/pob-skill-sources.tar.gz", "r:gz") as src:
     print("Volcano visible Area flags and 40 level cost pairs independently match pinned PoB2")
 
 bundle = root / "crates/calc/src"
+# The raw action flag belongs to a stat set, not to the gem's Spell tag.
+# Use the same stat-set key as the projected catalog (never the display name).
+spell_dot_sets = sorted(
+    (action_id, stat_set["label"][0] if stat_set.get("label") else stat_set["id"])
+    for action_id, action in archived_skills.items()
+    for stat_set in (action.get("stat_sets") or [])
+    if any(
+        stat.get("id") == "spell_damage_modifiers_apply_to_skill_dot" and stat.get("value", 1) == 1
+        for stat in stat_set.get("static", {}).get("stats", [])
+    )
+)
+assert len(spell_dot_sets) == len(set(spell_dot_sets))
+print(f"{len(spell_dot_sets)} stat sets explicitly allow spell modifiers on damage over time")
 payloads = {
+    "spell-dot-sets.json": (json.dumps(spell_dot_sets, separators=(",", ":")) + "\n").encode(),
     "skill-damage-data.json": data,
     "minion-damage-data.json": (json.dumps(
         {key: minions[key] for key in ("schema", "source", "hashes", "rows")},

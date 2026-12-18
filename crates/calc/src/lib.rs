@@ -19,6 +19,7 @@ pub mod skill_resources;
 pub mod skill_system;
 pub mod socket_effects;
 pub mod spell_parts;
+mod spell_supports;
 pub mod spirit;
 
 /// Verified passive granting maximum Mana based on maximum Life.

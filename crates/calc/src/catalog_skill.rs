@@ -238,8 +238,16 @@ pub fn evaluate(detail: &Value, exact_level: u64) -> Result<CatalogSkill, &'stat
             types,
             listed_cast_ms: effect["castMs"].as_f64().and_then(finite_nonnegative),
             has_exact_level: exact.is_some(),
-            costs: exact.map_or_else(BTreeMap::new, |level| amounts(&level["costs"])),
-            reservations: exact.map_or_else(BTreeMap::new, |level| amounts(&level["reservations"])),
+            costs: exact.map_or_else(BTreeMap::new, |level| {
+                amounts(level.get("costs").unwrap_or(&effect["static"]["costs"]))
+            }),
+            reservations: exact.map_or_else(BTreeMap::new, |level| {
+                amounts(
+                    level
+                        .get("reservations")
+                        .unwrap_or(&effect["static"]["reservations"]),
+                )
+            }),
             always: strings(&effect["always"]),
             components,
         });

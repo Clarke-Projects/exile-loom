@@ -5,6 +5,7 @@
 pub struct HitModifiers {
     global: f64,
     spell: f64,
+    damage_over_time: f64,
     attack: f64,
     typed: [f64; 5],
     elemental: f64,
@@ -17,6 +18,8 @@ pub struct HitModifiers {
     extra_physical: f64,
     wildsurge: bool,
     sources: Vec<String>,
+    dot_sources: Vec<String>,
+    minion_lines: Vec<(String, String)>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -42,6 +45,10 @@ impl HitModifiers {
         let mut out = Self::default();
         for (id, name, lines) in rows {
             for line in lines {
+                if line.starts_with("Minions ") || line.ends_with(" to Level of all Minion Skills")
+                {
+                    out.minion_lines.push((name.into(), line.clone()));
+                }
                 if id == "49363"
                     && line.split_whitespace().collect::<Vec<_>>().join(" ")
                         == "Storm and Plant Spells: • deal 50% more damage • cost 50% less • have 75% less duration"
@@ -81,6 +88,7 @@ impl HitModifiers {
                 let destination = match effect {
                     "Damage" => &mut out.global,
                     "Spell Damage" => &mut out.spell,
+                    "Damage over Time" => &mut out.damage_over_time,
                     "Damage with Plant Skills" => &mut out.plant,
                     "Area Damage" | "Spell Area Damage" => &mut out.area,
                     "Critical Hit Chance" | "Critical Hit Chance for Spells" => {
@@ -101,7 +109,21 @@ impl HitModifiers {
                     _ => continue,
                 };
                 *destination += n;
-                out.sources.push(format!("{name}: {line}"));
+                let source = format!("{name}: {line}");
+                if matches!(
+                    effect,
+                    "Damage"
+                        | "Damage over Time"
+                        | "Elemental Damage"
+                        | "Physical Damage"
+                        | "Fire Damage"
+                        | "Cold Damage"
+                        | "Lightning Damage"
+                        | "Chaos Damage"
+                ) {
+                    out.dot_sources.push(source.clone());
+                }
+                out.sources.push(source);
             }
         }
         out
@@ -109,6 +131,10 @@ impl HitModifiers {
 
     pub fn sources(&self) -> &[String] {
         &self.sources
+    }
+
+    pub(crate) fn minion_lines(&self) -> &[(String, String)] {
+        &self.minion_lines
     }
 
     pub(crate) fn critical_chance(&self) -> f64 {
@@ -124,7 +150,7 @@ impl HitModifiers {
     }
 
     pub fn spell_multiplier(&self, damage: DamageType) -> f64 {
-        self.scoped_spell_multiplier(damage, false, false)
+        self.scoped_spell_multiplier(damage, false, false, 0.)
     }
 
     pub(crate) fn scoped_spell_multiplier(
@@ -132,10 +158,11 @@ impl HitModifiers {
         damage: DamageType,
         plant: bool,
         area: bool,
+        gear: f64,
     ) -> f64 {
         let inc =
             self.spell + if plant { self.plant } else { 0. } + if area { self.area } else { 0. };
-        self.multiplier(inc, damage)
+        self.multiplier(inc + gear, damage)
     }
 
     pub(crate) fn wildsurge(&self, plant_or_storm: bool) -> bool {
@@ -148,6 +175,17 @@ impl HitModifiers {
 
     pub(crate) fn extra_physical(&self) -> f64 {
         self.extra_physical
+    }
+
+    pub(crate) fn dot_sources(&self) -> &[String] {
+        &self.dot_sources
+    }
+
+    pub(crate) fn dot_multiplier(&self, damage: DamageType, gear: f64, spell_scales: bool) -> f64 {
+        self.multiplier(
+            self.damage_over_time + gear + if spell_scales { self.spell } else { 0. },
+            damage,
+        )
     }
 
     pub fn attack_wide_multiplier(&self) -> f64 {

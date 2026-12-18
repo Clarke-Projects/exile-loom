@@ -24,7 +24,7 @@ const MODULES: [(&str, Module); 9] = [
     ("reference", Module::Other),
 ];
 
-struct Catalog(BTreeMap<&'static str, Connection>);
+struct Catalog(BTreeMap<&'static str, Connection>, PathBuf);
 impl Catalog {
     fn open(path: &Path) -> catalog::Result<Self> {
         catalog::verify(path)?;
@@ -39,7 +39,7 @@ impl Catalog {
             )?;
             out.insert(name, db);
         }
-        Ok(Self(out))
+        Ok(Self(out, path.to_path_buf()))
     }
     fn lookup(&self, module: &str, mode: &str, value: &str, limit: i64) -> Result<Value, ()> {
         let c = self.0.get(module).ok_or(())?;
@@ -254,7 +254,10 @@ impl Server {
                             .and_then(|s| bounded(s, 32))
                             .filter(|n| reports::SECTIONS.contains(n))
                         {
-                            Some(n) => match reports::calculations(n) {
+                            Some(n) => match reports::calculations(
+                                n,
+                                self.catalog.as_ref().map(|catalog| catalog.1.as_path()),
+                            ) {
                                 Ok(v) => tool_result(v),
                                 Err(e) => tool_error(e),
                             },

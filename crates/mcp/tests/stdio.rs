@@ -235,6 +235,36 @@ fn malformed_and_oversize_frames_are_bounded() {
 }
 #[test]
 #[ignore = "uses the local project-built catalog release"]
+fn catalog_backed_mcp_uses_the_native_skill_projection() {
+    let mut c = Client::launch(true);
+    assert!(c.initialize("2025-11-25")["result"].is_object());
+    c.ready();
+    let result = c.call(2, "planned_calculations", json!({"section":"skill_damage"}));
+    let report = &result["result"]["structuredContent"]["values"];
+    assert_eq!(report["projection"], "sharedNative", "{result}");
+    let rows = report["skills"].as_array().unwrap();
+    let entangle = rows
+        .iter()
+        .find(|row| row["skill"] == "Entangle" && row["actor"] == "player")
+        .unwrap();
+    assert_eq!(entangle["skillId"], "Metadata/Items/Gem/SkillGemEntangle");
+    assert!((entangle["parts"][0]["dps"].as_f64().unwrap() - 25195.15).abs() < 0.01);
+    assert!(entangle["parts"][1]["dps"].is_null());
+    let storm = rows
+        .iter()
+        .find(|row| row["skill"] == "Thunderstorm" && row["actor"] == "player")
+        .unwrap();
+    assert_eq!(storm["parts"][0]["manaPerUse"], 45.0);
+    assert!(storm["parts"][0]["dps"].is_null());
+    assert_eq!(
+        rows.iter()
+            .filter(|row| row["actor"] == "demonMagus")
+            .count(),
+        3
+    );
+}
+#[test]
+#[ignore = "uses the local project-built catalog release"]
 fn verified_catalog_exact_and_prefix() {
     let mut c = Client::launch(true);
     assert!(c.initialize("2025-11-25")["result"].is_object());

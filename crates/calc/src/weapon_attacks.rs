@@ -127,6 +127,46 @@ fn base_physical_range(item: &Value) -> Option<[u64; 2]> {
     (min <= max && (1..=10_000).contains(&max)).then_some([min, max])
 }
 
+/// Independent PoB2 v0.26.0 Item.lua weapon projection: add local flat
+/// rolls before local increased Physical Damage, then round the weapon.
+fn local_physical_range(
+    item: &Value,
+    base: [u64; 2],
+) -> Result<([f64; 2], Vec<String>), &'static str> {
+    let mut flat = [0., 0.];
+    let mut increased = 0.;
+    let mut sources = Vec::new();
+    for field in ["fixed_implicit_stats", "craft_stats", "socket_stats"] {
+        if field == "craft_stats" && item["craft_exact"] != true {
+            continue;
+        }
+        for stat in item[field].as_array().into_iter().flatten() {
+            let (Some(key), Some(n)) = (stat[0].as_str(), stat[1].as_f64()) else {
+                continue;
+            };
+            if !(-1000. ..=10000.).contains(&n) {
+                continue;
+            }
+            match key {
+                "local_minimum_added_physical_damage" => flat[0] += n,
+                "local_maximum_added_physical_damage" => flat[1] += n,
+                "local_physical_damage_+%" => increased += n,
+                _ => continue,
+            }
+            sources.push(format!(
+                "{}: {key} {n} · exact local roll.",
+                item["name"].as_str().unwrap_or("Equipped weapon")
+            ));
+        }
+    }
+    let factor = (1. + increased / 100.).max(0.);
+    let [low, high] = [0, 1].map(|i| ((base[i] as f64 + flat[i]).max(0.) * factor).round());
+    if low > high {
+        return Err("Checked local weapon rolls produce an invalid Physical range.");
+    }
+    Ok(([low, high], sources))
+}
+
 fn percentage(bps: u64) -> String {
     if bps.is_multiple_of(100) {
         format!("{}%", bps / 100)
@@ -232,6 +272,13 @@ pub(super) fn evaluate_with_rank(
     sources.push(format!(
         "{weapon_name}: {base_min}–{base_max} verified base Physical weapon damage."
     ));
+    let ([weapon_min, weapon_max], local_sources) =
+        local_physical_range(weapon, [base_min, base_max])?;
+    if !local_sources.is_empty() {
+        sources.extend(local_sources);
+        sources.push(format!("{weapon_name}: {weapon_min}–{weapon_max} Physical weapon subtotal after checked local rolls (quality not modeled)."));
+        sources.push("Local roll ordering: pinned PoB2 v0.26.0, src/Classes/Item.lua, weaponData Physical calculation.".into());
+    }
     if attack_wide_multiplier != 1.0 || physical_attack_multiplier != 1.0 {
         sources.push(format!(
             "Reviewed additive modifiers before rounding: converted weapon-base references ×{attack_wide_multiplier:.2}; non-converting Physical components ×{physical_attack_multiplier:.2}."
@@ -262,11 +309,11 @@ pub(super) fn evaluate_with_rank(
         } else {
             physical_attack_multiplier
         };
-        let from_base = |base| {
-            let value = (base * bps) as f64 / 10000. * multiplier;
+        let from_base = |base: f64| {
+            let value = base * bps as f64 / 10000. * multiplier;
             (value + 8.0 * f64::EPSILON * value.abs().max(1.0)).round()
         };
-        let (low, high) = (from_base(base_min), from_base(base_max));
+        let (low, high) = (from_base(weapon_min), from_base(weapon_max));
         let mut part = hit(
             format!("{label} · weapon-base hit"),
             low,
@@ -275,7 +322,7 @@ pub(super) fn evaluate_with_rank(
         );
         part.kind = Basis::DraftSubtotal;
         part.note = Some(format!(
-            "{} × base Physical weapon damage{}; item rolls, crit and mitigation omitted. This component is separate; its activation or overlap is not assumed.",
+            "{} × verified Physical weapon subtotal{}; unverified rolls, quality, crit and mitigation omitted. This component is separate; its activation or overlap is not assumed.",
             percentage(bps),
             if conversion {
                 " before its intrinsic conversion (no Physical-only bonus applied)"
@@ -312,6 +359,24 @@ mod tests {
     use super::*;
     use serde_json::json;
     const RAKE: &str = "Metadata/Items/Gem/SkillGemRake";
+    #[test]
+    fn exact_local_flat_and_percent_rolls_are_ordered_and_slot_scoped() {
+        let weapon = json!({"name":"Test spear","craft_exact":true,
+            "fixed_implicit_stats":[["local_physical_damage_+%",20]],
+            "craft_stats":[["local_minimum_added_physical_damage",5],
+                ["local_maximum_added_physical_damage",10],["local_physical_damage_+%",30],
+                ["physical_damage_+%",999]]});
+        let (range, sources) = local_physical_range(&weapon, [25, 40]).unwrap();
+        assert_eq!(range, [45., 75.]);
+        assert_eq!(sources.len(), 4);
+        let mut unverified = weapon;
+        unverified["craft_exact"] = json!(false);
+        assert_eq!(
+            local_physical_range(&unverified, [25, 40]).unwrap().0,
+            [30., 48.]
+        );
+    }
+
     #[test]
     fn exact_spear_attack_uses_active_weapon_and_tagged_skill_levels() {
         let spear = json!({"id":"Metadata/Items/Weapons/OneHandWeapons/Spears/FourSpear1",

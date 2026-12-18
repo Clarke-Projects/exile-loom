@@ -166,6 +166,9 @@ pub(super) fn actor(r: &Actor) -> &'static str {
         Actor::Player => "Player",
         Actor::Minion => "Minion",
         Actor::DemonMagus => "Demon Magus",
+        Actor::TriggeredAction => "Triggered action",
+        Actor::ProxyAction => "Proxy action",
+        Actor::CatalogEffect => "Catalog effect",
     }
 }
 pub(super) fn sources(out: &gtk::Box, rows: &[String], caption: &str) {
@@ -182,10 +185,24 @@ pub(super) fn sources(out: &gtk::Box, rows: &[String], caption: &str) {
 }
 pub(super) fn render_part(out: &gtk::Box, p: &PartReport) {
     let b = card("skill-browser-part");
-    if p.dps_kind == Some(calc::damage::DpsKind::BaseDamageOverTime) {
+    if matches!(
+        p.dps_kind,
+        Some(
+            calc::damage::DpsKind::BaseDamageOverTime | calc::damage::DpsKind::ScopedDamageOverTime
+        )
+    ) {
         if let Some(damage) = p.dps {
             b.append(&style(
-                &format!("{} · {:.2} base damage/s", p.name, damage),
+                &format!(
+                    "{} · {:.2} {}",
+                    p.name,
+                    damage,
+                    if p.dps_kind == Some(calc::damage::DpsKind::ScopedDamageOverTime) {
+                        "damage/s while applied"
+                    } else {
+                        "base damage/s"
+                    }
+                ),
                 "skill-browser-result",
             ));
         }
@@ -269,7 +286,9 @@ pub(super) fn damage_headline(r: &SkillReport) -> Option<String> {
         .or_else(|| r.parts.iter().find(|p| matches!(p.kind, Basis::Modeled)))
         .or_else(|| r.parts.first())?;
     Some(if let Some(n) = p.dps {
-        if p.dps_kind == Some(calc::damage::DpsKind::BaseDamageOverTime) {
+        if p.dps_kind == Some(calc::damage::DpsKind::ScopedDamageOverTime) {
+            format!("{} damage/s while applied", crate::build_view::number(n))
+        } else if p.dps_kind == Some(calc::damage::DpsKind::BaseDamageOverTime) {
             format!("{} base damage/s", crate::build_view::number(n))
         } else if matches!(r.actor, Actor::Minion) {
             format!("{} modeled DPS / minion", crate::build_view::number(n))
@@ -423,7 +442,9 @@ fn chosen_inspector(
     if source.kind == Source::Planned {
         let calc = card("skill-browser-calc");
         let matches = for_group(reports, group);
-        let nonplayer = matches.iter().any(|r| !matches!(r.actor, Actor::Player));
+        let nonplayer = matches
+            .iter()
+            .any(|r| matches!(r.actor, Actor::Minion | Actor::DemonMagus));
         let modeled_minion = matches
             .iter()
             .any(|r| r.actor != Actor::Player && r.parts.iter().any(|p| p.kind == Basis::Modeled));

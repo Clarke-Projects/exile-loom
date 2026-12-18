@@ -305,6 +305,7 @@ fn summary(
                 },
             );
             let prefers_catalog = result.prefers_catalog();
+            let coverage = result.coverage();
             let projected = result.catalog;
             if is_bind {
                 panel.append(&skill_numbers(i, &detail, level, &projected.resources));
@@ -322,6 +323,9 @@ fn summary(
                     },
                 ));
                 damage = report.as_ref().ok().and_then(ui::damage_headline);
+                let scope = note(coverage.caption());
+                scope.set_widget_name("skill-calculation-coverage");
+                calc.append(&scope);
                 if !links_verified {
                     calc.append(&note(
                         "Unverified support links are excluded from this calculation.",
@@ -333,7 +337,6 @@ fn summary(
                     level,
                     report,
                     &projected,
-                    passives,
                     prefers_catalog,
                 ));
                 panel.append(&calc);
@@ -674,13 +677,12 @@ fn skill_result(
     level: u8,
     report: std::result::Result<calc::damage::SkillReport, &'static str>,
     projected: &calc::skill_system::Report,
-    passives: &calc::skill_modifiers::HitModifiers,
     prefer_catalog: bool,
 ) -> gtk::Box {
     use calc::damage::DpsKind;
     let out = vertical(5);
     if prefer_catalog {
-        out.append(&catalog_results(index, level, projected, passives));
+        out.append(&catalog_results(index, level, projected));
     } else {
         match report {
             Ok(report) => {
@@ -697,7 +699,8 @@ fn skill_result(
                     ui::render_part(&headline, part);
                 }
                 out.append(&headline);
-                if report.parts.len() == 1
+                if report.group_id == "Metadata/Items/Gems/SkillGemBladePlunge"
+                    && report.parts.len() == 1
                     && report.parts[0].dps_kind == Some(DpsKind::BaseDamageOverTime)
                 {
                     out.append(&note(
@@ -717,12 +720,7 @@ fn skill_result(
     out
 }
 
-fn catalog_results(
-    index: usize,
-    base: u8,
-    report: &calc::skill_system::Report,
-    passives: &calc::skill_modifiers::HitModifiers,
-) -> gtk::Box {
+fn catalog_results(index: usize, base: u8, report: &calc::skill_system::Report) -> gtk::Box {
     use calc::catalog_skill::{Activity, IntrinsicDamage};
     let out = vertical(4);
     let head = vertical(4);
@@ -747,8 +745,8 @@ fn catalog_results(
         let effect = title_component(&row.component);
         let value = match row.amount {
             IntrinsicDamage::Hit { element, low, high } => {
-                if let Some([a, b]) = row.passive_hit_subtotal {
-                    format!("{a:.2}–{b:.2} {element:?} hit subtotal ({low:.2}–{high:.2} base)")
+                if let Some([a, b]) = row.hit_subtotal {
+                    format!("{a:.2}–{b:.2} hit subtotal ({low:.2}–{high:.2} base {element:?})")
                 } else {
                     format!("{low:.2}–{high:.2} base {element:?} damage/hit")
                 }
@@ -759,7 +757,12 @@ fn catalog_results(
             IntrinsicDamage::DamageOverTime {
                 element,
                 per_second,
-            } => format!("{per_second:.2} base {element:?} damage/s"),
+            } => match row.dot_subtotal {
+                Some(amount) => {
+                    format!("{amount:.2} {element:?} damage/s while applied ({per_second:.2} base)")
+                }
+                None => format!("{per_second:.2} base {element:?} damage/s"),
+            },
         };
         let text = if !effect.is_empty() && effect != row.action {
             format!("{} · {effect} ({activity}): {value}", row.action)
@@ -772,19 +775,13 @@ fn catalog_results(
             rest.append(&note(&text));
         }
     }
-    head.append(&note("Alternates shown separately. No overlap, crit, full support effects, or full build DPS inferred."));
+    head.append(&note("Alternates shown separately. Verified direct modifiers only; no assumed Area scope, overlap, crit or full build DPS."));
     out.append(&head);
     for line in &report.rank.sources {
         rest.append(&note(line));
     }
-    if report
-        .parts
-        .iter()
-        .any(|p| p.passive_hit_subtotal.is_some())
-    {
-        for line in passives.sources() {
-            rest.append(&note(line));
-        }
+    for line in &report.subtotal_sources {
+        rest.append(&note(line));
     }
     if rest.first_child().is_some() {
         let expander = gtk::Expander::new(Some("Other components and calculation sources"));
@@ -1820,7 +1817,9 @@ mod tests {
                 w.place_skill(3, "Metadata/Items/Gems/SkillGemThunderstorm", c)?;
                 w.place_skill(4, "Metadata/Items/Gem/SkillGemFireball", c)?;
                 w.place_skill(5, "Metadata/Items/Gem/SkillGemBonestorm", c)?;
-                w.place_skill(6, "Metadata/Items/Gems/SkillGemVolcano", c)
+                w.place_skill(6, "Metadata/Items/Gems/SkillGemVolcano", c)?;
+                w.place_skill(7, "Metadata/Items/Gems/SkillGemEssenceDrain", c)?;
+                w.place_skill(8, "Metadata/Items/Gems/SkillGemSkeletalBrute", c)
             })
             .unwrap();
             gem_board(ctrl)
@@ -1920,6 +1919,8 @@ mod tests {
                 each_spell(4, "Requires consuming a Fire Infusion", true),
                 each_spell(5, "Explosion", false),
                 each_spell(6, "Eruption", true),
+                each_spell(7, "Damage Over Time", false),
+                each_spell(8, "modeled DPS / minion", false),
             ];
             assert!(
                 advanced[2]

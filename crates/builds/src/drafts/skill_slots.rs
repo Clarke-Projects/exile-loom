@@ -250,6 +250,8 @@ mod tests {
             serde_json::from_str(include_str!("../../../calc/src/weapon-attack-data.json"))
                 .unwrap();
         let mut totals = [0; 6];
+        let mut projection_classes = [0u32; 4];
+        let mut evaluated = 0u32;
         let passives = calc::skill_modifiers::HitModifiers::default();
         for row in all {
             let Some(min) = data.planned_gem_minimum(&row.id) else {
@@ -261,15 +263,40 @@ mod tests {
             let mut resources = false;
             let mut evidence = false;
             for base in u64::from(min)..=20 {
-                let report = calc::skill_system::evaluate(calc::skill_system::Input {
-                    detail: &detail,
-                    base,
-                    equipment: &[],
-                    links: Some(&[]),
-                    passives: &passives,
-                });
-                intrinsic |= !report.parts.is_empty();
-                resources |= !report.resources.actions.is_empty();
+                use calc::skill_system::Coverage;
+                let group = calc::skill_system::evaluate_group(
+                    &row.id,
+                    calc::skill_system::Input {
+                        detail: &detail,
+                        base,
+                        equipment: &[],
+                        links: Some(&[]),
+                        passives: &passives,
+                    },
+                );
+                let class = match group.coverage() {
+                    Coverage::ScopedCalculation => 0,
+                    Coverage::IntrinsicEvidence => 1,
+                    Coverage::ResourceEvidence => 2,
+                    Coverage::RecordedEffects => 3,
+                };
+                projection_classes[class] += 1;
+                evaluated += 1;
+                if let Ok(ref damage) = group.damage {
+                    for p in &damage.parts {
+                        assert!(
+                            p.minimum.is_finite()
+                                && p.maximum.is_finite()
+                                && p.maximum >= p.minimum,
+                            "{}@{base}",
+                            row.id
+                        );
+                        assert_eq!(p.dps.is_some(), p.dps_kind.is_some(), "{}@{base}", row.id);
+                        assert_eq!(p.rate.is_some(), p.rate_kind.is_some(), "{}@{base}", row.id);
+                    }
+                }
+                intrinsic |= !group.catalog.parts.is_empty();
+                resources |= !group.catalog.resources.actions.is_empty();
                 evidence |= calc::catalog_skill::evaluate(&detail, base)
                     .unwrap()
                     .actions
@@ -288,10 +315,104 @@ mod tests {
             totals[0], totals[1], totals[2], totals[3], totals[4], totals[5]
         );
         assert_eq!(totals[0], 291);
+        assert_eq!(projection_classes.iter().sum::<u32>(), evaluated);
+        assert!(
+            projection_classes[0] > 0 && projection_classes[1] > 0 && projection_classes[2] > 0
+        );
+        eprintln!(
+            "legal_gem_level_rows={evaluated} scoped_calculation={} intrinsic_evidence={} resource_evidence={} recorded_effects={}",
+            projection_classes[0],
+            projection_classes[1],
+            projection_classes[2],
+            projection_classes[3]
+        );
         assert!(totals[1] >= 47, "intrinsic coverage regressed");
         assert!(totals[2] >= 86, "weapon table coverage regressed");
         assert!(totals[4] >= 286, "resource projection coverage regressed");
         assert!(totals[5] == totals[0], "action evidence coverage regressed");
+    }
+
+    #[test]
+    fn native_weapon_skill_curves_run_with_verified_equipment_across_legal_ranks() {
+        use serde_json::Value;
+        let path = catalog::default_release();
+        let data = Catalog::new(&path);
+        let weapon: Value =
+            serde_json::from_str(include_str!("../../../calc/src/weapon-attack-data.json"))
+                .unwrap();
+        let mut bases = std::collections::BTreeMap::new();
+        let passives = calc::skill_modifiers::HitModifiers::default();
+        let mut gems = 0;
+        let mut projections = 0;
+        for (id, curve) in weapon["rows"].as_object().unwrap() {
+            let Some(min) = data.planned_gem_minimum(id) else {
+                continue;
+            };
+            let detail = data.skill_detail(id).unwrap();
+            let candidates = curve["weapon_categories"].as_array().unwrap();
+            let equipment = candidates
+                .iter()
+                .filter_map(Value::as_str)
+                .find_map(|category| {
+                    bases
+                        .entry(category.to_owned())
+                        .or_insert_with(|| {
+                            catalog::codex_search_items(
+                                &path,
+                                catalog::ItemScope::Bases,
+                                "",
+                                Some(category),
+                                catalog::ItemOrder::Name,
+                            )
+                            .unwrap()
+                            .into_iter()
+                            .filter_map(|row| data.gear_record(Slot::MainHand, &row.id))
+                            .find(|row| {
+                                row["properties"]["physical_damage_max"]
+                                    .as_u64()
+                                    .unwrap_or(0)
+                                    > 0
+                            })
+                        })
+                        .clone()
+                })
+                .unwrap_or_else(|| panic!("no verified weapon base for {id}: {candidates:?}"));
+            gems += 1;
+            for base in u64::from(min)..=20 {
+                let input = |equipment| calc::skill_system::Input {
+                    detail: &detail,
+                    base,
+                    equipment,
+                    links: Some(&[]),
+                    passives: &passives,
+                };
+                let group =
+                    calc::skill_system::evaluate_group(id, input(std::slice::from_ref(&equipment)));
+                if let Ok(scored) = group.damage {
+                    let is_weapon =
+                        |part: &calc::damage::PartReport| part.name.ends_with("weapon-base hit");
+                    if scored.parts.iter().any(is_weapon) {
+                        let missing = calc::skill_system::evaluate_group(id, input(&[]));
+                        assert!(
+                            !missing.damage.is_ok_and(|r| r.parts.iter().any(is_weapon)),
+                            "{id}@{base} used an unequipped weapon"
+                        );
+                        assert!(
+                            scored.parts.iter().filter(|p| is_weapon(p)).all(|p| p
+                                .minimum
+                                .is_finite()
+                                && p.maximum.is_finite()
+                                && p.maximum >= p.minimum
+                                && p.dps.is_none()),
+                            "{id}@{base}"
+                        );
+                        projections += 1;
+                    }
+                }
+            }
+        }
+        eprintln!("checked weapon gems={gems}; evaluated weapon hit rank rows={projections}");
+        assert!(gems >= 86 && projections > 600);
     }
 
     #[test]

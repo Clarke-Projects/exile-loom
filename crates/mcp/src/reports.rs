@@ -30,10 +30,10 @@ fn hit(h: &calc::minions::Hit) -> Value {
         "critChance":h.crit_chance,"criticalDamageBonus":h.crit_bonus,
         "damageTypes":h.damage_types})
 }
-pub fn calculations(section: &str) -> R {
+pub fn calculations(section: &str, native_catalog: Option<&std::path::Path>) -> R {
     let v = bundled_plan();
     let result = match section {
-        "skill_damage" => skill_damage(&v),
+        "skill_damage" => skill_damage(&v, native_catalog),
         "entangle" => {
             let r = calc::evaluate(&v)?;
             json!({"effectiveLevel":r.effective,"fissureTooltipDps":r.dps,
@@ -134,48 +134,49 @@ fn state(s: calc::requirements::State) -> &'static str {
     }
 }
 
-fn skill_damage(v: &Value) -> Value {
+fn skill_damage(v: &Value, native_catalog: Option<&std::path::Path>) -> Value {
     use calc::damage::{Actor, DpsKind, RateKind};
-    let reports = calc::damage::evaluate(v, Default::default());
+    let reports = match native_catalog {
+        Some(root) => app_core::skills::evaluate_snapshot_groups(v, root, Default::default()),
+        None => calc::damage::evaluate(v, Default::default()),
+    };
     let unavailable: Vec<_> = v["gems"]
         .as_array()
         .into_iter()
         .flatten()
-        .filter_map(|g| g["name"].as_str())
-        .filter(|name| {
-            if *name == "Demon Magus" {
-                !reports.iter().any(|r| r.actor == Actor::DemonMagus)
-            } else {
-                !reports
-                    .iter()
-                    .any(|r| r.actor != Actor::DemonMagus && r.name == *name)
-            }
-        })
+        .filter_map(|g| Some((g["id"].as_str()?, g["name"].as_str()?)))
+        .filter(|(id, _)| !reports.iter().any(|r| r.group_id == *id))
+        .map(|(_, name)| name)
         .collect();
     let skills: Vec<_> = reports.iter().map(|r| {
         let actor = match r.actor {
             Actor::Player => "player",
             Actor::Minion => "minion",
             Actor::DemonMagus => "demonMagus",
+            Actor::TriggeredAction => "triggeredAction",
+            Actor::ProxyAction => "proxyAction",
+            Actor::CatalogEffect => "catalogEffect",
         };
         let parts: Vec<_> = r.parts.iter().map(|p| {
             let dps_kind = p.dps_kind.map(|t| match t {
                 DpsKind::Tooltip => "tooltip",
                 DpsKind::PerMinionAction => "perMinionAction",
                 DpsKind::BaseDamageOverTime => "baseDamageOverTime",
+                DpsKind::ScopedDamageOverTime => "scopedDamageOverTime",
             });
             let rate_kind = p.rate_kind.map(|t| match t {
                 RateKind::CastsPerSecond => "castsPerSecond",
                 RateKind::ActionsPerSecond => "actionsPerSecond",
             });
-            json!({"part":p.name,"hitRange":(p.dps_kind != Some(DpsKind::BaseDamageOverTime)).then_some([p.minimum,p.maximum]),"averageHitWithCriticals":p.average,
+            json!({"part":p.name,"hitRange":(!matches!(p.dps_kind, Some(DpsKind::BaseDamageOverTime | DpsKind::ScopedDamageOverTime))).then_some([p.minimum,p.maximum]),"averageHit":p.average,"averageHitWithCriticals":p.average.filter(|_| p.crit_chance.is_some()),
                 "dps":p.dps,"dpsKind":dps_kind,"rate":p.rate,"rateKind":rate_kind,
                 "manaPerUse":p.mana_per_use,"criticalChancePercent":p.crit_chance,
                 "criticalDamageBonusPercent":p.crit_bonus,"note":p.note})
         }).collect();
-        json!({"skill":r.name,"actor":actor,"effectiveLevel":r.effective_level,
+        json!({"skill":r.name,"skillId":r.group_id,"actor":actor,"effectiveLevel":r.effective_level,
             "count":r.count,"parts":parts,"sources":r.sources})
     }).collect();
     json!({"skills":skills,"withoutModeledDamage":unavailable,
+        "projection":if native_catalog.is_some() {"sharedNative"} else {"bundledReference"},
         "scope":"Bundled planned build, baseline conditions. Hit bounds are before criticals and enemy mitigation. No cross-skill sum, overlap, target uptime or encounter DPS. Null means not reported, never zero."})
 }

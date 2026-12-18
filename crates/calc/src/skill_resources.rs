@@ -51,7 +51,7 @@ fn number(value: &Value, max: f64) -> Option<f64> {
 }
 
 /// The unique linking effect, never its independently granted sub-skill.
-fn support_effect<'a>(item: &'a Support<'_>) -> Option<&'a Value> {
+pub(crate) fn support_effect<'a>(item: &'a Support<'_>) -> Option<&'a Value> {
     let detail = item.detail.filter(|d| d["state"] == "released")?;
     let mut effects = detail["effects"]
         .as_array()?

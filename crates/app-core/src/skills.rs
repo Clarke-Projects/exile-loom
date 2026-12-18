@@ -1,6 +1,6 @@
 //! Headless snapshot adapter for the shared group evaluator. Drafts already
 //! supply the same exact-ID calculation inputs from their selected loadout.
-use calc::damage::{Actor, Basis, PartReport, SkillReport};
+use calc::damage::{Basis, PartReport, SkillReport};
 use serde_json::Value;
 
 fn array(value: &Value) -> &[Value] {
@@ -41,7 +41,7 @@ fn catalog_groups(
     mut reports: Vec<SkillReport>,
     root: &std::path::Path,
 ) -> Vec<SkillReport> {
-    use calc::catalog_skill::{Activity, IntrinsicDamage};
+    use calc::catalog_skill::IntrinsicDamage;
     use calc::damage::DpsKind;
     let catalog = builds::drafts::Catalog::new(root);
     let Ok(items) = calc::checked_snapshot_equipment(data) else {
@@ -131,60 +131,125 @@ fn catalog_groups(
                 passives: &passives,
             },
         );
-        let draw_catalog = result.prefers_catalog();
-        let mut report = if !draw_catalog {
+        let coverage = result.coverage();
+        let mut group_reports = if !result.prefers_catalog() {
             let Ok(report) = result.damage else { continue };
-            report
+            vec![report]
         } else {
             let checked = result.catalog;
             let mut sources = checked.rank.sources;
-            sources.extend(passives.sources().iter().cloned());
-            let parts = checked.parts.into_iter().filter_map(|row| {
-                if !matches!(row.activity, Activity::Spell | Activity::Attack) { return None; }
+            sources.extend(checked.subtotal_sources);
+            sources.push(coverage.caption().into());
+            let mut by_scope: Vec<SkillReport> = Vec::new();
+            for row in checked.parts {
                 let (minimum, maximum, note, dps, dps_kind, kind) = match row.amount {
                     IntrinsicDamage::Hit { element, low, high } => {
-                        if let Some([a,b]) = row.passive_hit_subtotal {
-                            (a,b,format!("Pinned {element:?} hit with verified passive modifiers ({low:.2}–{high:.2} base)."),None,None,Basis::DraftSubtotal)
+                        if let Some([a, b]) = row.hit_subtotal {
+                            (
+                                a,
+                                b,
+                                format!(
+                                    "Pinned {element:?} hit with verified unconditional modifiers (no assumed Area scope) ({low:.2}–{high:.2} base)."
+                                ),
+                                None,
+                                None,
+                                Basis::DraftSubtotal,
+                            )
                         } else {
-                            (low,high,format!("Pinned {element:?} base hit."),None,None,Basis::BaseReference)
+                            (
+                                low,
+                                high,
+                                format!("Pinned {element:?} base hit. No inferred hit rate."),
+                                None,
+                                None,
+                                Basis::BaseReference,
+                            )
                         }
                     }
-                    IntrinsicDamage::DamageOverTime { element, per_second } => (
-                        per_second, per_second, format!("Pinned intrinsic {element:?} damage over time."),
-                        Some(per_second), Some(DpsKind::BaseDamageOverTime), Basis::BaseReference,
+                    IntrinsicDamage::DamageOverTime {
+                        element,
+                        per_second,
+                    } => {
+                        let amount = row.dot_subtotal.unwrap_or(per_second);
+                        let modeled = row.dot_subtotal.is_some();
+                        (
+                            amount,
+                            amount,
+                            if modeled {
+                                format!(
+                                    "Verified {element:?} damage rate while applied ({per_second:.2} base); no target uptime inferred."
+                                )
+                            } else {
+                                format!(
+                                    "Pinned intrinsic {element:?} damage over time; no target uptime inferred."
+                                )
+                            },
+                            Some(amount),
+                            Some(if modeled {
+                                DpsKind::ScopedDamageOverTime
+                            } else {
+                                DpsKind::BaseDamageOverTime
+                            }),
+                            if modeled {
+                                Basis::DraftSubtotal
+                            } else {
+                                Basis::BaseReference
+                            },
+                        )
+                    }
+                    IntrinsicDamage::BaseContribution { element, low, high } => (
+                        low,
+                        high,
+                        format!("Pinned {element:?} base contribution, not a complete hit."),
+                        None,
+                        None,
+                        Basis::BaseReference,
                     ),
-                    IntrinsicDamage::BaseContribution { .. } => return None,
                 };
-                let part = if row.component == row.action { row.action } else { format!("{} · {}", row.action, row.component) };
-                Some(PartReport {
-                    name: part, minimum, maximum, average: None, dps, dps_kind, rate: None,
-                    rate_kind: None, mana_per_use: None, crit_chance: None, crit_bonus: None, kind,
+                let part = if row.component == row.action {
+                    row.action
+                } else {
+                    format!("{} · {}", row.action, row.component)
+                };
+                let result = PartReport {
+                    name: part,
+                    minimum,
+                    maximum,
+                    average: None,
+                    dps,
+                    dps_kind,
+                    rate: None,
+                    rate_kind: None,
+                    mana_per_use: None,
+                    crit_chance: None,
+                    crit_bonus: None,
+                    kind,
                     note: Some(note),
-                })
-            }).collect::<Vec<_>>();
-            if parts.is_empty() {
-                continue;
+                };
+                if let Some(existing) = by_scope.iter_mut().find(|r| r.actor == row.scope) {
+                    existing.parts.push(result);
+                } else {
+                    by_scope.push(SkillReport {
+                        group_id: id.into(),
+                        name: name.clone(),
+                        actor: row.scope,
+                        effective_level: checked.rank.effective,
+                        count: None,
+                        parts: vec![result],
+                        sources: sources.clone(),
+                    });
+                }
             }
-            sources.push(
-                "Pinned catalog subtotals; effects without a verified action rule are not modeled."
-                    .into(),
-            );
-            SkillReport {
-                group_id: id.into(),
-                name,
-                actor: Actor::Player,
-                effective_level: checked.rank.effective,
-                count: None,
-                parts,
-                sources,
-            }
+            by_scope
         };
         if verified_links.is_none() && !array(&group["links"]).is_empty() {
-            report
-                .sources
-                .push("Unverified support links are excluded from this calculation.".into());
+            for report in &mut group_reports {
+                report
+                    .sources
+                    .push("Unverified support links are excluded from this calculation.".into());
+            }
         }
-        reports.push(report);
+        reports.extend(group_reports);
     }
     reports
 }
@@ -192,6 +257,7 @@ fn catalog_groups(
 #[cfg(test)]
 mod shared_calculation_tests {
     use super::*;
+    use calc::damage::Actor;
     use serde_json::json;
 
     #[test]
@@ -235,7 +301,9 @@ mod shared_calculation_tests {
         assert!(linked[0].parts[0].dps.unwrap() > lookup[0].parts[0].dps.unwrap());
         snapshot["gems"][0]["links"] = json!([{"id":cold},{"id":cold}]);
         let illegal = catalog_groups(&snapshot, vec![], &root);
-        assert_eq!(illegal[0].parts[0].dps, lookup[0].parts[0].dps);
+        assert_eq!(illegal[0].parts[0].minimum, lookup[0].parts[0].minimum);
+        assert!(illegal[0].parts[0].dps.is_none());
+        assert!(illegal[0].parts[0].rate.is_none());
         snapshot["gems"][0]["links"] = json!([]);
         snapshot["tree"] = json!([]);
         let no_passive = catalog_groups(&snapshot, vec![], &root);
@@ -565,5 +633,191 @@ mod shared_calculation_tests {
                         && c.mana_with_supports.is_none())
             );
         }
+    }
+    #[test]
+    fn native_basic_minions_use_checked_modifiers_without_roster_or_actor_leakage() {
+        use calc::{
+            skill_modifiers::HitModifiers,
+            skill_resources::Support,
+            skill_system::{Input, evaluate_group},
+        };
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../data/poe2-1.0.0.4-native-seed-v1");
+        let catalog = builds::drafts::Catalog::new(&root);
+        let gear = [
+            json!({"slot":"main","name":"Checked sceptre","catalog_base_units":true,
+            "craft_exact":true, "craft_stats":[["minion_skill_gem_level_+",3],
+                ["minion_damage_+%",25], ["spell_damage_+%",999],
+                ["minion_damage_+%_if_enemy_hit_recently",80]]}),
+        ];
+        let passives = HitModifiers::from_passives(&[(
+            "Verified allocation".into(),
+            vec!["Minions deal 20% increased Damage".into()],
+        )]);
+        let id = "Metadata/Items/Gems/SkillGemSkeletalBrute";
+        let support = "Metadata/Items/Gems/SupportGemFeedingFrenzy";
+        let detail = catalog.skill_detail(id).unwrap();
+        let support_detail = catalog.support_detail(support).unwrap();
+        let links = [Support {
+            id: support,
+            name: "Feeding Frenzy I",
+            detail: Some(&support_detail),
+        }];
+        let compute = |equipment, links| {
+            evaluate_group(
+                id,
+                Input {
+                    detail: &detail,
+                    base: 20,
+                    equipment,
+                    links: Some(links),
+                    passives: &passives,
+                },
+            )
+            .damage
+            .unwrap()
+        };
+        let base = compute(&[], &[]);
+        let enhanced = compute(&gear, &links);
+        assert_eq!(enhanced.actor, Actor::Minion);
+        assert!(enhanced.count.is_none());
+        assert_eq!(enhanced.effective_level, 23);
+        assert!(enhanced.parts[0].minimum > base.parts[0].minimum);
+        assert!(enhanced.parts[0].dps.unwrap() > base.parts[0].dps.unwrap());
+        assert!(
+            enhanced
+                .sources
+                .iter()
+                .any(|s| s.contains("conditional, not active"))
+        );
+        assert!(!enhanced.sources.iter().any(|s| s.contains("spell_damage_")));
+        assert_eq!(enhanced.parts.len(), 1);
+    }
+
+    #[test]
+    fn exact_triggered_record_does_not_share_the_direct_same_named_groups() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../data/poe2-1.0.0.4-native-seed-v1");
+        let mut snapshot = calc::planned();
+        snapshot["gems"] = json!([
+            {"id":"Metadata/Items/Gems/SkillGemSpark","name":"Spark","lv":15,"links":[]},
+            {"id":"Metadata/Items/Gem/SkillGemUniqueEarthboundTriggeredSpark","name":"Spark","lv":15,"links":[]}
+        ]);
+        let scopes = catalog_groups(&snapshot, vec![], &root);
+        assert_eq!(scopes.len(), 2);
+        let trigger = scopes
+            .iter()
+            .find(|r| r.group_id.contains("Earthbound"))
+            .unwrap();
+        assert_eq!(trigger.actor, Actor::TriggeredAction);
+        assert!(
+            trigger
+                .parts
+                .iter()
+                .all(|p| p.rate.is_none() && p.dps.is_none())
+        );
+        assert!(
+            scopes
+                .iter()
+                .any(|r| r.actor == Actor::Player && r.group_id.ends_with("SkillGemSpark"))
+        );
+    }
+
+    #[test]
+    fn delayed_and_child_projectile_batch_never_turns_cast_time_into_dps() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../data/poe2-1.0.0.4-native-seed-v1");
+        let catalog = builds::drafts::Catalog::new(&root);
+        let ids = [
+            (
+                "Metadata/Items/Gem/SkillGemBoneCage",
+                "Spike explosion",
+                347.,
+            ),
+            (
+                "Metadata/Items/Gem/SkillGemLivingBombPlayer",
+                "Seed explosion",
+                481.,
+            ),
+            ("Metadata/Items/Gems/SkillGemEyeOfWinter", "Shard", 22.),
+            ("Metadata/Items/Gems/SkillGemFrostBomb", "Detonation", 238.),
+            ("Metadata/Items/Gems/SkillGemFrostbolt", "Projectile", 144.),
+        ];
+        for (id, label, min) in ids {
+            let detail = catalog.skill_detail(id).unwrap();
+            let result = calc::skill_system::evaluate_group(
+                id,
+                calc::skill_system::Input {
+                    detail: &detail,
+                    base: 20,
+                    equipment: &[],
+                    links: Some(&[]),
+                    passives: &Default::default(),
+                },
+            );
+            assert_eq!(
+                result.coverage(),
+                calc::skill_system::Coverage::ScopedCalculation,
+                "{id}"
+            );
+            let report = result.damage.unwrap();
+            assert_eq!(report.parts[0].name, label);
+            assert_eq!(report.parts[0].minimum, min);
+            assert!(report.parts[0].mana_per_use.is_some());
+            assert!(
+                report
+                    .parts
+                    .iter()
+                    .all(|p| p.rate.is_none() && p.dps.is_none())
+            );
+        }
+    }
+    #[test]
+    fn exact_support_rules_scope_hit_crit_and_unknown_repeat_cadence() {
+        use calc::{
+            skill_modifiers::HitModifiers,
+            skill_resources::Support,
+            skill_system::{Input, evaluate_group},
+        };
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../data/poe2-1.0.0.4-native-seed-v1");
+        let catalog = builds::drafts::Catalog::new(&root);
+        let id = "Metadata/Items/Gem/SkillGemEntangle";
+        let detail = catalog.skill_detail(id).unwrap();
+        let passives = HitModifiers::default();
+        let compute = |links| {
+            evaluate_group(
+                id,
+                Input {
+                    detail: &detail,
+                    base: 20,
+                    equipment: &[],
+                    links: Some(links),
+                    passives: &passives,
+                },
+            )
+            .damage
+            .unwrap()
+        };
+        let base = compute(&[]);
+        let controlled = "Metadata/Items/Gems/SupportGemControlledDestruction";
+        let row = catalog.support_detail(controlled).unwrap();
+        let controlled_link = [Support {
+            id: controlled,
+            name: "Controlled Destruction",
+            detail: Some(&row),
+        }];
+        let linked = compute(&controlled_link);
+        assert!(linked.parts[0].minimum > base.parts[0].minimum);
+        assert_eq!(linked.parts[0].crit_chance, Some(0.));
+        let echo = "Metadata/Items/Gem/SupportGemSpellCascade";
+        let row = catalog.support_detail(echo).unwrap();
+        let cascade = compute(&[Support {
+            id: echo,
+            name: "Spell Cascade",
+            detail: Some(&row),
+        }]);
+        assert!(cascade.parts[0].minimum < base.parts[0].minimum);
+        assert!(cascade.parts[0].rate.is_none() && cascade.parts[0].dps.is_none());
     }
 }

@@ -549,6 +549,98 @@ fn hit(
         damage_types,
     })
 }
+pub(crate) struct BasicHitProjection {
+    pub hit: Hit,
+    pub rate: Option<f64>,
+    pub sources: Vec<String>,
+}
+
+pub(crate) fn basic_hit_with_inputs(
+    curve: &Value,
+    crit: Option<f64>,
+    attack: bool,
+    seconds: Option<f64>,
+    input: &crate::skill_system::Input<'_>,
+) -> Result<BasicHitProjection, &'static str> {
+    let options = MinionOptions::default();
+    let mut mods = Mods::default();
+    let mut slots = BTreeSet::new();
+    for item in input
+        .equipment
+        .iter()
+        .filter(|item| item["catalog_base_units"] == true)
+    {
+        let Some(slot) = item["slot"].as_str() else {
+            continue;
+        };
+        if !slots.insert(slot) {
+            return Err("Duplicate active minion equipment slot");
+        }
+        let name = item["name"].as_str().unwrap_or("Equipped item");
+        for field in ["fixed_implicit_stats", "craft_stats"] {
+            if field == "craft_stats" && item["craft_exact"] != true {
+                continue;
+            }
+            for stat in item[field].as_array().into_iter().flatten() {
+                let (Some(code), Some(amount)) = (stat[0].as_str(), stat[1].as_f64()) else {
+                    continue;
+                };
+                if !(-1000. ..=10000.).contains(&amount) || code == "minion_skill_gem_level_+" {
+                    continue;
+                }
+                add(
+                    &mut mods,
+                    code,
+                    amount,
+                    stat[2].as_str().unwrap_or(code),
+                    name,
+                    options,
+                );
+            }
+        }
+    }
+    for (name, line) in input.passives.minion_lines() {
+        passive(&mut mods, line, name, options);
+    }
+    let mut seen = BTreeSet::new();
+    for link in input.links.into_iter().flatten() {
+        if !seen.insert(link.id) {
+            return Err("Duplicate support on minion skill.");
+        }
+        // Levels are already projected by shared rank. Supports without a
+        // unique released effect never supply numbers to this actor.
+        if link.id == "Metadata/Items/Gems/SupportGemMinionMastery" {
+            continue;
+        }
+        let row = serde_json::json!({"id":link.id, "name":link.name});
+        if crate::skill_resources::support_effect(link).is_none()
+            || apply_support(&mut mods, &row, attack, false, false).is_err()
+        {
+            mods.sources.push(format!(
+                "{}: no checked modifier for this basic action.",
+                link.name
+            ));
+        }
+    }
+    let h = hit(
+        curve,
+        &mods,
+        options,
+        if attack { "physical" } else { "cold" },
+        crit,
+        attack,
+    )?;
+    let rate = seconds.filter(|v| *v > 0.).map(|seconds| {
+        let increase = if attack { mods.attack } else { mods.cast };
+        decimal((1. + increase / 100.).max(0.) / seconds, 2)
+    });
+    Ok(BasicHitProjection {
+        hit: h,
+        rate,
+        sources: mods.sources,
+    })
+}
+
 fn level(lv: u64, delta: f64) -> Result<u64, &'static str> {
     let v = lv as f64 + delta;
     if !(1. ..=100.).contains(&v) || v.fract() != 0. {

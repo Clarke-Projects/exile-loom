@@ -15,6 +15,9 @@ pub enum Actor {
     Player,
     Minion,
     DemonMagus,
+    TriggeredAction,
+    ProxyAction,
+    CatalogEffect,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -38,6 +41,7 @@ pub enum DpsKind {
     /// Base game-data damage per second for a conditional ground effect;
     /// not a hit, aggregate combat DPS or estimate of uptime.
     BaseDamageOverTime,
+    ScopedDamageOverTime,
 }
 
 #[derive(Clone, Debug)]
@@ -93,7 +97,7 @@ static EXTRA_MINION_BASICS: LazyLock<Value> = LazyLock::new(|| {
     v
 });
 
-fn minion_base_reference(input: &str, level: u64) -> Option<SkillReport> {
+fn minion_curve(input: &str) -> Option<(&'static str, &'static Value, bool)> {
     let alias = match input {
         "Spectre: Plague Harvester" => "Plague Harvester",
         "Infernal Hound"
@@ -131,6 +135,11 @@ fn minion_base_reference(input: &str, level: u64) -> Option<SkillReport> {
             })?;
         (name, raw, true)
     };
+    Some((name.as_str(), raw, extra))
+}
+
+fn minion_base_reference(input: &str, level: u64) -> Option<SkillReport> {
+    let (name, raw, extra) = minion_curve(input)?;
     let [minimum, maximum] = range(raw, level)?;
     let intrinsic = raw["levels"][level.to_string()][2].as_f64()?;
     let minimum = (minimum * intrinsic).round();
@@ -181,7 +190,7 @@ fn minion_base_reference(input: &str, level: u64) -> Option<SkillReport> {
     };
     Some(SkillReport {
         group_id: input.into(),
-        name: name.clone(),
+        name: name.into(),
         actor: Actor::Minion,
         effective_level: level,
         count: None,
@@ -201,6 +210,56 @@ pub(crate) fn pinned_base_range(id: &str, part: &str, level: u64) -> Option<[f64
         .iter()
         .find(|raw| raw["label"] == part)?;
     range(row, level)
+}
+
+/// Project an independently pinned basic action without inventing roster
+/// copies, commands, conditional buffs, or secondary hit frequency.
+pub(crate) fn checked_minion_basic(
+    skill_id: &str,
+    input: &crate::skill_system::Input<'_>,
+    rank: &crate::skill_system::SkillRank,
+) -> Option<SkillReport> {
+    if input.detail["state"] != "released"
+        || !input.detail["tags"]
+            .as_array()
+            .is_some_and(|tags| tags.iter().any(|tag| tag == "minion"))
+    {
+        return None;
+    }
+    let (_, raw, extra) = minion_curve(skill_id)?;
+    let mut report = minion_base_reference(skill_id, rank.effective)?;
+    if report.name == "Summon Infernal Hound" {
+        // The separate class grant depends on the actual character level.
+        return None;
+    }
+    let bounds = &raw["levels"][rank.effective.to_string()];
+    let attack = raw["attack"].as_bool()?;
+    let projection = crate::minions::basic_hit_with_inputs(
+        bounds,
+        raw["crit"].as_f64(),
+        attack,
+        (!extra).then(|| raw["seconds"].as_f64()).flatten(),
+        input,
+    )
+    .ok()?;
+    let p = report.parts.first_mut()?;
+    p.minimum = projection.hit.minimum;
+    p.maximum = projection.hit.maximum;
+    p.average = projection.hit.average;
+    p.crit_chance = projection.hit.crit_chance;
+    p.crit_bonus = projection.hit.crit_bonus;
+    p.rate = projection.rate;
+    p.rate_kind = p.rate.map(|_| RateKind::ActionsPerSecond);
+    p.dps = p.average.zip(p.rate).map(|(average, rate)| average * rate);
+    p.dps_kind = p.dps.map(|_| DpsKind::PerMinionAction);
+    p.kind = Basis::DraftSubtotal;
+    p.note = Some(format!(
+        "Per minion basic action. Includes only verified modifiers, with no automatic presence or recent-hit conditions, commands, roster count or enemy uptime. {}",
+        raw["note"].as_str().unwrap_or("")
+    ).trim().into());
+    report.sources.extend(rank.sources.iter().cloned());
+    report.sources.extend(projection.sources);
+    Some(report)
 }
 
 /// Reference curve at the exact requested effective level; no gear, supports,
@@ -281,6 +340,7 @@ struct ReviewedComponent {
     #[serde(rename = "id")]
     _stat_set_id: String,
     label: String,
+    display: Option<String>,
     crit: Option<f64>,
     condition: Option<HitCondition>,
     #[serde(default)]
@@ -293,6 +353,11 @@ enum HitCondition {
     FireInfusion,
     ChannelStageUnmodeled,
     ProjectileContactUnmodeled,
+    Contact,
+    SeedDetonation,
+    ChildProjectile,
+    DelayedDetonation,
+    TerrainContact,
 }
 
 impl HitCondition {
@@ -306,6 +371,21 @@ impl HitCondition {
             }
             Self::ProjectileContactUnmodeled => {
                 "One projectile impact. Repeated sprays, Slam frequency and projectile contact are not assumed."
+            }
+            Self::Contact => {
+                "One spike explosion on enemy contact. Number of contacts is not assumed."
+            }
+            Self::SeedDetonation => {
+                "One explosion if the seed detonates. Damage threshold and time to detonation are not inferred."
+            }
+            Self::ChildProjectile => {
+                "One shard hit, before any ground or Orb bonuses. The Eye itself does not hit."
+            }
+            Self::DelayedDetonation => {
+                "One detonation at the end of the effect. Hit timing and enemy Exposure are not included."
+            }
+            Self::TerrainContact => {
+                "Explosion on terrain contact. It is not assumed to land in addition to the projectile."
             }
         }
     }
@@ -390,6 +470,8 @@ fn note_sources(report: &mut SkillReport, supports: &[String], allowed: &[&str])
 pub struct DraftEffects<'a> {
     pub passive_hits: &'a HitModifiers,
     pub rank: Option<&'a crate::skill_system::SkillRank>,
+    pub(crate) checked_links: Option<&'a [crate::skill_resources::Support<'a>]>,
+    pub(crate) catalog_links_requested: bool,
 }
 
 /// A selected draft gem needs a recorded base level. All returned rows are
@@ -423,6 +505,8 @@ pub fn draft_with_weapon(
         DraftEffects {
             passive_hits: &HitModifiers::default(),
             rank: None,
+            checked_links: None,
+            catalog_links_requested: false,
         },
     )
 }
@@ -447,6 +531,8 @@ pub fn draft_from_equipment(
         DraftEffects {
             passive_hits: &HitModifiers::default(),
             rank: None,
+            checked_links: None,
+            catalog_links_requested: false,
         },
     )
 }
@@ -535,6 +621,9 @@ fn entangle_gear_levels(equipment: &[Value]) -> (u64, Vec<String>) {
 #[derive(Default)]
 struct SpellGear {
     increase: f64,
+    global_increase: f64,
+    dot_increase: f64,
+    spell_physical: f64,
     increased_by_type: [f64; 5],
     mana_efficiency: f64,
     extra_cold: f64,
@@ -544,6 +633,7 @@ struct SpellGear {
     critical_bonus: f64,
     more: Vec<f64>,
     sources: Vec<String>,
+    dot_sources: Vec<String>,
 }
 
 impl SpellGear {
@@ -565,8 +655,14 @@ impl SpellGear {
                         continue;
                     }
                     match key {
-                        "spell_damage_+%" | "damage_+%" => out.increase += n,
-                        "spell_physical_damage_+%" | "physical_damage_+%" => {
+                        "spell_damage_+%" => out.increase += n,
+                        "damage_+%" => {
+                            out.increase += n;
+                            out.global_increase += n;
+                        }
+                        "damage_over_time_+%" => out.dot_increase += n,
+                        "spell_physical_damage_+%" => out.spell_physical += n,
+                        "physical_damage_+%" => {
                             out.increased_by_type[DamageType::Physical as usize] += n
                         }
                         "cold_damage_+%" => out.increased_by_type[DamageType::Cold as usize] += n,
@@ -593,10 +689,23 @@ impl SpellGear {
                         }
                         _ => continue,
                     }
-                    out.sources.push(format!(
+                    let source = format!(
                         "{}: {key} {n} · exact equipped stat",
                         item["name"].as_str().unwrap_or("Equipment")
-                    ));
+                    );
+                    if matches!(
+                        key,
+                        "damage_+%"
+                            | "damage_over_time_+%"
+                            | "physical_damage_+%"
+                            | "cold_damage_+%"
+                            | "lightning_damage_+%"
+                            | "fire_damage_+%"
+                            | "chaos_damage_+%"
+                    ) {
+                        out.dot_sources.push(source.clone());
+                    }
+                    out.sources.push(source);
                 }
             }
         }
@@ -604,6 +713,173 @@ impl SpellGear {
     }
 }
 
+struct SpellHitScale<'a> {
+    gear: &'a SpellGear,
+    passives: &'a HitModifiers,
+    plant: bool,
+    area: bool,
+    more: f64,
+    extra_cold: f64,
+    less_fire_lightning: f64,
+    maximum_physical: f64,
+}
+
+impl SpellHitScale<'_> {
+    fn score(&self, primary: DamageType, base: [f64; 2]) -> [f64; 2] {
+        let mut total = [0., 0.];
+        for ty in [
+            DamageType::Physical,
+            DamageType::Fire,
+            DamageType::Cold,
+            DamageType::Lightning,
+            DamageType::Chaos,
+        ] {
+            let share = f64::from(primary == ty)
+                + match ty {
+                    DamageType::Physical => {
+                        (self.gear.extra_physical + self.passives.extra_physical()) / 100.
+                    }
+                    DamageType::Cold => self.extra_cold / 100.,
+                    _ => 0.,
+                };
+            if share == 0. {
+                continue;
+            }
+            let more = self.more
+                * if matches!(ty, DamageType::Fire | DamageType::Lightning) {
+                    self.less_fire_lightning
+                } else {
+                    1.
+                };
+            let bounds = crate::hit_rules::Component {
+                share,
+                increased_multiplier: self.passives.scoped_spell_multiplier(
+                    ty,
+                    self.plant,
+                    self.area,
+                    self.gear.increase
+                        + self.gear.increased_by_type[ty as usize]
+                        + if ty == DamageType::Physical {
+                            self.gear.spell_physical
+                        } else {
+                            0.
+                        },
+                ),
+                more,
+                maximum_only: if ty == DamageType::Physical {
+                    self.maximum_physical
+                } else {
+                    1.
+                },
+            }
+            .hit(base);
+            total[0] += bounds[0];
+            total[1] += bounds[1];
+        }
+        total
+    }
+}
+
+/// For an exact, intrinsically single-type hit without a reviewed profile,
+/// apply only additive/global/typed inputs that do not require Area proof.
+pub(crate) struct IntrinsicSpellScale {
+    gear: SpellGear,
+    mods: crate::spell_supports::Modifiers,
+    cold_attunement: bool,
+}
+
+impl IntrinsicSpellScale {
+    pub fn from_inputs(input: &crate::skill_system::Input<'_>) -> Self {
+        let cold_attunement = input.links.into_iter().flatten().any(|link| {
+            link.id == COLD_ATTUNEMENT && crate::skill_resources::support_effect(link).is_some()
+        });
+        Self {
+            gear: SpellGear::from_equipment(input.equipment),
+            mods: crate::spell_supports::Modifiers::from_verified_links(
+                input.links,
+                &[COLD_ATTUNEMENT],
+            ),
+            cold_attunement,
+        }
+    }
+
+    pub fn dot(
+        &self,
+        per_second: f64,
+        ty: DamageType,
+        passives: &HitModifiers,
+        spell_scales: bool,
+    ) -> f64 {
+        // A per-stat-set flag is required for spell modifiers; crit, gains,
+        // support-side conditions, and target uptime are not inferred.
+        let gear_bonus = self.gear.global_increase
+            + self.gear.dot_increase
+            + self.gear.increased_by_type[ty as usize]
+            + if spell_scales {
+                self.gear.increase - self.gear.global_increase
+            } else {
+                0.
+            };
+        per_second
+            * passives.dot_multiplier(ty, gear_bonus, spell_scales)
+            * if spell_scales {
+                self.gear.more.iter().product::<f64>()
+            } else {
+                1.
+            }
+    }
+
+    pub fn explicit_spell_dot_sources(&self, passives: &HitModifiers) -> Vec<String> {
+        self.gear
+            .sources
+            .iter()
+            .filter(|s| {
+                s.contains(": spell_damage_+% ")
+                    || s.contains(": wand_mod_all_spell_damage_+%_final ")
+            })
+            .chain(passives.sources().iter().filter(|s| {
+                s.ends_with("% increased Spell Damage") || s.ends_with("% reduced Spell Damage")
+            }))
+            .cloned()
+            .collect()
+    }
+
+    pub fn dot_sources(&self) -> &[String] {
+        &self.gear.dot_sources
+    }
+
+    pub fn sources(&self) -> impl Iterator<Item = &String> {
+        self.gear.sources.iter().chain(&self.mods.sources)
+    }
+
+    pub fn score(
+        &self,
+        base: [f64; 2],
+        ty: DamageType,
+        action: &crate::catalog_skill::Action,
+        passives: &HitModifiers,
+    ) -> [f64; 2] {
+        let plant = action.has_type("Plant");
+        let storm_or_plant = plant || action.has_type("Storm");
+        SpellHitScale {
+            gear: &self.gear,
+            passives,
+            plant,
+            area: false,
+            more: self.gear.more.iter().product::<f64>()
+                * self.mods.hit_more
+                * if passives.wildsurge(storm_or_plant) {
+                    1.5
+                } else {
+                    1.
+                },
+            extra_cold: self.gear.extra_cold + if self.cold_attunement { 25. } else { 0. },
+            less_fire_lightning: if self.cold_attunement { 0.5 } else { 1. },
+            maximum_physical: self.mods.physical_maximum_more,
+        }
+        .score(ty, base)
+    }
+}
 fn spell_tooltip(
     raw: &Value,
     p: &mut PartReport,
@@ -754,6 +1030,11 @@ fn draft_calculation(
         PROLONGED_DURATION_II,
         MAGNIFIED_AREA_II,
     ];
+    let mut additional =
+        crate::spell_supports::Modifiers::from_verified_links(effects.checked_links, &recognized);
+    if !effects.catalog_links_requested {
+        additional.verified_cast_rate = true;
+    }
     let gear = SpellGear::from_equipment(equipment);
     let total_cold = gear.extra_cold + if cold { 25. } else { 0. };
     let catalog_action = draft_effect(catalog_detail, profile.action);
@@ -764,9 +1045,10 @@ fn draft_calculation(
         });
     let wildsurge = passive_hits.wildsurge(catalog_action.is_some_and(plant_or_storm_spell));
     let more = gear.more.iter().product::<f64>()
+        * additional.hit_more
         * if considered { 1.35 } else { 1. }
         * if wildsurge { 1.5 } else { 1. };
-    let cast_more = if considered { 0.85 } else { 1. };
+    let cast_more = additional.cast_more * if considered { 0.85 } else { 1. };
     let concentrated = seen.contains(CONCENTRATED_AREA);
     let rapid_cast = if seen.contains(RAPID_CASTING_II) {
         20.
@@ -777,7 +1059,11 @@ fn draft_calculation(
     if considered {
         r.sources.push("Considered Casting: supported spells deal 35% more damage and have 15% less cast speed.".into());
     }
-    note_sources(&mut r, supports, &recognized);
+    let mut included = recognized.to_vec();
+    included.extend(additional.modeled_links.iter().map(String::as_str));
+    note_sources(&mut r, supports, &included);
+    r.sources.append(&mut additional.sources);
+
     if concentrated {
         r.sources
             .push("Concentrated Area: 30% more Area Damage only.".into());
@@ -868,7 +1154,12 @@ fn draft_calculation(
         let reviewed = profile.named_components.and_then(|rows| rows.get(index));
         if let (Some(component), Some(action)) = (reviewed, &named_action) {
             use crate::catalog_skill::IntrinsicDamage;
-            if p.name != format!("Stat set {}", index + 1) {
+            let expected = if profile.named_components.is_some_and(|rows| rows.len() == 1) {
+                "Base hit".into()
+            } else {
+                format!("Stat set {}", index + 1)
+            };
+            if p.name != expected {
                 return Err("Reviewed spell stat-set order differs from the checked curve.");
             }
             let mut matching = action
@@ -885,66 +1176,49 @@ fn draft_calculation(
             if component.hidden {
                 continue;
             }
-            p.name.clone_from(&component.label);
+            p.name = component
+                .display
+                .as_ref()
+                .unwrap_or(&component.label)
+                .clone();
         }
         let calc_bounds = |alternate_more: f64| {
-            let mut total = [0., 0.];
-            for ty in [
-                DamageType::Physical,
-                DamageType::Fire,
-                DamageType::Cold,
-                DamageType::Lightning,
-                DamageType::Chaos,
-            ] {
-                let share = f64::from(primary == ty)
-                    + match ty {
-                        DamageType::Physical => {
-                            (gear.extra_physical + passive_hits.extra_physical()) / 100.
-                        }
-                        DamageType::Cold => total_cold / 100.,
-                        _ => 0.,
-                    };
-                if share == 0. {
-                    continue;
-                }
-                let more = more
+            SpellHitScale {
+                gear: &gear,
+                passives: passive_hits,
+                plant,
+                area,
+                more: more
                     * alternate_more
-                    * if area && concentrated { 1.3 } else { 1. }
-                    * if cold && matches!(ty, DamageType::Fire | DamageType::Lightning) {
-                        0.5
-                    } else {
-                        1.
-                    };
-                let bounds = crate::hit_rules::Component {
-                    share,
-                    increased_multiplier: passive_hits.scoped_spell_multiplier(ty, plant, area)
-                        + (gear.increase + gear.increased_by_type[ty as usize]) / 100.,
-                    more,
-                    maximum_only: if heft && ty == DamageType::Physical {
-                        1.3
+                    * if area {
+                        additional.area_more * if concentrated { 1.3 } else { 1. }
                     } else {
                         1.
                     },
-                }
-                .hit(base);
-                total[0] += bounds[0];
-                total[1] += bounds[1];
+                extra_cold: total_cold,
+                less_fire_lightning: if cold { 0.5 } else { 1. },
+                maximum_physical: additional.physical_maximum_more * if heft { 1.3 } else { 1. },
             }
-            total
+            .score(primary, base)
         };
         let crit_bonus = (100. + gear.critical_bonus + passive_hits.critical_bonus()).max(0.);
         let crit_increase = gear.critical_chance + passive_hits.critical_chance();
         let base_crit = raw["hitCritChance"]
             .as_f64()
             .or_else(|| reviewed.and_then(|component| component.crit))
-            .or(profile.supplemental_crit);
+            .or(profile.supplemental_crit)
+            .or_else(|| (!additional.can_crit).then_some(0.));
         let hit_report = |part: &mut PartReport, multiplier| {
             [part.minimum, part.maximum] = calc_bounds(multiplier);
             part.average = Some((part.minimum + part.maximum) / 2.);
             part.kind = Basis::DraftSubtotal;
             part.note = Some("Per landed hit before mitigation; unmodeled modifiers, overlap and cadence are excluded.".into());
             if let Some(base_crit) = base_crit {
-                let crit = (base_crit * (1. + crit_increase / 100.)).clamp(0., 100.);
+                let crit = if additional.can_crit {
+                    (base_crit * (1. + crit_increase / 100.)).clamp(0., 100.)
+                } else {
+                    0.
+                };
                 part.crit_chance = Some(crit);
                 part.crit_bonus = Some(crit_bonus);
                 part.average = part
@@ -969,21 +1243,36 @@ fn draft_calculation(
                 "Pinned Overgrown modifier: {more}% more damage only while Overgrown."
             ));
         }
-        if raw["tooltip"].is_object() {
+        // The curated projection uses per-hit evidence only. A source
+        // tooltip flag cannot imply cadence for delayed or child impacts.
+        if reviewed.is_none() && raw["tooltip"].is_object() {
             if cost_is_known && effects.rank.is_none() {
                 p.mana_per_use =
                     mana.map(|base| ((if heft { base * 120 } else { base * 100 }) / 100) as f64);
             }
             if effects.rank.is_some() {
-                spell_tooltip(
-                    raw,
-                    p,
-                    gear.cast_speed + passive_hits.cast_speed() + rapid_cast,
-                    cast_more,
-                    crit_increase,
-                    crit_bonus,
-                );
-                p.note = Some("Tooltip DPS for modeled modifiers, before mitigation. Other components, overlap and encounter uptime are not included.".into());
+                if additional.verified_cast_rate {
+                    spell_tooltip(
+                        raw,
+                        p,
+                        gear.cast_speed
+                            + passive_hits.cast_speed()
+                            + rapid_cast
+                            + additional.cast_increased,
+                        cast_more,
+                        if additional.can_crit {
+                            crit_increase
+                        } else {
+                            -100.
+                        },
+                        crit_bonus,
+                    );
+                    p.note = Some("Tooltip DPS for modeled modifiers, before mitigation. Other components, overlap and encounter uptime are not included.".into());
+                } else {
+                    hit_report(p, 1.);
+                    p.crit_chance = None;
+                    p.note = Some("Per landed hit only. The linked setup does not have a verified action rate.".into());
+                }
             }
         }
         visible_parts.push(part);
@@ -1217,7 +1506,7 @@ fn legacy_player_spell_reports(b: &Value) -> Vec<SkillReport> {
 /// Non-player reports retain explicitly separate minion/Magus ownership.
 pub fn evaluate_actor_groups(b: &Value, options: minions::MinionOptions) -> Vec<SkillReport> {
     let mut out = Vec::new();
-    if let Ok(r) = minions::evaluate(b, options) {
+    if let Ok(r) = minions::inspect(b, options) {
         for a in r.basic_actions {
             let h = a.hit;
             let mut p = hit(a.action, h.minimum, h.maximum, h.average);
@@ -1287,6 +1576,8 @@ mod tests {
         let plain = || DraftEffects {
             passive_hits: &passives,
             rank: Some(&rank),
+            checked_links: None,
+            catalog_links_requested: false,
         };
         let base = draft_with_build_effects(ENTANGLE, Some(20), &[], None, &[], plain()).unwrap();
         let linked = draft_with_build_effects(
@@ -1319,6 +1610,8 @@ mod tests {
             DraftEffects {
                 passive_hits: &empty,
                 rank: Some(&rank),
+                checked_links: None,
+                catalog_links_requested: false,
             },
         )
         .unwrap();
@@ -1338,6 +1631,8 @@ mod tests {
             DraftEffects {
                 passive_hits: &empty,
                 rank: Some(&rank),
+                checked_links: None,
+                catalog_links_requested: false,
             },
         )
         .unwrap();

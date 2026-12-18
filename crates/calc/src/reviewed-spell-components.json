@@ -2,24 +2,118 @@
   "Metadata/Items/Gem/SkillGemFireball": {
     "action": "FireballPlayer",
     "components": [
-      {"id": "FireballPlayer", "label": "Projectile", "crit": 7.0},
-      {"id": "FireballExplosionPlayer", "label": "Explosion"},
-      {"id": "FireballSecondaryProjectilePlayer", "label": "Firebolts", "condition": "fire-infusion"}
+      {
+        "id": "FireballPlayer",
+        "label": "Projectile",
+        "crit": 7.0
+      },
+      {
+        "id": "FireballExplosionPlayer",
+        "label": "Explosion"
+      },
+      {
+        "id": "FireballSecondaryProjectilePlayer",
+        "label": "Firebolts",
+        "condition": "fire-infusion"
+      }
     ]
   },
   "Metadata/Items/Gem/SkillGemBonestorm": {
     "action": "BonestormPlayer",
     "components": [
-      {"id": "BonestormPlayer", "label": "Projectile", "crit": 15.0},
-      {"id": "BonestormExplosionPlayer", "label": "Explosion"}
+      {
+        "id": "BonestormPlayer",
+        "label": "Projectile",
+        "crit": 15.0
+      },
+      {
+        "id": "BonestormExplosionPlayer",
+        "label": "Explosion"
+      }
     ]
   },
   "Metadata/Items/Gems/SkillGemVolcano": {
     "action": "VolcanoPlayer",
     "components": [
-      {"id": "VolcanoPlayer", "label": "Eruption", "crit": 8.0, "condition": "channel-stage-unmodeled"},
-      {"id": "VolcanoProjectilePlayer", "label": "Projectiles", "condition": "projectile-contact-unmodeled"},
-      {"id": "VolcanoSlamPlayer", "label": "Hidden", "hidden": true}
+      {
+        "id": "VolcanoPlayer",
+        "label": "Eruption",
+        "crit": 8.0,
+        "condition": "channel-stage-unmodeled"
+      },
+      {
+        "id": "VolcanoProjectilePlayer",
+        "label": "Projectiles",
+        "condition": "projectile-contact-unmodeled"
+      },
+      {
+        "id": "VolcanoSlamPlayer",
+        "label": "Hidden",
+        "hidden": true
+      }
+    ]
+  },
+  "Metadata/Items/Gem/SkillGemBoneCage": {
+    "action": "BoneCagePlayer",
+    "components": [
+      {
+        "id": "BoneCagePlayer",
+        "label": "BoneCagePlayer",
+        "display": "Spike explosion",
+        "crit": 15,
+        "condition": "contact"
+      }
+    ]
+  },
+  "Metadata/Items/Gem/SkillGemLivingBombPlayer": {
+    "action": "LivingBombPlayer",
+    "components": [
+      {
+        "id": "LivingBombPlayer",
+        "label": "LivingBombPlayer",
+        "display": "Seed explosion",
+        "crit": 7,
+        "condition": "seed-detonation"
+      }
+    ]
+  },
+  "Metadata/Items/Gems/SkillGemEyeOfWinter": {
+    "action": "EyeOfWinterPlayer",
+    "components": [
+      {
+        "id": "EyeOfWinterPlayer",
+        "label": "EyeOfWinterPlayer",
+        "display": "Shard",
+        "crit": 12,
+        "condition": "child-projectile"
+      }
+    ]
+  },
+  "Metadata/Items/Gems/SkillGemFrostBomb": {
+    "action": "FrostBombPlayer",
+    "components": [
+      {
+        "id": "FrostBombPlayer",
+        "label": "FrostBombPlayer",
+        "display": "Detonation",
+        "crit": 13,
+        "condition": "delayed-detonation"
+      }
+    ]
+  },
+  "Metadata/Items/Gems/SkillGemFrostbolt": {
+    "action": "FrostboltPlayer",
+    "components": [
+      {
+        "id": "FrostboltPlayer",
+        "label": "Projectile",
+        "crit": 12
+      },
+      {
+        "id": "FrostboltExplosionPlayer",
+        "label": "Explosion",
+        "condition": "terrain-contact"
+      }
     ]
   }
 }
