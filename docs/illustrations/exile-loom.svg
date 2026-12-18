@@ -1,0 +1,43 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="510" viewBox="0 0 1200 510" role="img" aria-labelledby="title desc">
+  <title id="title">Exile Loom, a native Linux workbench</title>
+  <desc id="desc">Original illustrated map of a build moving from a local import through the workbench to planning, comparison and reviewed export.</desc>
+  <defs>
+    <linearGradient id="background" x2="1" y2="1" gradientUnits="objectBoundingBox"><stop stop-color="#142622"/><stop offset="1" stop-color="#0b1517"/></linearGradient>
+    <radialGradient id="halo"><stop stop-color="#355a46" stop-opacity=".8"/><stop offset="1" stop-color="#1b3028" stop-opacity="0"/></radialGradient>
+    <pattern id="grid" width="40" height="40" patternUnits="userSpaceOnUse"><path d="M40 0H0V40" fill="none" stroke="#a8d1b3" stroke-opacity=".075"/></pattern>
+  </defs>
+  <rect x="1" y="1" width="1198" height="508" rx="26" fill="url(#background)" stroke="#486457" stroke-width="2"/>
+  <rect x="3" y="3" width="1194" height="504" rx="24" fill="url(#grid)"/>
+  <ellipse cx="872" cy="248" rx="330" ry="237" fill="url(#halo)"/>
+  <g font-family="sans-serif">
+    <text x="64" y="86" fill="#9ad5b4" font-size="16" letter-spacing="3.5">CLARKE-PROJECTS / LINUX WORKBENCH</text>
+    <text x="59" y="198" fill="#f3e5bd" font-size="88" font-weight="700" letter-spacing="-3">Exile Loom</text>
+    <text x="65" y="259" fill="#dfebe1" font-size="26">Plan and compare Path of Exile 2 builds.</text>
+    <text x="66" y="300" fill="#a9c7bc" font-size="21">Local workspaces. Sourced calculations.</text>
+    <path d="M66 348H508" stroke="#4b6a5e"/>
+    <g fill="#c7ddce" font-size="15" font-weight="700" letter-spacing="1.5">
+      <text x="66" y="389">RUST / GTK4</text>
+      <text x="228" y="389">WAYLAND / X11</text>
+    </g>
+    <g transform="translate(848 236)">
+      <circle r="137" fill="none" stroke="#a2c2aa" stroke-opacity=".28" stroke-dasharray="3 7"/>
+      <circle r="104" fill="#142823" stroke="#5d8870" stroke-width="1.5"/>
+      <circle r="76" fill="none" stroke="#456756" stroke-width="1.5"/>
+      <g fill="none" stroke-linecap="round" stroke-linejoin="round" stroke-width="5">
+        <path d="M-65-43C-20-43 20 43 65 43M-65 0C-20 0 20 0 65 0M-65 43C-20 43 20-43 65-43" stroke="#eac77f"/>
+        <path d="M-43-65C-43-20 43 20 43 65M0-65V65M43-65C43-20-43 20-43 65" stroke="#9bd1b2" opacity=".8"/>
+      </g>
+      <path d="M-98-55l-62-42h-44M97-55l62-42h42M99 55l61 42h40M-98 55l-61 42h-44" fill="none" stroke="#83ab94" stroke-width="2"/>
+      <g fill="#deb571">
+        <circle cx="-204" cy="-97" r="5"/><circle cx="201" cy="-97" r="5"/>
+        <circle cx="200" cy="97" r="5"/><circle cx="-203" cy="97" r="5"/>
+      </g>
+    </g>
+    <g fill="#d9e7dd" font-size="16" font-weight="700" letter-spacing="1.2">
+      <text x="644" y="124">IMPORT</text><text x="1008" y="124">PLAN</text>
+      <text x="644" y="362">COMPARE</text><text x="1008" y="362">REVIEW</text>
+    </g>
+    <path d="M63 446H1135" stroke="#4b6a5e"/>
+    <text x="65" y="474" fill="#a9c7bc" font-size="15" letter-spacing="1.6">BUILDS  •  SKILLS  •  EQUIPMENT  •  CRAFTING  •  LOOT FILTERS</text>
+  </g>
+</svg>

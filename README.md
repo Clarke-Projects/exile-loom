@@ -1,74 +1,50 @@
 # Exile Loom
 
-A **native Rust** Linux desktop rebuild of the PoE2 "Ice Plant Demon Magus" build planner — **no Electron, no web runtime**. Modular databases (one per data domain) + modular calculation units (stats / damage / minions / sustain), ported from the sibling web planner with its **verified damage numbers as golden-test oracle**.
+![Illustration: Exile Loom connects imported builds, a versioned catalog, and the native Linux editor.](docs/illustrations/exile-loom.svg)
 
-> **Status (2026-12-16):** Native planning preview. **Builds** is the startup page, with persistent class-based workspaces and a removable Demon Magus example. The example uses the same **Delete…** confirmation as local builds; removing it does not change the pinned calculation fixture. Use **Restore Demon Magus example** to re-add the clean sample. The native Entangle calculator matches the pinned fixture. The Overview is now a single one-page document — artwork-led banner, Build Guide, Equipment with the HTML-parity 16×8 inventory silhouette (planned/captured sets kept paired), Skill Gems and an inline read-only passive tree — plus both archived HTML comparison cards (character sheet, Ghazzy reference). The Passive Tree carries verified icon atlases, a minimap and allocation filters; its mid-zoom stall is fixed (draw ≈11 ms at review size — a clean @1080p + Deck-class re-measure is still pending per the roadmap). The route-planner is now wired into the tree UI (Find routes panel, Undo/Redo with Ctrl+Z/Ctrl+Y, point-free marks, campaign-reward marker ring around the Infernalist portrait), verified by a display test and a live capture; claim-linked marker states and per-class artwork remain open. General build editing and the remaining parity gates are still ahead — see [Preview QA](docs/PREVIEW_QA.md) and the [roadmap](docs/ROADMAP.md).
+**Plan, compare, and refine Path of Exile 2 builds on Linux.** Exile Loom is an unofficial desktop workbench built in Rust and GTK4. It keeps your workspaces local and shows which data and assumptions sit behind a result.
 
-- [Equipment sockets and augment provenance](docs/EQUIPMENT_SOCKETS.md)
-- [Native Builds and window controls](docs/BUILD_HOME.md)
-- [Passive tree viewer and art](docs/PASSIVE_VIEW.md)
-- [Data contracts and verified seed inputs](docs/DATA_CONTRACTS.md)
-- [Build imports, patch data, loot filters and MCP](docs/INTEGRATIONS.md)
-- [Item crafting simulator plan](docs/CRAFTING.md)
-- [Hermess’s original Phase 0 plan](PLAN.md) (unchanged for context; newer decisions are in the architecture)
+[Features](#features) · [Getting started](#getting-started) · [Project status](#project-status) · [License](#license)
 
-## Run the native preview
+## Features
+
+| Workspace | What you can do |
+| --- | --- |
+| **Builds & equipment** | Keep separate builds, edit equipment and sockets by weapon set, and compare saved plans. Keep captured gear distinct from planned gear. |
+| **Skills & minions** | Plan gem links, inspect supported damage components and resource costs, and see which gear, passives, or supports contributed. Exact supported results are shared across desktop views. |
+| **Passive tree** | Explore the tree, draft routes, compare allocations, and record campaign rewards separately from passive points. |
+| **Codex & patches** | Browse game records with source references. Pull official notes, review supported changes, and apply them in order; unsupported changes stay visible rather than being guessed. |
+| **Crafting workbench** | Try supported item operations on scratch copies, inspect sourced modifiers, and replay supported recipes without editing the saved item. |
+| **Loot filters** | Edit a local filter, check rules, review build-based changes, and export a copy without overwriting the original. |
+| **Imports & local MCP** | Open native backups, GGG-compatible exports, and supported Path of Building 2 exports. Optionally connect a local MCP client for supported reads and reviewable proposals. |
+
+## Getting started
+
+**Existing preview bundle:** Open **Run Exile Loom**. The launcher reports the bundled Git revision with `./Run\ Exile\ Loom --release-info`. There is not yet a public download.
+
+**Source development:** Use Rust 1.99 or later, GTK 4.10 or later, SQLite and libwebp development libraries, and Python 3 for the packaging and audit tools. GTK runs natively on Wayland or X11; no Electron or browser runtime is required.
+
+The development checkout currently needs a separately obtained, hash-pinned seed catalog and related game inputs. A clean clone alone does **not** contain all prerequisites. Once the approved inputs are staged as described in the [data contracts](docs/DATA_CONTRACTS.md):
+
 ```sh
-cargo xtask build-data   # regenerate modular SQLite databases from verified sources
-cargo xtask verify       # verify the generated baseline catalog
-cargo test --workspace  # run Rust tests
-cargo run -p desktop    # launch the native app
+cargo xtask build-data
+cargo xtask verify
+cargo build --locked -p desktop
+cargo run --locked -p desktop
 ```
 
-You can open a page directly with `cargo run --offline -p desktop -- --page=tree`.
+See [local Linux packaging](docs/LINUX_PACKAGING.md) for private bundles and [developer checks](docs/PROJECT_AUDIT.md) before contributing.
 
-The Rust desktop uses GTK4 on Wayland (or X11); the active package does not
-use wgpu. Building desktop requires the system GTK4 and libwebp development
-libraries. The app decodes WebP directly, without depending on GTK/GIO
-discovery of WebP image plugins. The shipped header raster is generated from
-the original SVG with `rsvg-convert --width 66 --height 66 assets/branding/planner.svg -o assets/branding/planner.png`.
+## Project status
 
+**Native preview, not a complete simulator.** The current local preview runs on Linux. The calculator distinguishes verified hit, resource, and minion figures from cases it cannot model. A game-data patch does not yet guarantee that every old build calculates under its original rules. Crafting odds, provider-specific imports, full controller navigation, and the Flatpak/Proton in-game filter workflow remain incomplete or unverified.
 
-## Sources of truth
-- **Items / gems / affixes:** Pinned local catalog at `../My build/poe2-data/poe2.sqlite` (34 MB, not committed). The seed build also uses the bundled official tree. Once Cargo dependencies are cached, build and run with `--offline`.
-- **Passive tree / classes:** GGG official tree export (`sources/official-tree.json.gz`, sha256-pinned, rev `73854d1d…`).
-- **Reference implementation:** the web planner in `../My build/` (HAL's `generate_planner.py` + editors). Its regression-tested damage figures are the acceptance criteria for the `calc` crate.
-
-## Toolchain
-Verified on the target machine: `rustc 1.99.1`, `cargo 1.99.1`, `git 2.56.1`.
+- [Architecture](docs/ARCHITECTURE.md) and [roadmap](docs/ROADMAP.md)
+- [Imports and patch handling](docs/INTEGRATIONS.md) and [loot filter rule coverage](docs/LOOT_FILTER_RULE_COVERAGE.md)
+- [Crafting workbench](docs/CRAFTING_WORKBENCH.md) and [local MCP setup](docs/MCP_STDIO.md)
 
 ## License
-TBD (decide before the repo becomes public).
 
+Original Exile Loom code and documentation are available under the [MIT License](LICENSE). Third-party dependencies and materials keep their own terms; see [third-party notices](THIRD_PARTY_NOTICES.md).
 
-## Current local preview
-
-From this checkout, open **Run Exile Loom** (or run `./Run\ Exile\ Loom`).
-It starts the last verified private bundle without invoking Cargo. The original
-HTML planner and installed loot filters are not changed. The status banner above
-documents the initial preview, not today's feature coverage. See
-[Preview QA](docs/PREVIEW_QA.md) for what has passed and what is not ready.
-
-For source development: `cargo build --locked --offline -p desktop` and
-`cargo test --locked --offline --workspace`. `--gamepad` is an opt-in navigation
-preview; full controller-only completion and physical Steam Deck are not verified.
-
-### One launcher, one promotion path
-
-Use **Run Exile Loom** for the released preview; close any old app window
-first. The footer shows the release's Git revision. To check the active bundle
-without opening a window, run:
-
-```sh
-./Run\ Exile\ Loom --release-info
-```
-
-`cargo run` is a developer build, not the released app. Developers: integrate
-changes on the shared branch, leave the checkout clean, then run
-`tools/release_check.sh <fresh-qa-directory>`. Do not repoint
-`releases/current` or promote scratch builds by hand. The gate records the
-source commit in the package, checks that the source and previously active
-release haven't changed, and refuses an overlapping promotion. Release
-coordination and QA evidence live in the parent `coordination/` directory.
-
-The Exile Loom name is for the native app. Demon Magus is the optional sample build. Old launchers keep working, and app identity and XDG save locations are retained.
+Exile Loom is a fan project. It is not affiliated with or endorsed by Grinding Gear Games. Path of Exile and the associated game materials belong to their respective rights holders.
