@@ -456,7 +456,7 @@ fn check(document: &str) -> Result<Document, Error> {
     }
     Ok(d)
 }
-fn selected<'a>(d: &'a Document, from: usize) -> Result<&'a Block, Error> {
+fn selected(d: &Document, from: usize) -> Result<&Block, Error> {
     d.blocks().get(from).ok_or(Error::UnknownRule)
 }
 /// Move the block at index `from` to index `to` (Vec remove/insert
@@ -491,7 +491,7 @@ pub fn move_rule(document: &str, from: usize, to: usize) -> Result<String, Error
     } else {
         target.line - 1
     };
-    at = at.max(0).min(lines.len());
+    at = at.min(lines.len());
     lines.splice(at..at, moved);
     let mut out = bom;
     out.extend(lines);

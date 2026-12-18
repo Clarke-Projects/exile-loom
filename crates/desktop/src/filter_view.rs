@@ -345,7 +345,7 @@ pub fn page(win: &gtk::ApplicationWindow, release: &Path, active: Active) -> gtk
         })
     };
     let (tools_shell, tools_refresh) =
-        crate::filter_controls::panel(&win, names.clone(), source.clone(), apply);
+        crate::filter_controls::panel(win, names.clone(), source.clone(), apply);
     tools_shell.set_widget_name("filter-rule-tools-tab");
     let root_tabs = gtk::Notebook::new();
     root_tabs.set_widget_name("filter-root-tabs");

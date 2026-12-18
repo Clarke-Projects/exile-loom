@@ -221,10 +221,10 @@ pub fn panel(
             if let Some(l) = l.upgrade() {
                 let list_items: Vec<&str> = titles.iter().map(String::as_str).collect();
                 rebuild(&l, &list_items);
-                if !titles.is_empty() {
-                    if let Some(row) = l.row_at_index(keep as i32) {
-                        l.select_row(Some(&row));
-                    }
+                if !titles.is_empty()
+                    && let Some(row) = l.row_at_index(keep as i32)
+                {
+                    l.select_row(Some(&row));
                 }
             }
             *sync.borrow_mut() = false;
@@ -428,10 +428,10 @@ pub fn panel(
                         let keep = if op == 0 { idx - 1 } else { idx + 1 };
                         *sync.borrow_mut() = true;
                         p.set_selected(keep as u32);
-                        if let Some(l) = list.upgrade() {
-                            if let Some(row) = l.row_at_index(keep as i32) {
-                                l.select_row(Some(&row));
-                            }
+                        if let Some(l) = list.upgrade()
+                            && let Some(row) = l.row_at_index(keep as i32)
+                        {
+                            l.select_row(Some(&row));
                         }
                         *sync.borrow_mut() = false;
                         let msg = match op {
