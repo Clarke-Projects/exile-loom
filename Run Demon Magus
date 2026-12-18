@@ -1,5 +1,0 @@
-#!/usr/bin/env bash
-# Backward-compatible entry point for shortcuts and existing workflows.
-set -euo pipefail
-root="$(cd -- "$(dirname -- "$(readlink -f -- "$0")")" && pwd)"
-exec "$root/Run Exile Loom" "$@"
