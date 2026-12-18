@@ -26,7 +26,17 @@ impl AscendancyGraph {
                     && n.ascendancy.as_deref().is_some_and(|id| {
                         id.strip_prefix(class).is_some_and(|suffix| {
                             !suffix.is_empty() && suffix.as_bytes().iter().all(u8::is_ascii_digit)
-                        }) && (id == choice || n.name == choice)
+                        }) && (id == choice
+                            || n.name == choice
+                            // Pinned Witch class metadata names Witch3 "Lich";
+                            // its exact legacy start row still says Necromancer.
+                            || (class == "Witch"
+                                && choice == "Lich"
+                                && id == "Witch3"
+                                && n.id == "23710"
+                                && n.name == "Necromancer"
+                                && r["ascendancyId"] == "Witch3"
+                                && r["skill"] == 23710))
                     })
             })
             .map(|(n, _)| n)
