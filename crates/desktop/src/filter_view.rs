@@ -13,6 +13,7 @@ use std::{
 };
 
 mod overlay_review;
+mod revision_compare;
 
 const BEGIN: &str = "# BEGIN NATIVE BUILD TARGETS";
 const END: &str = "# END NATIVE BUILD TARGETS";
@@ -249,9 +250,10 @@ pub fn page(win: &gtk::ApplicationWindow, release: &Path, active: Active) -> gtk
     let add = gtk::Button::with_label("Review build bases");
     add.set_widget_name("review-build-bases");
     let visual = gtk::Button::with_label("Rule tools");
+    let compare = gtk::Button::with_label("Compare with baseline");
     let save = gtk::Button::with_label("Export copy");
     let restore = gtk::Button::with_label("Revert edits");
-    for w in [&open, &check, &add, &visual, &save, &restore] {
+    for w in [&open, &check, &add, &visual, &compare, &save, &restore] {
         bar.append(w);
     }
     page.append(&bar);
@@ -477,6 +479,7 @@ pub fn page(win: &gtk::ApplicationWindow, release: &Path, active: Active) -> gtk
             tabs.set_current_page(Some(1));
         });
     }
+    revision_compare::mount(&root_tabs, &compare, original.clone(), source.clone());
     page.append(&root_tabs);
     {
         let w = win.downgrade();
