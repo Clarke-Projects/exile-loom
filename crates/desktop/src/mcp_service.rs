@@ -58,6 +58,12 @@ impl Endpoint {
         }
         if settings.catalog {
             a.extend(["--release".into(), self.catalog.as_os_str().to_owned()]);
+            // The proposal tools validate against the pinned tree and the
+            // owner's local build store; both live behind the same catalog
+            // gate. Without --builds-db the child keeps its old surface.
+            if let Some(db) = builds::path() {
+                a.extend(["--builds-db".into(), db.as_os_str().to_owned()]);
+            }
         }
         a
     }

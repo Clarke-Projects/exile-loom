@@ -370,7 +370,7 @@ fn content(ep: Option<Endpoint>, path: Option<PathBuf>) -> gtk::Box {
                 }
                 let location = s
                     .url()
-                    .unwrap_or_else(|| "Local only · read-only tools".into());
+                    .unwrap_or_else(|| "Local only · proposals need owner approval".into());
                 if url.text() != location {
                     url.set_text(&location);
                 }
