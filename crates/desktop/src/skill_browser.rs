@@ -245,7 +245,50 @@ pub(super) fn render_timed_dot(out: &gtk::Box, v: calc::timed_dot::Output) {
         out.append(&scenario);
     }
 }
+pub(super) fn render_scheduled_hit(out: &gtk::Box, v: calc::scheduled_hit::Output) {
+    let notice = minor(&format!(
+        "{}: one scheduled event every {:.2} s while eligible. Base creation cast: {:.2} s (separate). Crit-weighted hit subtotal: {:.2} before mitigation; unmodeled Area and conditional effects excluded.",
+        v.condition.event_label(),
+        v.period_seconds,
+        v.base_creation_seconds,
+        v.mean_hit,
+    ));
+    notice.set_widget_name("skill-scheduled-hit-evidence");
+    out.append(&notice);
+    if let Some(limits) = v.limits {
+        out.append(&minor(&format!(
+            "Base source limits: {} active orb, {:.0} s lifetime, {} bolts total across passive and spell-triggered bolts. No total timed-hit count inferred.",
+            limits.max_sources, f64::from(limits.base_lifetime_ms) / 1000.,
+            limits.total_bolts,
+        )));
+    }
+    let row = vertical(4);
+    row.append(&minor(v.condition.scenario_label()));
+    let confirm = gtk::CheckButton::with_label("Preview damage rate under these conditions");
+    confirm.set_widget_name("skill-scheduled-hit-confirm");
+    row.append(&confirm);
+    let result = minor("");
+    result.set_widget_name("skill-scheduled-hit-result");
+    row.append(&result);
+    let weak = result.downgrade();
+    confirm.connect_toggled(move |check| {
+        if let Some(result) = weak.upgrade() {
+            if let Some(rate) = v.damage_per_second_in_contact(check.is_active()) {
+                result.set_text(&format!("{rate:.2} hit damage/s while in range, before mitigation. No extrapolation across placement, expiry, or an encounter."));
+            } else {
+                result.set_text("");
+            }
+        }
+    });
+    let preview = gtk::Expander::new(Some("Preview one in-range source"));
+    preview.set_child(Some(&row));
+    preview.set_widget_name("skill-scheduled-hit-preview");
+    out.append(&preview);
+}
 pub(super) fn render_part(out: &gtk::Box, p: &PartReport) {
+    if let Some(v) = p.scheduled_hit {
+        render_scheduled_hit(out, v);
+    }
     if let Some(v) = p.timed_dot {
         render_timed_dot(out, v);
         return;

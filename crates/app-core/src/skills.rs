@@ -482,6 +482,7 @@ fn catalog_groups(
                     dps,
                     dps_kind,
                     timed_dot: row.timed_dot,
+                    scheduled_hit: row.scheduled_hit,
                     rate: None,
                     rate_kind: None,
                     mana_per_use: None,
@@ -883,6 +884,111 @@ mod shared_calculation_tests {
         snapshot["items"][0]["stats"][0][1] = json!(999);
         assert!(catalog_groups(&snapshot, vec![], &root, Default::default()).is_empty());
     }
+    #[test]
+    fn exact_scheduled_sources_match_in_draft_and_snapshot_without_cast_rate() {
+        let root = catalog::default_release();
+        let data = builds::drafts::Catalog::new(&root);
+        let mut snapshot = calc::planned();
+        snapshot["tree"] = json!([]);
+        let gear = snapshot_skill_equipment(calc::checked_snapshot_equipment(&snapshot).unwrap());
+        for (name, id, period, cast, mean) in [
+            (
+                "Orb of Storms",
+                "Metadata/Items/Gems/SkillGemOrbOfStorms",
+                4.,
+                0.8,
+                150.7,
+            ),
+            (
+                "Ball Lightning",
+                "Metadata/Items/Gems/SkillGemBallLightning",
+                0.2,
+                1.,
+                68.125,
+            ),
+        ] {
+            let detail = data.skill_detail(id).unwrap();
+            let passives = Default::default();
+            let check = |detail, equip, links| {
+                calc::skill_system::evaluate_group(
+                    id,
+                    calc::skill_system::Input {
+                        detail,
+                        base: 20,
+                        equipment: calc::skill_system::GearContext::from_recorded(equip),
+                        links,
+                        passives: &passives,
+                    },
+                )
+            };
+            let baseline = check(&detail, &[], Some(&[]));
+            assert!(baseline.catalog.repeatable.is_none());
+            let rows = baseline
+                .catalog
+                .parts
+                .iter()
+                .filter_map(|p| p.scheduled_hit)
+                .collect::<Vec<_>>();
+            let [value] = rows.as_slice() else {
+                panic!("{name}: {rows:?}")
+            };
+            assert_eq!(value.period_seconds, period);
+            assert_eq!(value.base_creation_seconds, cast);
+            assert_eq!(
+                value.limits,
+                (name == "Orb of Storms").then_some(calc::scheduled_hit::SourceLimits {
+                    base_lifetime_ms: 12000,
+                    max_sources: 1,
+                    total_bolts: 6,
+                })
+            );
+
+            assert!((value.mean_hit - mean).abs() < 1e-8);
+            assert_eq!(value.damage_per_second_in_contact(false), None);
+            assert!(
+                (value.damage_per_second_in_contact(true).unwrap() - mean / period).abs() < 1e-8
+            );
+
+            let mut disqualifier = detail.clone();
+            disqualifier["effects"][0]["levels"]["20"]["cooldown"] = json!(2000);
+            let mut changed_bounds = detail.clone();
+            changed_bounds["effects"][0]["levels"]["20"]["effects"][0]["lines"] =
+                json!(["Deals 1 to 3 Lightning Damage"]);
+            for candidate in [&disqualifier, &changed_bounds] {
+                assert!(
+                    check(candidate, &[], Some(&[]))
+                        .catalog
+                        .parts
+                        .iter()
+                        .all(|p| p.scheduled_hit.is_none())
+                );
+            }
+            assert!(
+                check(&detail, &[], None)
+                    .catalog
+                    .parts
+                    .iter()
+                    .all(|p| p.scheduled_hit.is_none())
+            );
+            let shared = check(&detail, &gear, Some(&[]))
+                .catalog
+                .parts
+                .iter()
+                .find_map(|p| p.scheduled_hit)
+                .unwrap();
+            snapshot["gems"] = json!([{"id":id,"name":name,"lv":20,"links":[]}]);
+            let rows = evaluate_snapshot_groups(&snapshot, &root, Default::default());
+            assert_eq!(
+                rows.iter()
+                    .filter(|r| r.group_id == id)
+                    .flat_map(|r| &r.parts)
+                    .filter_map(|p| p.scheduled_hit)
+                    .collect::<Vec<_>>(),
+                [shared]
+            );
+        }
+    }
+
     #[test]
     fn timed_direct_effects_use_actual_pinned_rank_and_scope_in_both_adapters() {
         let root = catalog::default_release();

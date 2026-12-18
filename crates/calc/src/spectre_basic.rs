@@ -56,7 +56,7 @@ pub fn evaluate(
         parts:vec![PartReport{
             name:"Basic Attack".into(),minimum:hit.minimum,maximum:hit.maximum,
             typed_damage:TypedDamage::minion(&hit),average:hit.average,
-            dps:None,dps_kind:None,timed_dot:None,rate:None,rate_kind:None,mana_per_use:None,
+            dps:None,dps_kind:None,timed_dot:None,scheduled_hit:None,rate:None,rate_kind:None,mana_per_use:None,
             crit_chance:hit.crit_chance,crit_bonus:hit.crit_bonus,kind:Basis::DraftSubtotal,
             note:Some("One hit from the checked basic action. Other attacks, overlap, roster count, animation/AI cadence and DPS are not inferred.".into()),
         }],

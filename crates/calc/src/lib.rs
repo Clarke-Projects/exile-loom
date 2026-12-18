@@ -22,6 +22,7 @@ pub mod recovery;
 pub mod remnant_evidence;
 pub mod repeatable_player;
 pub mod requirements;
+pub mod scheduled_hit;
 pub mod secondary_trigger;
 pub mod skill_modifiers;
 pub mod skill_resources;

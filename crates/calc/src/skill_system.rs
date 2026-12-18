@@ -162,6 +162,7 @@ pub struct IntrinsicPart {
     pub typed_damage: Vec<crate::damage::TypedDamage>,
     pub dot_subtotal: Option<f64>,
     pub timed_dot: Option<crate::timed_dot::Output>,
+    pub scheduled_hit: Option<crate::scheduled_hit::Output>,
 }
 
 pub struct Report {
@@ -364,7 +365,7 @@ impl GroupReport {
                 .catalog
                 .parts
                 .iter()
-                .any(|part| part.timed_dot.is_some())
+                .any(|part| part.timed_dot.is_some() || part.scheduled_hit.is_some())
         {
             return Coverage::ScopedCalculation;
         }
@@ -600,6 +601,19 @@ fn evaluate_for_id(id: Option<&str>, input: Input<'_>) -> Report {
                         } else {
                             None
                         };
+                    let scheduled_hit = if let (Some(gem), Some(scale)) = (id, scale.as_ref()) {
+                        crate::scheduled_hit::evaluate(
+                            gem,
+                            rank.effective,
+                            &input,
+                            &action,
+                            component,
+                            &typed_damage,
+                            scale,
+                        )
+                    } else {
+                        None
+                    };
                     parts.push(IntrinsicPart {
                         action: action.name.clone(),
                         component: component.label.clone(),
@@ -610,6 +624,7 @@ fn evaluate_for_id(id: Option<&str>, input: Input<'_>) -> Report {
                         typed_damage,
                         dot_subtotal,
                         timed_dot,
+                        scheduled_hit,
                     });
                 }
             }

@@ -993,6 +993,9 @@ fn catalog_results(index: usize, base: u8, report: &calc::skill_system::Report) 
                 parts: row.typed_damage.clone(),
             });
         }
+        if let Some(v) = row.scheduled_hit {
+            ui::render_scheduled_hit(if i < 2 { &head } else { &rest }, v);
+        }
         if let Some(v) = row.timed_dot {
             ui::render_timed_dot(if i < 2 { &head } else { &rest }, v);
         } else if i < 2 {
@@ -3313,6 +3316,53 @@ mod tests {
         assert!(txt(&b, "draft-gem-calculation-0").contains("Lightning"));
         let (_, saved_spell) = db.load_workspace(spell.id, &release).unwrap().unwrap();
         assert_eq!(saved_spell.loadout.groups().len(), 2);
+    }
+
+    #[test]
+    #[ignore = "requires a local GTK display"]
+    fn native_scheduled_orb_preview_requires_confirmation_and_keeps_cast_separate() {
+        gtk::init().unwrap();
+        let db = Rc::new(Store::memory().unwrap());
+        let release = catalog::default_release();
+        let sorc = db
+            .create("Orb cadence", "Sorceress", "Stormweaver", false)
+            .unwrap();
+        let ctrl = Controller::open(&sorc, &release, db, Rc::new(|_| {})).unwrap();
+        ctrl.edit(|w, r| {
+            w.place_skill(0, "Metadata/Items/Gems/SkillGemOrbOfStorms", r)?;
+            w.set_planned_gem_level(0, Some(20), r)
+        })
+        .unwrap();
+        let board = gem_board(ctrl);
+        let get = |name| find(board.upcast_ref(), name).unwrap();
+        let evidence = get("skill-scheduled-hit-evidence")
+            .downcast::<gtk::Label>()
+            .unwrap()
+            .text();
+        assert!(
+            evidence.contains("every 4.00 s") && evidence.contains("Base creation cast: 0.80 s"),
+            "{evidence}"
+        );
+        let preview = get("skill-scheduled-hit-preview")
+            .downcast::<gtk::Expander>()
+            .unwrap();
+        assert!(!preview.is_expanded());
+        preview.set_expanded(true);
+        let confirm = get("skill-scheduled-hit-confirm")
+            .downcast::<gtk::CheckButton>()
+            .unwrap();
+        let result = get("skill-scheduled-hit-result")
+            .downcast::<gtk::Label>()
+            .unwrap();
+        assert!(result.text().is_empty());
+        confirm.set_active(true);
+        assert!(
+            result.text().starts_with("37.6") && result.text().contains("while in range"),
+            "{}",
+            result.text()
+        );
+        confirm.set_active(false);
+        assert!(result.text().is_empty());
     }
 
     #[test]
