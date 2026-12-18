@@ -33,7 +33,7 @@ pub(super) fn button(
 fn comparison(release: &Path, store: Rc<Store>) -> gtk::Box {
     let body = content();
     body.append(&heading("Compare saved builds"));
-    body.append(&label("Read-only comparison of planned equipment and recorded rolls, skill groups and links by position, and passive allocations. Captured in-game loadouts, snapshot My loadout, campaign rewards, and simulated DPS are not compared."));
+    body.append(&label("Read-only comparison of planned equipment and recorded rolls, skill groups and links by position, passive allocations, and explicitly recorded campaign rewards. Captured in-game loadouts, snapshot My loadout, and simulated DPS are not compared."));
     let builds = match store.list() {
         Ok(builds) => builds,
         Err(e) => {
@@ -200,6 +200,20 @@ mod tests {
             .create("Identical name", "Witch", "Infernalist", false)
             .unwrap();
         let active = store.active().unwrap();
+        let ledger = |id, choice| {
+            calc::campaign::set(
+                &calc::campaign::empty(&Store::campaign_id(id)).unwrap(),
+                "tawhoa",
+                calc::campaign::State::Claimed(choice),
+            )
+            .unwrap()
+        };
+        store
+            .save_campaign(&left, 0, &ledger(left.id, "dex"))
+            .unwrap();
+        store
+            .save_campaign(&right, 0, &ledger(right.id, "res"))
+            .unwrap();
         let left_bytes = store.export_backup(left.id).unwrap();
         let mut draft = builds::drafts::Workspace::default();
         draft.level = Some(12);
@@ -272,6 +286,12 @@ mod tests {
             left.id, right.id
         ))));
         assert!(output.iter().any(|t| t.contains("Passive allocations")));
+        assert!(output.iter().any(|t| t == "Recorded campaign rewards"));
+        assert!(
+            output
+                .iter()
+                .any(|t| t.contains("From: dex") && t.contains("To: res"))
+        );
         assert_eq!(store.active().unwrap(), active);
         assert_eq!(store.export_backup(left.id).unwrap(), left_bytes);
         assert_eq!(store.export_backup(right.id).unwrap(), right_bytes);

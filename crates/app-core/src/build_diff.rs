@@ -300,12 +300,42 @@ fn allocations(
     Ok(rows)
 }
 
+fn campaign(store: &Store, id: i64) -> Result<Rows, String> {
+    use calc::campaign::{State, evaluate};
+    let (_, ledger) = store
+        .load_campaign(id)
+        .map_err(|e| e.to_string())?
+        .ok_or("No comparable campaign ledger was recorded.")?;
+    // Only the stored character ledger can supply a claim. Hub art, level
+    // and additive totals are not independent claim evidence.
+    let report = evaluate(&ledger).map_err(|e| e.to_string())?;
+    Ok(report
+        .rows
+        .into_iter()
+        .map(|reward| {
+            let mut row = Record::new(reward.name);
+            let state = match reward.state {
+                State::Unknown => "Not recorded",
+                State::Unclaimed => "Unclaimed",
+                State::Claimed(choice) => {
+                    row.set("Choice", reward.label.unwrap_or(choice));
+                    row.set("Choice ID", choice);
+                    "Claimed"
+                }
+            };
+            row.set("Claim", state);
+            (reward.id.to_owned(), row)
+        })
+        .collect())
+}
+
 struct Side {
     profile: Rows,
     equipment: Result<Rows, String>,
     alternate_weapons: Result<Rows, String>,
     skills: Result<Rows, String>,
     passives: Result<Rows, String>,
+    campaign: Result<Rows, String>,
 }
 
 fn read(store: &Store, release: &Path, b: &Build) -> Side {
@@ -333,6 +363,7 @@ fn read(store: &Store, release: &Path, b: &Build) -> Side {
         alternate_weapons: Err("No comparable Set II weapons were recorded.".into()),
         skills: Err("Imported gems are reference evidence only; no comparable saved groups were recorded.".into()),
         passives: allocations(store,release,b,&model,draft),
+        campaign: campaign(store, b.id),
     };
     if b.is_reference() {
         return out;
@@ -395,6 +426,7 @@ pub fn compare(
         ),
         delta("Planned skill gems", a.skills, b.skills),
         delta("Passive allocations", a.passives, b.passives),
+        delta("Recorded campaign rewards", a.campaign, b.campaign),
     ])
 }
 
@@ -518,6 +550,72 @@ mod tests {
         );
         assert!(result[3].changes.is_empty());
         assert!(!result[2].unavailable.is_empty());
+    }
+
+    #[test]
+    fn compares_exact_campaign_claims_without_inference_or_writes() {
+        use calc::campaign::{State, empty, set};
+        let store = Store::memory().unwrap();
+        let data = catalog::default_release();
+        let make = |name| store.create(name, "Witch", "Infernalist", false).unwrap();
+        let a = make("Before");
+        let b = make("After");
+        let absent = make("No ledger");
+        let for_build = |id, choice| {
+            set(
+                &empty(&Store::campaign_id(id)).unwrap(),
+                "tawhoa",
+                State::Claimed(choice),
+            )
+            .unwrap()
+        };
+        let left = for_build(a.id, "dex");
+        let right = set(&for_build(b.id, "res"), "beira", State::Unclaimed).unwrap();
+        store.save_campaign(&a, 0, &left).unwrap();
+        store.save_campaign(&b, 0, &right).unwrap();
+        store.select(a.id).unwrap();
+        let before = [
+            store.export_backup(a.id).unwrap(),
+            store.export_backup(b.id).unwrap(),
+        ];
+        let report = compare(&store, &data, [a.id, b.id]).unwrap();
+        let section = report.last().unwrap();
+        assert_eq!(section.name, "Recorded campaign rewards");
+        assert!(section.unavailable.is_empty());
+        assert_eq!(section.changes.len(), 3);
+        assert!(section.changes.iter().any(|row| row.field == "Claim"
+            && row.before == "Not recorded"
+            && row.after == "Unclaimed"));
+        assert!(
+            section
+                .changes
+                .iter()
+                .any(|row| row.field == "Choice ID" && row.before == "dex" && row.after == "res")
+        );
+        let reverse = compare(&store, &data, [b.id, a.id]).unwrap();
+        assert!(
+            reverse
+                .last()
+                .unwrap()
+                .changes
+                .iter()
+                .any(|row| row.field == "Choice ID" && row.before == "res" && row.after == "dex")
+        );
+        let neither_inferred = compare(&store, &data, [b.id, absent.id]).unwrap();
+        let no_ledger = neither_inferred.last().unwrap();
+        assert!(no_ledger.changes.is_empty());
+        assert_eq!(
+            no_ledger.unavailable,
+            ["To: No comparable campaign ledger was recorded."]
+        );
+        assert_eq!(store.active().unwrap(), a.id);
+        assert_eq!(
+            before,
+            [
+                store.export_backup(a.id).unwrap(),
+                store.export_backup(b.id).unwrap()
+            ]
+        );
     }
 
     #[test]
