@@ -83,3 +83,24 @@ an MCP client's stdio configuration the absolute path to this launcher as
 `command`, with no arguments. It opens only that bundle's verified catalog.
 The release smoke runs a real initialize/tools/list/catalog lookup of Entangle
 from outside the checkout. It never configures the client or reads build history. The packaged launcher passes no `--builds-db`, so it stays catalog-only; the proposal tools appear when the owner's app runs the server, which passes `--builds-db` itself.
+
+### Owner-granted loot-filter copy
+
+The app starts with no authorized MCP filter target. In **Loot Filters**,
+open or compose the filter you want to share, then explicitly choose
+**Grant MCP copy**. This creates a separate app-managed copy. Opening a
+filter alone does not grant anything. **Revoke MCP copy** removes the
+grant and invalidates pending proposals tied to it.
+
+Use the exact `target: "managed-filter"` with `validate_filter` and
+`propose_filter`. Filesystem paths are not accepted. Send complete
+replacement `text`, or a bounded ordered `ops` list to run against the
+current managed copy. If you also send base `text` with ops, it must match
+the copy exactly. The owner can inspect the complete replacement in
+**Builds → Proposals**. Approval checks that the original grant and revision
+still match. Filter proposals never use build auto-approval.
+
+Approval updates only the SQLite-backed copy and keeps its prior text in
+the internal receipt. To write a file yourself, use **Load MCP copy** and
+**Export copy** in Loot Filters. No MCP action reads or writes your
+original filter file.

@@ -232,14 +232,14 @@ fn tools(lookup: bool, without_calculations: bool, builds: bool) -> Value {
             "Read a proposal's status (pending, approved, rejected, applied, failed) and the recorded owner decision.",
             json!({"proposal_id":{"type":"string","minLength":1,"maxLength":96}}), json!(["proposal_id"])));
         list.push(tool("validate_filter",
-            "Dry-run loot-filter text (optionally with rule operations replayed over it) against the filters parser and linter. Writes nothing.",
-            json!({"target":{"type":"string","minLength":1},"text":{"type":"string"},"ops":{"type":"array","maxItems":64,"items":{"type":"object"}}}), json!(["target","text"])));
+            "Dry-run text or rule operations against the explicitly granted managed-filter copy. No paths or writes.",
+            json!({"target":{"type":"string","const":"managed-filter"},"text":{"type":"string"},"ops":{"type":"array","maxItems":64,"items":{"type":"object"}}}), json!(["target"])));
         list.push(tool_annotated("propose_filter",
-            "Submit a complete loot-filter replacement proposal to the owner's inbox. The owner approves or rejects it in the app; nothing is applied without that approval. Filter auto-approval is deliberately not wired yet; applying keeps a .bak backup and swaps the text atomically.",
-            json!({"target":{"type":"string","minLength":1},"text":{"type":"string"},
+            "Propose replacement text or rule operations for the owner-granted managed-filter handle. Only explicit owner approval applies a filter; export remains manual.",
+            json!({"target":{"type":"string","const":"managed-filter"},"text":{"type":"string"},
                 "agent_note":{"type":"string","maxLength":500},
                 "ops":{"type":"array","maxItems":64,"items":{"type":"object"}}}),
-            json!(["target","text"]), false));
+            json!(["target"]), false));
         list.push(tool(
             "get_filter_proposal",
             "Read a filter proposal's status, target, recorded validation and the owner decision.",
@@ -548,22 +548,18 @@ impl Server {
                                 "validate_filter accepts only: target, text, ops.",
                             ));
                         }
-                        let target = a.get("target").and_then(Value::as_str).unwrap_or_default();
-                        let base = a.get("text").and_then(Value::as_str).unwrap_or_default();
-                        let ops = a.get("ops").cloned().unwrap_or(Value::Null);
-                        let text = if ops.as_array().is_some_and(|v| !v.is_empty()) {
-                            match builds::filter_proposals::apply_filter_ops(base, &ops) {
-                                Ok(t) => t,
-                                Err(e) => return Some(tool_error(&e)),
-                            }
-                        } else {
-                            base.to_owned()
-                        };
-                        tool_result(
-                            json!({"validation": builds::filter_proposals::validate_filter_text(&text),
-                            "target_exists": std::fs::metadata(target).map(|m| m.is_file()).unwrap_or(false),
-                            "note": "Dry run: nothing was written. lint_errors > 0 will be shown to the owner as warnings on the proposal."}),
-                        )
+                        let mut spec = a.clone();
+                        spec.insert("schema".into(), json!(builds::filter_proposals::SCHEMA));
+                        spec.insert("kind".into(), json!("filter"));
+                        match self.open_filter_reader().and_then(|store| {
+                            builds::filter_proposals::validate_managed_filter(
+                                &store,
+                                &Value::Object(spec),
+                            )
+                        }) {
+                            Ok(value) => tool_result(value),
+                            Err(e) => tool_error(&e),
+                        }
                     }
                     Some("propose_filter") if self.builds_ready() => {
                         if !only(&a, &["target", "text", "agent_note", "ops"]) {
@@ -581,13 +577,16 @@ impl Server {
                         let mut spec = a.clone();
                         spec.insert("schema".into(), json!(builds::filter_proposals::SCHEMA));
                         spec.insert("kind".into(), json!("filter"));
-                        match builds::filter_proposals::submit_filter(
-                            &dir,
-                            &Value::Object(spec),
-                            &self.client,
-                        ) {
+                        match self.open_filter_reader().and_then(|store| {
+                            builds::filter_proposals::submit_filter(
+                                &store,
+                                &dir,
+                                &Value::Object(spec),
+                                &self.client,
+                            )
+                        }) {
                             Ok(doc) => tool_result(json!({"proposal": doc,
-                                "next": "The owner sees this proposal under Builds · Proposals and approves or rejects it in the app. Applying swaps the filter text atomically and keeps a .bak."})),
+                                "next": "The owner sees this proposal under Builds · Proposals and approves or rejects it in the app. Approval updates only the managed copy. Export remains manual."})),
                             Err(e) => tool_error(&e),
                         }
                     }
@@ -601,12 +600,13 @@ impl Server {
                         }
                         let dir =
                             builds::filter_proposals::inbox_dir(self.builds_db.as_ref().unwrap());
-                        match builds::filter_proposals::get(
-                            &dir,
-                            a.get("proposal_id")
-                                .and_then(Value::as_str)
-                                .unwrap_or_default(),
-                        ) {
+                        let pid = a
+                            .get("proposal_id")
+                            .and_then(Value::as_str)
+                            .unwrap_or_default();
+                        match self.open_filter_reader().and_then(|store| {
+                            builds::filter_proposals::get_filter_status(&store, &dir, pid)
+                        }) {
                             Ok(Some(doc)) => tool_result(json!({"proposal": doc})),
                             Ok(None) => tool_error(&format!(
                                 "Proposal \"{}\" does not exist.",
@@ -651,6 +651,14 @@ impl Server {
     }
     fn release_path(&self) -> &Path {
         self.release.as_ref().unwrap()
+    }
+    fn open_filter_reader(&self) -> Result<builds::Store, String> {
+        let path = self
+            .builds_db
+            .as_ref()
+            .ok_or("The app build store was not supplied.")?;
+        builds::managed_filter::open_reader(path)
+            .map_err(|_| "No existing app store for the managed-filter grant.".to_owned())
     }
     fn open_store(&self) -> Result<builds::Store, String> {
         builds::Store::open(self.builds_db.as_ref().unwrap())

@@ -6,6 +6,7 @@ pub use deletion::DeletedBuild;
 pub mod captured_gems;
 pub mod filter_proposals;
 pub mod gem_picker;
+pub mod managed_filter;
 mod passive_edits;
 mod planned_hound;
 pub mod proposals;

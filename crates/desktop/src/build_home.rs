@@ -1077,12 +1077,21 @@ fn proposal_card(
             }
         }
         let text = doc["text"].as_str().unwrap_or("");
-        let preview: String = text.chars().take(200).collect();
-        let ellipsis = if text.len() > 200 { "…" } else { "" };
-        card.append(&styled(
-            &format!("Proposed text ({} bytes): {preview}{ellipsis}", text.len()),
-            "planner-note",
-        ));
+        let review = gtk::Expander::new(Some(&format!(
+            "Review complete replacement · {} bytes",
+            text.len()
+        )));
+        let source = gtk::TextView::builder()
+            .editable(false)
+            .monospace(true)
+            .build();
+        source.buffer().set_text(text);
+        let scroll = gtk::ScrolledWindow::builder()
+            .min_content_height(220)
+            .child(&source)
+            .build();
+        review.set_child(Some(&scroll));
+        card.append(&review);
         if let Some(n) = doc["agent_note"].as_str().filter(|s| !s.is_empty()) {
             card.append(&styled(&format!("Agent note: {n}"), "planner-note"));
         }
@@ -1113,6 +1122,7 @@ fn proposal_card(
                 Some(slot) => format!("Clear slot {slot}"),
                 None => "Clear all equipment".to_owned(),
             },
+            _ if doc["kind"] == "filter" => op.to_string(),
             _ => "Unknown operation".to_owned(),
         };
         card.append(&styled(&format!("· {line}"), "planner-note"));
@@ -1160,7 +1170,7 @@ fn proposal_card(
                 .unwrap_or_default();
             let result = if kind == "filter" {
                 builds::filter_proposals::decide_filter(&dir, &id, true, None)
-                    .and_then(|_| builds::filter_proposals::apply_filter(&dir, &id))
+                    .and_then(|_| builds::filter_proposals::apply_filter(&store, &dir, &id))
             } else {
                 builds::proposals::decide(&dir, &id, true, None)
                     .and_then(|_| builds::proposals::apply(&store, &db, &release, &id))

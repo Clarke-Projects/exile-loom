@@ -265,50 +265,70 @@ fn auto_approve_applies_validated_proposals_immediately() {
 #[test]
 fn filter_tools_round_trip_over_the_wire() {
     let db = Wire::temp_db("filter-tools");
-    let mut wire = Wire::launch(&["--builds-db", db.to_str().unwrap()]);
+    let store = builds::Store::open(&db).unwrap();
+    // Even trusted build mode cannot auto-apply a filter proposal.
+    let mut wire = Wire::launch(&["--builds-db", db.to_str().unwrap(), "--auto-approve"]);
     wire.session("filter-test");
-    let filter = std::env::temp_dir().join(format!(
-        "wire-filter-{}-{}.filter",
-        std::process::id(),
-        db.to_string_lossy().len()
-    ));
-    std::fs::write(&filter, "Show\n").unwrap();
-    let v = wire.call(
-        2,
-        "validate_filter",
-        json!({"target": filter.to_str().unwrap(), "text": "Show\n    Class \"Ring\"\n"}),
-    );
+    let handle = builds::managed_filter::HANDLE;
+    let input = json!({"target": handle, "text":"Hide\n"});
+    let denied = wire.call(2, "validate_filter", input.clone());
+    assert_eq!(denied["result"]["isError"], true, "{denied}");
+    builds::managed_filter::grant_copy(&store, "Show\n").unwrap();
+    let v = wire.call(3, "validate_filter", input.clone());
     assert_eq!(
         v["result"]["structuredContent"]["validation"]["parsed"],
-        json!(true),
-        "{v}"
+        true
     );
     let p = wire.call(
-        3,
+        4,
         "propose_filter",
-        json!({"target": filter.to_str().unwrap(), "text": "Show\n    Class \"Ring\"\n", "agent_note": "wire"}),
+        json!({
+            "target":handle, "ops":[{"op":"set_action","rule_line":1,"action":"Hide"}]
+        }),
     );
-    let sc = p["result"]["structuredContent"].clone();
-    assert_eq!(sc["proposal"]["status"], json!("pending"), "{p}");
-    let id = sc["proposal"]["id"].as_str().unwrap().to_owned();
-    let g = wire.call(4, "get_filter_proposal", json!({"proposal_id": id}));
+    let proposal = &p["result"]["structuredContent"]["proposal"];
+    assert_eq!(proposal["status"], "pending");
+    let id = proposal["id"].as_str().unwrap();
     assert_eq!(
-        g["result"]["structuredContent"]["proposal"]["id"],
-        json!(id),
-        "{g}"
+        builds::managed_filter::editor_copy(&store)
+            .unwrap()
+            .as_deref(),
+        Some("Show\n")
     );
-    // Unknown fields are refused by name, over the wire. (ops is a legal
-    // field since the rule-ops batch; the probe must use a truly unknown one.)
-    let bad = wire.call(
-        5,
+    let g = wire.call(5, "get_filter_proposal", json!({"proposal_id":id}));
+    assert_eq!(
+        g["result"]["structuredContent"]["proposal"]["status"],
+        "pending"
+    );
+    let invalid = wire.call(
+        6,
+        "get_filter_proposal",
+        json!({"proposal_id":"invalid-id"}),
+    );
+    assert_eq!(invalid["result"]["isError"], true);
+    let unmanaged = wire.call(
+        7,
+        "validate_filter",
+        json!({"target":db.to_str().unwrap(),"text":"Hide\n"}),
+    );
+    assert_eq!(unmanaged["result"]["isError"], true);
+    let unknown = wire.call(
+        8,
         "propose_filter",
-        json!({"target": filter.to_str().unwrap(), "text": "Show\n", "teleport": true}),
+        json!({"target":handle,"text":"Hide\n","teleport":true}),
     );
-    // The wire-level field guard rejects unknown fields before the engine
-    // parse, so the tool error names the accepted fields.
-    assert!(bad.to_string().contains("accepts only"), "{bad}");
-    let _ = std::fs::remove_file(&filter);
-    let _ = std::fs::remove_dir_all(db.parent().unwrap());
+    assert!(unknown.get("error").is_some());
+    let dir = builds::filter_proposals::inbox_dir(&db);
+    builds::filter_proposals::decide_filter(&dir, id, true, None).unwrap();
+    builds::filter_proposals::apply_filter(&store, &dir, id).unwrap();
+    assert_eq!(
+        builds::managed_filter::editor_copy(&store)
+            .unwrap()
+            .as_deref(),
+        Some("Hide\n")
+    );
+    drop(wire);
+    std::fs::remove_dir_all(db.parent().unwrap()).unwrap();
 }
 
 #[test]

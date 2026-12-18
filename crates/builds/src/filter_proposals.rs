@@ -1,23 +1,10 @@
 //! Loot-filter proposal inbox — the filter domain of the §D proposal phase.
 //!
-//! Same safety model as the build proposals: an MCP agent never writes a
-//! filter file. It submits a validated proposal to this file-backed inbox;
-//! the owner approves or rejects each one in the GTK app; only an approved
-//! proposal is applied, and applying re-checks the target and the size cap.
-//!
-//! v1 carries one operation shape: a complete replacement `text`. The text
-//! is the agent's own (no derive round-trip to preserve), so validation is
-//! about the target and the caps, not about rewriting bytes. Rule-level
-//! operations (set_action / set_directive / move_rule ...) land in v1.1 on
-//! top of the filters controls API.
-//!
-//! Fail-closed rules:
-//! - the target must exist and be a regular file (never invented);
-//! - both the current and the proposed text are capped at 2 MB;
-//! - unknown fields in the spec are refused with the exact field name;
-//! - applying re-checks everything and requires status == approved;
-//! - the previous content is kept as `<target>.bak` before the swap, and
-//!   the new text is written atomically via rename.
+//! MCP can propose a whole replacement or ordered rule operations for an
+//! owner-granted app copy. There is no filesystem target. The owner approves
+//! explicitly in GTK; validation checks the target handle and text cap, and
+//! apply rechecks the grant identity, revision and original bytes. The managed
+//! copy and its previous-text receipt share one SQLite commit.
 
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -41,7 +28,7 @@ fn now_unix() -> u128 {
         .unwrap_or(0)
 }
 
-fn make_id() -> String {
+pub(crate) fn make_id() -> String {
     // Same shape as the build proposals: p-<nanos>-<counter-ish suffix>.
     use std::sync::atomic::{AtomicU32, Ordering};
     static SEQ: AtomicU32 = AtomicU32::new(0);
@@ -83,41 +70,29 @@ pub fn parse_filter_spec(value: &Value) -> Result<Value, String> {
     if obj.get("kind").and_then(Value::as_str) != Some("filter") {
         return Err("Missing or wrong \"kind\"; expected \"filter\".".to_owned());
     }
-    let target = obj
-        .get("target")
-        .and_then(Value::as_str)
-        .filter(|s| !s.is_empty())
-        .ok_or("Missing \"target\": the absolute path of the filter file to replace.")?;
-    let text = obj
-        .get("text")
-        .and_then(Value::as_str)
-        .ok_or("Missing \"text\": the complete proposed filter text.")?;
-    if target.len() + text.len() > MAX_BYTES * 2 {
-        return Err(format!(
-            "Proposal exceeds the {} byte cap (target + text).",
-            MAX_BYTES * 2
-        ));
-    }
-    if text.len() > MAX_BYTES {
-        return Err(format!(
-            "Proposed filter text exceeds the {} byte cap ({} bytes).",
-            MAX_BYTES,
-            text.len()
-        ));
-    }
-    // Fail-closed target check: it must exist and be a regular file.
-    let path = Path::new(target);
-    if !path.exists() {
-        return Err(format!(
-            "Target \"{target}\" does not exist. Proposals replace an existing filter; they never invent one."
-        ));
-    }
-    if !path.is_file() {
-        return Err(format!("Target \"{target}\" is not a regular file."));
+    if obj.get("target").and_then(Value::as_str) != Some(crate::managed_filter::HANDLE) {
+        return Err(
+            "Only the exact managed-filter handle is permitted; paths are not accepted.".into(),
+        );
     }
     let ops = parse_ops(obj.get("ops"))?;
+    let text = obj
+        .get("text")
+        .map(|v| v.as_str().ok_or("text must be a string."))
+        .transpose()?;
+    if text.is_none() && ops.is_empty() {
+        return Err("Supply replacement text or at least one rule operation.".into());
+    }
+    if text.is_some_and(|t| t.len() > MAX_BYTES || t.contains('\0')) {
+        return Err("Proposed filter text exceeds the cap or contains a NUL.".into());
+    }
     let note = obj.get("agent_note").and_then(Value::as_str).unwrap_or("");
-    Ok(json!({"target": target, "text": text, "agent_note": note, "ops": ops}))
+    if note.chars().count() > 500 {
+        return Err("agent_note exceeds 500 characters.".into());
+    }
+    Ok(
+        json!({"target": crate::managed_filter::HANDLE, "text": text, "agent_note": note, "ops": ops}),
+    )
 }
 
 fn u64_field(o: &serde_json::Map<String, Value>, key: &str, i: usize) -> Result<u64, String> {
@@ -246,58 +221,83 @@ fn validate_text(text: &str) -> Value {
     json!({"parsed": true, "lint_errors": errors, "lint_warnings": warnings})
 }
 
-/// Submit a filter proposal into the shared inbox. Returns the stored doc.
-pub fn submit_filter(dir: &Path, spec: &Value, client: &str) -> Result<Value, String> {
+struct Prepared {
+    payload: Value,
+    current: crate::managed_filter::CopyState,
+    text: String,
+    validation: Value,
+}
+
+fn prepare(store: &crate::Store, spec: &Value) -> Result<Prepared, String> {
     let payload = parse_filter_spec(spec)?;
-    let target = payload["target"].as_str().unwrap_or_default().to_owned();
-    let text = payload["text"].as_str().unwrap_or_default().to_owned();
-    // Re-check the cap against the CURRENT file too (an approved proposal
-    // swaps bytes; a 5 MB existing file is a smell the owner should see).
-    let current_len = std::fs::metadata(&target).map(|m| m.len()).unwrap_or(0);
-    // Rule operations (v1.1) replay over the base text before anything is
-    // stored: the stored "text" is always the exact final bytes, and the
-    // ops stay recorded on the document for the owner's review.
-    let text = if payload["ops"].as_array().is_some_and(|a| !a.is_empty()) {
-        let final_text = apply_filter_ops(&text, &payload["ops"])?;
-        if final_text.len() > MAX_BYTES {
-            return Err(format!(
-                "The proposed rule operations produce text exceeding the {} byte cap.",
-                MAX_BYTES
-            ));
+    let current = crate::managed_filter::require_target(store, crate::managed_filter::HANDLE)
+        .map_err(|e| e.to_string())?;
+    let text = if payload["ops"].as_array().is_some_and(|v| !v.is_empty()) {
+        if payload["text"]
+            .as_str()
+            .is_some_and(|base| base != current.text)
+        {
+            return Err("The supplied rule-operation base does not match the managed copy.".into());
         }
-        final_text
+        apply_filter_ops(&current.text, &payload["ops"])?
     } else {
-        text
+        payload["text"]
+            .as_str()
+            .ok_or("Replacement text is required.")?
+            .to_owned()
     };
+    if text.len() > MAX_BYTES || text.contains('\0') {
+        return Err("Proposed filter text exceeds the cap or contains a NUL.".into());
+    }
     let validation = validate_text(&text);
+    Ok(Prepared {
+        payload,
+        current,
+        text,
+        validation,
+    })
+}
+
+pub fn validate_managed_filter(store: &crate::Store, spec: &Value) -> Result<Value, String> {
+    let Prepared {
+        current,
+        validation,
+        ..
+    } = prepare(store, spec)?;
+    Ok(
+        json!({"target": crate::managed_filter::HANDLE, "revision": current.revision,
+        "validation": validation, "note": "Dry run. Neither the managed copy nor filesystem changed."}),
+    )
+}
+
+/// Submit exact reviewed bytes for the explicitly granted managed copy.
+pub fn submit_filter(
+    store: &crate::Store,
+    dir: &Path,
+    spec: &Value,
+    client: &str,
+) -> Result<Value, String> {
+    let Prepared {
+        payload,
+        current,
+        text,
+        validation,
+    } = prepare(store, spec)?;
     let id = make_id();
     let doc = json!({
-        "schema": SCHEMA,
-        "id": id,
-        "kind": "filter",
-        "status": "pending",
-        "created_at": now_iso(),
-        "client": client,
-        "target": target,
-        "text": text,
-        "ops": payload["ops"].clone(),
-        "agent_note": payload["agent_note"].as_str().unwrap_or(""),
-        "current_bytes": current_len,
-        "validation": validation,
+        "schema": SCHEMA, "id": id, "kind": "filter", "status": "pending",
+        "created_at": now_iso(), "client": client, "target": crate::managed_filter::HANDLE,
+        "base_grant": current.grant, "base_revision": current.revision, "base_sha256": current.fingerprint(),
+        "text": text, "ops": payload["ops"], "agent_note": payload["agent_note"],
+        "current_bytes": current.text.len(), "validation": validation,
         "warnings": if validation["lint_errors"].as_u64().unwrap_or(0) > 0 {
             vec![json!(format!("The proposed text carries {} parser lint error(s); review before approving.", validation["lint_errors"]))]
-        } else {
-            Vec::new()
-        },
+        } else { Vec::new() },
     });
     std::fs::create_dir_all(dir).map_err(|e| format!("Cannot open the proposal inbox: {e}"))?;
-    write_atomic(
-        &dir.join(format!("{id}.json")),
-        serde_json::to_vec_pretty(&doc)
-            .map_err(|e| e.to_string())?
-            .as_slice(),
-    )
-    .map_err(|e| format!("Cannot store the proposal: {e}"))?;
+    let bytes = serde_json::to_vec_pretty(&doc).map_err(|e| e.to_string())?;
+    write_atomic(&dir.join(format!("{id}.json")), &bytes)
+        .map_err(|e| format!("Cannot store the proposal: {e}"))?;
     Ok(doc)
 }
 
@@ -342,16 +342,54 @@ pub fn list(dir: &Path, status: Option<&str>) -> Result<(Vec<Value>, usize), Str
     Ok((docs, skipped))
 }
 
-/// One proposal by id, or None.
-pub fn get(dir: &Path, id: &str) -> Result<Option<Value>, String> {
-    let path = dir.join(format!("{id}.json"));
-    if !path.exists() {
-        return Ok(None);
+fn valid_id(id: &str) -> bool {
+    if id.len() > 96 {
+        return false;
     }
-    let bytes = std::fs::read(&path).map_err(|e| e.to_string())?;
-    serde_json::from_slice(&bytes)
-        .map(Some)
-        .map_err(|e| e.to_string())
+    let Some((time, suffix)) = id.strip_prefix("p-").and_then(|s| s.split_once('-')) else {
+        return false;
+    };
+    !time.is_empty()
+        && !suffix.is_empty()
+        && time.bytes().all(|b| b.is_ascii_digit())
+        && suffix.bytes().all(|b| b.is_ascii_digit())
+}
+
+/// Never resolves caller-supplied path components.
+pub fn get(dir: &Path, id: &str) -> Result<Option<Value>, String> {
+    if !valid_id(id) {
+        return Err("Invalid proposal ID.".into());
+    }
+    let path = dir.join(format!("{id}.json"));
+    match std::fs::read(path) {
+        Ok(bytes) => serde_json::from_slice(&bytes)
+            .map(Some)
+            .map_err(|e| e.to_string()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e.to_string()),
+    }
+}
+
+pub fn get_filter_status(
+    store: &crate::Store,
+    dir: &Path,
+    id: &str,
+) -> Result<Option<Value>, String> {
+    let Some(mut doc) = get(dir, id)?.filter(|d| d["kind"] == "filter") else {
+        return Ok(None);
+    };
+    if doc["status"] == "approved"
+        && let Some(receipt) =
+            crate::managed_filter::receipt(&store.db, id).map_err(|e| e.to_string())?
+    {
+        doc["status"] = json!("applied");
+        doc["applied"] = receipt;
+    }
+    // Status is not a read API for the pending/revoked editor copy itself.
+    if let Some(fields) = doc.as_object_mut() {
+        fields.remove("text");
+    }
+    Ok(Some(doc))
 }
 
 /// Approve or reject. Works on any kind (shared with the build proposals).
@@ -383,205 +421,215 @@ pub fn decide_filter(
     Ok(doc)
 }
 
-/// Apply an approved filter proposal: re-check everything, keep the current
-/// bytes as `<target>.bak`, swap the text atomically. Returns a summary.
-pub fn apply_filter(dir: &Path, id: &str) -> Result<Value, String> {
-    let doc = get(dir, id)?.ok_or_else(|| format!("Proposal \"{id}\" does not exist."))?;
-    if doc["kind"].as_str() != Some("filter") {
-        return Err(format!("Proposal \"{id}\" is not a filter proposal."));
+/// Update only the owner-granted app copy; export is a separate manual action.
+pub fn apply_filter(store: &crate::Store, dir: &Path, id: &str) -> Result<Value, String> {
+    let mut doc = get(dir, id)?.ok_or_else(|| format!("Proposal \"{id}\" does not exist."))?;
+    if doc["kind"] != "filter" || doc["status"] != "approved" {
+        return Err("The filter proposal must be approved before applying.".into());
     }
-    if doc["status"].as_str() != Some("approved") {
-        return Err(format!(
-            "Proposal \"{id}\" must be approved before applying (status: {}).",
-            doc["status"].as_str().unwrap_or("unknown")
-        ));
-    }
-    let target = doc["target"]
-        .as_str()
-        .ok_or("The proposal lost its target.")?
-        .to_owned();
-    let text = doc["text"]
-        .as_str()
-        .ok_or("The proposal lost its text.")?
-        .to_owned();
-    // Re-check at apply time: the target may have moved since submit.
-    let path = PathBuf::from(&target);
-    if !path.is_file() {
-        return Err(format!(
-            "Apply refused: target \"{target}\" is no longer a regular file."
-        ));
-    }
-    if text.len() > MAX_BYTES {
-        return Err(format!(
-            "Apply refused: proposed text exceeds the {} byte cap.",
-            MAX_BYTES
-        ));
-    }
-    let current = std::fs::read(&path).map_err(|e| format!("Cannot read the target: {e}"))?;
-    let backup = path.with_extension("bak");
-    std::fs::write(&backup, &current).map_err(|e| format!("Cannot keep the .bak backup: {e}"))?;
-    write_atomic(&path, text.as_bytes())
-        .map_err(|e| format!("Cannot swap the filter text: {e}"))?;
-    let summary = json!({
-        "target": target,
-        "bytes": text.len(),
-        "previous_bytes": current.len(),
-        "backup": backup.to_string_lossy(),
-    });
-    let mut decided = doc;
-    decided["status"] = json!("applied");
-    decided["decided_at"] = json!(now_iso());
-    decided["applied"] = summary.clone();
-    write_atomic(
-        &dir.join(format!("{id}.json")),
-        serde_json::to_vec_pretty(&decided)
-            .map_err(|e| e.to_string())?
-            .as_slice(),
-    )
-    .map_err(|e| e.to_string())?;
+    let summary =
+        crate::managed_filter::apply_approved(store, id, &doc).map_err(|e| e.to_string())?;
+    doc["status"] = json!("applied");
+    doc["decided_at"] = json!(now_iso());
+    doc["applied"] = summary.clone();
+    let bytes = serde_json::to_vec_pretty(&doc).map_err(|e| e.to_string())?;
+    write_atomic(&dir.join(format!("{id}.json")), &bytes).map_err(|e| {
+        format!("Managed filter committed; inbox receipt could not be updated: {e}")
+    })?;
     Ok(summary)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    fn temp_inbox(name: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!("filter-proposals-{name}-{}", now_unix()));
-        std::fs::create_dir_all(&dir).unwrap();
-        dir
+    use crate::{Store, managed_filter};
+    const ORIGINAL: &str = "Show\r\n    Class \"Ring\"\r\n";
+    const REPLACEMENT: &str = "Hide\n    Class \"Amulet\"\n";
+    fn setup() -> (Store, PathBuf) {
+        let path = std::env::temp_dir().join(format!("managed-filter-tests-{}", now_unix()));
+        std::fs::create_dir_all(&path).unwrap();
+        (Store::open(&path.join("db.sqlite")).unwrap(), path)
     }
-
-    fn sample_filter() -> String {
-        "Show\n    Class \"Two Hand Mace\"\n    SetBackgroundColor 255 0 0\n".to_owned()
-    }
-
     fn spec(target: &str, text: &str) -> Value {
-        json!({"schema": SCHEMA, "kind": "filter", "target": target, "text": text,
-            "agent_note": "test"})
+        json!({"schema":SCHEMA, "kind":"filter", "target":target, "text":text})
     }
 
     #[test]
-    fn rule_ops_replay_over_the_base_text() {
-        let dir = temp_inbox("ops");
-        let target = dir.join("ops.filter");
-        let base = "Show\n    Class \"Ring\"\nShow\n    ItemClass \"Amulet\"\n";
-        std::fs::write(&target, base).unwrap();
-        let spec = json!({"schema": SCHEMA, "kind": "filter",
-            "target": target.to_str().unwrap(), "text": base,
-            "ops": [{"op": "set_action", "rule_line": 3, "action": "Hide"}]});
-        let doc = submit_filter(&dir, &spec, "c").unwrap();
-        assert_eq!(
-            doc["text"],
-            json!("Show\n    Class \"Ring\"\nHide\n    ItemClass \"Amulet\"\n"),
-            "the stored text must be the exact final bytes after replay"
+    fn exact_handle_denies_paths_canonical_spellings_and_symlink_parents() {
+        let (store, dir) = setup();
+        let correct = spec(managed_filter::HANDLE, REPLACEMENT);
+        assert!(
+            submit_filter(&store, &dir, &correct, "fixture")
+                .unwrap_err()
+                .contains("No MCP filter copy")
         );
-        assert_eq!(doc["ops"].as_array().unwrap().len(), 1);
-        let _ = std::fs::remove_dir_all(&dir);
+        let outside = dir.join("other");
+        std::fs::create_dir(&outside).unwrap();
+        let original = outside.join("real.filter");
+        std::fs::write(&original, ORIGINAL).unwrap();
+        std::os::unix::fs::symlink(&outside, dir.join("redirect")).unwrap();
+        managed_filter::grant_copy(&store, ORIGINAL).unwrap();
+        for path in [
+            "Managed-filter",
+            " managed-filter",
+            "./managed-filter",
+            original.to_str().unwrap(),
+            dir.join("redirect/real.filter").to_str().unwrap(),
+        ] {
+            assert!(validate_managed_filter(&store, &spec(path, REPLACEMENT)).is_err());
+            assert!(submit_filter(&store, &dir, &spec(path, REPLACEMENT), "fixture").is_err());
+        }
+        assert!(get_filter_status(&store, &dir, "not-a-proposal-id").is_err());
+        assert_eq!(std::fs::read_to_string(original).unwrap(), ORIGINAL);
+        assert!(submit_filter(&store, &dir, &correct, "fixture").is_ok());
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
-    fn bad_rule_line_and_bad_action_are_refused_with_exact_reasons() {
-        let dir = temp_inbox("ops-bad");
-        let target = dir.join("bad.filter");
-        let base = "Show\n    Class \"Ring\"\n";
-        std::fs::write(&target, base).unwrap();
-        let mut spec = json!({"schema": SCHEMA, "kind": "filter",
-            "target": target.to_str().unwrap(), "text": base,
-            "ops": [{"op": "set_action", "rule_line": 99, "action": "Hide"}]});
-        let err = submit_filter(&dir, &spec, "c").unwrap_err();
-        assert!(err.contains("refused"), "{err}");
-        spec["ops"] = json!([{"op": "set_action", "rule_line": 1, "action": "Wear"}]);
-        let err = submit_filter(&dir, &spec, "c").unwrap_err();
-        assert!(err.contains("unknown action"), "{err}");
-        spec["ops"] = json!([{"op": "teleport", "rule_line": 1}]);
-        let err = submit_filter(&dir, &spec, "c").unwrap_err();
-        assert!(err.contains("unknown op"), "{err}");
-        let _ = std::fs::remove_dir_all(&dir);
+    fn rule_ops_replay_exact_granted_bytes_and_refuse_invalid_ops() {
+        let (store, dir) = setup();
+        managed_filter::grant_copy(&store, ORIGINAL).unwrap();
+        let mut s = spec(managed_filter::HANDLE, ORIGINAL);
+        s["ops"] = json!([{"op":"set_action","rule_line":1,"action":"Hide"}]);
+        let valid = validate_managed_filter(&store, &s).unwrap();
+        assert_eq!(valid["revision"], 1);
+        let doc = submit_filter(&store, &dir, &s, "fixture").unwrap();
+        assert_eq!(doc["text"], ORIGINAL.replacen("Show", "Hide", 1));
+        s["text"] = json!(REPLACEMENT);
+        assert!(
+            submit_filter(&store, &dir, &s, "fixture")
+                .unwrap_err()
+                .contains("does not match")
+        );
+        s.as_object_mut().unwrap().remove("text");
+        for (op, expected) in [
+            (
+                json!({"op":"set_action","rule_line":99,"action":"Hide"}),
+                "refused",
+            ),
+            (
+                json!({"op":"set_action","rule_line":1,"action":"Wear"}),
+                "unknown action",
+            ),
+            (json!({"op":"teleport","rule_line":1}), "unknown op"),
+        ] {
+            s["ops"] = json!([op]);
+            assert!(
+                submit_filter(&store, &dir, &s, "fixture")
+                    .unwrap_err()
+                    .contains(expected)
+            );
+        }
+        assert!(
+            submit_filter(
+                &store,
+                &dir,
+                &spec(managed_filter::HANDLE, &"S".repeat(MAX_BYTES + 1)),
+                "fixture"
+            )
+            .is_err()
+        );
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
-    fn valid_proposal_is_stored_with_honest_validation() {
-        let dir = temp_inbox("valid");
-        let target = dir.join("mine.filter");
-        std::fs::write(&target, "Show\n").unwrap();
-        let doc = submit_filter(
-            &dir,
-            &spec(target.to_str().unwrap(), &sample_filter()),
-            "codex",
-        )
-        .unwrap();
-        assert_eq!(doc["status"], json!("pending"));
-        assert_eq!(doc["kind"], json!("filter"));
-        assert_eq!(doc["validation"]["parsed"], json!(true));
-        assert_eq!(doc["current_bytes"], json!(5));
-        let stored = get(&dir, doc["id"].as_str().unwrap()).unwrap().unwrap();
-        assert_eq!(stored["target"], json!(target.to_str().unwrap()));
-        let _ = std::fs::remove_dir_all(&dir);
+    fn owner_approval_receipt_and_copy_commit_once_or_not_at_all() {
+        let (store, dir) = setup();
+        managed_filter::grant_copy(&store, ORIGINAL).unwrap();
+        let input = spec(managed_filter::HANDLE, REPLACEMENT);
+        let before = submit_filter(&store, &dir, &input, "fixture").unwrap();
+        let id = before["id"].as_str().unwrap();
+        assert!(apply_filter(&store, &dir, id).is_err());
+        assert_eq!(
+            managed_filter::editor_copy(&store).unwrap().as_deref(),
+            Some(ORIGINAL)
+        );
+        let approved = decide_filter(&dir, id, true, None).unwrap();
+        store
+            .db
+            .execute_batch(
+                "CREATE TEMP TRIGGER fail_filter_receipt
+            BEFORE INSERT ON managed_filter_receipts
+            BEGIN SELECT RAISE(ABORT, 'fixture receipt failure'); END;",
+            )
+            .unwrap();
+        assert!(
+            apply_filter(&store, &dir, id)
+                .unwrap_err()
+                .contains("fixture receipt failure")
+        );
+        assert_eq!(
+            managed_filter::editor_copy(&store).unwrap().as_deref(),
+            Some(ORIGINAL)
+        );
+        assert!(managed_filter::receipt(&store.db, id).unwrap().is_none());
+        store
+            .db
+            .execute_batch("DROP TRIGGER fail_filter_receipt")
+            .unwrap();
+        let first = managed_filter::apply_approved(&store, id, &approved).unwrap();
+        assert_eq!(get(&dir, id).unwrap().unwrap()["status"], "approved");
+        assert_eq!(
+            get_filter_status(&store, &dir, id).unwrap().unwrap()["status"],
+            "applied"
+        );
+        assert_eq!(apply_filter(&store, &dir, id).unwrap(), first);
+        assert!(apply_filter(&store, &dir, id).is_err());
+        assert_eq!(first["revision"], 2);
+        assert_eq!(
+            managed_filter::editor_copy(&store).unwrap().as_deref(),
+            Some(REPLACEMENT)
+        );
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
-    fn missing_target_and_unknown_fields_are_refused() {
-        let dir = temp_inbox("refuse");
-        let err = submit_filter(&dir, &spec("/nonexistent/x.filter", "Show\n"), "c").unwrap_err();
-        assert!(err.contains("does not exist"), "{err}");
-        let mut bad = spec(dir.join("nope.filter").to_str().unwrap(), "Show\n");
-        bad["teleport"] = json!(true);
-        let err = submit_filter(&dir, &bad, "c").unwrap_err();
-        assert!(err.contains("Unknown field \"teleport\""), "{err}");
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn oversize_text_is_refused() {
-        let dir = temp_inbox("oversize");
-        let target = dir.join("big.filter");
-        std::fs::write(&target, "Show\n").unwrap();
-        let huge = "S".repeat(MAX_BYTES + 1);
-        let err = submit_filter(&dir, &spec(target.to_str().unwrap(), &huge), "c").unwrap_err();
-        assert!(err.contains("byte cap"), "{err}");
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn apply_swaps_text_atomically_and_keeps_a_backup() {
-        let dir = temp_inbox("apply");
-        let target = dir.join("live.filter");
-        let original = "Show\n    ItemClass \"Ring\"\n";
-        std::fs::write(&target, original).unwrap();
-        let doc =
-            submit_filter(&dir, &spec(target.to_str().unwrap(), &sample_filter()), "c").unwrap();
-        let id = doc["id"].as_str().unwrap().to_owned();
-        // Unapproved proposals never apply.
-        let err = apply_filter(&dir, &id).unwrap_err();
-        assert!(err.contains("must be approved"), "{err}");
-        decide_filter(&dir, &id, true, Some("owner ok")).unwrap();
-        let summary = apply_filter(&dir, &id).unwrap();
-        assert_eq!(summary["previous_bytes"], json!(original.len()));
-        assert_eq!(std::fs::read_to_string(&target).unwrap(), sample_filter());
-        let bak = std::fs::read_to_string(dir.join("live.bak")).unwrap();
-        assert_eq!(bak, original);
-        let stored = get(&dir, &id).unwrap().unwrap();
-        assert_eq!(stored["status"], json!("applied"));
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn rejection_blocks_apply_and_list_filters_by_status() {
-        let dir = temp_inbox("reject");
-        let target = dir.join("r.filter");
-        std::fs::write(&target, "Show\n").unwrap();
-        let doc =
-            submit_filter(&dir, &spec(target.to_str().unwrap(), &sample_filter()), "c").unwrap();
-        let id = doc["id"].as_str().unwrap().to_owned();
-        decide_filter(&dir, &id, false, Some("not this one")).unwrap();
-        let err = apply_filter(&dir, &id).unwrap_err();
-        assert!(err.contains("must be approved"), "{err}");
-        assert_eq!(std::fs::read_to_string(&target).unwrap(), "Show\n");
-        let (pending, _) = list(&dir, Some("pending")).unwrap();
-        assert!(pending.is_empty());
-        let (all, _) = list(&dir, None).unwrap();
-        assert_eq!(all.len(), 1);
-        let _ = std::fs::remove_dir_all(&dir);
+    fn pending_rejected_revoked_regranted_and_stale_proposals_do_not_write() {
+        let (store, dir) = setup();
+        managed_filter::grant_copy(&store, ORIGINAL).unwrap();
+        let enqueue = || {
+            submit_filter(
+                &store,
+                &dir,
+                &spec(managed_filter::HANDLE, REPLACEMENT),
+                "fixture",
+            )
+            .unwrap()
+        };
+        let p = enqueue();
+        let id = p["id"].as_str().unwrap();
+        decide_filter(&dir, id, false, None).unwrap();
+        assert!(apply_filter(&store, &dir, id).is_err());
+        let approved = enqueue();
+        let id = approved["id"].as_str().unwrap();
+        decide_filter(&dir, id, true, None).unwrap();
+        managed_filter::revoke_copy(&store).unwrap();
+        assert!(apply_filter(&store, &dir, id).is_err());
+        managed_filter::grant_copy(&store, ORIGINAL).unwrap();
+        assert!(
+            apply_filter(&store, &dir, id)
+                .unwrap_err()
+                .contains("stale")
+        );
+        let p = enqueue();
+        let id = p["id"].as_str().unwrap();
+        decide_filter(&dir, id, true, None).unwrap();
+        store
+            .db
+            .execute(
+                "UPDATE managed_filter_copy SET source='Show' WHERE singleton=0",
+                [],
+            )
+            .unwrap();
+        assert!(
+            apply_filter(&store, &dir, id)
+                .unwrap_err()
+                .contains("stale")
+        );
+        assert_eq!(
+            managed_filter::editor_copy(&store).unwrap().as_deref(),
+            Some("Show")
+        );
+        std::fs::remove_dir_all(dir).unwrap();
     }
 }

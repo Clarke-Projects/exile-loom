@@ -370,6 +370,69 @@ pub fn page(win: &gtk::ApplicationWindow, release: &Path, active: Active) -> gtk
             rt.set_sensitive(changed);
         })
     };
+    let managed = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+    let grant = gtk::Button::with_label("Grant MCP copy");
+    grant.set_tooltip_text(Some("Grant a separate copy of the current text to MCP proposals. This does not grant access to the original file."));
+    let revoke = gtk::Button::with_label("Revoke MCP copy");
+    let load_copy = gtk::Button::with_label("Load MCP copy");
+    for button in [&grant, &revoke, &load_copy] {
+        managed.append(button);
+    }
+    page.append(&managed);
+    let open_store = || {
+        builds::path()
+            .ok_or("Build store is unavailable.")
+            .and_then(|path| {
+                builds::Store::open(&path).map_err(|_| "Build store could not be opened.")
+            })
+    };
+    {
+        let (source, status) = (source.clone(), status.clone());
+        grant.connect_clicked(move |_| match open_store().map_err(str::to_owned).and_then(|store|
+            builds::managed_filter::grant_copy(&store, &source()).map_err(|e| e.to_string()))
+        {
+            Ok(()) => status.set_text("Granted managed-filter copy. New proposals require your approval. The original file is unchanged."),
+            Err(e) => status.set_text(&e),
+        });
+    }
+    {
+        let status = status.clone();
+        revoke.connect_clicked(move |_| match open_store().map_err(str::to_owned).and_then(|store|
+            builds::managed_filter::revoke_copy(&store).map_err(|e| e.to_string()))
+        {
+            Ok(()) => status.set_text("Revoked the managed-filter grant. Previous proposals cannot change a newly granted copy."),
+            Err(e) => status.set_text(&e),
+        });
+    }
+    {
+        let (set, dirty, original, status, note) = (
+            set.clone(),
+            dirty.clone(),
+            original.clone(),
+            status.clone(),
+            note.clone(),
+        );
+        load_copy.connect_clicked(move |_| {
+            if dirty.get() {
+                status.set_text("Export or revert local edits before loading the managed copy.");
+                return;
+            }
+            match open_store().map_err(str::to_owned).and_then(|store| {
+                builds::managed_filter::editor_copy(&store).map_err(|e| e.to_string())
+            }) {
+                Ok(Some(text)) => {
+                    *original.borrow_mut() = text.clone();
+                    set(&text, false);
+                    note.set_text(
+                        "Managed MCP filter copy · use Export copy to write a file yourself.",
+                    );
+                    status.set_text("Loaded the managed copy.");
+                }
+                Ok(None) => status.set_text("No managed filter is granted."),
+                Err(e) => status.set_text(&e),
+            }
+        });
+    }
     // LF1 (2026-12-18): Rule tools is an in-page tab, never a transient
     // modal window. The action-bar button switches to the tab; the panel
     // refreshes its rule list whenever the tab becomes visible.
@@ -608,6 +671,62 @@ mod tests {
         assert!(out.contains("PlayEffect Cyan") && !out.contains("ItemLevel"));
         assert!(derive(BEGIN, &names).is_err());
     }
+    #[test]
+    #[ignore = "requires a local GTK display and disposable XDG_DATA_HOME"]
+    fn native_managed_filter_requires_explicit_grant_and_can_revoke() {
+        gtk::init().unwrap();
+        fn walk(w: &gtk::Widget, out: &mut Vec<gtk::Widget>) {
+            out.push(w.clone());
+            let mut child = w.first_child();
+            while let Some(c) = child {
+                child = c.next_sibling();
+                walk(&c, out);
+            }
+        }
+        let win = gtk::ApplicationWindow::builder().build();
+        let view = page(
+            &win,
+            &catalog::default_release(),
+            Rc::new(RefCell::new(Value::Null)),
+        );
+        win.set_child(Some(&view));
+        let store = builds::Store::open(&builds::path().unwrap()).unwrap();
+        let mut widgets = vec![];
+        walk(view.upcast_ref(), &mut widgets);
+        let editor = widgets
+            .iter()
+            .find_map(|w| w.downcast_ref::<gtk::TextView>())
+            .unwrap();
+        editor.buffer().set_text("Show\n    Class \"Ring\"\n");
+        assert!(
+            builds::managed_filter::editor_copy(&store)
+                .unwrap()
+                .is_none()
+        );
+        let click = |name| {
+            widgets
+                .iter()
+                .filter_map(|w| w.downcast_ref::<gtk::Button>())
+                .find(|b| b.label().as_deref() == Some(name))
+                .unwrap()
+                .emit_clicked()
+        };
+        click("Grant MCP copy");
+        assert_eq!(
+            builds::managed_filter::editor_copy(&store)
+                .unwrap()
+                .as_deref(),
+            Some("Show\n    Class \"Ring\"\n")
+        );
+        click("Revoke MCP copy");
+        assert!(
+            builds::managed_filter::editor_copy(&store)
+                .unwrap()
+                .is_none()
+        );
+        win.close();
+    }
+
     #[test]
     #[ignore = "requires a local GTK display"]
     fn native_loot_filter_editor_and_diagnostics_report_empty_states() {
