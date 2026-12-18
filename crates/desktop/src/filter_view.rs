@@ -628,8 +628,10 @@ mod tests {
             .clone();
         rule_tools_button.emit_clicked();
         assert_eq!(root_tabs.current_page(), Some(1));
-        // Switching to the tab refreshes the rule picker with honest entries
-        // (no localized "(none)"/"(keine)" placeholder for an empty model).
+        // Switching to the tab refreshes the rule list with honest entries
+        // (no localized "(none)"/"(keine)" placeholder), and the list row
+        // selection is the single source of truth (LF5 — the duplicate
+        // appearance picker is gone).
         let source = all
             .iter()
             .filter_map(|w| w.downcast_ref::<gtk::TextView>())
@@ -639,17 +641,59 @@ mod tests {
         source.buffer().set_text("Hide\n    Rarity Normal\n");
         root_tabs.set_current_page(Some(0));
         rule_tools_button.emit_clicked();
-        let picker = named(&all, "filter-rule-picker")
-            .downcast::<gtk::DropDown>()
+        let list = named(&all, "filter-rule-list")
+            .downcast::<gtk::ListBox>()
             .unwrap();
-        let model = picker
-            .model()
-            .and_then(|m| m.downcast::<gtk::StringList>().ok())
-            .expect("picker model");
-        let first = model.string(0).unwrap_or_default();
+        let first = list
+            .first_child()
+            .and_then(|r| r.downcast::<gtk::ListBoxRow>().ok())
+            .and_then(|r| r.child())
+            .and_then(|c| c.downcast::<gtk::Label>().ok())
+            .map(|l| l.text().to_string())
+            .unwrap_or_default();
         assert!(
             first.starts_with("Line 1") && first.contains("Hide"),
-            "picker entry should summarize the rule, got {first:?}"
+            "rule list entry should summarize the rule, got {first:?}"
+        );
+        assert!(
+            !all.iter().any(|w| w.widget_name() == "filter-rule-picker"),
+            "the duplicate appearance selector must be gone (single selection source)"
+        );
+        // LF5: list and editor sit side by side in a horizontal Paned, and
+        // the editing-target label names the selected rule.
+        let paned = named(&all, "filter-rule-paned")
+            .downcast::<gtk::Paned>()
+            .unwrap();
+        assert_eq!(paned.orientation(), gtk::Orientation::Horizontal);
+        fn has_ancestor(w: &gtk::Widget, name: &str) -> bool {
+            let mut cur = w.parent();
+            while let Some(p) = cur {
+                if p.widget_name() == name {
+                    return true;
+                }
+                cur = p.parent();
+            }
+            false
+        }
+        assert!(has_ancestor(
+            list.upcast_ref::<gtk::Widget>(),
+            "filter-rule-paned"
+        ));
+        let editor_tabs = named(&all, "filter-rule-editor-tabs")
+            .downcast::<gtk::Notebook>()
+            .unwrap();
+        assert_eq!(editor_tabs.n_pages(), 3);
+        assert!(has_ancestor(
+            editor_tabs.upcast_ref::<gtk::Widget>(),
+            "filter-rule-paned"
+        ));
+        let target = named(&all, "filter-rule-editing-target")
+            .downcast::<gtk::Label>()
+            .unwrap();
+        assert!(
+            target.text().starts_with("Editing: Line 1"),
+            "editing target should name the selected rule, got {:?}",
+            target.text()
         );
         win.close();
     }
@@ -832,6 +876,10 @@ mod tests {
             .downcast::<gtk::Entry>()
             .unwrap();
         bt_entry.set_text("Bone Wand");
+        let ar_mode = named(&all, "filter-rule-arealevel-mode")
+            .downcast::<gtk::DropDown>()
+            .unwrap();
+        ar_mode.set_selected(1); // Set — the spin's default 65 applies as-is
         named(&all, "filter-rule-apply-conditions");
         button(&all, "Apply rule conditions").emit_clicked();
         let text = buffer_text(&source);
@@ -841,6 +889,36 @@ mod tests {
         assert!(text.starts_with("Hide\n"));
         assert!(text.contains("BaseType == \"Bone Wand\""));
         assert!(text.contains("Rarity Normal"));
+        assert!(text.contains("AreaLevel >= 65"));
+        // The form now reflects the selected rule after the refresh.
+        let vis = named(&all, "filter-rule-visibility")
+            .downcast::<gtk::DropDown>()
+            .unwrap();
+        assert_eq!(vis.selected(), 2);
+        let bt_mode = named(&all, "filter-rule-basetype-mode")
+            .downcast::<gtk::DropDown>()
+            .unwrap();
+        assert_eq!(bt_mode.selected(), 1);
+        let bt_entry = named(&all, "filter-rule-basetype")
+            .downcast::<gtk::Entry>()
+            .unwrap();
+        assert_eq!(bt_entry.text(), "Bone Wand");
+        let rar_mode = named(&all, "filter-rule-rarity-mode")
+            .downcast::<gtk::DropDown>()
+            .unwrap();
+        assert_eq!(rar_mode.selected(), 1);
+        let rar_normal = named(&all, "filter-rule-rarity-normal")
+            .downcast::<gtk::CheckButton>()
+            .unwrap();
+        assert!(rar_normal.is_active());
+        let il_mode = named(&all, "filter-rule-itemlevel-mode")
+            .downcast::<gtk::DropDown>()
+            .unwrap();
+        assert_eq!(il_mode.selected(), 0);
+        let ar_mode = named(&all, "filter-rule-arealevel-mode")
+            .downcast::<gtk::DropDown>()
+            .unwrap();
+        assert_eq!(ar_mode.selected(), 1);
         // An empty BaseType in Set mode is refused with a reason, atomically.
         let bt_mode = named(&all, "filter-rule-basetype-mode")
             .downcast::<gtk::DropDown>()

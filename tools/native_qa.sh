@@ -55,3 +55,6 @@ else
 fi
 
 XDG_DATA_HOME="$tmp/patch-replay" run native_patch_update_is_inline_and_installs_active_catalog
+if [[ "${EXILE_RUN_PORTAL_QA:-0}" == 1 ]]; then
+    tools/filter_portal_qa.sh "$out/loot-filter-portal"
+fi

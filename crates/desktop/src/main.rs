@@ -11,6 +11,8 @@ mod data_audit_view;
 mod equipment;
 mod evidence_view;
 mod filter_controls;
+#[cfg(test)]
+mod filter_portal_fixture;
 mod filter_view;
 mod gear_diff;
 mod gear_roll_editor;

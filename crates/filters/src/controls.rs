@@ -527,11 +527,15 @@ pub fn delete_rule(document: &str, from: usize) -> Result<String, Error> {
 
 /// The directives the LF3 rule-editor form may write. Everything else the
 /// parser knows stays manual in the source editor; the form cannot construct
-/// it and the engine refuses it with a reason.
-const EDITABLE: [&str; 6] = [
+/// it and the engine refuses it with a reason. AreaLevel is the PoE2-native
+/// leveling-section condition: the syntax family has no character-level-relative
+/// or affix-tier conditions (verified against the GGG filter guide), so
+/// AreaLevel is the only leveling tool the form exposes.
+const EDITABLE: [&str; 7] = [
     "BaseType",
     "Class",
     "ItemLevel",
+    "AreaLevel",
     "Rarity",
     "Corrupted",
     "Mirrored",
@@ -885,6 +889,22 @@ mod tests {
         let t = remove_directive(&t, 2, "Rarity").unwrap();
         assert!(!t.contains("Rarity Normal"));
         assert_eq!(remove_directive(&t, 2, "Corrupted").unwrap(), t);
+        // AreaLevel: the PoE2-native leveling-section condition, same
+        // validation family and the same whole-line splice semantics.
+        let with_ar = set_directive(&t, 2, "AreaLevel", ">= 65").unwrap();
+        assert!(with_ar.contains("  AreaLevel >= 65\r\n  Continue\r\n"));
+        assert!(matches!(
+            set_directive(&t, 2, "AreaLevel", ">= zero"),
+            Err(Error::Rejected(_))
+        ));
+        assert!(matches!(
+            set_directive(&t, 2, "AreaLevel", ""),
+            Err(Error::Rejected(_))
+        ));
+        assert_eq!(remove_directive(&t, 2, "AreaLevel").unwrap(), t);
+        let replaced = set_directive(&with_ar, 2, "AreaLevel", "<= 40").unwrap();
+        assert!(replaced.contains("  AreaLevel <= 40\r\n"));
+        assert!(!replaced.contains(">= 65"));
         // Form-edited output lints clean (no errors).
         let d = Document::parse(&t);
         assert!(
