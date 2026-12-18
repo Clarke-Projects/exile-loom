@@ -17,6 +17,14 @@ pub struct Output {
     pub attack: bool,
 }
 
+/// Native weapon attack time is stored in integer milliseconds. Share
+/// PoB's two-decimal base APS handling across ordinary attack projections.
+pub(crate) fn weapon_base_aps_hundredths(ms: f64) -> Option<u32> {
+    (100. ..=5000.)
+        .contains(&ms)
+        .then(|| (100_000. / ms).round() as u32)
+}
+
 enum Timing {
     Spell {
         component: &'static str,
@@ -238,7 +246,7 @@ pub(crate) fn evaluate(
             let ms = weapon["properties"]["attack_time"]
                 .as_f64()
                 .filter(|n| (100. ..=5000.).contains(n))?;
-            let base_aps = (100_000. / ms).round() / 100.;
+            let base_aps = f64::from(weapon_base_aps_hundredths(ms)?) / 100.;
             let mut local = 0.;
             let mut global = attack_support_speed + input.passives.attack_speed();
             for item in gear {

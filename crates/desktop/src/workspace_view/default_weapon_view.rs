@@ -31,8 +31,24 @@ pub(super) fn card_for(draft: &Workspace, root: &Path) -> Option<gtk::Box> {
     ));
     result.set_widget_name("default-weapon-action-hit");
     body.append(&result);
+    if let Some(rate) = report.base_rate {
+        let base_dps = note(&format!(
+            "{:.2} base Physical DPS · {:.2} attacks/s",
+            rate.physical_per_second(),
+            f64::from(rate.attacks_per_second_hundredths) / 100.,
+        ));
+        base_dps.set_widget_name("default-weapon-action-base-dps");
+        body.append(&base_dps);
+        body.append(&note(
+            "One landed hit per completed attack at the base weapon rate. Extra hits, movement, modifiers, crit, and target mitigation are not included.",
+        ));
+    } else {
+        body.append(&note(
+            "No verified base attack rate for this weapon. No DPS calculated.",
+        ));
+    }
     body.append(&note(
-        "From the selected main-hand base and natural skill rank. No modifiers, crit, cadence, or DPS included. This action uses no gem slot.",
+        "Uses the selected main-hand base and natural skill rank. Does not use a gem slot.",
     ));
     Some(body)
 }

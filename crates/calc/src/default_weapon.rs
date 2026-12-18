@@ -25,6 +25,7 @@ struct Contract {
 #[derive(serde::Deserialize)]
 struct Data {
     contracts: Vec<Contract>,
+    ordinary_weapon_base_aps: std::collections::BTreeMap<String, (String, u32, u64, u64, u32)>,
 }
 
 static DATA: LazyLock<Data> = LazyLock::new(|| {
@@ -65,9 +66,75 @@ pub fn natural_attack(
     })
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct BasePhysicalRate {
+    pub attacks_per_second_hundredths: u32,
+    /// Sum of both hit bounds (in 1/10000 units) × APS (in 1/100 units).
+    /// Divide by 2,000,000 to get average Physical contribution per second.
+    numerator: u64,
+}
+
+impl BasePhysicalRate {
+    pub fn physical_per_second(self) -> f64 {
+        self.numerator as f64 / 2_000_000.
+    }
+}
+
+/// One ordinary landed main-weapon hit per completed use (no approach).
+/// Unknown/missing weapon rate leaves the hit projection unchanged; the
+/// action's allocation/tooltip cast time is never used as a fallback.
+pub fn base_physical_rate(
+    attack: NaturalAttack,
+    weapon_id: &str,
+    weapon_category: &str,
+    weapon_attack_time_ms: Option<u32>,
+    bare_physical: [u64; 2],
+) -> Option<BasePhysicalRate> {
+    let contract = DATA.contracts.iter().find(|row| row.gem == attack.gem)?;
+    if attack.action != contract.action
+        || weapon_category != contract.category
+        || contract
+            .ranks
+            .get(usize::from(attack.rank.checked_sub(1)?))?[1]
+            != attack.attack_effectiveness_bps
+    {
+        return None;
+    }
+    let (category, ms, min, max, aps) = DATA.ordinary_weapon_base_aps.get(weapon_id)?;
+    if category != weapon_category
+        || weapon_attack_time_ms? != *ms
+        || bare_physical != [*min, *max]
+        || crate::repeatable_player::weapon_base_aps_hundredths(f64::from(*ms))? != *aps
+    {
+        return None;
+    }
+    Some(BasePhysicalRate {
+        attacks_per_second_hundredths: *aps,
+        numerator: min
+            .checked_add(*max)?
+            .checked_mul(u64::from(attack.attack_effectiveness_bps))?
+            .checked_mul(u64::from(*aps))?,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_pinned_weapon_base_time_drives_the_rate() {
+        let bow = natural_attack("Bows", None, 90).unwrap();
+        let id = "Metadata/Items/Weapons/TwoHandWeapons/Bows/FourBow1";
+        let dps = base_physical_rate(bow, id, "Bows", Some(833), [6, 9]).unwrap();
+        assert_eq!(dps.attacks_per_second_hundredths, 120);
+        assert_eq!(dps.physical_per_second(), 28.08);
+        assert!(base_physical_rate(bow, id, "Bows", None, [6, 9]).is_none());
+        assert!(base_physical_rate(bow, id, "Bows", Some(1000), [6, 9]).is_none());
+        assert!(base_physical_rate(bow, id, "Bows", Some(833), [7, 9]).is_none());
+        assert!(base_physical_rate(bow, "unverified", "Bows", Some(833), [6, 9]).is_none());
+        let mace = natural_attack("One Hand Maces", None, 90).unwrap();
+        assert!(base_physical_rate(mace, id, "Bows", Some(833), [6, 9]).is_none());
+    }
 
     #[test]
     fn supported_ordinary_pairs_get_their_own_ids_and_verified_natural_rank() {

@@ -7,7 +7,7 @@ import json
 import re
 import sqlite3
 import tarfile
-from decimal import Decimal
+from decimal import ROUND_HALF_UP, Decimal
 from pathlib import Path
 
 from export_secondary_triggers import PIN_GEMS, PIN_SKILLS
@@ -16,11 +16,17 @@ from source_archive import read_member
 
 ROOT = Path(__file__).resolve().parents[1]
 OUT = ROOT / "crates/calc/src/default-weapon-data.json"
+SUPPLEMENT = ROOT / "tools/fixtures/pob-v0.26.0-default-weapon.tar.gz"
+SUPPLEMENT_SHA256 = "23844bb8b2451810e0e1bcfb663a76e0038c9cd91107fec8c81372627ec9a84e"
+LICENSE_SHA256 = "b61f62cf2b8e301ef2a4a3c5f7de9460fea53327edf9f260b7c746502fc6bf97"
 POB_PINS = {
     "Gems.lua": "d9c7d090de75bb19af9b77a2aaf2ad89e5de6c36653a6e8fac894710013b702b",
     "ItemTools.lua": "013407e2e214189721889a01e5c796f80994700121578a8e7ab04ba9b2f135fe",
     "CharacterMeleeSkills.lua": "1ad8b4fdfbaa1d85e9e9c40f13a5fe63459de7afd14cbef936e6e3b8b5647d1a",
     "CalcSetup.lua": "725d5acde42bba832c5c4ae8e6a59caeb51195a5bb8a96ce0e0a638e5492b1c9",
+    "bow.lua": "17f0e7357d55515142f371b0f9f1951b17d7f3fbc9dba8d9f49216dc5d477ab9",
+    "mace.lua": "018460ccf2786d6db87573916d9a3e5af2c61868808fdd54bc83222b05b09f4f",
+    "staff.lua": "a73f7109d2edac1c1c05554eedf5d2c268458b66dcfcf53fedcc28e77513106b",
 }
 # Exact reviewed ordinary main-hand combinations only. Pair-granted
 # attacks, spear's offhand variant, swords/coating, and crossbow reload
@@ -43,14 +49,64 @@ def named_table(src: str, key: str, indent: int) -> str:
     return block_after(src, hit.end() - 1)
 
 
+def rates(catalog: Path, manifest: dict, sources: dict) -> tuple[str, dict]:
+    """Cross-check bare base hit fields and rate against PoB's exact item row."""
+    db_path = catalog / "base-items.sqlite"
+    checksum = hashlib.sha256(db_path.read_bytes()).hexdigest()
+    if checksum != manifest["files"][db_path.name]:
+        raise ValueError("Unexpected native base DB pin")
+    base_files = {"Bows": "bow.lua", "One Hand Maces": "mace.lua",
+                  "Two Hand Maces": "mace.lua", "Quarterstaves": "staff.lua"}
+    parsed = {}
+    for filename in set(base_files.values()):
+        lua = sources[filename]
+        parsed[filename] = {
+            hit[1]: block_after(lua, hit.end() - 1)
+            for hit in re.finditer(r'^itemBases\["([^"]+)"\] = \{', lua, re.MULTILINE)
+        }
+    approved = {}
+    with sqlite3.connect(db_path.resolve().as_uri() + "?mode=ro&immutable=1", uri=True) as db:
+        for cls, category, *_ in CLASSES:
+            for item_id, packed in db.execute("SELECT id, detail_json FROM entries WHERE category=? ORDER BY id", (category,)):
+                native = json.loads(packed)
+                if native["state"] != "released" or native["implicits"] or native["grants"]:
+                    continue
+                props = native["properties"]
+                lua = parsed[base_files[category]].get(item_id)
+                if not lua:
+                    continue
+                field = "subType" if category == "Quarterstaves" else "type"
+                if f'{field} = "{cls}"' not in lua:
+                    continue
+                p = re.search(r"weapon = \{.*PhysicalMin = (\d+), PhysicalMax = (\d+),.*AttackRateBase = ([.\d]+),", lua, flags=re.MULTILINE)
+                if not p or not isinstance(ms := props.get("attack_time"), int) or not 100 <= ms <= 5000:
+                    continue
+                nlo, nhi = int(p[1]), int(p[2])
+                hundredths = Decimal(p[3]) * 100
+                if ([nlo, nhi] != [props.get("physical_damage_min"), props.get("physical_damage_max")]
+                        or hundredths != (Decimal(100_000) / ms).quantize(Decimal(1), rounding=ROUND_HALF_UP)):
+                    continue
+                approved[item_id] = [category, ms, nlo, nhi, int(hundredths)]
+    if {row[0] for row in approved.values()} != set(base_files):
+        raise ValueError("A checked default weapon class is missing exact rate examples")
+    return checksum, approved
+
+
 def export(catalog: Path, pob: Path, repoe: Path, source: Path) -> dict:
     src_actions, hashes = po_actions(pob)
+    if hashlib.sha256(source.read_bytes()).hexdigest() != SUPPLEMENT_SHA256:
+        raise ValueError("Unexpected offline PoB supplement pin")
     sources = {}
-    for filename, pin in POB_PINS.items():
-        data = (source / filename).read_bytes()
-        if hashlib.sha256(data).hexdigest() != pin:
-            raise ValueError(f"{filename}: unexpected PoB pin")
-        sources[filename] = data.decode()
+    with tarfile.open(source, "r:gz") as supplemental:
+        if sorted(supplemental.getnames()) != sorted((*POB_PINS, "LICENSE.md")):
+            raise ValueError("Unexpected offline PoB supplement members")
+        if hashlib.sha256(read_member(supplemental, "LICENSE.md")).hexdigest() != LICENSE_SHA256:
+            raise ValueError("Unexpected upstream license pin")
+        for filename, pin in POB_PINS.items():
+            data = read_member(supplemental, filename)
+            if hashlib.sha256(data).hexdigest() != pin:
+                raise ValueError(f"{filename}: unexpected PoB pin")
+            sources[filename] = data.decode()
     if any(fragment not in sources["CalcSetup.lua"] for fragment in (
         "for level = maxLevel, 1, -1 do",
         "levelRequirement <= characterLevel",
@@ -66,7 +122,8 @@ def export(catalog: Path, pob: Path, repoe: Path, source: Path) -> dict:
     skills, gems = json.loads(bs), json.loads(bg)
     db_path = catalog / "skill-gems.sqlite"
     db_hash = hashlib.sha256(db_path.read_bytes()).hexdigest()
-    if db_hash != json.loads((catalog / "manifest.json").read_text())["files"][db_path.name]:
+    manifest = json.loads((catalog / "manifest.json").read_text())
+    if db_hash != manifest["files"][db_path.name]:
         raise ValueError("Unexpected native skill database pin")
 
     contracts = []
@@ -125,25 +182,30 @@ def export(catalog: Path, pob: Path, repoe: Path, source: Path) -> dict:
             contracts.append({"gem": canonical, "action": action, "category": category,
                               "allowed_offhand": offhand, "ranks": ranks,
                               "poB_file": file, "poB_sha256": hashes[file]})
-    return {"contracts": contracts, "pob_source_sha256": POB_PINS, "skills_sqlite_sha256": db_hash}
+    base_hash, aps = rates(catalog, manifest, sources)
+    return {
+        "contracts": contracts, "pob_source_sha256": POB_PINS, "skills_sqlite_sha256": db_hash,
+        "offline_pob_supplement_sha256": SUPPLEMENT_SHA256,
+        "base_sqlite_sha256": base_hash, "ordinary_weapon_base_aps": aps,
+    }
 
 
 def main() -> None:
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--catalog", type=Path, required=True)
     p.add_argument("--pob-archive", type=Path, required=True)
-    p.add_argument("--pob-source-dir", type=Path, required=True)
+    p.add_argument("--pob-source-archive", type=Path, default=SUPPLEMENT)
     p.add_argument("--repoe-archive", type=Path, required=True)
     p.add_argument("--check", action="store_true")
     args = p.parse_args()
-    result = json.dumps(export(args.catalog, args.pob_archive, args.repoe_archive, args.pob_source_dir),
+    result = json.dumps(export(args.catalog, args.pob_archive, args.repoe_archive, args.pob_source_archive),
                         sort_keys=True, separators=(",", ":")) + "\n"
     if args.check:
         if result != OUT.read_text():
             raise SystemExit("Pinned default attack evidence differs")
     else:
         OUT.write_text(result)
-    print("Ordinary default weapon attacks: 4 exact providers, 80 natural ranks verified")
+    print("Ordinary default weapon attacks: 4 providers, 80 natural ranks, 48 exact weapon rates verified")
 
 
 if __name__ == "__main__":

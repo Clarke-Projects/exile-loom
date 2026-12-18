@@ -31,24 +31,34 @@ The PoB natural cap is rank 20; the RePoE/PoB hit curves agree across those rank
 characters are not assigned a default. Levels above the natural cap can be
 present in RAW files, but are not silently equipped. These 80 exact rows have
 no skill attack-time multiplier, extra attack time, cooldown/stored uses or
-mana cost. The next hit-DPS stage must read selected hand actual weapon APS,
-use only independently validated modifiers, keep weapon/hand attribution,
-and enforce one landed hit. Melee approach/step timing is not inferred.
-The standalone calculator returns only the grant identity, rank and hit
-coefficient. The app-core saved-workspace adapter verifies the active set and
-exact unmodified base target before deriving the Physical hit contribution.
+mana cost. For the verified bare-weapon case the rate now uses the selected
+main-hand native `attack_time`, not the action's synthetic cast time.
+All 48 eligible native base targets (15 bows, 7 one-handed maces, 18
+two-handed maces, 8 quarterstaves) match exact PoB base-ID, class, weapon
+Physical bounds and `AttackRateBase`. The three source files are SHA-pinned:
+[bow.lua](https://raw.githubusercontent.com/PathOfBuildingCommunity/PathOfBuilding-PoE2/v0.26.0/src/Data/Bases/bow.lua),
+[mace.lua](https://raw.githubusercontent.com/PathOfBuildingCommunity/PathOfBuilding-PoE2/v0.26.0/src/Data/Bases/mace.lua)
+and [staff.lua](https://raw.githubusercontent.com/PathOfBuildingCommunity/PathOfBuilding-PoE2/v0.26.0/src/Data/Bases/staff.lua).
+Native milliseconds reconstruct two-decimal base APS via the same helper
+as the repeatable attack engine. One completed ordinary use contributes
+one landed primary hit, excluding all movement/approach time, extra hits,
+crit, other damage and buffs, and all target or sustain assumptions.
+Missing/mismatching weapon rate emits no DPS without suppressing the
+independently verified base hit.
 
 Native fixture: L90 Set I Crude Bow 6–9 physical gives **18.72–28.08**
-base Physical contribution from Bow Shot; a Broadhead Quiver's exact
-separate +1–3 attack term is not counted here. Set II Wooden Club 6–10
-gives **18.72–31.20**, using a different action ID. Empty selected set,
-unsupported innate mod, unique replacement, or malformed set yields no
-result rather than picking the other hand/set. This is not a full hit,
-weapon cadence, crit or DPS readout.
+base Physical contribution from Bow Shot, or **28.08 base Physical DPS**
+at **1.20 APS**. Broadhead Quiver's exact separate +1–3 attack term is not
+counted in either. Set II Wooden Club 6–10 gives **18.72–31.20**, or
+**36.192 base Physical DPS** at **1.45 APS**, using a different action ID.
+Empty selected set, unsupported innate mod, unique replacement, or
+malformed set yields no result rather than picking the other hand/set.
+This is not a full DPS or combat prediction.
 
 Reproduce with `tools/export_default_weapon.py --check` and the installed
-native catalog, pin archives, and PoB source directory containing the four
-named, SHA-checked v0.26.0 files. The helper is independent from the prior
+native catalog and pin archives. The supplemental seven SHA-checked v0.26.0
+files and original notice come from the tracked offline archive in
+`tools/fixtures`; no local install or network is consulted. The helper is independent from the prior
 skill/build examples, from the repeated attack implementation, and from
 the snapshot adapters.
 

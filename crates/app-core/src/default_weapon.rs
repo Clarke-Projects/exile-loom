@@ -15,6 +15,7 @@ pub struct DefaultWeaponHit {
     pub action: default_weapon::NaturalAttack,
     /// Exact pre-rounding Physical contribution in ten-thousandths.
     pub physical_bps: [u64; 2],
+    pub base_rate: Option<default_weapon::BasePhysicalRate>,
 }
 
 fn empty(row: &Value, key: &str) -> bool {
@@ -50,8 +51,8 @@ fn offhand_does_not_replace_attack(c: &Catalog<'_>, detail: &Value) -> Option<()
 /// no main-hand implicit, explicit, socket/quality or uncertain display override.
 /// A separately checked non-granting Broadhead Quiver may coexist; its
 /// granted stats are not in the main-weapon-only contribution.
-/// Returns a base Physical contribution, not a fully modeled character hit
-/// or repeat rate. Nothing about the enemy, crit or sustain is inferred.
+/// Returns only the base Physical hit and any independently pinned ordinary
+/// rate. Nothing about enemy mitigation, crit or sustain is inferred.
 pub fn project(workspace: &Workspace, root: &Path) -> Option<DefaultWeaponHit> {
     let set = ActiveWeaponSet::try_from(workspace.weapon_view).ok()?;
     let level = workspace.level?;
@@ -140,6 +141,15 @@ pub fn project(workspace: &Workspace, root: &Path) -> Option<DefaultWeaponHit> {
         weapon_id: main_id.into(),
         action,
         physical_bps: [low.checked_mul(multiplier)?, high.checked_mul(multiplier)?],
+        base_rate: default_weapon::base_physical_rate(
+            action,
+            main_id,
+            &main.category,
+            stats["attack_time"]
+                .as_u64()
+                .and_then(|ms| u32::try_from(ms).ok()),
+            [low, high],
+        ),
     })
 }
 
@@ -163,6 +173,7 @@ mod tests {
         assert_eq!(bow.action.action, "MeleeBowPlayer");
         assert_eq!(bow.action.rank, 20);
         assert_eq!(bow.physical_bps, [187_200, 280_800]);
+        assert_eq!(bow.base_rate.unwrap().physical_per_second(), 28.08);
         work.equip_base(Slot::OffHand, Some(QUIVER), &c).unwrap();
         assert_eq!(project(&work, &release), Some(bow.clone()));
         let db = builds::Store::memory().unwrap();
@@ -179,6 +190,7 @@ mod tests {
         assert_eq!(club.set, ActiveWeaponSet::II);
         assert_eq!(club.action.action, "Melee1HMacePlayer");
         assert_eq!(club.physical_bps, [187_200, 312_000]);
+        assert_eq!(club.base_rate.unwrap().physical_per_second(), 36.192);
         work.level = Some(36);
         assert_eq!(project(&work, &release).unwrap().action.rank, 10);
         work.level = Some(90);

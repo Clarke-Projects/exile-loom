@@ -2978,6 +2978,10 @@ mod tests {
                     .contains("Bow Shot · Rank 20 · Weapon Set I")
             );
             assert!(text(view, "default-weapon-action-hit").contains("18.72–28.08 base Physical"));
+            assert!(
+                text(view, "default-weapon-action-base-dps")
+                    .contains("28.08 base Physical DPS · 1.20 attacks/s")
+            );
             assert!(text(view, "draft-gem-capacity").contains("0 /"));
         }
 
@@ -3006,6 +3010,10 @@ mod tests {
                     .contains("Mace Strike · Rank 20 · Weapon Set II")
             );
             assert!(text(view, "default-weapon-action-hit").contains("18.72–31.20 base Physical"));
+            assert!(
+                text(view, "default-weapon-action-base-dps")
+                    .contains("36.19 base Physical DPS · 1.45 attacks/s")
+            );
             assert!(text(view, "draft-gem-capacity").contains("0 /"));
         }
     }
