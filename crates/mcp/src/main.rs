@@ -729,16 +729,19 @@ impl Server {
         .map_err(|e| e.to_string())?;
         match builds::proposals::apply(&store, db, self.release_path(), &id) {
             Ok(summary) => {
-                // Report the document as it now stands on disk, never the
-                // pre-apply snapshot.
-                let stored = builds::proposals::get(&dir, &id)
-                    .map_err(|e| e.to_string())?
+                // SQLite is authoritative after apply returned its receipt.
+                // A failed inbox projection or read must not undo the result.
+                let mut stored = builds::proposals::get_with_receipt(&store, &dir, &id)
+                    .ok()
+                    .flatten()
                     .unwrap_or(decided);
+                stored["status"] = json!("applied");
+                stored["applied"] = summary.clone();
                 Ok(json!({"proposal": stored, "applied": summary,
                     "next": "Applied immediately: the owner enabled auto-approval for MCP agents. Every validation check still ran; get_proposal reports the outcome."}))
             }
             Err(e) => Err(format!(
-                "Auto-approval is enabled but proposal {id} failed to apply: {e}. The proposal is recorded as failed."
+                "Auto-approval is enabled but proposal {id} failed to apply: {e}. Check get_proposal for the recorded status."
             )),
         }
     }

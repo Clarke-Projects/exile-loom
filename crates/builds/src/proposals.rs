@@ -772,6 +772,16 @@ pub fn decide(dir: &Path, id: &str, approve: bool, note: Option<&str>) -> Result
 /// records the exact reason — the build is left untouched unless every write
 /// succeeded.
 pub fn apply(store: &Store, db: &Path, release: &Path, id: &str) -> Result<Value> {
+    apply_with_projection(store, db, release, id, write_atomic)
+}
+
+fn apply_with_projection(
+    store: &Store,
+    db: &Path,
+    release: &Path,
+    id: &str,
+    persist_applied: impl FnOnce(&Path, &str, &Value) -> Result<()>,
+) -> Result<Value> {
     let dir = inbox_dir(db);
     let Some(mut doc) = read_doc(&dir, id)? else {
         return Err(format!("Proposal \"{id}\" does not exist.").into());
@@ -811,7 +821,11 @@ pub fn apply(store: &Store, db: &Path, release: &Path, id: &str) -> Result<Value
     doc["status"] = json!("applied");
     doc["decided_at"] = json!(now_iso());
     doc["applied"] = summary.clone();
-    write_atomic(&dir, id, &doc)?;
+    // The change and its receipt are already durable in the same commit.
+    // The inbox JSON is a projection; failure here cannot undo the build
+    // and must not be reported as a failed mutation. Readers can use the
+    // receipt and retrying an approved ID repairs the projection only.
+    let _ = persist_applied(&dir, id, &doc);
     Ok(summary)
 }
 
@@ -1201,6 +1215,37 @@ mod tests {
         );
         assert_eq!(reopened.load_workspace(id, &release).unwrap().unwrap().0, 1);
         assert_eq!(reopened.load_route(id).unwrap().unwrap().0, 1);
+        fs::remove_dir_all(db.parent().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn inbox_projection_failure_reports_committed_new_build_and_repairs_only_once() {
+        let (store, db) = temp_store("receipt-projection-failure");
+        let release = release();
+        let spec = spec_new(json!([{"op":"set_level","level":65}]));
+        let queued = submit(&store, &db, &release, &spec, "receipt").unwrap();
+        let id = queued["id"].as_str().unwrap();
+        let dir = inbox_dir(&db);
+        decide(&dir, id, true, None).unwrap();
+        let summary = apply_with_projection(&store, &db, &release, id, |_, _, _| {
+            Err("fixture: inbox projection could not be written".into())
+        })
+        .unwrap();
+        assert_eq!(get(&dir, id).unwrap().unwrap()["status"], "approved");
+        let visible = get_with_receipt(&store, &dir, id).unwrap().unwrap();
+        assert_eq!(visible["status"], "applied");
+        assert_eq!(visible["applied"], summary);
+        assert_eq!(apply(&store, &db, &release, id).unwrap(), summary);
+        assert_eq!(get(&dir, id).unwrap().unwrap()["status"], "applied");
+        assert_eq!(
+            store
+                .list()
+                .unwrap()
+                .iter()
+                .filter(|b| b.name == "Agent Test")
+                .count(),
+            1
+        );
         fs::remove_dir_all(db.parent().unwrap()).unwrap();
     }
 
