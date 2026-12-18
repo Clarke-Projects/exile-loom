@@ -26,6 +26,35 @@ pub fn ancestral_mace_proxy_hit(
         .then(|| proxy_hits::linked_mace_hit(parent, child_id, rank, child, gear))
 }
 
+pub const ANCESTRAL_MACE_HOST: &str = proxy_hits::ANCESTRAL;
+
+/// True only if the active released action exactly matches a reviewed curve
+/// whose reviewed weapon list, which always includes any allowed mace class, rules out both mace classes. Missing or changed
+/// data does not become negative compatibility evidence.
+pub fn ruled_out_ancestral_mace_child(parent: &str, child: &str, detail: &Value) -> bool {
+    if parent != proxy_hits::ANCESTRAL || detail["state"] != "released" {
+        return false;
+    }
+    let Some(curve) = weapon_attacks::curve(child) else {
+        return false;
+    };
+    let Some(effects) = detail["effects"].as_array() else {
+        return false;
+    };
+    let [action] = effects.as_slice() else {
+        return false;
+    };
+    action["id"].is_string()
+        && action["id"] == curve["effect_id"]
+        && curve["weapon_categories"].as_array().is_some_and(|cats| {
+            !cats.is_empty()
+                && cats.iter().all(|c| {
+                    c.as_str()
+                        .is_some_and(|name| !matches!(name, "One Hand Maces" | "Two Hand Maces"))
+                })
+        })
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Actor {
     Player,

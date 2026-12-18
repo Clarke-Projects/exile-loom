@@ -2158,6 +2158,112 @@ mod tests {
 
     #[test]
     #[ignore = "requires a local GTK display"]
+    fn native_mace_totem_picker_blocks_new_bows_and_repairs_legacy_link() {
+        gtk::init().unwrap();
+        let db = Rc::new(Store::memory().unwrap());
+        let release = catalog::default_release();
+        let build = db
+            .create("Legacy totem QA", "Warrior", "Titan", false)
+            .unwrap();
+        let ctrl = Controller::open(&build, &release, db.clone(), Rc::new(|_| {})).unwrap();
+        let parent = calc::damage::ANCESTRAL_MACE_HOST;
+        let bow = "Metadata/Items/Gem/SkillGemIceShot";
+        let sunder = "Metadata/Items/Gems/SkillGemSunder";
+        let legacy = serde_json::json!({"schema": 2, "gear": {}, "skills": [
+            {"gem":parent, "level":20, "supports":[], "linkedSkills":[{"gem":bow,"level":20}]}
+        ]});
+        let catalog = Catalog::new(&release);
+        let seed_legacy = || {
+            ctrl.edit(|w, r| {
+                w.loadout = loadout::Draft::from_json(&legacy, r)?;
+                Ok(())
+            })
+            .unwrap();
+            assert_eq!(
+                db.load_workspace(build.id, &release)
+                    .unwrap()
+                    .unwrap()
+                    .1
+                    .loadout
+                    .to_json(),
+                legacy
+            );
+        };
+        let empty = loadout::Draft::default()
+            .set_skill_group(0, parent, &catalog)
+            .unwrap();
+        assert!(matches!(
+            empty.set_linked_skill(0, 0, bow, 20, &catalog),
+            Err(loadout::Error::IncompatibleLinkedSkill { .. })
+        ));
+        seed_legacy();
+        let win = gtk::Window::builder()
+            .default_width(920)
+            .default_height(720)
+            .build();
+        win.add_css_class("planner-app");
+        crate::build_view::install_theme(&win);
+        win.set_child(Some(&scrolled(&gem_board(ctrl.clone()))));
+        win.present();
+        let settle = || while gtk::glib::MainContext::default().iteration(false) {};
+        let picker = || {
+            linked_skill_picker(&win, ctrl.clone(), 0, 0, parent.into());
+            settle();
+            gtk::Window::list_toplevels()
+                .into_iter()
+                .find(|w| w.is_visible() && w.widget_name() == "linked-skill-picker")
+                .unwrap()
+        };
+        let button = |w: &gtk::Widget, name| {
+            find(w.upcast_ref(), name)
+                .unwrap()
+                .downcast::<gtk::Button>()
+                .unwrap()
+        };
+        let dlg = picker();
+        let save = button(&dlg, "linked-skill-save");
+        let remove = button(&dlg, "linked-skill-remove");
+        assert!(!save.is_sensitive() && remove.is_visible() && remove.is_sensitive());
+        let query = find(dlg.upcast_ref(), "linked-skill-query")
+            .unwrap()
+            .downcast::<gtk::SearchEntry>()
+            .unwrap();
+        query.set_text("Sunder");
+        settle();
+        assert!(save.is_sensitive());
+        save.emit_clicked();
+        settle();
+        assert_eq!(
+            db.load_workspace(build.id, &release)
+                .unwrap()
+                .unwrap()
+                .1
+                .loadout
+                .groups()[0]
+                .linked_skills()[0]
+                .gem,
+            sunder
+        );
+
+        seed_legacy();
+        let dlg = picker();
+        button(&dlg, "linked-skill-remove").emit_clicked();
+        settle();
+        assert!(
+            db.load_workspace(build.id, &release)
+                .unwrap()
+                .unwrap()
+                .1
+                .loadout
+                .groups()[0]
+                .linked_skills()
+                .is_empty()
+        );
+        win.close();
+    }
+
+    #[test]
+    #[ignore = "requires a local GTK display"]
     fn native_meta_skill_editor_validates_persists_and_removes_child() {
         gtk::init().unwrap();
         let db = Rc::new(Store::memory().unwrap());

@@ -235,6 +235,12 @@ pub trait Resolver {
         None
     }
 
+    /// Optional stricter rule for newly saved child links. Existing records
+    /// retain the structural/socket validation above so they can be repaired.
+    fn linked_skill_placement_allowed(&self, _parent: &GemSpec, _child: &GemSpec) -> bool {
+        true
+    }
+
     fn support_categories(&self, _id: &str) -> Vec<String> {
         Vec::new()
     }
@@ -464,6 +470,14 @@ impl Draft {
             children[slot] = child;
         }
         next.validate(r)?;
+        let parent = gem(next.skills[group].gem(), GemKind::Skill, r)?;
+        let child = gem(id, GemKind::Skill, r)?;
+        if !r.linked_skill_placement_allowed(&parent, &child) {
+            return Err(Error::IncompatibleLinkedSkill {
+                parent: parent.id,
+                child: child.id,
+            });
+        }
         Ok(next)
     }
 

@@ -329,6 +329,13 @@ impl Resolver for Catalog<'_> {
         )
     }
 
+    fn linked_skill_placement_allowed(&self, parent: &GemSpec, child: &GemSpec) -> bool {
+        parent.id != calc::damage::ANCESTRAL_MACE_HOST
+            || self.skill_detail(&child.id).is_none_or(|detail| {
+                !calc::damage::ruled_out_ancestral_mace_child(&parent.id, &child.id, &detail)
+            })
+    }
+
     fn support_categories(&self, id: &str) -> Vec<String> {
         rules::families(id)
     }
