@@ -98,7 +98,10 @@ def project(seed: Path, archive: Path) -> dict[str, Any]:
                     unresolved.append({**key, "reason": "missing indexed asset" if not candidates else "ambiguous indexed asset"})
                     continue
                 gem_id, action_ids = candidates[0]
-                checked_grants.append({**key, "asset": art, "gem_id": gem_id, "action_ids": action_ids})
+                checked_grants.append({
+                    **key, "asset": art, "official_icon": grant["gemSkill"],
+                    "gem_id": gem_id, "action_ids": action_ids,
+                })
     return {"schema": 1, "source_sha256": PINS, "checked_grants": checked_grants, "unresolved": unresolved}
 
 
