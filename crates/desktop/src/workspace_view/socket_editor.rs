@@ -484,11 +484,25 @@ mod tests {
             );
             assert_eq!(budget.known_reserved, Some(88.));
             assert_eq!(budget.available, Some(12.));
+            select(&ctrl, Slot::OffHand, "Rabbit Idol");
+            let (rabbit_sheet, rabbit_budget) = draft_character(&build, &ctrl, Some(1)).unwrap();
+            assert_eq!(rabbit_sheet.spirit_pool, Some(115.));
+            assert_eq!(rabbit_budget.known_reserved, Some(88.));
+            assert_eq!(rabbit_budget.available, Some(27.));
+            assert!(
+                rabbit_sheet
+                    .sources
+                    .iter()
+                    .any(|source| source.contains("+15% local Spirit · Rabbit Idol · socket 1"))
+            );
+
             let sheet = draft_overview::known_sheet(&build, &ctrl);
             assert!(shows(
                 sheet.upcast_ref(),
                 &format!("{:.1}/s", after.known_mana_regen.unwrap())
             ));
+            assert!(shows(sheet.upcast_ref(), "115"));
+            assert!(shows(sheet.upcast_ref(), "27"));
             let bytes = db.export_backup(build.id).unwrap();
             let fresh = Store::memory().unwrap();
             let restored = fresh.import_backup_at(&bytes, &release).unwrap();

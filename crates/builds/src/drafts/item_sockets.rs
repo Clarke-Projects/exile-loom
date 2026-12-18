@@ -727,6 +727,17 @@ mod tests {
         let (_, found) = other.load_workspace(restored.id, &path).unwrap().unwrap();
         assert_eq!(view(&found, 1).spirit_pool, Some(218.));
         assert_eq!(view(&found, 2).spirit_pool, Some(150.));
+        let valid = found.to_json();
+        let amend = |edit: fn(&mut Value)| {
+            let mut mutated = valid.clone();
+            edit(&mut mutated["item_sockets"]);
+            assert!(Workspace::from_json(&mutated, &path).is_err());
+        };
+        amend(|rows| {
+            rows[0]["item"] = json!("Metadata/Items/Weapons/OneHandWeapons/Sceptres/FourSceptre3")
+        });
+        amend(|rows| rows[0]["set"] = json!(2)); // collides with existing Set II record
+        amend(|rows| rows[0]["socket_stats"] = json!([["local_spirit_+%", 99, "not native"]]));
     }
 
     #[test]
