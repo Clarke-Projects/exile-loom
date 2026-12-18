@@ -74,6 +74,15 @@ def profile(db, src_actions, hashes, skills, gems, kind, child, fields) -> dict:
     gem, = [
         k for k, v in gems.items() if k.endswith("/SkillGem" + stem) and v["grants_skills"] == [owner]
     ]
+    users = db.execute(
+        """
+        SELECT DISTINCT e.id FROM entries AS e, json_each(e.detail_json, '$.effects') AS action
+        WHERE json_extract(action.value, '$.id') = ? ORDER BY e.id
+        """,
+        (owner,),
+    ).fetchall()
+    if users != [(gem,)]:
+        raise ValueError(f"{kind}: owner appears on multiple native skill records: {users!r}")
     detail, = db.execute("SELECT detail_json FROM entries WHERE id=?", (gem,)).fetchone()
     detail = json.loads(detail)
     action, = detail["effects"]
@@ -106,7 +115,8 @@ def profile(db, src_actions, hashes, skills, gems, kind, child, fields) -> dict:
             raise ValueError(f"{kind}/{rank}: contradictory native level detail {lines!r}")
         rows.append({"values": values, "native": native})
     return {"kind": kind, "gem": gem, "owner": owner, "effect": effect, "always": always,
-            "rows": rows, "pob_file": file, "pob_sha256": hashes[file]}
+            "rows": rows, "tier": detail["tier"], "cutting": detail["cutting"],
+            "pob_file": file, "pob_sha256": hashes[file]}
 
 
 def native_anchors(kind: str, values: list[int]) -> list[str]:

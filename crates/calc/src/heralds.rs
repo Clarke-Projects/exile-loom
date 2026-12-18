@@ -71,8 +71,11 @@ pub fn supported(gem: &str) -> bool {
     profiles().any(|p| p["gem"] == gem)
 }
 
-pub(crate) fn scenario_only(action_id: &str) -> bool {
-    profiles().any(|p| p["owner"] == action_id)
+pub(crate) fn scenario_only(action_id: &str, detail: &Value, rank: u64) -> bool {
+    profiles()
+        .filter(|p| p["owner"] == action_id)
+        .filter_map(|p| p["gem"].as_str())
+        .any(|gem| record(gem, detail, rank).is_some())
 }
 
 pub fn record(gem: &str, detail: &Value, rank: u64) -> Option<Stage> {
@@ -84,6 +87,8 @@ pub fn record(gem: &str, detail: &Value, rank: u64) -> Option<Stage> {
     };
     let flags = action["types"].as_array()?;
     if detail["state"] != "released"
+        || detail["tier"] != entry["tier"]
+        || detail["cutting"] != entry["cutting"]
         || action["id"] != entry["owner"]
         || !["Herald", "HasReservation", "Persistent"]
             .iter()
@@ -144,7 +149,8 @@ pub fn observed(stage: Stage, observation: Observation) -> Option<ResultStage> {
             && excess.is_finite()
             && excess / enemy_max_life >= 0.20 =>
         {
-            ResultStage::IgniteFireBasis(excess * (f64::from(overkill_pct) / 100.))
+            let amount = excess * (f64::from(overkill_pct) / 100.);
+            ResultStage::IgniteFireBasis(amount.is_finite().then_some(amount)?)
         }
         (Stage::Blood { physical, .. }, Observation::BloodLoss { accumulated })
             if accumulated.is_finite() && accumulated > 0. =>
@@ -235,9 +241,17 @@ mod tests {
         ];
         for (profile, (stage, observation, result)) in profiles().zip(expected) {
             let gem = profile["gem"].as_str().unwrap();
-            let detail = json!({"state":"released","effects":[{"id":profile["owner"],"types":["Herald","HasReservation","Persistent"],"static":{"reservations":{"spirit":30}},
+            let detail = json!({"state":"released","tier":profile["tier"],"cutting":profile["cutting"],"effects":[{"id":profile["owner"],"types":["Herald","HasReservation","Persistent"],"static":{"reservations":{"spirit":30}},
                 "always":profile["always"],"levels":{"20":{"effects":profile["rows"][19]["native"]}}}]});
             assert_eq!(record(gem, &detail, 20), Some(stage));
+            let owner = profile["owner"].as_str().unwrap();
+            assert!(scenario_only(owner, &detail, 20));
+            let mut item_variant = detail.clone();
+            item_variant["tier"] = json!(0);
+            item_variant["cutting"] = json!([]);
+            assert!(!scenario_only(owner, &item_variant, 20));
+            assert!(!scenario_only("different-owner", &detail, 20));
+
             assert_eq!(record(gem, &detail, 41), None);
             assert_eq!(record(gem, &json!({}), 20), None);
             assert_eq!(observed(stage, observation), Some(result));

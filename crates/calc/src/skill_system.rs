@@ -457,7 +457,7 @@ pub fn evaluate(input: Input<'_>) -> Report {
     if let Ok(catalog) = catalog_skill::evaluate(input.detail, rank.effective) {
         for action in catalog.actions {
             if crate::secondary_trigger::scenario_only(&action.id)
-                || crate::heralds::scenario_only(&action.id)
+                || crate::heralds::scenario_only(&action.id, input.detail, rank.effective)
             {
                 continue;
             }
