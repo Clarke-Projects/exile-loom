@@ -326,3 +326,31 @@ fn builds_db_without_release_is_a_usage_error() {
         "--builds-db without --release must fail fast"
     );
 }
+
+#[test]
+fn incompatible_combined_hands_are_refused_without_a_build() {
+    let db = Wire::temp_db("mixed-hands-no-build");
+    let mut wire = Wire::launch(&["--builds-db", db.to_str().unwrap(), "--auto-approve"]);
+    wire.session("disposable-whole-workspace-validation");
+    let spec = json!({"name":"Impossible hands fixture","class":"Witch","ops":[
+        {"op":"equip","slot":"mainHand","item_id":"Metadata/Items/Weapons/TwoHandWeapons/Bows/FourBow2"},
+        {"op":"equip","slot":"offHand","item_id":"Metadata/Items/Weapons/OneHandWeapons/Sceptres/FourSceptre1"}
+    ]});
+    let before = wire.call(2, "list_builds", json!({}));
+    let mut dry_run = spec.clone();
+    dry_run["kind"] = json!("new_build");
+    let invalid = wire.call(3, "validate_build", dry_run);
+    assert_eq!(
+        invalid["result"]["structuredContent"]["valid"], false,
+        "{invalid}"
+    );
+    let refused = wire.call(4, "propose_build", spec);
+    assert_eq!(refused["result"]["isError"], true, "{refused}");
+    let after = wire.call(5, "list_builds", json!({}));
+    assert_eq!(
+        before["result"]["structuredContent"],
+        after["result"]["structuredContent"]
+    );
+    drop(wire);
+    std::fs::remove_dir_all(db.parent().unwrap()).unwrap();
+}

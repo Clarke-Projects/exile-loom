@@ -10,10 +10,10 @@
 //!
 //! Storage: one JSON document per proposal in `<builds-db dir>/proposals-v1/`,
 //! written atomically (temp file + rename). The database itself is only
-//! touched by `apply`, through the existing owned, revision-checked paths:
-//! `Store::create`, `Store::save_workspace(expected_rev)` and
-//! `Store::save_route_at(expected_rev)` (which re-verifies the route against
-//! the pinned tree itself).
+//! touched by `apply` through the same revision-checked store paths within
+//! one SQLite transaction. Build creation rolls back if either draft write
+//! fails. A durable approved-ID receipt shares that transaction so a retry
+//! can repair the file-backed inbox without applying the mutation again.
 
 use std::{
     fs,
@@ -25,7 +25,7 @@ use serde_json::{Map, Value, json};
 
 use crate::{Result, Store, drafts};
 use catalog::{self, Module};
-use loadout::{Draft, Slot};
+use loadout::Slot;
 use passives::{RouteGraph, RouteState};
 
 pub const SCHEMA: &str = "exile-loom-build-proposal-v1";
@@ -351,6 +351,50 @@ fn parse_op(op: &Value) -> Result<Value> {
     })
 }
 
+fn workspace_op(op: &Value) -> bool {
+    matches!(
+        op["op"].as_str(),
+        Some("equip" | "set_level" | "clear_equipment")
+    )
+}
+
+fn replay_workspace(
+    op: &Value,
+    ws: &mut drafts::Workspace,
+    cat: &drafts::Catalog<'_>,
+) -> Result<()> {
+    match op["op"].as_str() {
+        Some("equip") => {
+            let key = op["slot"].as_str().ok_or("Equipment slot is required.")?;
+            let slot = slot_of(key).ok_or_else(|| format!("Unknown slot \"{key}\"."))?;
+            let item = op["item_id"].as_str().ok_or("Exact item ID is required.")?;
+            ws.equip_base(slot, Some(item), cat)
+                .map_err(|e| format!("Item \"{item}\" does not fit slot \"{key}\": {e}.").into())
+        }
+        Some("clear_equipment") => {
+            if let Some(key) = op["slot"].as_str() {
+                let slot = slot_of(key).ok_or_else(|| format!("Unknown slot \"{key}\"."))?;
+                ws.equip_base(slot, None, cat)?;
+            } else {
+                for slot in Slot::ALL {
+                    ws.equip_base(slot, None, cat)?;
+                }
+            }
+            Ok(())
+        }
+        Some("set_level") => {
+            let level = op["level"]
+                .as_u64()
+                .and_then(|n| u8::try_from(n).ok())
+                .filter(|n| (1..=100).contains(n))
+                .ok_or("Level must be an integer in 1..=100.")?;
+            ws.level = Some(level);
+            Ok(())
+        }
+        _ => Err("Unknown workspace operation.".into()),
+    }
+}
+
 /// Validate a canonical spec against the store, the pinned catalog and the
 /// pinned tree. Pure: nothing is written. Errors refuse the proposal;
 /// warnings are informational (shown to the owner at approval time).
@@ -484,32 +528,41 @@ pub fn validate(store: &Store, release: &Path, spec: &Value) -> (Vec<String>, Ve
         },
     };
     let cat = drafts::Catalog::new(release);
-    for op in spec["ops"].as_array().into_iter().flatten() {
+    let ops = spec["ops"].as_array();
+    let mut ws = drafts::Workspace::default();
+    if let Some((id, _, _)) = &target
+        && ops.is_some_and(|ops| ops.iter().any(workspace_op))
+    {
+        match store.load_workspace(*id, release) {
+            Ok(Some((_, working))) => ws = working,
+            Ok(None) => {}
+            Err(e) => errors.push(format!("The current workspace could not be checked: {e}.")),
+        }
+    }
+    for op in ops.into_iter().flatten() {
+        if let Err(e) = parse_op(op) {
+            errors.push(e.to_string());
+            continue;
+        }
         let name = op["op"].as_str().unwrap_or_default();
         match name {
-            "equip" => {
-                let slot_key = op["slot"].as_str().unwrap_or_default();
-                let Some(slot) = slot_of(slot_key) else {
-                    errors.push(format!("Unknown slot \"{slot_key}\"."));
-                    continue;
-                };
-                let item_id = op["item_id"].as_str().unwrap_or_default();
-                let found = catalog::exact(release, Module::Bases, item_id)
-                    .ok()
-                    .flatten()
-                    .or(catalog::exact(release, Module::Uniques, item_id)
-                        .ok()
-                        .flatten());
-                if found.is_none() {
-                    errors.push(format!(
-                        "Item \"{item_id}\" is not in the pinned bases/uniques catalog; find the exact ID with catalog_lookup."
-                    ));
-                    continue;
+            "equip" | "clear_equipment" | "set_level" => {
+                if name == "equip" {
+                    let item_id = op["item_id"].as_str().unwrap_or_default();
+                    if ![Module::Bases, Module::Uniques].iter().any(|m| {
+                        catalog::exact(release, *m, item_id)
+                            .ok()
+                            .flatten()
+                            .is_some()
+                    }) {
+                        errors.push(format!(
+                            "Item \"{item_id}\" is not in the pinned bases/uniques catalog; find the exact ID with catalog_lookup."
+                        ));
+                        continue;
+                    }
                 }
-                if let Err(e) = Draft::default().equip(slot, Some(item_id), &cat) {
-                    errors.push(format!(
-                        "Item \"{item_id}\" does not fit slot \"{slot_key}\": {e}."
-                    ));
+                if let Err(e) = replay_workspace(op, &mut ws, &cat) {
+                    errors.push(e.to_string());
                 }
             }
             "allocate_passive" => {
@@ -536,22 +589,6 @@ pub fn validate(store: &Store, release: &Path, spec: &Value) -> (Vec<String>, Ve
                     state.budget = Some(points);
                 }
             }
-            "set_level" => {
-                if op["level"].as_u64().is_none() {
-                    errors.push("\"set_level\" needs an integer \"level\" in 1..=100.".into());
-                }
-            }
-            "clear_equipment" => match op.get("slot") {
-                None | Some(Value::Null) => {}
-                Some(v) => {
-                    if slot_of(v.as_str().unwrap_or_default()).is_none() {
-                        errors.push(format!(
-                            "Unknown slot \"{}\".",
-                            v.as_str().unwrap_or_default()
-                        ));
-                    }
-                }
-            },
             _ => errors.push(format!("Unknown operation \"{name}\".")),
         }
     }
@@ -689,6 +726,26 @@ pub fn get(dir: &Path, id: &str) -> Result<Option<Value>> {
     read_doc(dir, id)
 }
 
+/// Report the committed status even when a crash interrupted the inbox update.
+pub fn get_with_receipt(store: &Store, dir: &Path, id: &str) -> Result<Option<Value>> {
+    let Some(mut doc) = get(dir, id)? else {
+        return Ok(None);
+    };
+    if doc["status"] == "approved"
+        && matches!(doc["kind"].as_str(), Some("new_build" | "edit_build"))
+    {
+        let has_table: bool = store.db.query_row(
+            "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND name='applied_build_proposals')",
+            [], |r| r.get(0),
+        )?;
+        if has_table && let Some(receipt) = applied_receipt(&store.db, id)? {
+            doc["status"] = json!("applied");
+            doc["applied"] = receipt;
+        }
+    }
+    Ok(Some(doc))
+}
+
 /// The owner's decision. Only a pending proposal can be decided; the outcome
 /// and an optional note are recorded verbatim.
 pub fn decide(dir: &Path, id: &str, approve: bool, note: Option<&str>) -> Result<Value> {
@@ -732,25 +789,89 @@ pub fn apply(store: &Store, db: &Path, release: &Path, id: &str) -> Result<Value
         let _ = write_atomic(&dir, id, doc);
         Err(reason.into())
     };
-    let (errors, _) = validate(store, release, &doc);
+    let tx =
+        rusqlite::Transaction::new_unchecked(&store.db, rusqlite::TransactionBehavior::Immediate)?;
+    // Check an approved ID under the same writer lock as all database writes.
+    // The pinned ID is not a request-wide dedupe key; separate submissions
+    // receive separate IDs.
+    let applied = apply_approved_once(store, &tx, release, id, &doc);
+    let summary = match applied {
+        Ok(summary) => {
+            tx.commit()?;
+            summary
+        }
+        Err(e) => {
+            tx.rollback()?;
+            return fail(
+                &mut doc,
+                format!("Apply refused; no build changes committed: {e}"),
+            );
+        }
+    };
+    doc["status"] = json!("applied");
+    doc["decided_at"] = json!(now_iso());
+    doc["applied"] = summary.clone();
+    write_atomic(&dir, id, &doc)?;
+    Ok(summary)
+}
+
+fn applied_receipt(db: &rusqlite::Connection, id: &str) -> Result<Option<Value>> {
+    use rusqlite::OptionalExtension;
+    let summary: Option<String> = db
+        .query_row(
+            "SELECT summary FROM applied_build_proposals WHERE proposal_id=?1",
+            [id],
+            |r| r.get(0),
+        )
+        .optional()?;
+    summary
+        .map(|data| Ok(serde_json::from_str(&data)?))
+        .transpose()
+}
+
+fn apply_approved_once(
+    store: &Store,
+    tx: &rusqlite::Transaction<'_>,
+    release: &Path,
+    id: &str,
+    doc: &Value,
+) -> Result<Value> {
+    // Additive and lazy: no owner DB migration from merely opening the app,
+    // and older releases can still open this database schema.
+    tx.execute_batch(
+        "CREATE TABLE IF NOT EXISTS applied_build_proposals (
+            proposal_id TEXT PRIMARY KEY NOT NULL,
+            summary TEXT NOT NULL
+        )",
+    )?;
+    if let Some(receipt) = applied_receipt(tx, id)? {
+        return Ok(receipt);
+    }
+    let summary = apply_in_transaction(store, tx, release, doc)?;
+    tx.execute(
+        "INSERT INTO applied_build_proposals(proposal_id,summary) VALUES(?1,?2)",
+        rusqlite::params![id, summary.to_string()],
+    )?;
+    Ok(summary)
+}
+
+fn apply_in_transaction(
+    store: &Store,
+    tx: &rusqlite::Transaction<'_>,
+    release: &Path,
+    doc: &Value,
+) -> Result<Value> {
+    let (errors, _) = validate(store, release, doc);
     if !errors.is_empty() {
-        return fail(&mut doc, format!("Apply refused: {}", errors.join(" ")));
+        return Err(errors.join(" ").into());
     }
     let kind = doc["kind"].as_str().unwrap_or_default();
     let cat = drafts::Catalog::new(release);
-    // Workspace operations first, then route operations. A failure after the
-    // workspace save is recorded verbatim on the proposal so the owner sees
-    // exactly what landed.
-    let ws_ops: Vec<&Value> = doc["ops"]
+    let ws_ops: Vec<_> = doc["ops"]
         .as_array()
         .into_iter()
         .flatten()
-        .filter(|o| {
-            matches!(
-                o["op"].as_str(),
-                Some("equip") | Some("set_level") | Some("clear_equipment")
-            )
-        })
+        .filter(|op| workspace_op(op))
         .collect();
     let route_ops: Vec<&Value> = doc["ops"]
         .as_array()
@@ -765,11 +886,17 @@ pub fn apply(store: &Store, db: &Path, release: &Path, id: &str) -> Result<Value
         .collect();
     let (build, expected_ws) = if kind == "new_build" {
         let b = doc["build"].clone();
-        let build = store.create(
+        let payload = if b["copy_source"] == true {
+            Some(crate::current_plan_payload()?)
+        } else {
+            None
+        };
+        let build = Store::insert_on(
+            tx,
             b["name"].as_str().unwrap_or_default(),
             b["class"].as_str().unwrap_or_default(),
             b["ascendancy"].as_str().unwrap_or_default(),
-            b["copy_source"].as_bool().unwrap_or(false),
+            payload,
         )?;
         (build, 0)
     } else {
@@ -784,47 +911,20 @@ pub fn apply(store: &Store, db: &Path, release: &Path, id: &str) -> Result<Value
             doc["expected"]["workspace_rev"].as_i64().unwrap_or(0),
         )
     };
-    // Both saves happen in ONE transaction (save_build_edit_transactional):
-    // a stale expectation rolls the whole proposal back, never half of it.
-    let mut ws_pending: Option<(drafts::Workspace, i64)> = None;
-    let mut route_pending: Option<(Value, i64)> = None;
     let mut summary = json!({"build_id": build.id, "build_name": build.name});
-    if !ws_ops.is_empty() {
+    let ws_pending = if ws_ops.is_empty() {
+        None
+    } else {
         let mut ws = store
             .load_workspace(build.id, release)?
             .map(|(_, w)| w)
             .unwrap_or_default();
-        for op in &ws_ops {
-            match op["op"].as_str().unwrap_or_default() {
-                "equip" => {
-                    let slot = slot_of(op["slot"].as_str().unwrap_or_default())
-                        .ok_or("Unknown slot at apply time.")?;
-                    ws.equip_base(slot, Some(op["item_id"].as_str().unwrap_or_default()), &cat)?;
-                }
-                "clear_equipment" => match op.get("slot").and_then(Value::as_str) {
-                    Some(key) => {
-                        let slot = slot_of(key).ok_or("Unknown slot at apply time.")?;
-                        ws.equip_base(slot, None, &cat)?;
-                    }
-                    None => {
-                        for slot in Slot::ALL {
-                            ws.equip_base(slot, None, &cat)?;
-                        }
-                    }
-                },
-                "set_level" => {
-                    ws.level = Some(
-                        op["level"]
-                            .as_u64()
-                            .and_then(|n| u8::try_from(n).ok())
-                            .unwrap_or(1),
-                    );
-                }
-                _ => {}
-            }
+        for op in ws_ops {
+            replay_workspace(op, &mut ws, &cat)?;
         }
-        ws_pending = Some((ws, expected_ws));
-    }
+        Some(ws)
+    };
+    let mut route_pending = None;
     if !route_ops.is_empty() {
         let expected_route = if kind == "new_build" {
             0
@@ -850,10 +950,7 @@ pub fn apply(store: &Store, db: &Path, release: &Path, id: &str) -> Result<Value
                 }
                 "allocate_passive" => {
                     if state.main_budget().is_none() {
-                        return fail(
-                            &mut doc,
-                            "Apply refused: a planning budget is required for allocations.".into(),
-                        );
+                        return Err("A planning budget is required for allocations.".into());
                     }
                     state = graph
                         .toggle(&state, op["node_id"].as_str().unwrap_or_default())
@@ -865,34 +962,20 @@ pub fn apply(store: &Store, db: &Path, release: &Path, id: &str) -> Result<Value
         route_pending = Some((state.to_json(), expected_route));
     }
     if ws_pending.is_some() || route_pending.is_some() {
-        // One transaction for both saves: a stale or conflicting expectation
-        // rolls the whole proposal back. No half-applied build, ever.
-        match store.save_build_edit_transactional(
+        let (ws_rev, route_rev) = store.save_build_edit_on(
+            tx,
             build.id,
-            ws_pending.as_ref().map(|(w, r)| (w, *r)),
-            route_pending.as_ref().map(|(d, r)| (d, *r)),
+            ws_pending.as_ref().map(|w| (w, expected_ws)),
+            route_pending.as_ref().map(|(r, e)| (r, *e)),
             release,
-        ) {
-            Ok((ws_rev, route_rev)) => {
-                if let Some(rev) = ws_rev {
-                    summary["workspace_rev"] = json!(rev);
-                }
-                if let Some(rev) = route_rev {
-                    summary["route_rev"] = json!(rev);
-                }
-            }
-            Err(e) => {
-                return fail(
-                    &mut doc,
-                    format!("The save failed; nothing was applied (all-or-nothing): {e}."),
-                );
-            }
+        )?;
+        if let Some(rev) = ws_rev {
+            summary["workspace_rev"] = json!(rev);
+        }
+        if let Some(rev) = route_rev {
+            summary["route_rev"] = json!(rev);
         }
     }
-    doc["status"] = json!("applied");
-    doc["decided_at"] = json!(now_iso());
-    doc["applied"] = summary.clone();
-    write_atomic(&dir, id, &doc)?;
     Ok(summary)
 }
 
@@ -982,6 +1065,187 @@ mod tests {
             "build": {"name": "Agent Test", "class": "Witch", "ascendancy": "Infernalist",
                 "copy_source": false, "budget": null},
             "ops": ops})
+    }
+
+    #[test]
+    fn dry_run_checks_combined_gear_and_cannot_create_failed_shell() {
+        let (store, db) = temp_store("impossible-hands");
+        let release = release();
+        let spec = spec_new(json!([
+            {"op":"equip","slot":"mainHand","item_id":"Metadata/Items/Weapons/TwoHandWeapons/Bows/FourBow2"},
+            {"op":"equip","slot":"offHand","item_id":"Metadata/Items/Weapons/OneHandWeapons/Sceptres/FourSceptre1"}
+        ]));
+        let errors = validate(&store, &release, &spec).0.join(" ");
+        assert!(errors.contains("two-handed weapon"), "{errors}");
+        assert!(submit(&store, &db, &release, &spec, "gear-conflict").is_err());
+        assert!(!store.list().unwrap().iter().any(|b| b.name == "Agent Test"));
+        fs::remove_dir_all(db.parent().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn late_route_failure_rolls_back_mixed_edit_and_new_build() {
+        let (store, db) = temp_store("late-route-write");
+        let release = release();
+        let original = store
+            .create("Existing Build", "Witch", "Infernalist", false)
+            .unwrap();
+        let mut baseline = drafts::Workspace::default();
+        baseline
+            .equip_base(
+                Slot::MainHand,
+                Some(&base_id()),
+                &drafts::Catalog::new(&release),
+            )
+            .unwrap();
+        store
+            .save_workspace(original.id, 0, &baseline, &release)
+            .unwrap();
+        let ops = json!([
+            {"op":"set_level","level":65},
+            {"op":"equip","slot":"mainHand","item_id":base_id()},
+            {"op":"set_budget","points":60},
+            {"op":"allocate_passive","node_id":frontier_node()}
+        ]);
+        let mut clear_then_fail = ops.clone();
+        clear_then_fail[1] = json!({"op":"clear_equipment","slot":"mainHand"});
+        let existing = parse_spec(
+            "propose_build_edits",
+            &json!({
+                "build_id": original.id, "expected": {"workspace_rev":1,"route_rev":0}, "ops": clear_then_fail
+            }),
+        )
+        .unwrap();
+        let new = spec_new(ops);
+        for spec in [existing, new] {
+            let item = submit(&store, &db, &release, &spec, "rollback").unwrap();
+            let id = item["id"].as_str().unwrap();
+            decide(&inbox_dir(&db), id, true, None).unwrap();
+            store
+                .db
+                .execute_batch(
+                    "CREATE TEMP TRIGGER reject_route BEFORE INSERT ON route_drafts
+                 BEGIN SELECT RAISE(ABORT, 'fixture: route write failed'); END;",
+                )
+                .unwrap();
+            let err = apply(&store, &db, &release, id).unwrap_err().to_string();
+            assert!(err.contains("fixture: route write failed"), "{err}");
+            let (rev, kept) = store
+                .load_workspace(original.id, &release)
+                .unwrap()
+                .unwrap();
+            assert_eq!(rev, 1);
+            assert_eq!(kept.to_json(), baseline.to_json());
+            assert!(store.load_route(original.id).unwrap().is_none());
+            assert!(!store.list().unwrap().iter().any(|b| b.name == "Agent Test"));
+            assert_eq!(
+                get(&inbox_dir(&db), id).unwrap().unwrap()["status"],
+                "failed"
+            );
+            store.db.execute_batch("DROP TRIGGER reject_route").unwrap();
+        }
+        fs::remove_dir_all(db.parent().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn approved_id_replays_after_database_commit_without_a_second_write() {
+        let (store, db) = temp_store("receipt-replay");
+        let release = release();
+        let spec = spec_new(json!([
+            {"op":"set_level","level":65},
+            {"op":"set_budget","points":60},
+            {"op":"allocate_passive","node_id":frontier_node()}
+        ]));
+        let queued = submit(&store, &db, &release, &spec, "receipt").unwrap();
+        let id = queued["id"].as_str().unwrap();
+        assert!(apply(&store, &db, &release, id).is_err());
+        let approved = decide(&inbox_dir(&db), id, true, None).unwrap();
+        // Simulate process stop after the SQLite commit and before the inbox
+        // JSON can record "applied".
+        let tx = rusqlite::Transaction::new_unchecked(
+            &store.db,
+            rusqlite::TransactionBehavior::Immediate,
+        )
+        .unwrap();
+        let first = apply_approved_once(&store, &tx, &release, id, &approved).unwrap();
+        tx.commit().unwrap();
+        drop(store);
+        let reopened = Store::open(&db).unwrap();
+        assert_eq!(
+            get(&inbox_dir(&db), id).unwrap().unwrap()["status"],
+            "approved"
+        );
+        let visible = get_with_receipt(&reopened, &inbox_dir(&db), id)
+            .unwrap()
+            .unwrap();
+        assert_eq!(visible["status"], "applied");
+        assert_eq!(visible["applied"], first);
+        assert_eq!(
+            get(&inbox_dir(&db), id).unwrap().unwrap()["status"],
+            "approved"
+        );
+        assert_eq!(apply(&reopened, &db, &release, id).unwrap(), first);
+        assert!(apply(&reopened, &db, &release, id).is_err());
+        assert_eq!(
+            get(&inbox_dir(&db), id).unwrap().unwrap()["status"],
+            "applied"
+        );
+        let id = first["build_id"].as_i64().unwrap();
+        assert_eq!(
+            reopened
+                .list()
+                .unwrap()
+                .iter()
+                .filter(|b| b.name == "Agent Test")
+                .count(),
+            1
+        );
+        assert_eq!(reopened.load_workspace(id, &release).unwrap().unwrap().0, 1);
+        assert_eq!(reopened.load_route(id).unwrap().unwrap().0, 1);
+        fs::remove_dir_all(db.parent().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn edit_validation_uses_current_hands_and_can_clear_before_equipping() {
+        let (store, db) = temp_store("current-hands");
+        let release = release();
+        let target = store.create("Hands", "Witch", "", false).unwrap();
+        let cat = drafts::Catalog::new(&release);
+        let bow = "Metadata/Items/Weapons/TwoHandWeapons/Bows/FourBow2";
+        let sc = "Metadata/Items/Weapons/OneHandWeapons/Sceptres/FourSceptre1";
+        let mut ws = drafts::Workspace::default();
+        ws.equip_base(Slot::OffHand, Some(sc), &cat).unwrap();
+        store.save_workspace(target.id, 0, &ws, &release).unwrap();
+        let edit =
+            |ops| {
+                parse_spec("propose_build_edits", &json!({
+            "build_id":target.id, "expected":{"workspace_rev":1,"route_rev":0}, "ops":ops
+        })).unwrap()
+            };
+        let equip = json!({"op":"equip","slot":"mainHand","item_id":bow});
+        let bad = edit(json!([{"op":"set_level","level":65},equip]));
+        assert!(!validate(&store, &release, &bad).0.is_empty());
+        assert!(submit(&store, &db, &release, &bad, "invalid-edit").is_err());
+        assert_eq!(
+            store
+                .load_workspace(target.id, &release)
+                .unwrap()
+                .unwrap()
+                .1
+                .to_json(),
+            ws.to_json()
+        );
+        let good = edit(json!([{"op":"clear_equipment","slot":"offHand"},equip]));
+        let queued = submit(&store, &db, &release, &good, "valid-edit").unwrap();
+        let id = queued["id"].as_str().unwrap();
+        decide(&inbox_dir(&db), id, true, None).unwrap();
+        assert_eq!(
+            apply(&store, &db, &release, id).unwrap()["workspace_rev"],
+            2
+        );
+        let (_, new) = store.load_workspace(target.id, &release).unwrap().unwrap();
+        assert_eq!(new.loadout.equipped(Slot::MainHand), Some(bow));
+        assert_eq!(new.loadout.equipped(Slot::OffHand), None);
+        fs::remove_dir_all(db.parent().unwrap()).unwrap();
     }
 
     #[test]

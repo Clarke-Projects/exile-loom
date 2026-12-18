@@ -744,7 +744,7 @@ impl Server {
     }
     fn get_proposal(&self, pid: &str) -> Result<Value, String> {
         let dir = builds::proposals::inbox_dir(self.builds_db.as_ref().unwrap());
-        builds::proposals::get(&dir, pid)
+        builds::proposals::get_with_receipt(&self.open_store()?, &dir, pid)
             .map_err(|e| e.to_string())?
             .ok_or_else(|| format!("Proposal \"{pid}\" does not exist."))
     }

@@ -1203,6 +1203,23 @@ impl Store {
         route: Option<(&Value, i64)>,
         release: &Path,
     ) -> Result<(Option<i64>, Option<i64>)> {
+        let tx = rusqlite::Transaction::new_unchecked(
+            &self.db,
+            rusqlite::TransactionBehavior::Immediate,
+        )?;
+        let result = self.save_build_edit_on(&tx, id, workspace, route, release)?;
+        tx.commit()?;
+        Ok(result)
+    }
+
+    fn save_build_edit_on(
+        &self,
+        tx: &Connection,
+        id: i64,
+        workspace: Option<(&drafts::Workspace, i64)>,
+        route: Option<(&Value, i64)>,
+        release: &Path,
+    ) -> Result<(Option<i64>, Option<i64>)> {
         // Pure validation first; nothing is written unless everything passes.
         let checked_ws = if let Some((next, _)) = workspace {
             let json = next.to_json();
@@ -1214,10 +1231,6 @@ impl Store {
         if let Some((draft, _)) = route {
             route_shape(draft)?;
         }
-        let tx = rusqlite::Transaction::new_unchecked(
-            &self.db,
-            rusqlite::TransactionBehavior::Immediate,
-        )?;
         let (class, snapshot, payload, ascendancy) = if id == 0 && self.example_visible()? {
             let original = Build::original();
             (original.class, true, None::<String>, original.ascendancy)
@@ -1254,7 +1267,7 @@ impl Store {
             }
         }
         if route.is_some()
-            && Self::workspace_row(&tx, id)?.is_some_and(|(_, v)| v["weapon_scope"].is_object())
+            && Self::workspace_row(tx, id)?.is_some_and(|(_, v)| v["weapon_scope"].is_object())
         {
             return Err(
                 "This build uses scoped weapon routes. Edit its shared nodes there instead.".into(),
@@ -1266,7 +1279,7 @@ impl Store {
         let mut ws_rev = None;
         if let Some((json, _)) = checked_ws.as_ref() {
             let (_, expected) = workspace.unwrap();
-            let rev = Self::workspace_row(&tx, id)?.map_or(0, |(r, _)| r);
+            let rev = Self::workspace_row(tx, id)?.map_or(0, |(r, _)| r);
             if rev != expected {
                 return Err(
                     "This loadout changed in another window. Reopen this build before editing."
@@ -1306,7 +1319,6 @@ impl Store {
             )?;
             route_rev = Some(next);
         }
-        tx.commit()?;
         Ok((ws_rev, route_rev))
     }
     pub fn gear_options(&self, b: &Build) -> Result<Vec<rolls::Choice>> {
