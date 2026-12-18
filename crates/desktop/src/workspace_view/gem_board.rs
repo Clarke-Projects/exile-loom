@@ -2742,6 +2742,84 @@ mod tests {
 
     #[test]
     #[ignore = "requires a local GTK display"]
+    fn native_dual_weapon_strike_checks_both_hands_of_the_active_set() {
+        gtk::init().unwrap();
+        let db = Rc::new(Store::memory().unwrap());
+        let release = catalog::default_release();
+        let catalog = Catalog::new(&release);
+        let sword = catalog::equipment_picker_entries(&release, Module::Bases)
+            .unwrap()
+            .into_iter()
+            .find(|row| {
+                row.category == "One Hand Swords"
+                    && catalog
+                        .gear_record(Slot::MainHand, &row.id)
+                        .is_some_and(|item| item["properties"]["physical_damage_max"].is_number())
+            })
+            .unwrap()
+            .id;
+        let gem = "Metadata/Items/Gems/SkillGemGladiatorsProwess";
+        let collect = |board: &gtk::Box| {
+            let scored = find(board.upcast_ref(), "draft-gem-calculation-0").unwrap();
+            let mut rows = Vec::new();
+            fn descend(widget: &gtk::Widget, rows: &mut Vec<String>) {
+                if let Some(label) = widget.downcast_ref::<gtk::Label>() {
+                    rows.push(label.text().to_string());
+                }
+                let mut next = widget.first_child();
+                while let Some(node) = next {
+                    next = node.next_sibling();
+                    descend(&node, rows);
+                }
+            }
+            descend(&scored, &mut rows);
+            rows
+        };
+        let mut expected = None;
+        for (class, asc) in [("Warrior", "Titan"), ("Witch", "Infernalist")] {
+            let build = db
+                .create(&format!("{class} paired strike QA"), class, asc, false)
+                .unwrap();
+            let ctrl = Controller::open(&build, &release, db.clone(), Rc::new(|_| {})).unwrap();
+            ctrl.edit(|w, c| {
+                w.place_skill(0, gem, c)?;
+                w.set_planned_gem_level(0, Some(20), c)?;
+                w.equip_base(Slot::MainHand, Some(&sword), c)?;
+                w.equip_base(Slot::OffHand, Some(&sword), c)?;
+                w.weapon_view = 2;
+                w.equip_base(Slot::MainHand, Some(&sword), c)?;
+                w.weapon_view = 1;
+                Ok(())
+            })
+            .unwrap();
+            let board = gem_board(ctrl.clone());
+            let rows = collect(&board);
+            for hand in ["Main hand", "Off hand"] {
+                assert!(rows.iter().any(|text| text.contains(hand)), "{rows:?}");
+            }
+            assert!(!rows.iter().any(|text| text.contains("DPS")));
+            if let Some(other) = &expected {
+                assert_eq!(&rows, other);
+            } else {
+                expected = Some(rows);
+            }
+            ctrl.edit(|w, _| {
+                w.weapon_view = 2;
+                Ok(())
+            })
+            .unwrap();
+            let board = gem_board(ctrl);
+            assert!(find(board.upcast_ref(), "draft-gem-calculation-0").is_none());
+            let unavailable = find(board.upcast_ref(), "draft-gem-calculation-unavailable-0")
+                .unwrap()
+                .downcast::<gtk::Label>()
+                .unwrap();
+            assert!(unavailable.text().contains("active set"));
+        }
+    }
+
+    #[test]
+    #[ignore = "requires a local GTK display"]
     fn native_pinned_flask_charge_cost_is_separate_from_mana() {
         gtk::init().unwrap();
         let release = catalog::default_release();

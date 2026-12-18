@@ -468,6 +468,20 @@ mod tests {
                         .clone()
                 })
                 .unwrap_or_else(|| panic!("no verified weapon base for {id}: {candidates:?}"));
+            let dual_only = curve["requires_dual_wield"] == true;
+            let loadout = if dual_only {
+                let id = equipment["catalog_id"]
+                    .as_str()
+                    .or_else(|| equipment["id"].as_str())
+                    .expect("verified catalog main-hand ID");
+                vec![
+                    equipment.clone(),
+                    data.gear_record(Slot::OffHand, id)
+                        .expect("dual-wield catalog base also eligible in off hand"),
+                ]
+            } else {
+                vec![equipment.clone()]
+            };
             gems += 1;
             for base in u64::from(min)..=20 {
                 let input = |equipment| calc::skill_system::Input {
@@ -477,8 +491,19 @@ mod tests {
                     links: Some(&[]),
                     passives: &passives,
                 };
-                let group =
-                    calc::skill_system::evaluate_group(id, input(std::slice::from_ref(&equipment)));
+                let group = calc::skill_system::evaluate_group(id, input(&loadout));
+                if dual_only {
+                    let one_hand = calc::skill_system::evaluate_group(id, input(&loadout[..1]));
+                    assert!(
+                        one_hand.damage.is_err(),
+                        "{id}@{base} used one hand for a dual-only strike"
+                    );
+                    assert_eq!(
+                        group.damage.as_ref().map(|report| report.parts.len()),
+                        Ok(2),
+                        "{id}@{base}"
+                    );
+                }
                 if let Ok(scored) = group.damage {
                     let is_weapon =
                         |part: &calc::damage::PartReport| part.name.ends_with("weapon-base hit");
