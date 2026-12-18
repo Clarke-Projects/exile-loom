@@ -11,14 +11,38 @@ use std::{
 thread_local! {
     static CACHE:RefCell<VecDeque<(PathBuf,i32,gtk::gdk::Texture)>>=const{RefCell::new(VecDeque::new())};
 }
-fn asset_root() -> PathBuf {
+pub(crate) fn asset_root() -> PathBuf {
     if let Some(p) = std::env::var_os("DEMON_CATALOG_ART_DIR")
         .map(PathBuf::from)
         .filter(|p| p.is_absolute())
     {
         return p;
     }
-    Path::new(catalog::ROOT).join("assets/catalog-art")
+    assets_subdir("catalog-art")
+        .unwrap_or_else(|| Path::new(catalog::ROOT).join("assets/catalog-art"))
+}
+
+/// Resolve an `assets/<sub>` directory for the running layout. The
+/// compile-time checkout root wins (development); when it is absent —
+/// staged prefix installs, Flatpak /app — walk up from the executable
+/// (up to four levels) for the same relative directory, mirroring
+/// catalog::default_release's dataset resolution. Returns None when
+/// neither layout provides it; callers keep their historic root
+/// fallback so behaviour degrades exactly as before.
+pub(crate) fn assets_subdir(sub: &str) -> Option<PathBuf> {
+    let dev = Path::new(catalog::ROOT).join("assets").join(sub);
+    if dev.is_dir() {
+        return Some(dev);
+    }
+    let mut dir = std::env::current_exe().ok()?.parent()?.to_path_buf();
+    for _ in 0..4 {
+        let candidate = dir.join("assets").join(sub);
+        if candidate.is_dir() {
+            return Some(candidate);
+        }
+        dir = dir.parent()?.to_path_buf();
+    }
+    None
 }
 pub fn relative_path(binding: &str) -> Option<&str> {
     let s = binding.strip_prefix("assets/")?;

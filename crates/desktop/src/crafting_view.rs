@@ -149,10 +149,9 @@ fn rarity_color(rarity: Rarity) -> &'static str {
 /// catalog_art scope validation so arbitrary paths are never opened.
 fn orb_texture(binding: &str, size: i32) -> Option<gtk::gdk::Texture> {
     let rel = crate::catalog_art::relative_path(binding)?;
-    let root = std::env::var_os("DEMON_CATALOG_ART_DIR")
-        .map(PathBuf::from)
-        .filter(|p| p.is_absolute())
-        .unwrap_or_else(|| Path::new(catalog::ROOT).join("assets/catalog-art"));
+    // asset_root() applies the same DEMON_CATALOG_ART_DIR override and
+    // resolves the installed/Flatpak layout via the executable walk.
+    let root = crate::catalog_art::asset_root();
     let pixbuf = crate::image_assets::pixbuf_from_path(&root.join(rel), Some(size)).ok()?;
     Some(gtk::gdk::Texture::for_pixbuf(&pixbuf))
 }

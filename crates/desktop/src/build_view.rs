@@ -32,7 +32,10 @@ fn preview_assets() -> std::path::PathBuf {
     std::env::var_os("DEMON_ASSET_DIR")
         .map(std::path::PathBuf::from)
         .filter(|p| p.is_absolute())
-        .unwrap_or_else(|| Path::new(catalog::ROOT).join("assets/preview"))
+        .unwrap_or_else(|| {
+            crate::catalog_art::assets_subdir("preview")
+                .unwrap_or_else(|| Path::new(catalog::ROOT).join("assets/preview"))
+        })
 }
 pub(crate) fn boxed_art(name: &str, alt: &str, size: i32) -> Option<gtk::Picture> {
     boxed_art_scaled(name, alt, size, size)
