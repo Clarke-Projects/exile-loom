@@ -20,8 +20,6 @@
 
 ## Getting started
 
-**Existing preview bundle:** Open **Run Exile Loom**. The launcher reports the bundled Git revision with `./Run\ Exile\ Loom --release-info`. There is not yet a public download.
-
 **Source development:** Use Rust 1.99 or later, GTK 4.10 or later, SQLite and libwebp development libraries, and Python 3 for the packaging and audit tools. GTK runs natively on Wayland or X11; no Electron or browser runtime is required.
 
 The runtime dataset (the hash-pinned catalog modules and passive layouts the calculator reads) is a build product, so it ships as a checksum-verified release asset instead of living in git. From a clean clone, one command installs everything — it fetches and verifies the dataset, builds the desktop app **and** the MCP server together, stages the runtime layout, and registers the desktop entry (replacing any earlier registration):
