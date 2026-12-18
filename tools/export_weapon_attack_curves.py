@@ -78,7 +78,7 @@ def direct_table(source, indent, field):
     return block_after(source, starts[0].end() - 1) if len(starts) == 1 else None
 
 
-def coeffs(levels):
+def coeffs(levels, upper_bps=1_000_000):
     if levels is None:
         return {}
     values = {}
@@ -93,7 +93,7 @@ def coeffs(levels):
             continue
         bps = Decimal(found[0][1]) * 10000
         # Exact under the stored scale: no rounding or interpolation.
-        if bps == bps.to_integral_value() and 0 < bps <= 1_000_000 and 1 <= level <= 40:
+        if bps == bps.to_integral_value() and 0 < bps <= upper_bps and 1 <= level <= 40:
             values[level] = int(bps)
     return values
 
@@ -156,7 +156,7 @@ CONVERT_TYPES = ("fire", "cold", "lightning", "chaos")
 CONVERT_IDS = {CONVERT_PREFIX + name: name for name in CONVERT_TYPES}
 
 
-def verified_conversion(raw_sets, pos, label, part, shared_conversion):
+def verified_conversion(raw_sets, pos, label, part, shared_conversion, *, additive_constants=False):
     """Only static component-local one-step conversion proven from both inputs."""
     if shared_conversion or pos > len(raw_sets):
         return None
@@ -180,9 +180,21 @@ def verified_conversion(raw_sets, pos, label, part, shared_conversion):
         return None
     lua = re.findall(r'\{ "(' + re.escape(CONVERT_PREFIX) + r'[a-z]+)", (\d+) \}', part)
     values = {stat["id"]: stat.get("value") for stat in relevant}
-    if len(relevant) != len(values) or len(lua) != len(keys) or len(lua) != len(values):
+    if len(relevant) != len(values) or len(lua) != len(keys):
         return None
-    if values != {key: int(n) for key, n in lua}:
+    if additive_constants:
+        # The loaded child's alternate often uses two independent PoB
+        # constant entries (e.g. 80 + 20) for one exact RePoE 100% stat.
+        if any(stat.get("type") != "constant" for stat in relevant):
+            return None
+        aggregate = {}
+        for key, amount in lua:
+            aggregate[key] = aggregate.get(key, 0) + int(amount)
+    elif len(lua) != len(values):
+        return None
+    else:
+        aggregate = {key: int(n) for key, n in lua}
+    if values != aggregate:
         return None
     if any(not isinstance(n, int) or not 1 <= n <= 100 for n in values.values()) or sum(values.values()) > 100:
         return None
@@ -230,12 +242,104 @@ def reviewed_parts(body, raw_sets):
     return parts, omitted
 
 
-def export(catalog, archive):
+MAX_CROSSBOW_BPS = 2_000_000  # Plasma Blast's exact level-40 coefficient is 150.22×.
+
+
+def ranked_crossbow_pair(detail, gem, actions, raw_actions):
+    # The native catalog and RePoE must grant the same two IDs. Roles come from
+    # their explicit tags and manual-use flags, never spelling/suffix heuristics.
+    if "Crossbow" not in detail.get("cutting", []) or not gem:
+        return None
+    effects = detail.get("effects", [])
+    ids = {e["id"] for e in effects}
+    if len(effects) != 2 or set(gem.get("grants_skills", [])) != ids:
+        return None
+    roles = {}
+    for effect in effects:
+        key = effect["id"]
+        raw = raw_actions.get(key, {}).get("active_skill") or {}
+        types = set(effect.get("types", []))
+        if types != set(raw.get("types", [])) or key not in actions:
+            return None
+        if not {"Attack", "Hit"} <= types or types & UNMODELED_ACTION:
+            return None
+        if "CrossbowAmmoSkill" in types and "CrossbowSkill" not in types and raw.get("is_manually_casted") is True:
+            role = "load"
+        elif "CrossbowSkill" in types and "CrossbowAmmoSkill" not in types and raw.get("is_manually_casted") is False:
+            role = "fire"
+        else:
+            return None
+        _, body = actions[key]
+        declared = direct_table(body, 1, "weaponTypes") or ""
+        if {w for w, flag in WEAPON_TYPE.findall(declared) if flag == "true"} != {"Crossbow"} or role in roles:
+            return None
+        roles[role] = effect
+    if roles.keys() != {"load", "fire"}:
+        return None
+    return roles["load"], roles["fire"]
+
+
+def reviewed_loaded_parts(body, raw_sets):
+    # Child-shot RePoE rows contain explicit ranked damage multipliers, including
+    # ranks where the generated PoB export leaves baseMultiplier blank. Match all
+    # ranked values that PoB does supply; never inherit a coefficient for an
+    # explosion, beam or second projectile that lacks its own exact row.
+    sets = direct_table(body, 1, "statSets") or ""
+    primary = coeffs(direct_table(body, 1, "levels"), MAX_CROSSBOW_BPS)
+    shared = body.split("\n\tstatSets = {", 1)[0]
+    shared_conversion = bool(CONVERSION.search(shared))
+    verified, omitted = [], []
+    raw_labels = [r["label"][1] if r.get("label") else str(i) for i, r in enumerate(raw_sets, 1)]
+    for match in PART.finditer(sets):
+        pos = int(match[1])
+        part = block_after(sets, match.end() - 1)
+        title = re.search(r'^\t\t\tlabel = "([^"\\]+)",', part, re.MULTILINE)
+        if not title or pos > len(raw_sets) or title[1] != raw_labels[pos - 1]:
+            continue
+        label = title[1]
+        flags = direct_table(part, 3, "baseFlags") or ""
+        raw = raw_sets[pos - 1]
+        if NO_HIT.search(part) or not re.search(r"^\s*attack = true,", flags, re.MULTILINE):
+            continue
+        native = {}
+        for rank, record in raw["per_level"].items():
+            percent = record.get("damage_multiplier")
+            if type(percent) is int and 0 < percent * 100 <= MAX_CROSSBOW_BPS:
+                native[int(rank)] = percent * 100
+        local = coeffs(direct_table(part, 3, "levels"), MAX_CROSSBOW_BPS)
+        pob = {**primary, **local} if pos == 1 else local
+        if not pob or any(native.get(rank) != value for rank, value in pob.items()):
+            continue
+        # Exact missing rows stay null; an isolated hole must not erase the
+        # independently verified values on either side.
+        if len(native) < 20:
+            continue
+        levels = [native.get(rank) for rank in range(1, 41)]
+        component = {
+            "label": label, "levels_bps": levels,
+            "converts_damage": shared_conversion or bool(CONVERSION.search(part)),
+            "agreed_pob_ranks": len(pob),
+        }
+        conversion = verified_conversion(
+            raw_sets, pos, label, part, shared_conversion, additive_constants=True,
+        )
+        if conversion is not None:
+            component["physical_conversion_bps"] = conversion
+        verified.append(component)
+    supported = {part["label"] for part in verified}
+    omitted.extend(label for label in raw_labels if label not in supported)
+    return verified, omitted
+
+
+def export(catalog, archive, repoe_archive):
     actions, hashes = po_actions(archive)
-    with tarfile.open(ROOT.parent / "My build/poe2-data/source_snapshot.tar.gz", "r:gz") as src:
+    with tarfile.open(repoe_archive, "r:gz") as src:
         raw = read_member(src, "rep-skills.min.json")
+        gems = read_member(src, "rep-skill_gems.min.json")
     assert hashlib.sha256(raw).hexdigest() == "39ca1cded54ea2d097faceb079451169d8ddfdbcd13c4f19d9a7c81806ad267b"
+    assert hashlib.sha256(gems).hexdigest() == "f123f38a9aad62c1836d90b57a8b0290ff047dd8169fca370e5a7618d936f1a8"
     raw_actions = json.loads(raw)
+    raw_gems = json.loads(gems)
     db_file = catalog / "skill-gems.sqlite"
     manifest = json.loads((catalog / "manifest.json").read_text())
     source_hash = hashlib.sha256(db_file.read_bytes()).hexdigest()
@@ -255,9 +359,10 @@ def export(catalog, archive):
                 types = set(effect.get("types", []))
                 if {"Attack", "Hit"} <= types and not types & UNMODELED_ACTION:
                     effects.append(effect)
-            if len(effects) != 1:
+            pair = ranked_crossbow_pair(detail, raw_gems.get(gem_id), actions, raw_actions)
+            if pair is None and (len(effects) != 1 or any("CrossbowAmmoSkill" in e.get("types", []) for e in effects)):
                 continue
-            effect = effects[0]
+            loader, effect = pair if pair is not None else (None, effects[0])
             key = effect["id"]
             if key not in actions:
                 continue
@@ -269,7 +374,11 @@ def export(catalog, archive):
             supported = sorted({SUPPORTED_TYPES[w] for w in weapons & SUPPORTED_TYPES.keys()})
             if not supported:
                 continue
-            parts, omitted = reviewed_parts(body, raw_actions.get(key, {}).get("stat_sets") or [])
+            raw_sets = raw_actions.get(key, {}).get("stat_sets") or []
+            if loader is not None:
+                parts, omitted = reviewed_loaded_parts(body, raw_sets)
+            else:
+                parts, omitted = reviewed_parts(body, raw_sets)
             if not parts or len({p["label"] for p in parts}) != len(parts):
                 continue
             out[gem_id] = {
@@ -277,6 +386,8 @@ def export(catalog, archive):
                 "skill_types": sorted(set(effect["types"])), "parts": parts, "omitted_parts": omitted,
                 "weapon_hint": "Select a verified main-hand weapon in the active set: " + ", ".join(supported) + ".",
             }
+            if loader is not None:
+                out[gem_id]["ammunition_load_effect_id"] = loader["id"]
     return {
         "schema": 1, "source": "PathOfBuilding-PoE2 v0.26.0 + pinned RePoE 1.0.0.4 skills",
         "skills_sqlite_sha256": source_hash, "pob_sha256": hashes, "rows": out,
@@ -286,10 +397,11 @@ def export(catalog, archive):
 parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument("--pob-archive", type=Path, default=ROOT.parent / "My build/skill-editor/pob-skill-sources.tar.gz")
 parser.add_argument("--catalog", type=Path, default=ROOT / "data/poe2-1.0.0.4-native-seed-v1")
+parser.add_argument("--repoe-archive", type=Path, default=ROOT.parent / "My build/poe2-data/source_snapshot.tar.gz")
 parser.add_argument("--check", action="store_true")
 if __name__ == "__main__":
     args = parser.parse_args()
-    result = export(args.catalog, args.pob_archive)
+    result = export(args.catalog, args.pob_archive, args.repoe_archive)
     dest = ROOT / "crates/calc/src/weapon-attack-data.json"
     raw = json.dumps(result, sort_keys=True, ensure_ascii=False, separators=(",", ":")) + "\n"
     if args.check:

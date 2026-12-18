@@ -353,6 +353,12 @@ pub(super) fn evaluate_with_rank(
     sources.push(format!(
         "Pinned PoB2 v0.26.0 · {file} · {effect} · SHA-256 {checksum}."
     ));
+    let ammunition = row["ammunition_load_effect_id"].as_str();
+    if let Some(loader) = ammunition {
+        sources.push(format!(
+            "Loaded Crossbow shot ({effect}), not the ammo action ({loader}). Each hit component is shown separately. Reloads, clip size, shot timing, conditions and impacts are not combined into DPS."
+        ));
+    }
     sources.push(format!(
         "{weapon_name}: {base_min}–{base_max} verified base Physical weapon damage."
     ));
@@ -413,7 +419,14 @@ pub(super) fn evaluate_with_rank(
         let Some(bps) = source["levels_bps"]
             .get((level - 1) as usize)
             .and_then(Value::as_u64)
-            .filter(|n| (1..=1_000_000).contains(n))
+            .filter(|n| {
+                (1..=if ammunition.is_some() {
+                    2_000_000
+                } else {
+                    1_000_000
+                })
+                    .contains(n)
+            })
         else {
             omitted.push(label);
             continue;
@@ -812,6 +825,92 @@ mod tests {
         );
         assert_eq!(breakdown.iter().map(|d| d.bounds[0]).sum::<f64>(), expected);
         assert!(!note.contains("Cold"));
+    }
+
+    #[test]
+    fn loaded_crossbow_components_are_ranked_but_never_counted_as_reload_dps() {
+        let id = |suffix| format!("Metadata/Items/Gem/SkillGem{suffix}");
+        let weapon = json!({
+            "name": "Crossbow test", "slot": "main", "category": "Crossbows",
+            "catalog_base_units": true,
+            "properties": {"physical_damage_min": 100, "physical_damage_max": 200}
+        });
+        let indexed = DATA["rows"].as_object().unwrap();
+        let families = indexed
+            .values()
+            .filter(|row| row["ammunition_load_effect_id"].is_string());
+        assert_eq!(families.clone().count(), 15);
+        assert!(
+            families
+                .clone()
+                .all(|row| row["weapon_categories"] == json!(["Crossbows"]))
+        );
+        assert_eq!(
+            families
+                .map(|row| row["parts"].as_array().unwrap().len())
+                .sum::<usize>(),
+            23
+        );
+        let rapid = curve(&id("RapidShot")).unwrap();
+        assert_eq!(rapid["ammunition_load_effect_id"], "RapidShotAmmoPlayer");
+        assert_eq!(rapid["effect_id"], "RapidShotPlayer");
+        assert!(curve("RapidShotAmmoPlayer").is_none());
+        assert!(evaluate(rapid, 21, &[], Some(&weapon), &[]).is_err());
+        let ordinary = evaluate(rapid, 22, &[], Some(&weapon), &[]).unwrap();
+        assert!(
+            ordinary
+                .sources
+                .iter()
+                .any(|s| s.contains("not the ammo action"))
+        );
+        assert!(
+            ordinary
+                .parts
+                .iter()
+                .all(|p| p.dps.is_none() && p.rate.is_none())
+        );
+        let mut bow = weapon.clone();
+        bow["category"] = json!("Bows");
+        assert!(evaluate(rapid, 22, &[], Some(&bow), &[]).is_err());
+        let fragment = curve(&id("FragmentationRounds")).unwrap();
+        let exact = evaluate(fragment, 20, &[], Some(&weapon), &[]).unwrap();
+        assert_eq!(exact.parts.len(), 2);
+        assert_eq!(
+            (exact.parts[0].minimum, exact.parts[0].maximum),
+            (72., 144.)
+        );
+        assert_eq!(
+            (exact.parts[1].minimum, exact.parts[1].maximum),
+            (1429., 2858.)
+        );
+        assert!(exact.parts[1].name.contains("Vs Frozen"));
+        assert!(exact.parts[1].dps.is_none());
+        let sparse = evaluate(fragment, 25, &[], Some(&weapon), &[]).unwrap();
+        assert_eq!(sparse.parts.len(), 1);
+        assert!(sparse.parts[0].name.contains("Vs Frozen"));
+        let plasma = evaluate(
+            curve(&id("PlasmaBlast")).unwrap(),
+            40,
+            &[],
+            Some(&weapon),
+            &[],
+        )
+        .unwrap();
+        assert_eq!(plasma.parts.len(), 2);
+        assert_eq!(
+            (plasma.parts[0].minimum, plasma.parts[0].maximum),
+            (15022., 30044.)
+        );
+        assert_eq!(plasma.parts[1].typed_damage.len(), 1);
+        assert_eq!(plasma.parts[1].typed_damage[0].kind, DamageType::Lightning);
+        for omitted in [
+            "CrossbowRequiem",
+            "GravenStakes",
+            "PlayerDefaultCrossbow",
+            "EmergencyReload",
+        ] {
+            assert!(curve(&id(omitted)).is_none());
+        }
     }
 
     #[test]
