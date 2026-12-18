@@ -638,6 +638,33 @@ fn window_session(
     );
 }
 
+/// Register navigation immediately, but construct a standalone browser
+/// only on first selection. Mount synchronously for exact-control deep links.
+fn deferred_page(
+    stack: &gtk::Stack,
+    name: &'static str,
+    title: &str,
+    build: impl FnOnce() -> Option<gtk::Notebook> + 'static,
+) {
+    let host = vertical(0);
+    host.set_vexpand(true);
+    let first = RefCell::new(Some(build));
+    let weak = host.downgrade();
+    let mount = move |stack: &gtk::Stack| {
+        if stack.visible_child_name().as_deref() != Some(name) {
+            return;
+        }
+        let build = first.borrow_mut().take();
+        if let Some(host) = weak.upgrade()
+            && let Some(notebook) = build.and_then(|build| build())
+        {
+            host.append(&notebook);
+        }
+    };
+    stack.connect_visible_child_notify(move |stack| mount(stack));
+    stack.add_titled(&host, Some(name), title);
+}
+
 fn render_window(
     win: &gtk::ApplicationWindow,
     p: &Path,
@@ -1286,69 +1313,80 @@ fn render_window(
             stack.add_titled(&diff_slot, Some("gear-diff"), "Gear Diff");
             stack.add_titled(&skills_slot, Some("skills"), "Skill Gems");
             stack.add_titled(&minion_slot, Some("minions"), "Minions");
-            let codex_phase = startup_timing::phase("construct_codex");
-            let codex_tabs = gtk::Notebook::new();
-            codex_tabs.set_vexpand(true);
-            codex_tabs.append_page(
-                &codex_view::page(p),
-                Some(&gtk::Label::new(Some("Game data"))),
-            );
-            let activated: Rc<dyn Fn(PathBuf)> = {
+            {
                 let w = win.downgrade();
+                let release = p.to_owned();
                 let baseline = baseline.to_owned();
                 let store = persistent.then(|| store.clone());
-                Rc::new(move |installed| {
-                    let (w, baseline, store) = (w.clone(), baseline.clone(), store.clone());
-                    gtk::glib::idle_add_local_once(move || {
-                        if let Some(w) = w.upgrade() {
-                            render_window(
-                                &w,
-                                &installed,
-                                &baseline,
-                                false,
-                                Some("patch-archive"),
-                                gamepad_enabled,
-                                store,
-                            );
-                        }
-                    });
-                })
-            };
-            codex_tabs.append_page(
-                &scrolled(&patch_view::page(win, p, baseline, activated)),
-                Some(&gtk::Label::new(Some("Patch archive"))),
-            );
-            codex_tabs.append_page(
-                &data_audit_view::page(win, baseline),
-                Some(&gtk::Label::new(Some("Catalog audit"))),
-            );
-            codex_tabs.append_page(
-                &class_layout_view::page(p),
-                Some(&gtk::Label::new(Some("Class layouts"))),
-            );
-            codex_tabs.append_page(
-                &spectre_view::page(),
-                Some(&gtk::Label::new(Some("Spectres"))),
-            );
-            stack.add_titled(&codex_tabs, Some("codex"), "Codex");
-            if preview_page == Some("patch-archive") {
-                codex_tabs.set_current_page(Some(1));
+                let open_archive = preview_page == Some("patch-archive");
+                deferred_page(&stack, "codex", "Codex", move || {
+                    let _phase = startup_timing::phase("construct_codex");
+                    let win = w.upgrade()?;
+                    let codex = gtk::Notebook::new();
+                    codex.set_vexpand(true);
+                    codex.append_page(
+                        &codex_view::page(&release),
+                        Some(&gtk::Label::new(Some("Game data"))),
+                    );
+                    let activated: Rc<dyn Fn(PathBuf)> = {
+                        let baseline = baseline.clone();
+                        Rc::new(move |installed| {
+                            let (w, baseline, store) = (w.clone(), baseline.clone(), store.clone());
+                            gtk::glib::idle_add_local_once(move || {
+                                if let Some(w) = w.upgrade() {
+                                    render_window(
+                                        &w,
+                                        &installed,
+                                        &baseline,
+                                        false,
+                                        Some("patch-archive"),
+                                        gamepad_enabled,
+                                        store,
+                                    );
+                                }
+                            });
+                        })
+                    };
+                    codex.append_page(
+                        &scrolled(&patch_view::page(&win, &release, &baseline, activated)),
+                        Some(&gtk::Label::new(Some("Patch archive"))),
+                    );
+                    codex.append_page(
+                        &data_audit_view::page(&win, &baseline),
+                        Some(&gtk::Label::new(Some("Catalog audit"))),
+                    );
+                    codex.append_page(
+                        &class_layout_view::page(&release),
+                        Some(&gtk::Label::new(Some("Class layouts"))),
+                    );
+                    codex.append_page(
+                        &spectre_view::page(),
+                        Some(&gtk::Label::new(Some("Spectres"))),
+                    );
+                    if open_archive {
+                        codex.set_current_page(Some(1));
+                    }
+                    Some(codex)
+                });
             }
-            drop(codex_phase);
             stack.add_titled(&tree_slot, Some("tree"), "Passive Tree");
-            let crafting_phase = startup_timing::phase("construct_crafting");
-            let crafting = gtk::Notebook::new();
-            crafting.set_vexpand(true);
-            crafting.append_page(
-                &crafting_view::page(p),
-                Some(&gtk::Label::new(Some("Currency workbench"))),
-            );
-            crafting.append_page(
-                &craft_page(p),
-                Some(&gtk::Label::new(Some("Raw affix pool"))),
-            );
-            stack.add_titled(&crafting, Some("crafting"), "Crafting");
-            drop(crafting_phase);
+            {
+                let release = p.to_owned();
+                deferred_page(&stack, "crafting", "Crafting", move || {
+                    let _phase = startup_timing::phase("construct_crafting");
+                    let crafting = gtk::Notebook::new();
+                    crafting.set_vexpand(true);
+                    crafting.append_page(
+                        &crafting_view::page(&release),
+                        Some(&gtk::Label::new(Some("Currency workbench"))),
+                    );
+                    crafting.append_page(
+                        &craft_page(&release),
+                        Some(&gtk::Label::new(Some("Raw affix pool"))),
+                    );
+                    Some(crafting)
+                });
+            }
             stack.add_titled(
                 &filter_view::page(win, p, filter_active),
                 Some("loot-filters"),
@@ -1495,6 +1533,112 @@ mod session_tests {
             std::thread::sleep(std::time::Duration::from_millis(6));
         }
     }
+    #[test]
+    #[ignore = "requires an isolated native GTK display"]
+    fn native_lazy_codex_and_crafting_keep_navigation_and_first_use_state() {
+        gtk::init().unwrap();
+        let data = catalog::default_release();
+        let app = gtk::Application::builder()
+            .application_id("io.github.demonmagus.DeferredPagesQA")
+            .flags(gtk::gio::ApplicationFlags::NON_UNIQUE)
+            .build();
+        app.register(None::<&gtk::gio::Cancellable>).unwrap();
+        let store = Rc::new(builds::Store::memory().unwrap());
+        let win = planner_window(&app);
+        render_window(
+            &win,
+            &data,
+            &data,
+            false,
+            Some("builds"),
+            false,
+            Some(store.clone()),
+        );
+        let stack = find(win.upcast_ref(), |w| {
+            w.downcast_ref::<gtk::Stack>()
+                .is_some_and(|s| s.child_by_name("builds").is_some())
+        })
+        .unwrap()
+        .downcast::<gtk::Stack>()
+        .unwrap();
+        let codex = stack.child_by_name("codex").unwrap();
+        let craft = stack.child_by_name("crafting").unwrap();
+        assert!(codex.first_child().is_none());
+        assert!(craft.first_child().is_none());
+        let navigate = |title| {
+            find(win.upcast_ref(), |w| {
+                w.downcast_ref::<gtk::Button>()
+                    .is_some_and(|b| b.label().as_deref() == Some(title))
+            })
+            .unwrap()
+            .downcast::<gtk::Button>()
+            .unwrap()
+            .emit_clicked();
+            settle();
+        };
+        let build_page = stack.child_by_name("builds").unwrap();
+        let from = build_page.first_child().unwrap();
+        let target = "Metadata/Items/Weapons/OneHandWeapons/Wands/FourWand2";
+        codex_view::open_item_from_widget(&from, target);
+        assert_eq!(stack.visible_child_name().as_deref(), Some("codex"));
+        let query = find(&codex, |w| w.widget_name() == "codex-query")
+            .unwrap()
+            .downcast::<gtk::SearchEntry>()
+            .unwrap();
+        assert_eq!(query.text(), target);
+        assert!(craft.first_child().is_none());
+        navigate("Crafting");
+        assert_eq!(stack.visible_child_name().as_deref(), Some("crafting"));
+        let book = craft
+            .first_child()
+            .unwrap()
+            .downcast::<gtk::Notebook>()
+            .unwrap();
+        assert_eq!(book.n_pages(), 2);
+        assert!(find(craft.upcast_ref(), |w| w.widget_name() == "craft-item-card").is_some());
+        book.set_current_page(Some(1));
+        navigate("Builds");
+        navigate("Crafting");
+        assert_eq!(craft.first_child().as_ref(), Some(book.upcast_ref()));
+        assert_eq!(book.current_page(), Some(1));
+        navigate("Codex");
+        assert_eq!(query.text(), target);
+        assert!(
+            find(&codex, |w| w.widget_name() == "codex-query")
+                .is_some_and(|w| w == query.clone().upcast::<gtk::Widget>())
+        );
+        win.close();
+        let win = planner_window(&app);
+        render_window(
+            &win,
+            &data,
+            &data,
+            false,
+            Some("patch-archive"),
+            false,
+            Some(store),
+        );
+        let archive = find(win.upcast_ref(), |w| {
+            w.downcast_ref::<gtk::Stack>()
+                .is_some_and(|s| s.visible_child_name().as_deref() == Some("codex"))
+        })
+        .unwrap()
+        .downcast::<gtk::Stack>()
+        .unwrap()
+        .child_by_name("codex")
+        .unwrap();
+        assert_eq!(
+            archive
+                .first_child()
+                .unwrap()
+                .downcast::<gtk::Notebook>()
+                .unwrap()
+                .current_page(),
+            Some(1)
+        );
+        win.close();
+    }
+
     #[test]
     #[ignore = "requires a local GTK display and disposable XDG_DATA_HOME"]
     fn native_patch_update_is_inline_and_installs_active_catalog() {
