@@ -261,6 +261,7 @@ mod tests {
             serde_json::from_str(include_str!("../../../calc/src/proxy-hit-data.json")).unwrap();
         let mut proxy_rows = 0;
         let mut scoped_trigger_only = 0;
+        let mut command_rank_rows = 0;
         let mut totals = [0; 6];
         let mut projection_classes = [0u32; 4];
         let mut evaluated = 0u32;
@@ -280,6 +281,7 @@ mod tests {
             let mut by_rank: [Vec<u64>; 4] = Default::default();
             let mut timing = std::collections::BTreeSet::new();
             let mut observed_trigger_ranks = Vec::new();
+            let mut command_actions = std::collections::BTreeMap::<_, Vec<u64>>::new();
             let mut action_coverage = std::collections::BTreeMap::<String, ActionEvidence>::new();
             for base in u64::from(min)..=20 {
                 use calc::skill_system::Coverage;
@@ -340,6 +342,21 @@ mod tests {
                     assert!(triggered.parts.iter().all(|part| part.dps.is_none()));
                     observed_trigger_ranks.push(base);
                 }
+                if let Some(command) = calc::minion_commands::base_impact(&row.id, &detail, base) {
+                    assert_eq!(command.hit.actor, calc::damage::Actor::Minion);
+                    assert_ne!(command.command_id, command.action_id);
+                    assert!(!command.minion_id.is_empty() && command.command_base_mana > 0.);
+                    assert!(command.hit.parts.iter().all(|part| {
+                        part.dps.is_none()
+                            && part.rate.is_none()
+                            && part.kind == calc::damage::Basis::BaseReference
+                    }));
+                    command_actions
+                        .entry((command.command_id, command.minion_id, command.action_id))
+                        .or_default()
+                        .push(base);
+                    command_rank_rows += 1;
+                }
                 let exact = calc::catalog_skill::evaluate(&detail, base).unwrap();
                 let mut seen_actions = BTreeSet::new();
                 for action in exact.actions {
@@ -388,6 +405,15 @@ mod tests {
                     })
                 })
                 .collect::<Vec<_>>();
+            let commands = command_actions
+                .into_iter()
+                .map(|((wrapper, actor, hit), ranks)| {
+                    serde_json::json!({
+                        "wrapperId": wrapper, "minionId": actor, "hitActionId": hit,
+                        "baseReferenceRanks": ranks,
+                    })
+                })
+                .collect::<Vec<_>>();
             eprintln!(
                 "SKILL_COVERAGE {}",
                 serde_json::json!({
@@ -399,6 +425,7 @@ mod tests {
                     "recordedOnlyRanks": by_rank[3],
                     "timedActionIds": timing,
                     "observedTriggerRanks": observed_trigger_ranks,
+                    "minionCommandBaseReferences": commands,
                     "sourceActions": actions,
                     "hasPinnedWeaponRow": attack,
                     "hasPinnedProxyWeaponRow": proxy_hit,
@@ -434,6 +461,10 @@ mod tests {
         );
         assert!(action_rank_rows >= evaluated as usize);
         assert!(ranked_action_rows > 0);
+        // Keep split command references measurable without promoting them to
+        // ordinary damage, player hits, or sustained DPS coverage.
+        eprintln!("minion_command_base_reference_pairs={command_rank_rows}");
+        assert!(command_rank_rows > 0);
         // An explicitly observed secondary effect must not satisfy the
         // ordinary/always-active display count or vanish from the coverage audit.
         assert_eq!(scoped_trigger_only, 1);
