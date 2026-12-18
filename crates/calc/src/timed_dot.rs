@@ -32,6 +32,54 @@ pub struct Output {
     pub damage_per_application: f64,
 }
 
+/// Deliberately separate from action speed: this is an explicit scenario
+/// of successful identical applications on one unchanged target.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ApplicationInterval(f64);
+
+impl ApplicationInterval {
+    pub fn from_seconds(seconds: f64) -> Option<Self> {
+        (seconds.is_finite() && seconds > 0.).then_some(Self(seconds))
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct RepeatedThroughput {
+    pub modeled_active_fraction: f64,
+    pub modeled_uncovered_seconds_per_interval: f64,
+    pub average_damage_per_second: f64,
+}
+
+// These exact direct applications are documented debuffs, not independent
+// damaging objects. The pinned source audit verifies the action identities.
+const STRONGEST_ONLY_ACTIONS: &[&str] = &["EssenceDrainPlayer", "ContagionPlayer"];
+
+impl Output {
+    pub fn supports_reapplication_preview(self) -> bool {
+        STRONGEST_ONLY_ACTIONS.contains(&self.action_id)
+    }
+
+    /// Steady periodic scenario only, with pre-mitigation equal-strength
+    /// copies. Recasting, hit chance, expiry boundaries and combat are not simulated.
+    pub fn repeated_throughput(self, interval: ApplicationInterval) -> Option<RepeatedThroughput> {
+        if !self.supports_reapplication_preview()
+            || !self.modeled_seconds.is_finite()
+            || self.modeled_seconds <= 0.
+            || !self.damage_per_second.is_finite()
+            || self.damage_per_second <= 0.
+        {
+            return None;
+        }
+        let active = self.modeled_seconds.min(interval.0);
+        let fraction = active / interval.0;
+        Some(RepeatedThroughput {
+            modeled_active_fraction: fraction,
+            modeled_uncovered_seconds_per_interval: interval.0 - active,
+            average_damage_per_second: self.damage_per_second * fraction,
+        })
+    }
+}
+
 struct Rule {
     gem: &'static str,
     action: &'static str,
@@ -177,6 +225,76 @@ mod tests {
         skill_system::{GearContext, evaluate_group},
     };
     use serde_json::json;
+
+    #[test]
+    fn successful_periodic_reapplication_caps_at_one_for_verified_actions_only() {
+        use super::{Application, ApplicationInterval, Output};
+        let effect = Output {
+            action_id: "EssenceDrainPlayer",
+            application: Application::ProjectileHit,
+            base_seconds: 4.,
+            modeled_seconds: 4.,
+            damage_per_second: 454.8,
+            damage_per_application: 1819.2,
+        };
+        let report = |s| {
+            effect
+                .repeated_throughput(ApplicationInterval::from_seconds(s).unwrap())
+                .unwrap()
+        };
+        let gap = report(8.);
+        assert_eq!(
+            (
+                gap.modeled_active_fraction,
+                gap.modeled_uncovered_seconds_per_interval
+            ),
+            (0.5, 4.)
+        );
+        assert_eq!(gap.average_damage_per_second, 227.4);
+        for s in [4., 1., 0.1] {
+            let full = report(s);
+            assert_eq!(full.average_damage_per_second, 454.8);
+            assert_eq!(full.modeled_uncovered_seconds_per_interval, 0.);
+        }
+        let contagion = Output {
+            action_id: "ContagionPlayer",
+            application: Application::ChosenEnemy,
+            base_seconds: 5.,
+            modeled_seconds: 6.75,
+            damage_per_second: 93.9,
+            damage_per_application: 633.825,
+        };
+        let preview = contagion
+            .repeated_throughput(ApplicationInterval::from_seconds(9.).unwrap())
+            .unwrap();
+        assert_eq!(
+            (
+                preview.modeled_active_fraction,
+                preview.modeled_uncovered_seconds_per_interval
+            ),
+            (0.75, 2.25)
+        );
+        assert!((preview.average_damage_per_second - 70.425).abs() < 1e-8);
+        for bad in [0., -1., f64::NAN, f64::INFINITY] {
+            assert!(ApplicationInterval::from_seconds(bad).is_none());
+        }
+        for unavailable in [
+            "SoulrendPlayer",
+            "ProfaneRitualPlayer",
+            "UnrecognizedPlayer",
+        ] {
+            let blank = Output {
+                action_id: unavailable,
+                ..effect
+            };
+            assert!(
+                blank
+                    .repeated_throughput(ApplicationInterval::from_seconds(2.).unwrap())
+                    .is_none()
+            );
+        }
+        assert_eq!(effect.damage_per_application, 1819.2);
+    }
 
     #[test]
     fn one_application_uses_linked_and_global_duration_not_cast_frequency_or_decay() {

@@ -205,6 +205,45 @@ pub(super) fn render_timed_dot(out: &gtk::Box, v: calc::timed_dot::Output) {
     ));
     line.set_widget_name("skill-timed-dot-application");
     out.append(&line);
+    if v.supports_reapplication_preview() {
+        let scenario = gtk::Expander::new(Some("Preview repeated successful applications"));
+        scenario.set_widget_name("skill-timed-dot-repeat");
+        let body = vertical(4);
+        body.append(&minor("Planner scenario: one unchanged target, equally strong applications, no spread or added effects. The entered interval is between successful applications, not cast time or observed combat frequency."));
+        let entry = gtk::Entry::new();
+        entry.set_widget_name("skill-timed-dot-repeat-interval");
+        entry.set_placeholder_text(Some("Seconds between successful applications"));
+        entry.update_property(&[gtk::accessible::Property::Label(
+            "Seconds between successful applications",
+        )]);
+        body.append(&entry);
+        let result = minor("");
+        result.set_widget_name("skill-timed-dot-repeat-result");
+        body.append(&result);
+        let output = result.downgrade();
+        entry.connect_changed(move |entry| {
+            let Some(result) = output.upgrade() else { return };
+            let value = entry.text();
+            if value.trim().is_empty() {
+                result.set_text("");
+                return;
+            }
+            let valid = value.trim().replace(',', ".").parse().ok()
+                .and_then(calc::timed_dot::ApplicationInterval::from_seconds)
+                .and_then(|interval| v.repeated_throughput(interval));
+            if let Some(window) = valid {
+                result.set_text(&format!(
+                    "{:.2} average Chaos damage/s in this scenario, before mitigation · {:.1}% of the interval covered · {:.2} s gap. Overlapping copies do not add damage.",
+                    window.average_damage_per_second, window.modeled_active_fraction * 100.,
+                    window.modeled_uncovered_seconds_per_interval,
+                ));
+            } else {
+                result.set_text("Enter a positive interval in seconds.");
+            }
+        });
+        scenario.set_child(Some(&body));
+        out.append(&scenario);
+    }
 }
 pub(super) fn render_part(out: &gtk::Box, p: &PartReport) {
     if let Some(v) = p.timed_dot {

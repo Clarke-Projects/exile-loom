@@ -15,6 +15,8 @@ REPOE = ROOT.parent / "My build/poe2-data/source_snapshot.tar.gz"
     ("duration_ms: 4000.", "duration_ms: 4500.", r"EssenceDrainPlayer: base duration"),
     ("application: Application::ProjectileHit,", "application: Application::ChosenEnemy,",
      r"EssenceDrainPlayer: changed application"),
+    ('&["EssenceDrainPlayer", "ContagionPlayer"]', '&["EssenceDrainPlayer", "SoulrendPlayer"]',
+     r"strongest-only scenario action inventory"),
     ('"ProlongedDurationSupportPlayerTwo",', '"ProlongedDurationSupportPlayer",',
      r"runtime duration support identity"),
 ])

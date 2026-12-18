@@ -3352,6 +3352,33 @@ mod tests {
                 && after.contains("633.83 total"),
             "{after}"
         );
+        let interval = find(board.upcast_ref(), "skill-timed-dot-repeat-interval")
+            .unwrap()
+            .downcast::<gtk::Entry>()
+            .unwrap();
+        let scenario = find(board.upcast_ref(), "skill-timed-dot-repeat")
+            .unwrap()
+            .downcast::<gtk::Expander>()
+            .unwrap();
+        let result = find(board.upcast_ref(), "skill-timed-dot-repeat-result")
+            .unwrap()
+            .downcast::<gtk::Label>()
+            .unwrap();
+        assert!(!scenario.is_expanded() && result.text().is_empty());
+        scenario.set_expanded(true);
+        assert!(result.text().is_empty());
+        interval.set_text("9");
+        assert!(
+            result.text().contains("75.0% of the interval covered")
+                && result.text().contains("2.25 s gap")
+        );
+        interval.set_text("1");
+        assert!(result.text().contains("93.90 average") && result.text().contains("100.0%"));
+        interval.set_text("0");
+        assert!(result.text().contains("positive interval"));
+        interval.set_text("");
+        assert!(result.text().is_empty());
+        assert_eq!(text(), after);
     }
 
     #[test]

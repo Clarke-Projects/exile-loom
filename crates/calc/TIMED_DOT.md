@@ -30,3 +30,23 @@ contracts, checks all 40 native rank rows per unconditional component, and
 independently binds all seven allowed supports to their exact effect and
 single stat. A changed duration, source/application, or support identity
 fails the gate rather than trusting the runtime card text alone.
+
+## Optional repeated successful applications
+
+Only the original Essence Drain projectile debuff and direct, unspread
+Contagion are enabled. The [game's Debuffs tooltip transcription](https://poe2db.tw/us/Debuffs)
+says only the strongest same-type effect applies unless stated otherwise.
+PoB2 v0.26.0 identifies these as named ordinary debuffs in its reviewed
+`act_int.lua` rows, and its [damage-over-time engine](https://raw.githubusercontent.com/PathOfBuildingCommunity/PathOfBuilding-PoE2/v0.26.0/src/Modules/CalcOffence.lua#L6264-L6315)
+multiplies overlapping instances only for explicit stacking flags. The
+source gate independently checks the exact two action IDs, named debuff
+scope and absence of stacking/ground exceptions in the pinned skill file.
+
+The user enters **seconds between successful applications** of the
+same-strength effect on one unchanged target. For that explicit periodic
+scenario, steady-state average damage/sec is the while-applied rate times
+`min(duration, interval) / interval`; the uncovered time is
+`max(0, interval - duration)`. This does not claim that a recast lands or
+refreshes an expiring copy. It does not derive combat frequency from cast
+speed, include first-cast delay, or combine Contagion spread, Decay, Soulrend,
+ritual overlaps, buffs, enemy mitigation, or different-strength copies.

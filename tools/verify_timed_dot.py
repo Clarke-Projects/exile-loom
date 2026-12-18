@@ -122,12 +122,24 @@ def verify(catalog: Path, pob: Path, repoe: Path, runtime: str) -> None:
     contracts = RUNTIME_RULE.findall(runtime_rules)
     require(len(contracts) == 4 and len({row[0] for row in contracts}) == 4
             and not RUNTIME_RULE.sub("", runtime_rules).replace(",", "").strip(), "runtime rule inventory")
+    strongest = runtime.split("const STRONGEST_ONLY_ACTIONS: &[&str] = &[", 1)[1].split("];", 1)[0]
+    strongest_actions = re.findall(r'"(\w+)"', strongest)
+    require(strongest_actions == ["EssenceDrainPlayer", "ContagionPlayer"],
+            "strongest-only scenario action inventory")
     with closing(connect(catalog, "skill-gems.sqlite")) as db:
         for contract in contracts:
             gem, action, *_ = contract
             file, lua = po[action]
             require(file == "pob/src/Data/Skills/act_int.lua", f"{action}: PoB file")
             check_spell(contract, skills, gems, catalog_row(db, gem), lua)
+            if action in strongest_actions:
+                effect = po_skill_name(lua)
+                require('skill("debuff", true)' in lua
+                        and 'type = "GlobalEffect", effectType = "Debuff", '
+                            f'effectName = "{effect}"' in lua
+                        and not re.search(r"DotCanStack|dotIsBurningGround|dotIsCausticGround", lua),
+                        f"{action}: PoB named non-stacking debuff scope")
+
     po_supports: dict[str, str] = {}
     with tarfile.open(pob, "r:gz") as archive:
         for file in PINNED_FILES:
