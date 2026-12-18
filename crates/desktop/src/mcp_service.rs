@@ -12,6 +12,7 @@ pub struct Settings {
     pub port: u16,
     pub calculations: bool,
     pub catalog: bool,
+    pub auto_approve: bool,
 }
 impl Default for Settings {
     fn default() -> Self {
@@ -19,6 +20,7 @@ impl Default for Settings {
             port: 8765,
             calculations: true,
             catalog: true,
+            auto_approve: false,
         }
     }
 }
@@ -58,6 +60,15 @@ impl Endpoint {
         }
         if settings.catalog {
             a.extend(["--release".into(), self.catalog.as_os_str().to_owned()]);
+            // The proposal tools validate against the pinned tree and the
+            // owner's local build store; both live behind the same catalog
+            // gate. Without --builds-db the child keeps its old surface.
+            if let Some(db) = builds::path() {
+                a.extend(["--builds-db".into(), db.as_os_str().to_owned()]);
+            }
+        }
+        if settings.auto_approve {
+            a.push("--auto-approve".into());
         }
         a
     }
@@ -386,7 +397,14 @@ fn check(port: u16) -> Result<Probe, String> {
                 .as_str()
                 .ok_or("Tool missing a description.")?;
             if t["annotations"]["readOnlyHint"] != true {
-                return Err("Unexpected write-enabled tool.".into());
+                // The proposal tools are the single approved exception:
+                // they write only to the owner's proposal inbox, never
+                // into a build, and applying stays owner-gated (or
+                // owner-controlled via the auto-approve setting). Every
+                // other write-enabled tool is still refused.
+                if !matches!(name, "propose_build" | "propose_build_edits") {
+                    return Err("Unexpected write-enabled tool.".into());
+                }
             }
             Ok(Tool {
                 name: name.into(),

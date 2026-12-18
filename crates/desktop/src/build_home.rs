@@ -555,9 +555,12 @@ pub fn page(
     new.add_css_class("suggested-action");
     let copy = gtk::Button::with_label("Copy Demon Magus");
     let restore = gtk::Button::with_label("Restore Demon Magus example");
+    let proposals_btn = gtk::Button::with_label("Proposals");
+    proposals_btn.set_widget_name("builds-proposals");
     actions.append(&new);
     actions.append(&copy);
     actions.append(&restore);
+    actions.append(&proposals_btn);
     let import = gtk::Button::with_label("Import backup");
     import.set_sensitive(persistent);
     actions.append(&import);
@@ -575,6 +578,7 @@ pub fn page(
     new.set_sensitive(persistent);
     copy.set_sensitive(persistent);
     restore.set_sensitive(persistent);
+    proposals_btn.set_sensitive(persistent);
     let status = styled(
         warning,
         if persistent {
@@ -820,6 +824,14 @@ pub fn page(
         })
     };
     *hook.borrow_mut() = Some(Rc::downgrade(&refresh));
+    let proposals_section = proposals_section(release, &store, &status, &refresh);
+    b.append(&proposals_section);
+    let pbox = proposals_section.clone();
+    proposals_btn.connect_clicked(move |btn| {
+        let show = !pbox.is_visible();
+        pbox.set_visible(show);
+        btn.set_label(if show { "Hide proposals" } else { "Proposals" });
+    });
     {
         let w = win.downgrade();
         let s = store.clone();
@@ -901,6 +913,254 @@ pub fn page(
     let result = scrolled(&b);
     result.connect_map(move |_| refresh());
     result
+}
+
+/// The owner-approval queue for agent proposals (INTEGRATIONS.md §D).
+/// Pending proposals render inline — no popup; Approve applies a proposal
+/// through the owned, revision-checked store paths, Reject records the
+/// decision. Nothing here mutates a build without this explicit owner act.
+fn proposals_section(
+    release: &Path,
+    store: &Rc<Store>,
+    status: &gtk::Label,
+    refresh: &Refresh,
+) -> gtk::Box {
+    let section = vertical(8);
+    section.set_widget_name("proposals-section");
+    section.set_visible(false);
+    section.append(&styled("AGENT PROPOSALS", "kicker"));
+    section.append(&styled(
+        "Agents submit build changes over MCP. Approve applies them; Reject records the decision. Nothing changes without your approval here.",
+        "planner-note",
+    ));
+    let list = vertical(6);
+    list.set_widget_name("proposals-list");
+    section.append(&list);
+    let again = gtk::Button::with_label("Refresh");
+    again.set_widget_name("proposals-refresh");
+    section.append(&again);
+    let hook = Rc::new(RefCell::new(None::<std::rc::Weak<dyn Fn()>>));
+    let rebuild: Rc<dyn Fn()> = {
+        let (list, status) = (list.downgrade(), status.downgrade());
+        let (store, refresh, release, hook) = (
+            store.clone(),
+            refresh.clone(),
+            release.to_owned(),
+            hook.clone(),
+        );
+        Rc::new(move || {
+            let (Some(list), Some(status)) = (list.upgrade(), status.upgrade()) else {
+                return;
+            };
+            while let Some(c) = list.first_child() {
+                list.remove(&c);
+            }
+            let Some(db) = builds::path() else {
+                list.append(&styled(
+                    "The proposal inbox needs the file-backed build store.",
+                    "build-error",
+                ));
+                return;
+            };
+            let dir = builds::proposals::inbox_dir(&db);
+            let (all, skipped) = match builds::proposals::list(&dir, None) {
+                Ok(v) => v,
+                Err(e) => {
+                    list.append(&styled(
+                        &format!("The proposal inbox could not be read: {e}"),
+                        "build-error",
+                    ));
+                    return;
+                }
+            };
+            for name in skipped {
+                list.append(&styled(
+                    &format!("Skipped an unreadable proposal file ({name})."),
+                    "planner-note",
+                ));
+            }
+            let pending: Vec<_> = all
+                .iter()
+                .filter(|d| d["status"].as_str() == Some("pending"))
+                .cloned()
+                .collect();
+            let recent: Vec<_> = all
+                .iter()
+                .filter(|d| d["status"].as_str() != Some("pending"))
+                .rev()
+                .take(5)
+                .cloned()
+                .collect();
+            if pending.is_empty() {
+                list.append(&styled("No pending proposals.", "planner-note"));
+            }
+            for doc in pending {
+                list.append(&proposal_card(
+                    &doc, &db, &release, &store, &status, &refresh, &hook,
+                ));
+            }
+            // Recent decisions stay visible so auto-approved or rejected
+            // agent work is never silent.
+            if !recent.is_empty() {
+                list.append(&styled("RECENT DECISIONS", "kicker"));
+                for doc in recent {
+                    let detail = doc["applied"]["build_name"]
+                        .as_str()
+                        .or(doc["decision_note"].as_str())
+                        .unwrap_or("");
+                    let line = format!(
+                        "{} · {}{}",
+                        doc["id"].as_str().unwrap_or("?"),
+                        doc["status"].as_str().unwrap_or("?"),
+                        if detail.is_empty() {
+                            String::new()
+                        } else {
+                            format!(" · {detail}")
+                        },
+                    );
+                    list.append(&styled(&line, "planner-note"));
+                }
+            }
+        })
+    };
+    *hook.borrow_mut() = Some(Rc::downgrade(&rebuild));
+    again.connect_clicked({
+        let r = rebuild.clone();
+        move |_| r()
+    });
+    rebuild();
+    section
+}
+
+/// The queue's rebuild hook, shared with the page-level refresh pattern.
+type ProposalHook = Rc<RefCell<Option<std::rc::Weak<dyn Fn()>>>>;
+
+fn proposal_card(
+    doc: &serde_json::Value,
+    db: &Path,
+    release: &Path,
+    store: &Rc<Store>,
+    status: &gtk::Label,
+    refresh: &Refresh,
+    hook: &ProposalHook,
+) -> gtk::Box {
+    let card = vertical(5);
+    card.add_css_class("plan-hero");
+    let id = doc["id"].as_str().unwrap_or_default();
+    let title = if doc["kind"].as_str() == Some("new_build") {
+        format!(
+            "New build: {} · {} / {}",
+            doc["build"]["name"].as_str().unwrap_or("?"),
+            doc["build"]["class"].as_str().unwrap_or("?"),
+            doc["build"]["ascendancy"]
+                .as_str()
+                .filter(|s| !s.is_empty())
+                .unwrap_or("no ascendancy yet"),
+        )
+    } else {
+        format!("Edit build #{}", doc["build_id"].as_i64().unwrap_or(-1))
+    };
+    card.append(&heading(&title));
+    card.append(&styled(
+        &format!(
+            "{} · {} · {} · {}",
+            id,
+            doc["client"].as_str().unwrap_or("?"),
+            doc["created_at"].as_str().unwrap_or("?"),
+            doc["ops"].as_array().map(|a| a.len()).unwrap_or(0),
+        ),
+        "planner-note",
+    ));
+    for op in doc["ops"].as_array().into_iter().flatten() {
+        let line = match op["op"].as_str().unwrap_or_default() {
+            "equip" => format!(
+                "Equip {} in {}",
+                op["item_id"].as_str().unwrap_or("?"),
+                op["slot"].as_str().unwrap_or("?")
+            ),
+            "allocate_passive" => {
+                format!("Allocate passive {}", op["node_id"].as_str().unwrap_or("?"))
+            }
+            "set_level" => format!("Set level {}", op["level"].as_u64().unwrap_or(0)),
+            "set_budget" => format!("Set planning budget {}", op["points"].as_u64().unwrap_or(0)),
+            "clear_equipment" => match op.get("slot").and_then(|s| s.as_str()) {
+                Some(slot) => format!("Clear slot {slot}"),
+                None => "Clear all equipment".to_owned(),
+            },
+            _ => "Unknown operation".to_owned(),
+        };
+        card.append(&styled(&format!("· {line}"), "planner-note"));
+    }
+    for warning in doc["validation"]["warnings"]
+        .as_array()
+        .into_iter()
+        .flatten()
+    {
+        card.append(&styled(
+            &format!("Note: {}", warning.as_str().unwrap_or("?")),
+            "planner-note",
+        ));
+    }
+    if let Some(note) = doc["note"].as_str() {
+        card.append(&styled(&format!("Agent note: {note}"), "planner-note"));
+    }
+    let row = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+    let approve = gtk::Button::with_label("Approve");
+    approve.add_css_class("suggested-action");
+    approve.set_widget_name("proposals-approve");
+    let reject = gtk::Button::with_label("Reject");
+    reject.set_widget_name("proposals-reject");
+    row.append(&approve);
+    row.append(&reject);
+    card.append(&row);
+    approve.connect_clicked({
+        let (db, release, store, status, refresh, hook, id) = (
+            db.to_path_buf(),
+            release.to_path_buf(),
+            store.clone(),
+            status.clone(),
+            refresh.clone(),
+            hook.clone(),
+            id.to_owned(),
+        );
+        move |_| {
+            let dir = builds::proposals::inbox_dir(&db);
+            let result = builds::proposals::decide(&dir, &id, true, None)
+                .and_then(|_| builds::proposals::apply(&store, &db, &release, &id));
+            match result {
+                Ok(summary) => {
+                    status.set_text(&format!(
+                        "Approved proposal {id}: build {} updated.",
+                        summary["build_name"].as_str().unwrap_or("?")
+                    ));
+                    refresh();
+                }
+                Err(e) => status.set_text(&format!("Proposal {id} was not applied: {e}")),
+            }
+            if let Some(r) = hook.borrow().as_ref().and_then(|w| w.upgrade()) {
+                r();
+            }
+        }
+    });
+    reject.connect_clicked({
+        let (db, status, hook, id) = (
+            db.to_path_buf(),
+            status.clone(),
+            hook.clone(),
+            id.to_owned(),
+        );
+        move |_| {
+            let dir = builds::proposals::inbox_dir(&db);
+            match builds::proposals::decide(&dir, &id, false, None) {
+                Ok(_) => status.set_text(&format!("Rejected proposal {id}.")),
+                Err(e) => status.set_text(&format!("Proposal {id} was not rejected: {e}")),
+            }
+            if let Some(r) = hook.borrow().as_ref().and_then(|w| w.upgrade()) {
+                r();
+            }
+        }
+    });
+    card
 }
 
 #[cfg(test)]
@@ -1082,6 +1342,75 @@ mod tests {
         restore.emit_clicked();
         assert!(within(&host, 0).is_some());
         assert_eq!(switches.borrow().last(), Some(&(0, true)));
+        host.close();
+    }
+
+    #[test]
+    #[ignore = "requires an isolated native GTK display"]
+    fn proposals_section_approve_applies_through_the_owned_paths() {
+        gtk::init().unwrap();
+        let db = builds::path().expect("the harness provides a disposable XDG store");
+        let store = Rc::new(Store::open(&db).unwrap());
+        let release = catalog::default_release();
+        let spec = serde_json::json!({"schema": builds::proposals::SCHEMA, "kind": "new_build",
+            "build": {"name": "Wire Test Agent", "class": "Witch", "ascendancy": "Infernalist",
+                "copy_source": false, "budget": 60},
+            "ops": [{"op": "equip", "slot": "mainHand",
+                "item_id": "Metadata/Items/Weapons/OneHandWeapons/Wands/FourWand2"}],
+            "note": "section test"});
+        let doc = builds::proposals::submit(&store, &db, &release, &spec, "section-test").unwrap();
+        let id = doc["id"].as_str().unwrap().to_owned();
+        let status = gtk::Label::new(None);
+        let refreshes = Rc::new(std::cell::Cell::new(0));
+        let refresh: Refresh = {
+            let count = refreshes.clone();
+            Rc::new(move || count.set(count.get() + 1))
+        };
+        let section = proposals_section(&release, &store, &status, &refresh);
+        section.set_visible(true);
+        let host = gtk::ApplicationWindow::builder()
+            .title("Proposals test")
+            .build();
+        host.set_child(Some(&section));
+        let approve = find(section.upcast_ref(), |w| {
+            w.widget_name() == "proposals-approve"
+        })
+        .expect("the pending proposal renders an Approve button");
+        assert!(
+            find(section.upcast_ref(), |w| w
+                .downcast_ref::<gtk::Label>()
+                .is_some_and(|l| l.text().contains("section-test")))
+            .is_some(),
+            "the agent note renders"
+        );
+        approve
+            .downcast_ref::<gtk::Button>()
+            .expect("the finder returned the Approve button")
+            .emit_clicked();
+        assert!(
+            status.text().contains("Approved proposal"),
+            "{:?}",
+            status.text()
+        );
+        assert_eq!(refreshes.get(), 1);
+        let applied = builds::proposals::get(&builds::proposals::inbox_dir(&db), &id)
+            .unwrap()
+            .unwrap();
+        assert_eq!(applied["status"], serde_json::json!("applied"));
+        assert!(
+            store
+                .list()
+                .unwrap()
+                .iter()
+                .any(|b| b.name == "Wire Test Agent")
+        );
+        assert!(
+            find(section.upcast_ref(), |w| w
+                .downcast_ref::<gtk::Label>()
+                .is_some_and(|l| l.text() == "No pending proposals."))
+            .is_some(),
+            "the queue rebuilds empty after the decision"
+        );
         host.close();
     }
 }

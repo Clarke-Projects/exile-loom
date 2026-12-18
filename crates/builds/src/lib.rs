@@ -7,6 +7,7 @@ pub mod captured_gems;
 pub mod gem_picker;
 mod passive_edits;
 mod planned_hound;
+pub mod proposals;
 pub mod readings;
 pub mod rolls;
 use serde_json::{Value, json};
