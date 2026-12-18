@@ -237,19 +237,15 @@ pub fn evaluate(input: Input<'_>) -> Report {
     let mut parts = Vec::new();
     if let Ok(catalog) = catalog_skill::evaluate(input.detail, rank.effective) {
         for action in catalog.actions {
-            let has = |name| action.types.iter().any(|t| t == name);
-            let player_spell = action.activity == Activity::Spell
-                && has("Hit")
-                && !has("Minion")
-                && !has("SkillGrantedBySupport")
-                && !has("MinionSkill");
+            let player_spell = action.is_direct_player_spell() && action.has_type("Hit");
+            let plant = action.has_type("Plant");
             for component in action.components {
                 for amount in component.damage {
                     let passive_hit_subtotal = match amount {
                         IntrinsicDamage::Hit { element, low, high } if player_spell => {
                             let multiplier = input.passives.scoped_spell_multiplier(
                                 damage_type(element),
-                                has("Plant"),
+                                plant,
                                 // An action can contain alternative components with
                                 // different area scope. Do not copy its Area tag.
                                 false,

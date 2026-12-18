@@ -775,32 +775,32 @@ pub(crate) fn apply_checked_action_costs(
     if report.actor != Actor::Player {
         return;
     }
+    if !report
+        .parts
+        .iter()
+        .any(|part| part.rate_kind == Some(RateKind::CastsPerSecond))
+    {
+        return;
+    }
+    let catalog = crate::catalog_skill::evaluate(input.detail, report.effective_level).ok();
     for part in &mut report.parts {
         if part.rate_kind != Some(RateKind::CastsPerSecond) {
             continue;
         }
-        let mut actions = input.detail["effects"]
-            .as_array()
-            .into_iter()
-            .flatten()
+        let mut actions = catalog
+            .iter()
+            .flat_map(|catalog| &catalog.actions)
             .filter(|action| {
-                action["types"].as_array().is_some_and(|types| {
-                    types.iter().any(|t| t == "Spell")
-                        && !types.iter().any(|t| {
-                            matches!(
-                                t.as_str(),
-                                Some("Triggered" | "UsedByProxy" | "MinionSkill")
-                            )
-                        })
-                }) && action["levels"][report.effective_level.to_string()]["costs"]["Mana"]
-                    .is_number()
+                action.is_direct_player_spell()
+                    && action.has_exact_level
+                    && action.costs.contains_key("Mana")
             });
         let Some(action) = actions.next().filter(|_| actions.next().is_none()) else {
             part.mana_per_use = None;
             continue;
         };
-        let scoped = plant_or_storm_spell(action);
-        let base = action["levels"][report.effective_level.to_string()]["costs"]["Mana"].as_f64();
+        let scoped = action.has_type("Plant") || action.has_type("Storm");
+        let base = action.costs.get("Mana").copied();
         let checked = base.and_then(|base| {
             crate::skill_resources::upfront_mana(
                 base,

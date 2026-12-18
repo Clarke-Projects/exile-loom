@@ -86,6 +86,22 @@ pub struct Action {
     pub components: Vec<Component>,
 }
 
+impl Action {
+    pub fn has_type(&self, name: &str) -> bool {
+        self.types.iter().any(|tag| tag == name)
+    }
+
+    /// The tooltip belongs to the acting entity, not every effect nested
+    /// inside the same gem record. An action can be Spell-typed without
+    /// being a directly cast player spell.
+    pub fn is_direct_player_spell(&self) -> bool {
+        self.activity == Activity::Spell
+            && !["Minion", "MinionSkill", "SkillGrantedBySupport"]
+                .into_iter()
+                .any(|tag| self.has_type(tag))
+    }
+}
+
 #[derive(Debug, PartialEq)]
 pub struct CatalogSkill {
     pub exact_level: u64,
@@ -331,5 +347,30 @@ mod tests {
         );
         assert!(evaluate(&json!({"effects":[]}), 20).is_err());
         assert!(evaluate(&json!({}), 0).is_err());
+    }
+    #[test]
+    fn only_direct_player_spell_actions_can_supply_player_inputs() {
+        let detail = serde_json::json!({"effects": [
+            {"id":"Direct","types":["Spell","Hit","Plant"]},
+            {"id":"Triggered","types":["Spell","Hit","InbuiltTrigger"]},
+            {"id":"Totem","types":["Spell","Hit","UsedByTotem"]},
+            {"id":"Command","types":["Spell","Hit","CommandsMinions"]},
+            {"id":"Minion","types":["Spell","Hit","MinionSkill"]},
+            {"id":"Support","types":["Spell","Hit","SkillGrantedBySupport"]},
+            {"id":"Trap","types":["Spell","Hit","TriggeredByTrap"]},
+            {"id":"CastableTrap","types":["Spell","ThrowsTrap"]},
+            {"id":"Attack","types":["Attack","Hit"]}
+        ]});
+        let catalog = evaluate(&detail, 9).unwrap();
+        assert_eq!(
+            catalog
+                .actions
+                .iter()
+                .filter(|a| a.is_direct_player_spell())
+                .map(|a| a.id.as_str())
+                .collect::<Vec<_>>(),
+            ["Direct"]
+        );
+        assert!(catalog.actions[0].has_type("Plant"));
     }
 }
