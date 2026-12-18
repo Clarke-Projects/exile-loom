@@ -10,6 +10,7 @@ pub mod recipe;
 
 pub const RULESET: &str = "poe2-1.0.0.4-ordinary-add-affix-v1";
 pub const EXTENDED_RULESET: &str = "poe2-1.0.0.4-ordinary-explicit-branches-v1";
+pub const OMEN_RULESET: &str = "poe2-1.0.0.4-singleton-side-annulment-v1";
 const EXALTED: &str = "Metadata/Items/Currency/CurrencyAddModToRare";
 const REGAL: &str = "Metadata/Items/Currency/CurrencyUpgradeMagicToRare";
 const TRANSMUTATION: &str = "Metadata/Items/Currency/CurrencyUpgradeToMagic";
@@ -57,6 +58,32 @@ impl Side {
         }
     }
 }
+/// An explicit scenario assumption: this and no other crafting Omen is active.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ActiveSideOmen {
+    SinistralAnnulment,
+    DextralAnnulment,
+}
+impl ActiveSideOmen {
+    pub fn native_id(self) -> &'static str {
+        match self {
+            Self::SinistralAnnulment => "Metadata/Items/Currency/OmenOnAnnulRemovePrefixes",
+            Self::DextralAnnulment => "Metadata/Items/Currency/OmenOnAnnulRemoveSuffixes",
+        }
+    }
+    pub fn from_native_id(id: &str) -> Option<Self> {
+        [Self::SinistralAnnulment, Self::DextralAnnulment]
+            .into_iter()
+            .find(|omen| omen.native_id() == id)
+    }
+    pub fn side(self) -> Side {
+        match self {
+            Self::SinistralAnnulment => Side::Prefix,
+            Self::DextralAnnulment => Side::Suffix,
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Rarity {
     Normal,
@@ -223,6 +250,8 @@ pub enum Block {
     NoKnownCandidate,
     WrongRarityForAnnulment(Rarity),
     NoRemovableAffix,
+    OmenEvidenceUnavailable,
+    OmenSideNotSingleton { side: Side, removable: usize },
     InvalidBranchShape,
     IneligibleChoice(String),
     UnknownRollCoupling(String),
@@ -265,6 +294,13 @@ impl fmt::Display for Block {
                 write!(f, "Annulment requires Magic or Rare, selected {r:?}")
             }
             NoRemovableAffix => f.write_str("No existing ordinary explicit modifier to remove"),
+            OmenEvidenceUnavailable => {
+                f.write_str("The source for this exact active Annulment Omen could not be verified")
+            }
+            OmenSideNotSingleton { side, removable } => write!(
+                f,
+                "Singleton Omen replay requires exactly one removable {side:?}; found {removable}"
+            ),
             InvalidBranchShape => {
                 f.write_str("Selected remove/add inputs do not match this currency")
             }
@@ -300,6 +336,7 @@ pub struct Pool {
     pub category: String,
     pub native_pool_id: String,
     currencies: BTreeMap<String, CurrencyEvidence>,
+    annul_omens: BTreeMap<&'static str, CurrencyEvidence>,
     entries: BTreeMap<String, Entry>,
 }
 fn ro(path: &Path) -> Result<Connection, LoadError> {
@@ -423,6 +460,42 @@ fn currency(b: &Connection, id: &str) -> Result<CurrencyEvidence, LoadError> {
         help: help.into(),
     })
 }
+fn annul_omen(c: &Connection, omen: ActiveSideOmen) -> Result<CurrencyEvidence, LoadError> {
+    let id = omen.native_id();
+    let (name, json): (String, String) = c.query_row(
+        "SELECT name,detail_json FROM entries WHERE id=?1 AND category='Omen'",
+        [id],
+        |r| Ok((r.get(0)?, r.get(1)?)),
+    )?;
+    let detail: Value = serde_json::from_str(&json)?;
+    let description = detail["properties"]["description"]
+        .as_str()
+        .ok_or("Missing Omen description")?;
+    let help = detail["properties"]["directions"]
+        .as_str()
+        .ok_or("Missing Omen directions")?;
+    let expected = match omen.side() {
+        Side::Prefix => "Orb of Annulment will remove only prefix modifiers",
+        Side::Suffix => "Orb of Annulment will remove only suffix modifiers",
+    };
+    if detail["state"] != "released"
+        || description.split_whitespace().collect::<Vec<_>>().join(" ")
+            != format!("While this item is active in your inventory your next {expected}")
+        || help
+            != "Right click this item in your inventory to set it to be active. This item is consumed when triggered."
+    {
+        return Err(
+            "The pinned Omen no longer matches the reviewed activation and removal rule".into(),
+        );
+    }
+    Ok(CurrencyEvidence {
+        native_id: id.into(),
+        name,
+        description: description.into(),
+        help: help.into(),
+    })
+}
+
 /// Reuse one verified, local catalog while validating a batch of equipment slots.
 /// This is scoped to the batch: open it again for a new independent import.
 pub struct VerifiedSources<'a> {
@@ -531,6 +604,17 @@ impl Pool {
                 .into_iter()
                 .map(|id| Ok((id.into(), currency(&base, id)?)))
                 .collect::<Result<_, LoadError>>()?,
+            annul_omens: [
+                ActiveSideOmen::SinistralAnnulment,
+                ActiveSideOmen::DextralAnnulment,
+            ]
+            .into_iter()
+            .filter_map(|omen| {
+                annul_omen(&base, omen)
+                    .ok()
+                    .map(|evidence| (omen.native_id(), evidence))
+            })
+            .collect(),
             entries: out,
         })
     }
@@ -891,6 +975,57 @@ pub fn choose_extended(
     })
 }
 
+#[derive(Clone, Debug)]
+pub struct SingletonOmenBranch {
+    pub after: Item,
+    pub removed: RecordedAffix,
+    pub omen: CurrencyEvidence,
+    pub annulment: CurrencyEvidence,
+}
+
+/// Replays the one possible ordinary removal conditional on a successful
+/// application with the explicitly named sole active Omen. No game inventory is
+/// read, no charges are changed, and multiple candidates are never sampled.
+pub fn singleton_omen_annulment(
+    pool: &Pool,
+    item: &Item,
+    active_omen: ActiveSideOmen,
+) -> Result<SingletonOmenBranch, Block> {
+    let preview = preview_extended(pool, item, ExtendedOperation::Annulment, None)?;
+    let omen = pool
+        .annul_omens
+        .get(active_omen.native_id())
+        .ok_or(Block::OmenEvidenceUnavailable)?;
+    let eligible = preview
+        .removals
+        .iter()
+        .filter(|row| {
+            pool.entries
+                .get(&row.id)
+                .is_some_and(|e| e.affix.side == active_omen.side())
+        })
+        .collect::<Vec<_>>();
+    let [only] = eligible.as_slice() else {
+        return Err(Block::OmenSideNotSingleton {
+            side: active_omen.side(),
+            removable: eligible.len(),
+        });
+    };
+    let applied = choose_extended(
+        pool,
+        item,
+        ExtendedOperation::Annulment,
+        Some(&only.id),
+        None,
+    )?;
+    Ok(SingletonOmenBranch {
+        after: applied.after,
+        removed: (*only).clone(),
+        omen: omen.clone(),
+        annulment: preview.provenance.currency,
+    })
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Hazard {
     Vaal,
@@ -1141,6 +1276,7 @@ mod tests {
             category: "Wands".into(),
             native_pool_id: "test".into(),
             entries: rows.into(),
+            annul_omens: BTreeMap::new(),
             currencies: CURRENCIES
                 .into_iter()
                 .map(|id| {

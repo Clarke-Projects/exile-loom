@@ -63,3 +63,25 @@ Verify: `cargo test --offline -p crafting`, including a real Bone Wand pool
 519 chain at ilvl 80, tier 8 excluded at 79, full Rare Chaos, replacement-repeat
 boundary, no silent over-cap/double-group actions, and corruption/mirror/special
 locks. GTK integration is separate.
+
+### Singleton active Annulment Omen recipe
+
+For ordinary unlocked Magic or Rare equipment only, the inspected source may
+force one removal when one and only one explicit on the selected side is
+eligible. The 1.0.0.4 native `base-items.sqlite` descriptions for
+`Metadata/Items/Currency/OmenOnAnnulRemovePrefixes` (Sinistral),
+`Metadata/Items/Currency/OmenOnAnnulRemoveSuffixes` (Dextral) and
+`Metadata/Items/Currency/CurrencyRemoveMod` (standard Orb of Annulment) are
+verified at load. The caller must explicitly assert that the named Omen
+is the sole active crafting Omen for that step. This is not a reading of
+actual inventory, and it is not a probability that the player can apply it.
+
+Portable recipe schema 2 records `activeOmen` alongside the exact Annulment
+currency ID and before/after affix identity and rolls. Existing schema 1
+recipes are unchanged. Validated replay produces one Omen plus one Annulment
+of simulated spend for each successful singleton step. A blocked or invalid
+whole replay produces no result, no spend receipt, and no mutations. Zero
+or multiple eligible on the side, special or unknown modifiers, or a stale
+source remain blocked. No selection probabilities or range distributions
+are inferred. This change adds the core/import path, not a new Workbench
+control to author an Omen step.
