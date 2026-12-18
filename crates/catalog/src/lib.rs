@@ -440,6 +440,13 @@ pub fn search(release: &Path, module: Module, query: &str) -> Result<Vec<Entry>>
         })?
         .collect::<rusqlite::Result<_>>()?)
 }
+/// Internal placeholder names remain available to raw catalog readers and
+/// saved item resolution, but are never offered for a new player selection.
+pub fn player_equipment_name(name: &str) -> bool {
+    let n = name.trim_start().as_bytes();
+    !n.get(..4).is_some_and(|p| p.eq_ignore_ascii_case(b"[DNT"))
+}
+
 /// Item identity and pinned details for the slot-aware Equipment picker.
 pub fn equipment_picker_entries(release: &Path, module: Module) -> Result<Vec<Entry>> {
     if !matches!(module, Module::Bases | Module::Uniques) {
@@ -447,9 +454,12 @@ pub fn equipment_picker_entries(release: &Path, module: Module) -> Result<Vec<En
     }
     let c = read_only(&release.join(module.file()))?;
     let mut q = c.prepare(
-        "SELECT id,name,category,detail_json FROM entries ORDER BY name COLLATE NOCASE,id",
+        "SELECT id,name,category,detail_json FROM entries
+         WHERE substr(ltrim(name),1,4) <> '[DNT' COLLATE NOCASE
+         AND (?1 = 0 OR json_extract(detail_json,'$.state') = 'released')
+         ORDER BY name COLLATE NOCASE,id",
     )?;
-    Ok(q.query_map([], |r| {
+    Ok(q.query_map([module == Module::Bases], |r| {
         Ok(Entry {
             id: r.get(0)?,
             name: r.get(1)?,

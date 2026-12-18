@@ -61,6 +61,7 @@ struct Screen {
     second: gtk::ToggleButton,
     updating: Cell<bool>,
     search_hint: RefCell<Option<String>>,
+    action_status: gtk::Label,
     request: Cell<u64>,
 }
 fn pick_catalog(release: &std::path::Path) -> Result<Vec<OptionRow>, String> {
@@ -98,7 +99,9 @@ fn pick_catalog(release: &std::path::Path) -> Result<Vec<OptionRow>, String> {
                     detail["requirements"]["level"].as_u64(),
                 )
             };
-            if let Some(class) = GearClass::from_base_category(&category) {
+            if let Some(class) = GearClass::from_base_category(&category)
+                && catalog::player_equipment_name(&base_name)
+            {
                 out.push(OptionRow {
                     id: entry.id,
                     name: entry.name,
@@ -202,6 +205,10 @@ pub fn page(
     edit_area.set_widget_name("equipment-inline-editor-pane");
     let editor = vertical(8);
     let preview = vertical(0);
+    let action_status = note("");
+    action_status.set_widget_name("inline-item-action-status");
+    action_status.set_visible(false);
+    edit_area.append(&action_status);
     edit_area.append(&editor);
     edit_area.append(&preview);
     right.append(&edit_area);
@@ -236,6 +243,7 @@ pub fn page(
         second: second.clone(),
         updating: Cell::new(false),
         search_hint: RefCell::default(),
+        action_status,
         request: Cell::new(0),
     });
     deck.set_widget_name("inline-equipment-deck");
@@ -395,6 +403,11 @@ impl Screen {
                     || s.ctrl.snapshot().weapon_view != set
                     || equipped_id(&s.ctrl, slot) != before
                 {
+                    if s.request.get() == token {
+                        s.show_item_action(
+                            "Item not equipped: slot, set or item changed while checking.",
+                        );
+                    }
                     return;
                 }
                 let doc = match &loaded {
@@ -413,6 +426,7 @@ impl Screen {
                             Err(e) => {
                                 if let Some(status) = status.upgrade() {
                                     status.set_text(&e.to_string());
+                                    s.show_item_action(&format!("Item not equipped: {e}"));
                                 }
                                 if let Some(b) = b.upgrade() {
                                     b.set_sensitive(true);
@@ -428,12 +442,36 @@ impl Screen {
                     None => w.equip_base(slot, Some(&id), r),
                 }) {
                     Ok(()) => {
+                        let name = Catalog::new(s.ctrl.release())
+                            .gear_record(slot, &id)
+                            .and_then(|r| r["name"].as_str().map(str::to_owned))
+                            .unwrap_or_else(|| id.clone());
+                        let readback = equipped_id(&s.ctrl, slot).as_deref() == Some(id.as_str());
+                        if readback {
+                            let context = if matches!(slot, Slot::MainHand | Slot::OffHand) {
+                                format!(" · Set {}", if set == 2 { "II" } else { "I" })
+                            } else {
+                                String::new()
+                            };
+                            let suffix = if matches!(&loaded, Some(Err(_))) {
+                                " · base saved; the modifier pool could not be loaded."
+                            } else {
+                                "."
+                            };
+                            s.show_item_action(&format!(
+                                "Equipped {name} in {}{context}{suffix}",
+                                slot_name(slot)
+                            ));
+                        } else {
+                            s.show_item_action("Save returned without the expected item. Reopen this build before editing.");
+                        }
                         s.search_hint.replace(hint.clone());
                         s.redraw();
                     }
                     Err(error) => {
                         if let Some(status) = status.upgrade() {
                             status.set_text(&error.to_string());
+                            s.show_item_action(&format!("Item not equipped: {error}"));
                         }
                         if let Some(b) = b.upgrade() {
                             b.set_sensitive(true);
@@ -451,6 +489,7 @@ impl Screen {
             apply(Some(Ok(pool)));
             return;
         }
+        self.show_item_action("Checking the selected item’s prefix and suffix pool…");
         status.set_text("Checking the item's prefix and suffix pool…");
         button.set_sensitive(false);
         let (tx, rx) = mpsc::channel();
@@ -466,7 +505,9 @@ impl Screen {
             }
             match rx.try_recv() {
                 Ok(value) => apply(Some(value.map(Rc::new))),
-                Err(mpsc::TryRecvError::Disconnected) => apply(None),
+                Err(mpsc::TryRecvError::Disconnected) => {
+                    apply(Some(Err("Equipment verification worker stopped.".into())))
+                }
                 Err(mpsc::TryRecvError::Empty) => return gtk::glib::ControlFlow::Continue,
             }
             gtk::glib::ControlFlow::Break
@@ -709,6 +750,19 @@ impl Screen {
         });
         self.picker(&b, slot);
         if let Some(id) = equipped_id(&self.ctrl, slot) {
+            if Catalog::new(self.ctrl.release())
+                .gear_record(slot, &id)
+                .is_some_and(|r| {
+                    r["name"]
+                        .as_str()
+                        .is_some_and(|n| !catalog::player_equipment_name(n))
+                        || r["baseName"]
+                            .as_str()
+                            .is_some_and(|n| !catalog::player_equipment_name(n))
+                })
+            {
+                b.append(&note("This saved item has an internal catalog name. It is retained for review but is not offered for new equipment choices."));
+            }
             let changed: Rc<dyn Fn()> = {
                 let e = Rc::downgrade(self);
                 Rc::new(move || {
@@ -732,6 +786,10 @@ impl Screen {
         }
         replace(&self.editor, &b);
         self.redraw_preview();
+    }
+    fn show_item_action(&self, message: &str) {
+        self.action_status.set_text(message);
+        self.action_status.set_visible(!message.is_empty());
     }
     fn has_bow(&self) -> bool {
         equipped_id(&self.ctrl, Slot::MainHand)
@@ -1076,9 +1134,15 @@ fn bind_picker(
         let has_bow = slot == Slot::OffHand && e.upgrade().is_some_and(|s| s.has_bow());
         p.results.connect_row_selected(move |_, row| {
             let item = row.and_then(|r| shown.borrow().get(r.index() as usize).cloned());
+            let live = e.upgrade().and_then(|s| equipped_id(&s.ctrl, slot));
+            let already = item.as_ref().is_some_and(|r| live.as_ref() == Some(&r.id));
             if let Some(status) = status.upgrade() {
-                status.set_text(if slot == Slot::OffHand && !has_bow && item.as_ref().is_some_and(|i| i.class == GearClass::Quiver) {
+                status.set_text(if already {
+                    "This item is already equipped in the selected slot."
+                } else if slot == Slot::OffHand && !has_bow && item.as_ref().is_some_and(|i| i.class == GearClass::Quiver) {
                     "You can equip this quiver now. Its stats aren’t counted until this set has a bow."
+                } else if item.is_none() {
+                    "Choose an eligible item first."
                 } else {
                     ""
                 });
@@ -1100,15 +1164,20 @@ fn bind_picker(
             let (Some(s), Some(l)) = (e.upgrade(), l.upgrade()) else {
                 return;
             };
-            let Some(row) = l.selected_row() else { return };
+            let Some(row) = l.selected_row() else {
+                s.show_item_action("Choose an eligible item first.");
+                return;
+            };
             let Some(id) = shown
                 .borrow()
                 .get(row.index() as usize)
                 .map(|x| x.id.clone())
             else {
+                s.show_item_action("That item is no longer available. Choose it again.");
                 return;
             };
             if equipped_id(&s.ctrl, slot).as_deref() == Some(id.as_str()) {
+                s.show_item_action("That item is already equipped in this slot.");
                 return;
             }
             if let Some(status) = status.upgrade() {
@@ -1176,6 +1245,19 @@ fn bind_picker(
                     let result = crafting::workbench::portable::read(&path)
                         .map_err(|e| e.to_string())
                         .and_then(|v| {
+                            if v["item"]["base"]
+                                .as_str()
+                                .and_then(|id| Catalog::new(s.ctrl.release()).gear_record(slot, id))
+                                .is_some_and(|r| {
+                                    r["name"]
+                                        .as_str()
+                                        .is_some_and(|n| !catalog::player_equipment_name(n))
+                                })
+                            {
+                                return Err(
+                                    "Internal catalog bases cannot be newly equipped.".into()
+                                );
+                            }
                             s.ctrl
                                 .edit(|w, r| w.equip_craft(slot, &v, r))
                                 .map_err(|e| e.to_string())
@@ -1292,6 +1374,82 @@ mod tests {
             .save_to_png(std::path::Path::new(&dir).join(format!("{name}.png")))
             .unwrap();
     }
+    #[test]
+    fn player_picker_excludes_internal_names_but_raw_catalog_retains_them() {
+        let path = catalog::default_release();
+        for module in [Module::Bases, Module::Uniques] {
+            assert!(
+                catalog::equipment_picker_entries(&path, module)
+                    .unwrap()
+                    .iter()
+                    .all(|e| catalog::player_equipment_name(&e.name))
+            );
+        }
+        let hidden = catalog::search(&path, Module::Bases, "[DNT]").unwrap();
+        assert!(
+            hidden
+                .iter()
+                .any(|e| !catalog::player_equipment_name(&e.name))
+        );
+        assert!(
+            pick_catalog(&path)
+                .unwrap()
+                .iter()
+                .any(|row| row.name == "Bone Wand")
+        );
+    }
+
+    #[test]
+    #[ignore = "requires a local GTK display"]
+    fn native_use_item_reports_saved_selection_after_redraw() {
+        gtk::init().unwrap();
+        let store = Rc::new(Store::memory().unwrap());
+        let build = store
+            .create("Equipment notice QA", "Witch", "", false)
+            .unwrap();
+        let release = catalog::default_release();
+        let ctrl = Controller::open(&build, &release, store.clone(), Rc::new(|_| {})).unwrap();
+        let p = page(build.clone(), ctrl, None, None);
+        let win = gtk::Window::builder()
+            .child(&p)
+            .default_width(1280)
+            .default_height(900)
+            .build();
+        crate::build_view::install_theme(&win);
+        win.present();
+        let query = wait::<gtk::SearchEntry>(&p, "inline-item-search");
+        query.set_text("[DNT]");
+        query.emit_by_name::<()>("activate", &[]);
+        let choose = wait::<gtk::Button>(&p, "inline-use-item");
+        assert!(!choose.is_sensitive());
+        assert!(has_text(&p, "0 eligible"));
+        query.set_text("Bone Wand");
+        query.emit_by_name::<()>("activate", &[]);
+        assert!(choose.is_sensitive());
+        choose.emit_clicked();
+        let start = std::time::Instant::now();
+        loop {
+            while glib::MainContext::default().pending() {
+                glib::MainContext::default().iteration(false);
+            }
+            if has_text(&p, "Equipped Bone Wand in Main hand · Set I.") {
+                break;
+            }
+            assert!(start.elapsed() < Duration::from_secs(30));
+            std::thread::sleep(Duration::from_millis(12));
+        }
+        let status = wait::<gtk::Label>(&p, "inline-item-action-status");
+        assert!(status.is_mapped());
+        let (_, workspace) = store.load_workspace(build.id, &release).unwrap().unwrap();
+        assert_eq!(
+            workspace.loadout.equipped(Slot::MainHand),
+            Some("Metadata/Items/Weapons/OneHandWeapons/Wands/FourWand2")
+        );
+        assert!(!wait::<gtk::Button>(&p, "inline-use-item").is_sensitive());
+        capture(&win, "equipment-action-feedback");
+        win.close();
+    }
+
     #[test]
     #[ignore = "requires a local GTK display"]
     fn native_runeforged_inline_equipment_matches_html_actions() {
