@@ -1,7 +1,7 @@
 app-id: io.github.demonmagus.Planner
-runtime: org.freedesktop.Platform
-runtime-version: '24.08'
-sdk: org.freedesktop.Sdk
+runtime: org.gnome.Platform
+runtime-version: '50'
+sdk: org.gnome.Sdk
 command: exile-loom
 finish-args:
   # GUI: Wayland + X11 fallback + GPU for GTK4 rendering.
@@ -21,10 +21,15 @@ modules:
   - name: exile-loom
     buildsystem: simple
     build-commands:
-      - install -Dm755 files/bin/desktop /app/bin/exile-loom
-      - install -Dm755 files/bin/demon-planner-mcp /app/bin/demon-planner-mcp
-      - cp -r files/data /app/data
-      - cp -r files/assets /app/assets
-      - install -Dm644 files/io.github.demonmagus.Planner.desktop /app/share/applications/io.github.demonmagus.Planner.desktop
-      - install -Dm644 files/icon.svg /app/share/icons/hicolor/scalable/apps/io.github.demonmagus.Planner.svg
-      - install -Dm644 files/io.github.demonmagus.Planner.metainfo.xml /app/share/metainfo/io.github.demonmagus.Planner.metainfo.xml
+      # A `dir` source copies the CONTENTS of files/ to the build-dir root
+      # (verified empirically 2026-12-18), so paths here carry no files/ prefix.
+      - install -Dm755 bin/desktop /app/bin/exile-loom
+      - install -Dm755 bin/demon-planner-mcp /app/bin/demon-planner-mcp
+      - cp -r data /app/data
+      - cp -r assets /app/assets
+      - install -Dm644 io.github.demonmagus.Planner.desktop /app/share/applications/io.github.demonmagus.Planner.desktop
+      - install -Dm644 icon.svg /app/share/icons/hicolor/scalable/apps/io.github.demonmagus.Planner.svg
+      - install -Dm644 io.github.demonmagus.Planner.metainfo.xml /app/share/metainfo/io.github.demonmagus.Planner.metainfo.xml
+    sources:
+      - type: dir
+        path: files
