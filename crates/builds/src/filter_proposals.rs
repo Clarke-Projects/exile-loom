@@ -67,7 +67,7 @@ pub fn parse_filter_spec(value: &Value) -> Result<Value, String> {
         .ok_or("A filter proposal spec must be a JSON object.".to_owned())?;
     for key in obj.keys() {
         match key.as_str() {
-            "schema" | "kind" | "target" | "text" | "agent_note" => {}
+            "schema" | "kind" | "target" | "text" | "agent_note" | "ops" => {}
             other => {
                 return Err(format!(
                     "Unknown field \"{other}\"; a filter proposal accepts schema, kind, target, text and agent_note only."
@@ -115,8 +115,114 @@ pub fn parse_filter_spec(value: &Value) -> Result<Value, String> {
     if !path.is_file() {
         return Err(format!("Target \"{target}\" is not a regular file."));
     }
+    let ops = parse_ops(obj.get("ops"))?;
     let note = obj.get("agent_note").and_then(Value::as_str).unwrap_or("");
-    Ok(json!({"target": target, "text": text, "agent_note": note}))
+    Ok(json!({"target": target, "text": text, "agent_note": note, "ops": ops}))
+}
+
+fn u64_field(o: &serde_json::Map<String, Value>, key: &str, i: usize) -> Result<u64, String> {
+    o.get(key)
+        .and_then(Value::as_u64)
+        .ok_or_else(|| format!("ops[{i}] is missing or has a non-integer \"{key}\"."))
+}
+
+fn str_field(o: &serde_json::Map<String, Value>, key: &str, i: usize) -> Result<String, String> {
+    o.get(key)
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned)
+        .ok_or_else(|| format!("ops[{i}] is missing or has an empty \"{key}\"."))
+}
+
+/// Strict op-shape parse. Every field is required and typed; unknown ops are
+/// refused with the full supported list — never guessed.
+fn parse_ops(value: Option<&Value>) -> Result<Vec<Value>, String> {
+    let Some(Value::Array(list)) = value else {
+        return match value {
+            None => Ok(Vec::new()),
+            Some(_) => Err("\"ops\" must be an array of rule operations.".to_owned()),
+        };
+    };
+    let mut out = Vec::new();
+    for (i, op) in list.iter().enumerate() {
+        let o = op
+            .as_object()
+            .ok_or_else(|| format!("ops[{i}] must be an object."))?;
+        let kind = o
+            .get("op")
+            .and_then(Value::as_str)
+            .ok_or_else(|| format!("ops[{i}] is missing \"op\"."))?;
+        match kind {
+            "set_action" => out.push(json!({"op": kind,
+                "rule_line": u64_field(o, "rule_line", i)?,
+                "action": str_field(o, "action", i)?})),
+            "set_directive" => out.push(json!({"op": kind,
+                "rule_line": u64_field(o, "rule_line", i)?,
+                "name": str_field(o, "name", i)?,
+                "value": str_field(o, "value", i)?})),
+            "remove_directive" => out.push(json!({"op": kind,
+                "rule_line": u64_field(o, "rule_line", i)?,
+                "name": str_field(o, "name", i)?})),
+            "move_rule" => out.push(json!({"op": kind,
+                "from": u64_field(o, "from", i)?,
+                "to": u64_field(o, "to", i)?})),
+            "duplicate_rule" | "delete_rule" => out.push(json!({"op": kind,
+                "rule_line": u64_field(o, "rule_line", i)?})),
+            other => {
+                return Err(format!(
+                    "ops[{i}] has unknown op \"{other}\"; v1.1 supports set_action, set_directive, remove_directive, move_rule, duplicate_rule, delete_rule."
+                ));
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// Replay rule operations over the base text, sequentially. Every failure
+/// comes back with the filters crate's exact reason; nothing is guessed and
+/// nothing is written.
+pub fn apply_filter_ops(base: &str, ops: &Value) -> Result<String, String> {
+    let mut text = base.to_owned();
+    let list = ops.as_array().cloned().unwrap_or_default();
+    for (i, op) in list.iter().enumerate() {
+        let kind = op["op"].as_str().unwrap_or_default();
+        let line = op["rule_line"].as_u64().unwrap_or(0) as usize;
+        let result = match kind {
+            "set_action" => {
+                let action = match op["action"].as_str().unwrap_or_default() {
+                    "Show" => filters::Action::Show,
+                    "Hide" => filters::Action::Hide,
+                    other => {
+                        return Err(format!(
+                            "ops[{i}] has unknown action \"{other}\"; use Show or Hide."
+                        ));
+                    }
+                };
+                filters::controls::set_action(&text, line, action)
+            }
+            "set_directive" => filters::controls::set_directive(
+                &text,
+                line,
+                op["name"].as_str().unwrap_or_default(),
+                op["value"].as_str().unwrap_or_default(),
+            ),
+            "remove_directive" => filters::controls::remove_directive(
+                &text,
+                line,
+                op["name"].as_str().unwrap_or_default(),
+            ),
+            "move_rule" => filters::controls::move_rule(
+                &text,
+                op["from"].as_u64().unwrap_or(0) as usize,
+                op["to"].as_u64().unwrap_or(0) as usize,
+            ),
+            "duplicate_rule" => filters::controls::duplicate_rule(&text, line),
+            "delete_rule" => filters::controls::delete_rule(&text, line),
+            other => return Err(format!("ops[{i}] has unknown op \"{other}\".")),
+        };
+        text = result.map_err(|e| format!("ops[{i}] ({kind}) was refused: {e}"))?;
+    }
+    Ok(text)
 }
 
 /// Validate proposed filter text without touching any file: parse it and
@@ -148,6 +254,21 @@ pub fn submit_filter(dir: &Path, spec: &Value, client: &str) -> Result<Value, St
     // Re-check the cap against the CURRENT file too (an approved proposal
     // swaps bytes; a 5 MB existing file is a smell the owner should see).
     let current_len = std::fs::metadata(&target).map(|m| m.len()).unwrap_or(0);
+    // Rule operations (v1.1) replay over the base text before anything is
+    // stored: the stored "text" is always the exact final bytes, and the
+    // ops stay recorded on the document for the owner's review.
+    let text = if payload["ops"].as_array().is_some_and(|a| !a.is_empty()) {
+        let final_text = apply_filter_ops(&text, &payload["ops"])?;
+        if final_text.len() > MAX_BYTES {
+            return Err(format!(
+                "The proposed rule operations produce text exceeding the {} byte cap.",
+                MAX_BYTES
+            ));
+        }
+        final_text
+    } else {
+        text
+    };
     let validation = validate_text(&text);
     let id = make_id();
     let doc = json!({
@@ -159,6 +280,7 @@ pub fn submit_filter(dir: &Path, spec: &Value, client: &str) -> Result<Value, St
         "client": client,
         "target": target,
         "text": text,
+        "ops": payload["ops"].clone(),
         "agent_note": payload["agent_note"].as_str().unwrap_or(""),
         "current_bytes": current_len,
         "validation": validation,
@@ -340,6 +462,45 @@ mod tests {
     }
 
     #[test]
+    fn rule_ops_replay_over_the_base_text() {
+        let dir = temp_inbox("ops");
+        let target = dir.join("ops.filter");
+        let base = "Show\n    Class \"Ring\"\nShow\n    ItemClass \"Amulet\"\n";
+        std::fs::write(&target, base).unwrap();
+        let spec = json!({"schema": SCHEMA, "kind": "filter",
+            "target": target.to_str().unwrap(), "text": base,
+            "ops": [{"op": "set_action", "rule_line": 3, "action": "Hide"}]});
+        let doc = submit_filter(&dir, &spec, "c").unwrap();
+        assert_eq!(
+            doc["text"],
+            json!("Show\n    Class \"Ring\"\nHide\n    ItemClass \"Amulet\"\n"),
+            "the stored text must be the exact final bytes after replay"
+        );
+        assert_eq!(doc["ops"].as_array().unwrap().len(), 1);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn bad_rule_line_and_bad_action_are_refused_with_exact_reasons() {
+        let dir = temp_inbox("ops-bad");
+        let target = dir.join("bad.filter");
+        let base = "Show\n    Class \"Ring\"\n";
+        std::fs::write(&target, base).unwrap();
+        let mut spec = json!({"schema": SCHEMA, "kind": "filter",
+            "target": target.to_str().unwrap(), "text": base,
+            "ops": [{"op": "set_action", "rule_line": 99, "action": "Hide"}]});
+        let err = submit_filter(&dir, &spec, "c").unwrap_err();
+        assert!(err.contains("refused"), "{err}");
+        spec["ops"] = json!([{"op": "set_action", "rule_line": 1, "action": "Wear"}]);
+        let err = submit_filter(&dir, &spec, "c").unwrap_err();
+        assert!(err.contains("unknown action"), "{err}");
+        spec["ops"] = json!([{"op": "teleport", "rule_line": 1}]);
+        let err = submit_filter(&dir, &spec, "c").unwrap_err();
+        assert!(err.contains("unknown op"), "{err}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn valid_proposal_is_stored_with_honest_validation() {
         let dir = temp_inbox("valid");
         let target = dir.join("mine.filter");
@@ -365,9 +526,9 @@ mod tests {
         let err = submit_filter(&dir, &spec("/nonexistent/x.filter", "Show\n"), "c").unwrap_err();
         assert!(err.contains("does not exist"), "{err}");
         let mut bad = spec(dir.join("nope.filter").to_str().unwrap(), "Show\n");
-        bad["ops"] = json!([]);
+        bad["teleport"] = json!(true);
         let err = submit_filter(&dir, &bad, "c").unwrap_err();
-        assert!(err.contains("Unknown field \"ops\""), "{err}");
+        assert!(err.contains("Unknown field \"teleport\""), "{err}");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

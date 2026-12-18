@@ -232,11 +232,13 @@ fn tools(lookup: bool, without_calculations: bool, builds: bool) -> Value {
             "Read a proposal's status (pending, approved, rejected, applied, failed) and the recorded owner decision.",
             json!({"proposal_id":{"type":"string","minLength":1,"maxLength":96}}), json!(["proposal_id"])));
         list.push(tool("validate_filter",
-            "Dry-run loot-filter text against the filters parser and record lint diagnostics. Writes nothing.",
-            json!({"target":{"type":"string","minLength":1},"text":{"type":"string"}}), json!(["target","text"])));
+            "Dry-run loot-filter text (optionally with rule operations replayed over it) against the filters parser and linter. Writes nothing.",
+            json!({"target":{"type":"string","minLength":1},"text":{"type":"string"},"ops":{"type":"array","maxItems":64,"items":{"type":"object"}}}), json!(["target","text"])));
         list.push(tool_annotated("propose_filter",
             "Submit a complete loot-filter replacement proposal to the owner's inbox. The owner approves or rejects it in the app; nothing is applied without that approval. Filter auto-approval is deliberately not wired yet; applying keeps a .bak backup and swaps the text atomically.",
-            json!({"target":{"type":"string","minLength":1},"text":{"type":"string"},"agent_note":{"type":"string","maxLength":500}}),
+            json!({"target":{"type":"string","minLength":1},"text":{"type":"string"},
+                "agent_note":{"type":"string","maxLength":500},
+                "ops":{"type":"array","maxItems":64,"items":{"type":"object"}}}),
             json!(["target","text"]), false));
         list.push(tool(
             "get_filter_proposal",
@@ -539,22 +541,32 @@ impl Server {
                         }
                     }
                     Some("validate_filter") if self.builds_ready() => {
-                        if !only(&a, &["target", "text"]) {
+                        if !only(&a, &["target", "text", "ops"]) {
                             return Some(err(
                                 id,
                                 -32602,
-                                "validate_filter accepts only: target, text.",
+                                "validate_filter accepts only: target, text, ops.",
                             ));
                         }
-                        let target = a["target"].as_str().unwrap_or_default();
+                        let target = a.get("target").and_then(Value::as_str).unwrap_or_default();
+                        let base = a.get("text").and_then(Value::as_str).unwrap_or_default();
+                        let ops = a.get("ops").cloned().unwrap_or(Value::Null);
+                        let text = if ops.as_array().is_some_and(|v| !v.is_empty()) {
+                            match builds::filter_proposals::apply_filter_ops(base, &ops) {
+                                Ok(t) => t,
+                                Err(e) => return Some(tool_error(&e)),
+                            }
+                        } else {
+                            base.to_owned()
+                        };
                         tool_result(
-                            json!({"validation": builds::filter_proposals::validate_filter_text(a["text"].as_str().unwrap_or_default()),
+                            json!({"validation": builds::filter_proposals::validate_filter_text(&text),
                             "target_exists": std::fs::metadata(target).map(|m| m.is_file()).unwrap_or(false),
                             "note": "Dry run: nothing was written. lint_errors > 0 will be shown to the owner as warnings on the proposal."}),
                         )
                     }
                     Some("propose_filter") if self.builds_ready() => {
-                        if !only(&a, &["target", "text", "agent_note"]) {
+                        if !only(&a, &["target", "text", "agent_note", "ops"]) {
                             return Some(err(
                                 id,
                                 -32602,
@@ -591,12 +603,14 @@ impl Server {
                             builds::filter_proposals::inbox_dir(self.builds_db.as_ref().unwrap());
                         match builds::filter_proposals::get(
                             &dir,
-                            a["proposal_id"].as_str().unwrap_or_default(),
+                            a.get("proposal_id")
+                                .and_then(Value::as_str)
+                                .unwrap_or_default(),
                         ) {
                             Ok(Some(doc)) => tool_result(json!({"proposal": doc})),
                             Ok(None) => tool_error(&format!(
                                 "Proposal \"{}\" does not exist.",
-                                a["proposal_id"].as_str().unwrap_or("")
+                                a.get("proposal_id").and_then(Value::as_str).unwrap_or("")
                             )),
                             Err(e) => tool_error(&e),
                         }

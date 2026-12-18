@@ -297,11 +297,12 @@ fn filter_tools_round_trip_over_the_wire() {
         json!(id),
         "{g}"
     );
-    // Unknown fields are refused by name, over the wire.
+    // Unknown fields are refused by name, over the wire. (ops is a legal
+    // field since the rule-ops batch; the probe must use a truly unknown one.)
     let bad = wire.call(
         5,
         "propose_filter",
-        json!({"target": filter.to_str().unwrap(), "text": "Show\n", "ops": []}),
+        json!({"target": filter.to_str().unwrap(), "text": "Show\n", "teleport": true}),
     );
     // The wire-level field guard rejects unknown fields before the engine
     // parse, so the tool error names the accepted fields.
