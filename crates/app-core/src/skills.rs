@@ -215,6 +215,7 @@ fn catalog_groups(
                     name: part,
                     minimum,
                     maximum,
+                    typed_damage: Vec::new(),
                     average: None,
                     dps,
                     dps_kind,

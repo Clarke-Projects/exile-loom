@@ -151,6 +151,44 @@ def verified_dual_damage(raw_sets, pos, label, part):
     return (100 + penalty) * 100
 
 
+CONVERT_PREFIX = "active_skill_base_physical_damage_%_to_convert_to_"
+CONVERT_TYPES = ("fire", "cold", "lightning", "chaos")
+CONVERT_IDS = {CONVERT_PREFIX + name: name for name in CONVERT_TYPES}
+
+
+def verified_conversion(raw_sets, pos, label, part, shared_conversion):
+    """Only static component-local one-step conversion proven from both inputs."""
+    if shared_conversion or pos > len(raw_sets):
+        return None
+    raw = raw_sets[pos - 1]
+    if raw.get("label") and raw["label"][1] != label:
+        return None
+    keys = CONVERSION.findall(part)
+    if not keys or any(key[1:-1] not in CONVERT_IDS for key in keys):
+        return None
+    relevant = [
+        stat for stat in raw.get("static", {}).get("stats", [])
+        if stat and CONVERSION.fullmatch('"' + stat.get("id", "") + '"')
+    ]
+    if any(stat["id"] not in CONVERT_IDS for stat in relevant):
+        return None
+    if any(
+        stat and CONVERSION.fullmatch('"' + stat.get("id", "") + '"')
+        for level in raw["per_level"].values()
+        for stat in level.get("stats", [])
+    ):
+        return None
+    lua = re.findall(r'\{ "(' + re.escape(CONVERT_PREFIX) + r'[a-z]+)", (\d+) \}', part)
+    values = {stat["id"]: stat.get("value") for stat in relevant}
+    if len(relevant) != len(values) or len(lua) != len(keys) or len(lua) != len(values):
+        return None
+    if values != {key: int(n) for key, n in lua}:
+        return None
+    if any(not isinstance(n, int) or not 1 <= n <= 100 for n in values.values()) or sum(values.values()) > 100:
+        return None
+    return {CONVERT_IDS[key]: n * 100 for key, n in values.items()}
+
+
 def reviewed_parts(body, raw_sets):
     statsets = direct_table(body, 1, "statSets")
     if statsets is None:
@@ -182,6 +220,9 @@ def reviewed_parts(body, raw_sets):
             "label": label, "levels_bps": levels,
             "converts_damage": shared_conversion or bool(CONVERSION.search(part)),
         }
+        conversion = verified_conversion(raw_sets, pos, label, part, shared_conversion)
+        if conversion is not None:
+            row["physical_conversion_bps"] = conversion
         dual = verified_dual_damage(raw_sets, pos, label, part)
         if dual is not None:
             row["dual_each_hand_bps"] = dual
@@ -259,3 +300,5 @@ if __name__ == "__main__":
     print(f"{len(result['rows'])} exact gems · {sum(len(v['parts']) for v in result['rows'].values())} verified hit components")
 
     print(sum("dual_each_hand_bps" in p for v in result["rows"].values() for p in v["parts"]), "independently verified both-hand components")
+
+    print(sum("physical_conversion_bps" in p for v in result["rows"].values() for p in v["parts"]), "independently verified Physical conversion components")

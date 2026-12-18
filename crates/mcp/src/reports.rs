@@ -168,10 +168,13 @@ fn skill_damage(v: &Value, native_catalog: Option<&std::path::Path>) -> Value {
                 RateKind::CastsPerSecond => "castsPerSecond",
                 RateKind::ActionsPerSecond => "actionsPerSecond",
             });
+            let typed: Vec<_> = p.typed_damage.iter().map(|d|
+                json!({"type":d.kind.label(),"shareBasisPoints":d.share_bps,"hitRange":d.bounds})
+            ).collect();
             json!({"part":p.name,"hitRange":(!matches!(p.dps_kind, Some(DpsKind::BaseDamageOverTime | DpsKind::ScopedDamageOverTime))).then_some([p.minimum,p.maximum]),"averageHit":p.average,"averageHitWithCriticals":p.average.filter(|_| p.crit_chance.is_some()),
                 "dps":p.dps,"dpsKind":dps_kind,"rate":p.rate,"rateKind":rate_kind,
                 "manaPerUse":p.mana_per_use,"criticalChancePercent":p.crit_chance,
-                "criticalDamageBonusPercent":p.crit_bonus,"note":p.note})
+                "criticalDamageBonusPercent":p.crit_bonus,"typedDamage":(!typed.is_empty()).then_some(typed),"note":p.note})
         }).collect();
         json!({"skill":r.name,"skillId":r.group_id,"actor":actor,"effectiveLevel":r.effective_level,
             "count":r.count,"parts":parts,"sources":r.sources})

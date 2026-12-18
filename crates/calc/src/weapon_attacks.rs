@@ -3,6 +3,7 @@
 //! released RePoE effect IDs. No untested condition, conversion or cadence
 //! is used to infer a final hit or encounter DPS.
 use super::{Actor, Basis, PHYSICAL_MASTERY, SkillReport, hit, note_sources};
+use crate::skill_modifiers::DamageType;
 use serde_json::Value;
 use std::sync::LazyLock;
 
@@ -165,6 +166,99 @@ fn percentage(bps: u64) -> String {
     }
 }
 
+#[derive(Clone, Copy)]
+pub(super) struct AttackScaling {
+    pub untyped: f64,
+    pub typed: [f64; 5],
+}
+
+impl AttackScaling {
+    pub(super) fn from_inputs(
+        passives: &crate::skill_modifiers::HitModifiers,
+        equipment: &[Value],
+    ) -> (Self, Vec<String>) {
+        use DamageType::{Chaos, Cold, Fire, Lightning, Physical};
+        let mut wide = 0.;
+        let mut elemental = 0.;
+        let mut typed = [0.; 5];
+        let mut notes = Vec::new();
+        for item in equipment
+            .iter()
+            .filter(|item| item["catalog_base_units"] == true && active_equip_part(&item["slot"]))
+        {
+            for field in ["fixed_implicit_stats", "craft_stats", "socket_stats"] {
+                if field == "craft_stats" && item["craft_exact"] != true {
+                    continue;
+                }
+                for stat in item[field].as_array().into_iter().flatten() {
+                    let (Some(key), Some(n)) = (
+                        stat[0].as_str(),
+                        stat[1].as_f64().filter(|n| (-1000. ..=10000.).contains(n)),
+                    ) else {
+                        continue;
+                    };
+                    let dest = match key {
+                        "attack_damage_+%" | "damage_+%" => &mut wide,
+                        "elemental_damage_+%" | "elemental_damage_with_attack_skills_+%" => {
+                            &mut elemental
+                        }
+                        "physical_damage_+%" => &mut typed[Physical as usize],
+                        "fire_damage_+%" => &mut typed[Fire as usize],
+                        "cold_damage_+%" => &mut typed[Cold as usize],
+                        "lightning_damage_+%" => &mut typed[Lightning as usize],
+                        "chaos_damage_+%" => &mut typed[Chaos as usize],
+                        _ => continue,
+                    };
+                    *dest += n;
+                    notes.push(format!(
+                        "{}: {key} {n} · exact equipped attack modifier.",
+                        item["name"].as_str().unwrap_or("Equipped item")
+                    ));
+                }
+            }
+        }
+        let typed = DamageType::ALL.map(|ty| {
+            let elemental = if matches!(ty, Fire | Cold | Lightning) {
+                elemental
+            } else {
+                0.
+            };
+            passives.typed_attack_multiplier(ty, wide + typed[ty as usize] + elemental)
+        });
+        (
+            Self {
+                untyped: passives.attack_wide_multiplier_with(wide),
+                typed,
+            },
+            notes,
+        )
+    }
+
+    fn legacy(untyped: f64, physical: f64) -> Self {
+        Self {
+            untyped,
+            typed: [physical, untyped, untyped, untyped, untyped],
+        }
+    }
+
+    pub(super) fn modified(self) -> bool {
+        self.untyped != 1. || self.typed.into_iter().any(|n| n != 1.)
+    }
+}
+
+fn conversion_shares(source: &Value) -> Option<[u64; 5]> {
+    let source = source["physical_conversion_bps"].as_object()?;
+    let elements = ["fire", "cold", "lightning", "chaos"];
+    let mut shares = [10_000u64, 0, 0, 0, 0];
+    for (name, value) in source {
+        let index = elements.iter().position(|element| element == name)?;
+        let bps = value.as_u64().filter(|n| *n > 0)?;
+        shares[0] = shares[0].checked_sub(bps)?;
+        shares[index + 1] = bps;
+    }
+    Some(shares)
+}
+
 pub(super) fn evaluate(
     row: &'static Value,
     base_level: u64,
@@ -192,14 +286,13 @@ pub(super) fn evaluate_with_multiplier(
         if mastery { &[PHYSICAL_MASTERY] } else { &[] },
         main,
         equipment,
-        1.0,
-        physical_attack_multiplier,
+        AttackScaling::legacy(1.0, physical_attack_multiplier),
     )
 }
 
 /// Consume an already projected effective level from shared active-set inputs.
-/// Type-specific Physical increases must not scale converted components;
-/// only the independent untyped/Attack multiplier applies there.
+/// Intrinsic conversion precedes destination-type scaling: the retained
+/// Physical share still uses Physical increases; converted shares use their own type.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn evaluate_with_rank(
     row: &'static Value,
@@ -209,14 +302,13 @@ pub(super) fn evaluate_with_rank(
     modeled_supports: &[&str],
     main: Option<&Value>,
     equipment: &[Value],
-    attack_wide_multiplier: f64,
-    physical_attack_multiplier: f64,
+    scaling: AttackScaling,
 ) -> Result<SkillReport, &'static str> {
     if !(1..=40).contains(&level) {
         return Err("The effective attack level is outside its checked curve (up to level 40).");
     }
-    if [attack_wide_multiplier, physical_attack_multiplier]
-        .into_iter()
+    if std::iter::once(scaling.untyped)
+        .chain(scaling.typed)
         .any(|m| !(0.0..=100.0).contains(&m))
     {
         return Err("Invalid scoped attack multiplier.");
@@ -301,9 +393,10 @@ pub(super) fn evaluate_with_rank(
     } else {
         None
     };
-    if attack_wide_multiplier != 1.0 || physical_attack_multiplier != 1.0 {
+    if scaling.modified() {
         sources.push(format!(
-            "Reviewed additive modifiers before rounding: converted weapon-base references ×{attack_wide_multiplier:.2}; non-converting Physical components ×{physical_attack_multiplier:.2}."
+            "Reviewed attack increases: untyped ×{:.2}; non-converting Physical components ×{:.2}; Fire ×{:.2}; Cold ×{:.2}; Lightning ×{:.2}; Chaos ×{:.2}. Type-specific modifiers are applied only after a verified conversion.",
+            scaling.untyped, scaling.typed[0], scaling.typed[1], scaling.typed[2], scaling.typed[3], scaling.typed[4],
         ));
     }
     let mut parts = Vec::new();
@@ -326,10 +419,11 @@ pub(super) fn evaluate_with_rank(
             continue;
         };
         let conversion = source["converts_damage"].as_bool().unwrap_or(true);
+        let split = conversion_shares(source);
         let multiplier = if conversion {
-            attack_wide_multiplier
+            scaling.untyped
         } else {
-            physical_attack_multiplier
+            scaling.typed[0]
         };
         let penalty_bps = if offhand_range.is_some() {
             let Some(bps) = source["dual_each_hand_bps"]
@@ -343,12 +437,24 @@ pub(super) fn evaluate_with_rank(
         } else {
             10_000
         };
-        let direction = |base: f64| {
-            let value = base * bps as f64 / 10000. * multiplier * penalty_bps as f64 / 10000.;
-            (value + 8.0 * f64::EPSILON * value.abs().max(1.0)).round()
-        };
+        let round = |value: f64| (value + 8.0 * f64::EPSILON * value.abs().max(1.0)).round();
+        let base_hit = |base: f64| base * bps as f64 / 10000. * penalty_bps as f64 / 10000.;
         let mut add_part = |hand, [lo, hi]: [f64; 2]| {
-            let (low, high) = (direction(lo), direction(hi));
+            let scored = split.map(|shares| {
+                std::array::from_fn::<_, 5, _>(|i| {
+                    [lo, hi].map(|base| {
+                        round(base_hit(base) * shares[i] as f64 / 10000. * scaling.typed[i])
+                    })
+                })
+            });
+            let [low, high] = scored.map_or_else(
+                || [lo, hi].map(|base| round(base_hit(base) * multiplier)),
+                |ranges| {
+                    ranges
+                        .into_iter()
+                        .fold([0., 0.], |[lo, hi], [a, b]| [lo + a, hi + b])
+                },
+            );
             let mut part = hit(
                 format!("{label}{hand} · weapon-base hit"),
                 low,
@@ -364,14 +470,44 @@ pub(super) fn evaluate_with_rank(
             } else {
                 String::new()
             };
+            let scope = if let Some((shares, ranges)) = split.zip(scored) {
+                part.typed_damage = (0..5)
+                    .filter(|i| shares[*i] > 0)
+                    .map(|i| super::TypedDamage {
+                        kind: DamageType::ALL[i],
+                        share_bps: shares[i],
+                        bounds: ranges[i],
+                    })
+                    .collect();
+                let contributions = part
+                    .typed_damage
+                    .iter()
+                    .map(|d| {
+                        format!(
+                            "{} {} ({}–{})",
+                            percentage(d.share_bps),
+                            d.kind.label(),
+                            d.bounds[0],
+                            d.bounds[1]
+                        )
+                    })
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                format!("; verified intrinsic type split: {contributions}")
+            } else if conversion {
+                " before any unverified type conversion; only untyped/Attack increases applied"
+                    .into()
+            } else {
+                part.typed_damage = vec![super::TypedDamage {
+                    kind: DamageType::Physical,
+                    share_bps: 10_000,
+                    bounds: [low, high],
+                }];
+                String::new()
+            };
             part.note = Some(format!(
-                "{} × verified Physical weapon subtotal{}; unverified rolls, quality, crit and mitigation omitted. This component is separate; its activation or overlap is not assumed.{behaviour}",
+                "{} × verified Physical weapon subtotal{scope}; unverified rolls, quality, crit and mitigation omitted. This component is separate; its activation or overlap is not assumed.{behaviour}",
                 percentage(bps),
-                if conversion {
-                    " before its intrinsic conversion (no Physical-only bonus applied)"
-                } else {
-                    ""
-                },
             ));
             parts.push(part);
         };
@@ -519,15 +655,32 @@ mod tests {
         let molten =
             super::super::draft_from_equipment(MOLTEN, Some(20), &[], None, &[mace]).unwrap();
         assert_eq!(molten.parts.len(), 2);
-        for part in &molten.parts {
-            assert_eq!((part.minimum, part.maximum, part.dps), (106., 186., None));
-            assert!(
-                part.note
-                    .as_deref()
-                    .unwrap()
-                    .contains("before its intrinsic conversion")
-            );
-        }
+        let projectile = &molten.parts[0];
+        let shrapnel = &molten.parts[1];
+        // The two independently rounded type ranges sum to 185, not the
+        // old raw Physical-only scalar rounded once to 186.
+        assert_eq!(
+            (projectile.minimum, projectile.maximum, projectile.dps),
+            (106., 185., None)
+        );
+        assert!(
+            projectile
+                .note
+                .as_deref()
+                .unwrap()
+                .contains("verified intrinsic type split")
+        );
+        assert_eq!(
+            (shrapnel.minimum, shrapnel.maximum, shrapnel.dps),
+            (106., 186., None)
+        );
+        assert!(
+            shrapnel
+                .note
+                .as_deref()
+                .unwrap()
+                .contains("unverified type conversion")
+        );
         let bow = json!({"name":"Test bow","slot":"main","category":"Bows","catalog_base_units":true,
             "properties":{"physical_damage_min":20,"physical_damage_max":30}});
         let gas =
@@ -572,7 +725,7 @@ mod tests {
     }
 
     #[test]
-    fn precomputed_rank_does_not_double_count_levels_and_converted_hits_skip_physical_only() {
+    fn precomputed_rank_does_not_double_count_and_converted_hits_use_destination_types() {
         let mace = json!({"name":"Test mace","slot":"main","category":"Two Hand Maces","catalog_base_units":true,
             "properties":{"physical_damage_min":40,"physical_damage_max":70},
             "craft_exact":true, "craft_stats":[["attack_skill_gem_level_+",4,"already considered"]]});
@@ -586,23 +739,76 @@ mod tests {
             &[],
             Some(&mace),
             std::slice::from_ref(&mace),
-            1.2,
-            1.5,
+            AttackScaling::legacy(1.2, 1.5),
         )
         .unwrap();
         assert_eq!(adjusted.effective_level, 20);
-        for (reference, supported) in plain.parts.iter().zip(&adjusted.parts) {
-            assert_eq!(supported.minimum, 127.); // 40 × 2.65 × 1.2, excludes Physical-only
-            assert_eq!(reference.minimum, 106.);
-            assert!(
-                supported
-                    .note
-                    .as_deref()
-                    .unwrap()
-                    .contains("no Physical-only bonus")
-            );
-        }
+        let projectile = &adjusted.parts[0];
+        // 40 × 2.65: retain 40% Physical ×1.5 and convert 60% to Fire ×1.2.
+        assert_eq!(projectile.minimum, 140.);
+        assert_eq!(plain.parts[0].minimum, 106.);
+        assert!(projectile.note.as_deref().unwrap().contains("60% Fire (76"));
+        assert_eq!(adjusted.parts[1].minimum, 127.);
+        assert!(
+            adjusted.parts[1]
+                .note
+                .as_deref()
+                .unwrap()
+                .contains("unverified type conversion")
+        );
         assert!(adjusted.sources.iter().any(|s| s == "caller rank source"));
+    }
+
+    #[test]
+    fn exact_two_destination_conversion_scales_global_and_final_types_without_leakage() {
+        let p = crate::skill_modifiers::HitModifiers::from_passives(&[(
+            "typed fixture".into(),
+            vec![
+                "10% increased Attack Damage".into(),
+                "50% increased Physical Damage".into(),
+                "25% increased Fire Damage".into(),
+                "20% increased Elemental Damage".into(),
+                "100% increased Spell Damage".into(),
+            ],
+        )]);
+        let gear = [
+            json!({"name":"Exact ring","slot":"ring1","catalog_base_units":true,
+            "craft_exact":true, "craft_stats":[["attack_damage_+%",5],
+                ["elemental_damage_with_attack_skills_+%",5], ["cold_damage_+%",10],
+                ["spell_damage_+%",999], ["attack_damage_+%_when_on_low_life",999]]}),
+        ];
+        let (scaling, notes) = AttackScaling::from_inputs(&p, &gear);
+        assert_eq!(scaling.typed, [1.65, 1.65, 1.5, 1.4, 1.15]);
+        assert_eq!(notes.len(), 3);
+        let row = DATA["rows"]
+            .as_object()
+            .unwrap()
+            .values()
+            .find(|r| r["name"] == "Shattering Spite")
+            .unwrap();
+        let shares = conversion_shares(&row["parts"][0]).unwrap();
+        assert_eq!(shares, [2000, 4000, 0, 4000, 0]);
+        let category = row["weapon_categories"][0].as_str().unwrap();
+        let main = json!({"slot":"main","category":category,"catalog_base_units":true,
+            "properties":{"physical_damage_min":100,"physical_damage_max":100}});
+        let report =
+            evaluate_with_rank(row, 20, vec![], &[], &[], Some(&main), &[], scaling).unwrap();
+        let unconverted = row["parts"][0]["levels_bps"][19].as_f64().unwrap() / 100.;
+        let expected = (unconverted * 0.2 * 1.65).round()
+            + (unconverted * 0.4 * 1.65).round()
+            + (unconverted * 0.4 * 1.4).round();
+        assert_eq!(report.parts[0].minimum, expected);
+        let note = report.parts[0].note.as_deref().unwrap();
+        assert!(
+            note.contains("20% Physical")
+                && note.contains("40% Fire")
+                && note.contains("40% Lightning")
+        );
+        let breakdown = &report.parts[0].typed_damage;
+        assert_eq!(breakdown.len(), 3);
+        assert_eq!(breakdown.iter().map(|d| d.share_bps).sum::<u64>(), 10_000);
+        assert_eq!(breakdown.iter().map(|d| d.bounds[0]).sum::<f64>(), expected);
+        assert!(!note.contains("Cold"));
     }
 
     #[test]

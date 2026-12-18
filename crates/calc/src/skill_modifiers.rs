@@ -31,6 +31,26 @@ pub enum DamageType {
     Chaos,
 }
 
+impl DamageType {
+    pub const ALL: [Self; 5] = [
+        Self::Physical,
+        Self::Fire,
+        Self::Cold,
+        Self::Lightning,
+        Self::Chaos,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Physical => "Physical",
+            Self::Fire => "Fire",
+            Self::Cold => "Cold",
+            Self::Lightning => "Lightning",
+            Self::Chaos => "Chaos",
+        }
+    }
+}
+
 impl HitModifiers {
     pub fn from_passives(rows: &[(String, Vec<String>)]) -> Self {
         Self::from_allocated(
@@ -194,6 +214,14 @@ impl HitModifiers {
 
     pub fn physical_attack_multiplier(&self) -> f64 {
         self.multiplier(self.attack, DamageType::Physical)
+    }
+
+    pub(crate) fn attack_wide_multiplier_with(&self, gear: f64) -> f64 {
+        (1. + (self.global + self.attack + gear) / 100.).max(0.)
+    }
+
+    pub(crate) fn typed_attack_multiplier(&self, damage: DamageType, gear: f64) -> f64 {
+        self.multiplier(self.attack + gear, damage)
     }
 
     fn multiplier(&self, action: f64, damage: DamageType) -> f64 {

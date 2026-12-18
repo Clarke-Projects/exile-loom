@@ -44,12 +44,21 @@ pub enum DpsKind {
     ScopedDamageOverTime,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct TypedDamage {
+    pub kind: DamageType,
+    pub share_bps: u64,
+    pub bounds: [f64; 2],
+}
+
 #[derive(Clone, Debug)]
 pub struct PartReport {
     pub name: String,
     /// Pre-crit, pre-mitigation hit bounds.
     pub minimum: f64,
     pub maximum: f64,
+    /// Present only when the shown subtotal has verified per-type contributions.
+    pub typed_damage: Vec<TypedDamage>,
     /// Modeled crit-weighted mean, or raw midpoint for a base reference.
     pub average: Option<f64>,
     pub dps: Option<f64>,
@@ -288,6 +297,7 @@ pub fn base_reference(name_or_id: &str, level: u64) -> Option<SkillReport> {
         Some(PartReport {
             name: raw["label"].as_str()?.into(),
             minimum, maximum,
+            typed_damage: Vec::new(),
             average: Some((minimum + maximum) / 2.),
             dps: None, dps_kind: None, rate: None, rate_kind: None, mana_per_use: None,
             crit_chance: raw["tooltip"]["critChance"].as_f64(), crit_bonus: None,
@@ -926,7 +936,8 @@ fn draft_calculation(
         return Err("The draft contains a duplicate support.");
     }
     if let Some(attack) = weapon_attacks::curve(skill_id) {
-        let wide = passive_hits.attack_wide_multiplier();
+        let (scaling, gear_sources) =
+            weapon_attacks::AttackScaling::from_inputs(passive_hits, equipment);
         let physical = passive_hits.physical_attack_multiplier();
         let modeled: &[&str] = if effects.rank.is_some_and(|rank| {
             rank.sources
@@ -941,13 +952,12 @@ fn draft_calculation(
             weapon_attacks::evaluate_with_rank(
                 attack,
                 rank.effective,
-                rank.sources.clone(),
+                rank.sources.iter().cloned().chain(gear_sources).collect(),
                 supports,
                 modeled,
                 main_hand,
                 equipment,
-                wide,
-                physical,
+                scaling,
             )
         } else if physical != 1. {
             weapon_attacks::evaluate_with_multiplier(
@@ -958,7 +968,7 @@ fn draft_calculation(
         }
         .map(|mut report| {
             report.group_id = skill_id.into();
-            if wide != 1. || physical != 1. {
+            if scaling.modified() {
                 report.sources.push(
                     "Recognized unconditional passive lines (scope-filtered for this subtotal):"
                         .into(),
@@ -1407,6 +1417,7 @@ fn hit(name: String, minimum: f64, maximum: f64, average: Option<f64>) -> PartRe
         name,
         minimum,
         maximum,
+        typed_damage: Vec::new(),
         average,
         dps: None,
         dps_kind: None,

@@ -1735,6 +1735,7 @@ mod tests {
             .create("Shared spell QA", "Sorceress", "Stormweaver", false)
             .unwrap();
         let id_blade = id("Sunder");
+        let id_molten = id("Molten Blast");
         let id_spark = id("Spark");
         let id_buff = id("Wind Dancer");
         let warrior = Controller::open(&attack, &release, db.clone(), Rc::new(|_| {})).unwrap();
@@ -1748,6 +1749,8 @@ mod tests {
             .edit(|w, r| {
                 w.place_skill(0, &id_blade, r)?;
                 w.set_planned_gem_level(0, Some(20), r)?;
+                w.place_skill(1, &id_molten, r)?;
+                w.set_planned_gem_level(1, Some(20), r)?;
                 w.equip_base(Slot::MainHand, Some(&mace), r)
             })
             .unwrap();
@@ -1781,6 +1784,13 @@ mod tests {
         assert!(
             weapon.contains("Wave") && weapon.contains("Shockwave"),
             "{weapon}"
+        );
+        let typed_result = txt(&a, "draft-gem-calculation-1");
+        assert!(
+            typed_result.contains("40% Physical")
+                && typed_result.contains("60% Fire")
+                && !typed_result.contains("tooltip DPS"),
+            "{typed_result}"
         );
         let spark = txt(&b, "draft-gem-calculation-0");
         assert!(
