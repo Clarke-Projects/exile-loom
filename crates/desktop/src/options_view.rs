@@ -68,6 +68,19 @@ fn load(path: &Path) -> Result<Settings, String> {
             calculations: raw["mcp_calculations"]
                 .as_bool()
                 .ok_or("Missing MCP calculations preference.")?,
+            ..Settings::default()
+        }),
+        (Some(2), Some(5)) => Ok(Settings {
+            catalog: catalog()?,
+            port: raw["mcp_http_port"]
+                .as_u64()
+                .and_then(|n| u16::try_from(n).ok())
+                .filter(|&p| p >= 1024)
+                .ok_or("Invalid MCP HTTP port.")?,
+            calculations: raw["mcp_calculations"]
+                .as_bool()
+                .ok_or("Missing MCP calculations preference.")?,
+            auto_approve: raw["mcp_auto_approve"].as_bool().unwrap_or(false),
         }),
         _ => Err("Unsupported options file format.".into()),
     }
@@ -95,7 +108,8 @@ fn save(path: &Path, prefs: Settings) -> Result<(), String> {
             &mut file,
             &json!({
                 "schema":2, "mcp_catalog_lookup":prefs.catalog,
-                "mcp_http_port":prefs.port, "mcp_calculations":prefs.calculations
+                "mcp_http_port":prefs.port, "mcp_calculations":prefs.calculations,
+                "mcp_auto_approve":prefs.auto_approve
             }),
         )
         .map_err(std::io::Error::other)?;
@@ -222,11 +236,16 @@ fn content(ep: Option<Endpoint>, path: Option<PathBuf>) -> gtk::Box {
     let catalog = gtk::CheckButton::with_label("Catalog · exact pinned game-data lookup");
     catalog.set_active(value.catalog);
     catalog.set_widget_name("mcp-catalog-lookup");
+    let auto_approve = gtk::CheckButton::with_label(
+        "Auto-approve · apply validated agent proposals immediately (trusted agents only)",
+    );
+    auto_approve.set_active(value.auto_approve);
+    auto_approve.set_widget_name("mcp-auto-approve");
     let mandatory =
         gtk::CheckButton::with_label("Core · built-in planned profile (always available)");
     mandatory.set_active(true);
     mandatory.set_sensitive(false);
-    for w in [&mandatory, &calc, &catalog] {
+    for w in [&mandatory, &calc, &catalog, &auto_approve] {
         tool_page.append(w);
     }
     let shown = crate::vertical(7);
@@ -240,7 +259,7 @@ fn content(ep: Option<Endpoint>, path: Option<PathBuf>) -> gtk::Box {
 
     let settings = section(
         "Server settings",
-        "Streamable HTTP on this computer only. No telemetry, API key, remote access, or access to personal builds.",
+        "Streamable HTTP on this computer only. No telemetry, API key or remote access. Agents can read builds and submit proposals; applying one needs your approval in the app — or the Auto-approve setting on the Tools tab.",
     );
     let line = gtk::Box::new(gtk::Orientation::Horizontal, 10);
     line.append(&crate::label("HTTP port"));
@@ -283,19 +302,25 @@ fn content(ep: Option<Endpoint>, path: Option<PathBuf>) -> gtk::Box {
     footer.append(&defaults);
     b.append(&footer);
     {
-        let (p, c, d) = (port.clone(), calc.clone(), catalog.clone());
+        let (p, c, d, aa) = (
+            port.clone(),
+            calc.clone(),
+            catalog.clone(),
+            auto_approve.clone(),
+        );
         defaults.connect_clicked(move |_| {
             let defaults = Settings::default();
             p.set_value(f64::from(defaults.port));
             c.set_active(defaults.calculations);
             d.set_active(defaults.catalog);
+            aa.set_active(defaults.auto_approve);
         });
     }
     let valid = ep.is_some() && loaded.is_ok();
     let invoke = {
         let ep = ep.clone();
         let notice = issue.clone();
-        let (p, c, d) = (port, calc, catalog);
+        let (p, c, d, aa) = (port, calc, catalog, auto_approve);
         Rc::new(move || {
             let Some(ep) = ep.as_ref() else {
                 return;
@@ -305,6 +330,7 @@ fn content(ep: Option<Endpoint>, path: Option<PathBuf>) -> gtk::Box {
                 port: p.value_as_int() as u16,
                 calculations: c.is_active(),
                 catalog: d.is_active(),
+                auto_approve: aa.is_active(),
             };
             if let Some(path) = path.as_deref() {
                 if let Err(e) = save(path, prefs) {
@@ -370,7 +396,7 @@ fn content(ep: Option<Endpoint>, path: Option<PathBuf>) -> gtk::Box {
                 }
                 let location = s
                     .url()
-                    .unwrap_or_else(|| "Local only · read-only tools".into());
+                    .unwrap_or_else(|| "Local only · proposals need owner approval".into());
                 if url.text() != location {
                     url.set_text(&location);
                 }
@@ -424,6 +450,7 @@ mod tests {
             catalog: false,
             calculations: false,
             port: 8766,
+            auto_approve: true,
         };
         save(&path, picked).unwrap();
         assert_eq!(load(&path).unwrap(), picked);
@@ -507,7 +534,8 @@ mod tests {
         };
         press("mcp-start-server");
         timed(&|| service(|s| s.phase == Phase::Running));
-        assert_eq!(service(|s| s.tools.len()), 3);
+        // 3 core/catalog tools + the 6 proposal tools behind --builds-db.
+        assert_eq!(service(|s| s.tools.len()), 9);
         assert_eq!(service(|s| s.port), Some(first));
         let cat = widget("mcp-catalog-lookup")
             .downcast::<gtk::CheckButton>()
@@ -531,7 +559,8 @@ mod tests {
             Settings {
                 port: second,
                 catalog: false,
-                calculations: false
+                calculations: false,
+                auto_approve: false
             }
         );
         press("mcp-test-server");

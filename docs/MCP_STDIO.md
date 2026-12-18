@@ -1,4 +1,4 @@
-# Local read-only MCP for the native planner
+# Local MCP for the native planner — read tools and owner-approved proposals
 
 Build locally: `cargo build --offline -p demon-planner-mcp`. Configure a stdio
 MCP client to launch the built executable by its absolute path. It does not
@@ -36,11 +36,36 @@ directory, not untrusted files downloaded from elsewhere.
   case-insensitive name prefix of at least three characters. Max ten rows;
   exact lookups include bounded detail, prefix returns identification only.
 
-No network, process execution, writable catalog access, app-user records,
-arbitrary paths, or install behavior. Frames are capped at 16 KiB, responses at
-128 KiB. An oversized input closes that stdio session after a bounded error.
-Malformed JSON, unsupported methods and excess arguments return JSON-RPC
-errors. No task, write, resource, prompt, or subscription capability is exposed.
+With `--builds-db /absolute/path/to/builds-v1.sqlite` — always together with an
+explicit `--release`, both startup-only and not exposed as tool arguments — the
+owner-approval proposal workflow is enabled. These tools read the owner's local
+build store and write only proposal documents in the inbox directory next to
+that database. No tool mutates a build: applying a proposal happens only when
+the owner approves it in the app.
+
+- `list_builds`: the owner's saved builds with their current revisions.
+- `get_build`: one build — level, equipped base IDs, route summary and the
+  exact workspace/route revisions `propose_build_edits` must pin.
+- `validate_build`: dry-run a proposal spec against the pinned catalog, tree
+  and current revisions. Writes nothing.
+- `propose_build`: submit a new-build proposal (name, class, operations) to the
+  owner's inbox. Annotated non-read-only.
+- `propose_build_edits`: submit edit operations pinned to expected revisions.
+- `get_proposal`: a proposal's status (pending, approved, rejected, applied,
+  failed) and the recorded owner decision.
+
+Operations v1: `equip`, `allocate_passive`, `set_level`, `set_budget`,
+`clear_equipment`. Unknown items, nodes or slots, stale revisions, dataset or
+release changes and missing planning budgets are refused with reasons. Gem and
+crafting operations are not part of v1.
+
+No network, process execution, writable catalog access, arbitrary paths, or
+install behavior. With `--builds-db`, the endpoint may read build metadata and
+write proposal documents to the inbox beside that database; it never writes the
+build database itself. Frames are capped at 16 KiB, responses at 128 KiB. An
+oversized input closes that stdio session after a bounded error. Malformed
+JSON, unsupported methods and excess arguments return JSON-RPC errors. No
+task, resource, prompt, or subscription capability is exposed.
 
 Protocol: official [stdio transport](https://modelcontextprotocol.io/specification/2025-11-25/basic/transports),
 [lifecycle](https://modelcontextprotocol.io/specification/2025-11-25/basic/lifecycle)
@@ -57,4 +82,4 @@ Promoted local releases include `releases/current/bin/demon-planner-mcp`. Give
 an MCP client's stdio configuration the absolute path to this launcher as
 `command`, with no arguments. It opens only that bundle's verified catalog.
 The release smoke runs a real initialize/tools/list/catalog lookup of Entangle
-from outside the checkout. It never configures the client or reads build history.
+from outside the checkout. It never configures the client or reads build history. The packaged launcher passes no `--builds-db`, so it stays catalog-only; the proposal tools appear when the owner's app runs the server, which passes `--builds-db` itself.
