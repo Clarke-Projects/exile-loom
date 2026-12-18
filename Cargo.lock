@@ -178,6 +178,7 @@ dependencies = [
  "builds",
  "calc",
  "catalog",
+ "filters",
  "httparse",
  "rusqlite",
  "serde_json",

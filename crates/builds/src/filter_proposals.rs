@@ -119,6 +119,13 @@ pub fn parse_filter_spec(value: &Value) -> Result<Value, String> {
     Ok(json!({"target": target, "text": text, "agent_note": note}))
 }
 
+/// Validate proposed filter text without touching any file: parse it and
+/// record honest advisory lint counts. The MCP validate_filter tool uses
+/// this for a true dry run; submit_filter re-runs it through the same path.
+pub fn validate_filter_text(text: &str) -> Value {
+    validate_text(text)
+}
+
 /// Validate the proposed text against the filters parser and record honest
 /// advisory results (parse is non-failing; lint diagnostics are the owner's
 /// signal, not a hard gate).
