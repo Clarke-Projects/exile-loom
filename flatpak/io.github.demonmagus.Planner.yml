@@ -1,0 +1,30 @@
+app-id: io.github.demonmagus.Planner
+runtime: org.freedesktop.Platform
+runtime-version: '24.08'
+sdk: org.freedesktop.Sdk
+command: exile-loom
+finish-args:
+  # GUI: Wayland + X11 fallback + GPU for GTK4 rendering.
+  - --socket=wayland
+  - --socket=fallback-x11
+  - --device=dri
+  # NOTE: no --share=network on purpose — the app's MCP server binds to
+  # 127.0.0.1 only. If the sandbox turns out to block the loopback bind,
+  # add --share=network and re-test; until then keep the surface minimal.
+
+# The package installs prebuilt, checksum-verified artifacts staged into
+# files/ by tools/stage-flatpak-files.sh (binaries built with the repo's
+# locked dependencies, dataset from the release asset). The dataset
+# resolution walks up from the executable (catalog::default_release), so
+# /app/data is found inside the sandbox without env wrappers.
+modules:
+  - name: exile-loom
+    buildsystem: simple
+    build-commands:
+      - install -Dm755 files/bin/desktop /app/bin/exile-loom
+      - install -Dm755 files/bin/demon-planner-mcp /app/bin/demon-planner-mcp
+      - cp -r files/data /app/data
+      - cp -r files/assets /app/assets
+      - install -Dm644 files/io.github.demonmagus.Planner.desktop /app/share/applications/io.github.demonmagus.Planner.desktop
+      - install -Dm644 files/icon.svg /app/share/icons/hicolor/scalable/apps/io.github.demonmagus.Planner.svg
+      - install -Dm644 files/io.github.demonmagus.Planner.metainfo.xml /app/share/metainfo/io.github.demonmagus.Planner.metainfo.xml

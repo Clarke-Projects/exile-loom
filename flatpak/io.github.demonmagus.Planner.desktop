@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Exile Loom
+Comment=Plan builds, inspect gear and manage loot filters offline
+Exec=exile-loom
+Icon=io.github.demonmagus.Planner
+Terminal=false
+Categories=Game;

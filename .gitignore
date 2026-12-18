@@ -34,3 +34,7 @@ dist/
 
 # Nested source-checkout clones used for install testing (never stage these)
 exile-loom/
+
+# Flatpak build staging (prebuilt binaries + dataset) and build dir
+flatpak/files/
+flatpak/build-dir/
