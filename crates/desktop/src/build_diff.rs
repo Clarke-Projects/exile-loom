@@ -287,11 +287,8 @@ mod tests {
         ))));
         assert!(output.iter().any(|t| t.contains("Passive allocations")));
         assert!(output.iter().any(|t| t == "Recorded campaign rewards"));
-        assert!(
-            output
-                .iter()
-                .any(|t| t.contains("From: dex") && t.contains("To: res"))
-        );
+        assert!(output.iter().any(|t| t == "From: dex"));
+        assert!(output.iter().any(|t| t == "To: res"));
         assert_eq!(store.active().unwrap(), active);
         assert_eq!(store.export_backup(left.id).unwrap(), left_bytes);
         assert_eq!(store.export_backup(right.id).unwrap(), right_bytes);
