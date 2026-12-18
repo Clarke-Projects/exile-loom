@@ -55,42 +55,41 @@ pub fn decode(v: &Value) -> R<Item> {
         .and_then(Value::as_array)
         .filter(|a| a.len() <= 6)
         .ok_or("Invalid ordinary explicit count")?;
-    let mut explicits = Vec::new();
-    for row in affixes {
-        let obj = row
-            .as_object()
-            .filter(|x| x.len() == 2)
-            .ok_or("Invalid explicit record")?;
-        let id = obj
-            .get("id")
-            .and_then(Value::as_str)
-            .filter(|s| {
-                s.starts_with("mod:")
-                    && s.len() <= 250
-                    && s.bytes().all(|c| {
-                        c.is_ascii_alphanumeric() || matches!(c, b'_' | b'/' | b'-' | b':')
-                    })
-            })
-            .ok_or("Invalid native modifier ID")?;
-        let rolls = obj
-            .get("rolls")
-            .and_then(Value::as_array)
-            .filter(|a| (1..=16).contains(&a.len()))
-            .ok_or("Missing exact native roll vector")?;
-        let v = rolls
-            .iter()
-            .map(|n| {
-                n.as_i64()
-                    .filter(|n| (-1_000_000..=1_000_000).contains(n))
-                    .ok_or("Invalid native roll number")
-            })
-            .collect::<Result<Vec<_>, _>>()?;
-        explicits.push(RecordedAffix {
-            id: id.to_owned(),
-            rolls: v,
-        });
-    }
+    let explicits = affixes.iter().map(decode_affix).collect::<R<Vec<_>>>()?;
     Ok(Item::ordinary(base, ilvl, rarity, explicits))
+}
+pub(super) fn decode_affix(row: &Value) -> R<RecordedAffix> {
+    let obj = row
+        .as_object()
+        .filter(|x| x.len() == 2)
+        .ok_or("Invalid explicit record")?;
+    let id = obj
+        .get("id")
+        .and_then(Value::as_str)
+        .filter(|s| {
+            s.starts_with("mod:")
+                && s.len() <= 250
+                && s.bytes()
+                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'/' | b'-' | b':'))
+        })
+        .ok_or("Invalid native modifier ID")?;
+    let rolls = obj
+        .get("rolls")
+        .and_then(Value::as_array)
+        .filter(|a| (1..=16).contains(&a.len()))
+        .ok_or("Missing exact native roll vector")?;
+    let v = rolls
+        .iter()
+        .map(|n| {
+            n.as_i64()
+                .filter(|n| (-1_000_000..=1_000_000).contains(n))
+                .ok_or("Invalid native roll number")
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(RecordedAffix {
+        id: id.to_owned(),
+        rolls: v,
+    })
 }
 pub fn encode(item: &Item, pool: &Pool) -> R<Value> {
     rows(item, pool)?;

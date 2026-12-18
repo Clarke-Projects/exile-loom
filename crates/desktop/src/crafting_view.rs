@@ -156,11 +156,19 @@ fn orb_texture(binding: &str, size: i32) -> Option<gtk::gdk::Texture> {
     let pixbuf = crate::image_assets::pixbuf_from_path(&root.join(rel), Some(size)).ok()?;
     Some(gtk::gdk::Texture::for_pixbuf(&pixbuf))
 }
+#[derive(Clone)]
+struct ScratchFrame {
+    item: Item,
+    recipe: Option<bench::recipe::Recipe>,
+}
+
 struct View {
     release: PathBuf,
     pool: RefCell<Option<Pool>>,
     item: RefCell<Option<Item>>,
-    history: RefCell<Vec<Item>>,
+    history: RefCell<Vec<ScratchFrame>>,
+    recipe: RefCell<Option<bench::recipe::Recipe>>,
+    save_recipe_button: gtk::Button,
     cached: RefCell<Option<CandidateView>>,
     selected_removal: RefCell<Option<String>>,
     choose_remove: gtk::Button,
@@ -207,9 +215,28 @@ struct View {
     dragging: Cell<Option<u32>>,
     history_list: gtk::ListBox,
     redo: gtk::Button,
-    redo_stack: RefCell<Vec<Item>>,
+    redo_stack: RefCell<Vec<ScratchFrame>>,
 }
 impl View {
+    fn checkpoint(&self, before: Item) {
+        let frame = ScratchFrame {
+            item: before,
+            recipe: self.recipe.borrow().clone(),
+        };
+        let mut history = self.history.borrow_mut();
+        if history.len() >= 64 {
+            history.remove(0);
+        }
+        history.push(frame);
+        self.redo_stack.borrow_mut().clear();
+    }
+    fn reset_history(&self) {
+        self.history.borrow_mut().clear();
+        self.redo_stack.borrow_mut().clear();
+        self.recipe.take();
+        clear(&self.history_list);
+    }
+
     fn operation(&self) -> Currency {
         currency_for_idx(self.op.selected())
     }
@@ -342,9 +369,7 @@ impl View {
             r,
             Vec::new(),
         );
-        self.history.borrow_mut().clear();
-        self.redo_stack.borrow_mut().clear();
-        clear(&self.history_list);
+        self.reset_history();
         self.selected_removal.take();
         self.change
             .set_text("New isolated scratch item; no existing affixes recorded.");
@@ -384,9 +409,7 @@ impl View {
             v.load_button.set_sensitive(true);
             match result {
                 Ok((item, pool)) => {
-                    v.history.borrow_mut().clear();
-                    v.redo_stack.borrow_mut().clear();
-                    clear(&v.history_list);
+                    v.reset_history();
                     v.selected_removal.take();
                     v.change.set_text("Restored exact ordinary rolls from a saved item. No build or game gear changed.");
                     v.pool.replace(Some(pool));
@@ -447,6 +470,122 @@ impl View {
             }
         });
     }
+    fn recipe_document(&self) -> Result<serde_json::Value, String> {
+        let recipe = self.recipe.borrow();
+        let item = self.item.borrow();
+        let pool = self.pool.borrow();
+        let (Some(recipe), Some(item), Some(pool)) =
+            (recipe.as_ref(), item.as_ref(), pool.as_ref())
+        else {
+            return Err("Apply a verified ordinary branch before saving a recipe.".into());
+        };
+        bench::recipe::encode(recipe, pool, item).map_err(|e| e.to_string())
+    }
+
+    fn save_recipe(self: &Rc<Self>, parent: Option<&gtk::Window>) {
+        if self.reloading.get() {
+            return;
+        }
+        let doc = match self.recipe_document() {
+            Ok(doc) => doc,
+            Err(e) => {
+                self.status.set_text(&e);
+                return;
+            }
+        };
+        let dialog = gtk::FileDialog::builder()
+            .title("Save checked ordinary recipe")
+            .initial_name("exile-loom-recipe.json")
+            .build();
+        let weak = Rc::downgrade(self);
+        dialog.save(parent, None::<&gtk::gio::Cancellable>, move |out| {
+            let Some(view) = weak.upgrade() else { return };
+            let Ok(file) = out else { return };
+            let Some(path) = file.path() else {
+                view.status.set_text("Choose a local file.");
+                return;
+            };
+            match bench::portable::write_new(&path, &doc) {
+                Ok(()) => view
+                    .status
+                    .set_text("Saved an exact replayable recipe; nothing equipped."),
+                Err(e) => view.status.set_text(&format!(
+                    "Recipe not saved: {e}. Existing files are not overwritten."
+                )),
+            }
+        });
+    }
+
+    fn open_recipe(self: &Rc<Self>, path: PathBuf) {
+        if self.reloading.replace(true) {
+            return;
+        }
+        let release = self.release.clone();
+        let (sender, recv) = mpsc::channel();
+        std::thread::spawn(move || {
+            let result = bench::portable::read(&path)
+                .and_then(|v| bench::recipe::validate(&v, &release))
+                .map_err(|e| e.to_string());
+            let _ = sender.send(result);
+        });
+        self.load_button.set_sensitive(false);
+        self.save_recipe_button.set_sensitive(false);
+        self.status
+            .set_text("Replaying each checked recipe step on a separate scratch copy…");
+        let weak = Rc::downgrade(self);
+        gtk::glib::timeout_add_local(Duration::from_millis(40), move || {
+            let Some(v) = weak.upgrade() else {
+                return gtk::glib::ControlFlow::Break;
+            };
+            let result = match recv.try_recv() {
+                Ok(r) => r,
+                Err(TryRecvError::Disconnected) => Err("Recipe worker did not finish.".to_owned()),
+                Err(TryRecvError::Empty) => return gtk::glib::ControlFlow::Continue,
+            };
+            v.reloading.set(false);
+            v.load_button.set_sensitive(!v.bases.borrow().is_empty());
+            v.save_recipe_button
+                .set_sensitive(v.recipe.borrow().is_some());
+            match result {
+                Ok(replayed) => v.restore_recipe(replayed),
+                Err(e) => {
+                    v.sync_controls_from_item();
+                    v.status.set_text(&format!(
+                        "Recipe not opened: {e}. Scratch was left unchanged."
+                    ));
+                }
+            }
+            gtk::glib::ControlFlow::Break
+        });
+    }
+    fn restore_recipe(&self, mut replayed: bench::recipe::Replayed) {
+        let Some(final_item) = replayed.frames.pop() else {
+            return;
+        };
+        // A successful recipe opens its own scratch and exact undo history,
+        // never the active build. Failure cannot reach this method.
+        self.reset_history();
+        let mut trail = replayed.recipe.clone();
+        trail.steps.clear();
+        for (item, step) in replayed.frames.into_iter().zip(&replayed.recipe.steps) {
+            self.history.borrow_mut().push(ScratchFrame {
+                item,
+                recipe: (!trail.steps.is_empty()).then(|| trail.clone()),
+            });
+            trail.steps.push(step.clone());
+            self.log_history(&step.label());
+        }
+        let step_count = replayed.recipe.steps.len();
+        self.recipe.replace(Some(replayed.recipe));
+        self.pool.replace(Some(replayed.pool));
+        self.item.replace(Some(final_item));
+        self.selected_removal.take();
+        self.change.set_text(&format!("Replayed {step_count} exact steps; only this scratch changed. No sampled outcomes or server odds."));
+        self.sync_controls_from_item();
+        self.rebuild_existing_picker();
+        self.refresh();
+    }
+
     fn sync_controls_from_item(&self) {
         let item = self.item.borrow();
         let Some(item) = item.as_ref() else {
@@ -466,19 +605,25 @@ impl View {
         self.sync_controls.set(false);
     }
     fn edit_controls(&self) {
-        if self.sync_controls.get() {
+        if self.sync_controls.get() || self.reloading.get() {
             return;
         }
         let mut item = self.item.borrow_mut();
         let Some(i) = item.as_mut() else {
             return;
         };
+        let before = i.clone();
         i.item_level = self.item_level.value_as_int() as u16;
         i.rarity = self.rarity();
         i.corrupted = self.corrupt.is_active();
         i.mirrored = self.mirror.is_active();
         i.special_or_unknown_state = self.special.is_active();
+        let changed = *i != before;
         drop(item);
+        if changed {
+            self.checkpoint(before);
+            self.recipe.take();
+        }
         self.refresh();
     }
     fn rebuild_existing_picker(&self) {
@@ -552,6 +697,9 @@ impl View {
             .set_sensitive(picked.is_some() && !self.manual_fields.borrow().is_empty());
     }
     fn record_existing(&self) {
+        if self.reloading.get() {
+            return;
+        }
         let Some(a) = self
             .existing_options
             .borrow()
@@ -590,8 +738,8 @@ impl View {
         );
         match proof {
             Ok(_) | Err(Block::Full | Block::NoKnownCandidate) => {
-                self.history.borrow_mut().push(prior);
-                self.redo_stack.borrow_mut().clear();
+                self.checkpoint(prior);
+                self.recipe.take();
                 self.item.replace(Some(item));
                 self.change.set_text(
                     "Recorded an existing explicit modifier as entered. No roll was generated.",
@@ -603,6 +751,9 @@ impl View {
         }
     }
     fn remove_existing(&self) {
+        if self.reloading.get() {
+            return;
+        }
         let Some(row) = self.existing_list.selected_row() else {
             return;
         };
@@ -613,8 +764,8 @@ impl View {
         if i >= item.explicits.len() {
             return;
         }
-        self.history.borrow_mut().push(item.clone());
-        self.redo_stack.borrow_mut().clear();
+        self.checkpoint(item.clone());
+        self.recipe.take();
         item.explicits.remove(i);
         self.item.replace(Some(item));
         self.change
@@ -627,6 +778,14 @@ impl View {
         self.remove.set_sensitive(false);
         self.choose_remove.set_sensitive(false);
         self.choose_remove.set_visible(self.supports_removal());
+        self.save_recipe_button.set_sensitive(
+            !self.reloading.get()
+                && self
+                    .recipe
+                    .borrow()
+                    .as_ref()
+                    .is_some_and(|r| (1..=bench::recipe::MAX_STEPS).contains(&r.steps.len())),
+        );
         self.undo.set_sensitive(!self.history.borrow().is_empty());
         self.redo
             .set_sensitive(!self.redo_stack.borrow().is_empty());
@@ -902,6 +1061,9 @@ impl View {
         }
     }
     fn apply_branch(&self) {
+        if self.reloading.get() {
+            return;
+        }
         let op = self.operation();
         let addition = if matches!(op, Currency::Extended(ExtendedOperation::Annulment)) {
             None
@@ -949,8 +1111,26 @@ impl View {
         match computed {
             Ok((before, after, added, removed, provenance, note)) => {
                 let old = before.rarity;
-                self.history.borrow_mut().push(before);
-                self.redo_stack.borrow_mut().clear();
+                self.checkpoint(before.clone());
+                let prior = self.recipe.take();
+                let mut recipe = prior.unwrap_or(bench::recipe::Recipe {
+                    start: before,
+                    steps: Vec::new(),
+                });
+                let action = match op {
+                    Currency::Legacy(op) => bench::recipe::Action::Standard(op),
+                    Currency::Extended(op) => bench::recipe::Action::Extended(op),
+                    Currency::Evidence(_) => return,
+                };
+                if recipe.steps.len() <= bench::recipe::MAX_STEPS {
+                    recipe.steps.push(bench::recipe::Step {
+                        action,
+                        removed: removed.clone(),
+                        added: added.clone(),
+                    });
+                }
+                let too_long = recipe.steps.len() > bench::recipe::MAX_STEPS;
+                self.recipe.replace(Some(recipe));
                 let mut lines = vec![format!(
                     "{}: {:?} → {:?}.",
                     provenance.currency.name, old, after.rarity
@@ -962,6 +1142,10 @@ impl View {
                     lines.push(format!("Added {} at {:?}.", a.id, a.rolls));
                 }
                 lines.push(note.into());
+                if too_long {
+                    lines.push("Recipe is over 32 steps. Save/reopen the exact scratch to start a new recipe, or undo to the bounded sequence.".into());
+                }
+
                 self.change.set_text(&lines.join(" "));
                 self.log_history(&lines.join(" "));
                 self.item.replace(Some(after));
@@ -1089,6 +1273,9 @@ impl View {
         self.history_list.prepend(&row);
     }
     fn redo(&self) {
+        if self.reloading.get() {
+            return;
+        }
         let next = { self.redo_stack.borrow_mut().pop() };
         let Some(next) = next else {
             return;
@@ -1097,21 +1284,33 @@ impl View {
             self.redo_stack.borrow_mut().push(next);
             return;
         };
-        self.history.borrow_mut().push(current);
-        self.item.replace(Some(next));
+        self.history.borrow_mut().push(ScratchFrame {
+            item: current,
+            recipe: self.recipe.take(),
+        });
+        self.recipe.replace(next.recipe);
+        self.item.replace(Some(next.item));
         self.selected_removal.take();
         self.sync_controls_from_item();
         self.log_history("Redid the last scratch edit.");
         self.refresh();
     }
     fn undo(&self) {
+        if self.reloading.get() {
+            return;
+        }
         let prev = self.history.borrow_mut().pop();
         if let Some(prev) = prev {
             let current = self.item.borrow().clone();
             if let Some(current) = current {
-                self.redo_stack.borrow_mut().push(current);
+                self.redo_stack.borrow_mut().push(ScratchFrame {
+                    item: current,
+                    recipe: self.recipe.take(),
+                });
             }
-            self.item.replace(Some(prev));
+            self.recipe.replace(prev.recipe);
+            self.selected_removal.take();
+            self.item.replace(Some(prev.item));
             self.sync_controls_from_item();
             self.change.set_text("Undid the last scratch edit only.");
             self.log_history("Undid the last scratch edit.");
@@ -1366,7 +1565,22 @@ fn new_view(release: &Path) -> (gtk::Box, Rc<View>) {
     history_list.add_css_class("boxed-list");
     let history_scroll = scrolled(&history_list);
     history_scroll.set_min_content_height(80);
-    history_expander.set_child(Some(&history_scroll));
+    let history_body = vertical(5);
+    let recipe_actions = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+    let open_recipe = gtk::Button::with_label("Open recipe…");
+    open_recipe.set_widget_name("craft-open-recipe");
+    open_recipe.set_tooltip_text(Some(
+        "Replays every exact step in a copy. Invalid recipes do not change this scratch.",
+    ));
+    let save_recipe = gtk::Button::with_label("Save recipe…");
+    save_recipe.set_widget_name("craft-save-recipe");
+    save_recipe.set_tooltip_text(Some("Save the current checked sequence, including its starting and final scratch item. No game odds are included."));
+    save_recipe.set_sensitive(false);
+    recipe_actions.append(&open_recipe);
+    recipe_actions.append(&save_recipe);
+    history_body.append(&recipe_actions);
+    history_body.append(&history_scroll);
+    history_expander.set_child(Some(&history_body));
     right.append(&history_expander);
     let candidates = gtk::ListBox::new();
     candidates.set_widget_name("craft-candidates");
@@ -1394,6 +1608,8 @@ fn new_view(release: &Path) -> (gtk::Box, Rc<View>) {
         pool: RefCell::new(None),
         item: RefCell::new(None),
         history: RefCell::new(Vec::new()),
+        recipe: RefCell::new(None),
+        save_recipe_button: save_recipe.clone(),
         cached: RefCell::new(None),
         selected_removal: RefCell::new(None),
         choose_remove,
@@ -1545,6 +1761,36 @@ fn new_view(release: &Path) -> (gtk::Box, Rc<View>) {
             if let Some(v) = w.upgrade() {
                 let parent = b.root().and_then(|r| r.downcast::<gtk::Window>().ok());
                 v.save_scratch(parent.as_ref());
+            }
+        });
+    }
+    {
+        let weak = Rc::downgrade(&v);
+        open_recipe.connect_clicked(move |b| {
+            let parent = b.root().and_then(|r| r.downcast::<gtk::Window>().ok());
+            let dialog = gtk::FileDialog::builder()
+                .title("Open a checked ordinary recipe")
+                .build();
+            let weak = weak.clone();
+            dialog.open(
+                parent.as_ref(),
+                None::<&gtk::gio::Cancellable>,
+                move |result| {
+                    let Some(v) = weak.upgrade() else { return };
+                    let Ok(file) = result else { return };
+                    if let Some(path) = file.path() {
+                        v.open_recipe(path);
+                    } else {
+                        v.status.set_text("Choose a local recipe file.");
+                    }
+                },
+            );
+        });
+        let weak = Rc::downgrade(&v);
+        save_recipe.connect_clicked(move |b| {
+            if let Some(v) = weak.upgrade() {
+                let parent = b.root().and_then(|r| r.downcast::<gtk::Window>().ok());
+                v.save_recipe(parent.as_ref());
             }
         });
     }
@@ -2124,6 +2370,99 @@ mod gtk_tests {
         assert!(view.redo.is_sensitive());
         view.redo.emit_clicked();
         assert_eq!(view.item.borrow().as_ref().unwrap(), &magic);
+        win.close();
+    }
+
+    #[test]
+    #[ignore = "requires a local GTK display"]
+    fn native_workbench_exact_recipe_copy_undo_and_invalid_replay_preserve_scratch() {
+        gtk::init().unwrap();
+        let (root, view) = new_view(&catalog::default_release());
+        let win = gtk::Window::builder()
+            .child(&root)
+            .default_width(1280)
+            .default_height(900)
+            .build();
+        crate::build_view::install_theme(&win);
+        win.present();
+        let history = widgets(root.upcast_ref())
+            .into_iter()
+            .find(|w| w.widget_name() == "craft-history-expander")
+            .unwrap()
+            .downcast::<gtk::Expander>()
+            .unwrap();
+        history.set_expanded(true);
+        assert!(
+            widgets(history.upcast_ref())
+                .iter()
+                .any(|w| w.widget_name() == "craft-open-recipe")
+        );
+        assert!(!view.save_recipe_button.is_sensitive());
+        view.item_level.set_value(84.);
+        view.rarity.set_selected(2);
+        view.load_button.emit_clicked();
+        wait_for(|| view.item.borrow().is_some());
+        view.op.set_selected(2);
+        wait_for(|| view.apply.is_sensitive());
+        view.use_orb();
+        view.op.set_selected(1);
+        wait_for(|| view.apply.is_sensitive());
+        view.use_orb();
+        let current = view.item.borrow().as_ref().unwrap().clone();
+        assert_eq!(current.rarity, Rarity::Rare);
+        assert!(view.save_recipe_button.is_sensitive());
+        let doc = view.recipe_document().unwrap();
+        assert_eq!(doc["steps"].as_array().unwrap().len(), 2);
+
+        view.undo();
+        assert_eq!(
+            view.recipe_document().unwrap()["steps"]
+                .as_array()
+                .unwrap()
+                .len(),
+            1
+        );
+        view.redo();
+        assert_eq!(view.recipe_document().unwrap(), doc);
+
+        let n = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let temp = std::env::temp_dir();
+        let good = temp.join(format!("loom-craft-recipe-{}-{n}.json", std::process::id()));
+        let bad = temp.join(format!(
+            "loom-craft-invalid-{}-{n}.json",
+            std::process::id()
+        ));
+        bench::portable::write_new(&good, &doc).unwrap();
+        assert!(bench::portable::write_new(&good, &doc).is_err());
+        let mut invalid = doc.clone();
+        invalid["steps"][1]["added"]["rolls"][0] = serde_json::json!(999_999);
+        bench::portable::write_new(&bad, &invalid).unwrap();
+        view.open_recipe(bad.clone());
+        wait_for(|| !view.reloading.get());
+        assert!(view.status.text().contains("Scratch was left unchanged"));
+        assert_eq!(view.item.borrow().as_ref(), Some(&current));
+        assert_eq!(view.recipe_document().unwrap(), doc);
+
+        let (another_view, another) = new_view(&catalog::default_release());
+        assert!(another.item.borrow().is_none());
+        another.open_recipe(good.clone());
+        wait_for(|| !another.reloading.get());
+        assert_eq!(another.item.borrow().as_ref(), Some(&current));
+        assert_eq!(another.recipe_document().unwrap(), doc);
+        assert!(another.change.text().contains("Replayed 2 exact steps"));
+        assert_eq!(bench::portable::read(&good).unwrap(), doc);
+        another.undo();
+        assert_eq!(
+            another.item.borrow().as_ref().unwrap().rarity,
+            Rarity::Magic
+        );
+        assert_eq!(view.item.borrow().as_ref(), Some(&current));
+        std::fs::remove_file(good).unwrap();
+        std::fs::remove_file(bad).unwrap();
+        drop(another_view);
         win.close();
     }
 

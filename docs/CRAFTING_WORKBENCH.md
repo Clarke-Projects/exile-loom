@@ -58,3 +58,20 @@ The native Crafting page is a **ring workbench** (`desktop/src/crafting_view.rs`
 - **Layout budget:** the ring's fixed top content must leave the app footer visible in a 900 px-high window (viewport `min_content_height` 110; the 2026-12-17 footer-clipping regression is the cautionary case).
 
 Full UI contract (layout patterns, naming, governance): [UI_FORMALIZATION](UI_FORMALIZATION.md).
+
+## Replayable ordinary recipes
+
+After selecting verified currency branches in a scratch, open **Craft history**
+and choose **Save recipe…**. This saves the complete checked starting item,
+exact selected additions/removals and ordered numeric rolls, and asserted final
+item. **Open recipe…** replays every operation on a separate copy, validates the
+result, and replaces only the scratch and its undo history on success. A rejected
+step (including one late in the sequence) leaves the original scratch, history
+and any saved file unchanged. Use **Save exact scratch…** if you only need to
+move the final result into a build; recipes are not equipment backups.
+
+Recipes include up to 32 operations and 32 KiB. Only ordinary Exalted, Regal,
+Transmutation, Augmentation, Annulment and Chaos branches are accepted. An
+observed manual change starts a new recipe history; Undo restores the previous
+checked sequence alongside its scratch item. No automatic rolls, true
+likelihoods, Omens, corrupted data, or hazard branch outcomes are inferred.

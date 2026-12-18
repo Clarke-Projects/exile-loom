@@ -6,6 +6,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::path::Path;
 pub mod portable;
+pub mod recipe;
 
 pub const RULESET: &str = "poe2-1.0.0.4-ordinary-add-affix-v1";
 pub const EXTENDED_RULESET: &str = "poe2-1.0.0.4-ordinary-explicit-branches-v1";
