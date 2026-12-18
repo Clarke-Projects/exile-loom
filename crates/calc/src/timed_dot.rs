@@ -122,15 +122,14 @@ pub(crate) fn evaluate(
             | "Metadata/Items/Gems/SupportGemChaosMastery" => None,
             _ => return None,
         };
-        if let Some((n, id, line)) = more {
-            if effect["id"] != id
+        if let Some((n, id, line)) = more
+            && (effect["id"] != id
                 || !effect["always"]
                     .as_array()
                     .is_some_and(|r| r.iter().any(|v| v == line))
-                || support_duration.replace(n).is_some()
-            {
-                return None;
-            }
+                || support_duration.replace(n).is_some())
+        {
+            return None;
         }
     }
     let mut increased = input.passives.effect_duration();
