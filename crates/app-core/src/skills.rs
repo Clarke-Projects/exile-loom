@@ -20,6 +20,37 @@ pub fn evaluate_snapshot_groups(
     )
 }
 
+/// Catalog timing for the exact saved group. Use an unambiguous modeled rank
+/// if present; never substitute a Demon Magus child spell's rank.
+pub fn snapshot_action_timing(
+    group: &Value,
+    reports: &[SkillReport],
+    root: &std::path::Path,
+) -> Vec<calc::catalog_skill::ActionTiming> {
+    let Some(id) = group["id"].as_str() else {
+        return Vec::new();
+    };
+    let ranks: std::collections::BTreeSet<_> = reports
+        .iter()
+        .filter(|r| r.group_id == id && r.actor != calc::damage::Actor::DemonMagus)
+        .map(|r| r.effective_level)
+        .collect();
+    let level = match ranks.len() {
+        0 => group["lv"].as_u64(),
+        1 => ranks.first().copied(),
+        _ => return Vec::new(),
+    };
+    let Some(level) = level.filter(|l| (1..=40).contains(l)) else {
+        return Vec::new();
+    };
+    let Some(detail) = builds::drafts::Catalog::new(root).skill_detail(id) else {
+        return Vec::new();
+    };
+    calc::catalog_skill::evaluate(&detail, level)
+        .map(|catalog| catalog.actions.iter().filter_map(|a| a.timing()).collect())
+        .unwrap_or_default()
+}
+
 fn snapshot_skill_equipment(items: Vec<Value>) -> Vec<Value> {
     items
         .into_iter()
@@ -263,6 +294,40 @@ mod shared_calculation_tests {
     use super::*;
     use calc::damage::Actor;
     use serde_json::json;
+
+    #[test]
+    fn exact_action_timing_keeps_cooldowns_and_commands_separate_without_a_rate() {
+        use calc::catalog_skill::Activity;
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../data/poe2-1.0.0.4-native-seed-v1");
+        let frost = snapshot_action_timing(
+            &json!({"id":"Metadata/Items/Gems/SkillGemFrostBomb","lv":20}),
+            &[],
+            &root,
+        );
+        assert_eq!(frost.len(), 1);
+        assert_eq!(frost[0].action_id, "FrostBombPlayer");
+        assert_eq!(frost[0].listed_action_ms, Some(800.));
+        assert_eq!(frost[0].cooldown_ms, Some(6000.));
+        assert_eq!(frost[0].stored_uses, Some(1));
+        let sniper = snapshot_action_timing(
+            &json!({"id":"Metadata/Items/Gems/SkillGemSkeletalSniper","lv":20}),
+            &[],
+            &root,
+        );
+        assert_eq!(sniper.len(), 1);
+        assert_eq!(sniper[0].activity, Activity::MinionCommand);
+        assert_eq!(sniper[0].listed_action_ms, Some(1250.));
+        assert!(sniper[0].cooldown_ms.is_none());
+        assert!(
+            snapshot_action_timing(
+                &json!({"id":"Metadata/Items/Gems/SkillGemFrostBomb","lv":0}),
+                &[],
+                &root
+            )
+            .is_empty()
+        );
+    }
 
     #[test]
     fn snapshot_and_shared_group_agree_on_exact_gear_passives_and_gem_identity() {

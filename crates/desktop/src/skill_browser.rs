@@ -344,6 +344,39 @@ pub(crate) fn minion_condition_preview(
     out.append(&results);
 }
 
+pub(crate) fn timing_evidence(out: &gtk::Box, timing: &[calc::catalog_skill::ActionTiming]) {
+    if timing.is_empty() {
+        return;
+    }
+    let details = vertical(4);
+    let expander = gtk::Expander::new(Some("Action timing evidence"));
+    expander.set_widget_name("skill-action-timing");
+    expander.set_child(Some(&details));
+    details.append(&minor("Listed base timing only. This does not estimate triggers, animation or how often an action lands."));
+    for action in timing {
+        let mut values = Vec::new();
+        if let Some(ms) = action.listed_action_ms {
+            values.push(format!("{:.3} s listed action time", ms / 1000.));
+        }
+        if let Some(ms) = action.cooldown_ms {
+            values.push(format!("{:.3} s base cooldown", ms / 1000.));
+        }
+        if let Some(n) = action.stored_uses {
+            values.push(format!(
+                "{n} stored {}",
+                if n == 1 { "use" } else { "uses" }
+            ));
+        }
+        details.append(&minor(&format!(
+            "{} ({}) · {}",
+            action.name,
+            action.activity.label(),
+            values.join(" · ")
+        )));
+    }
+    out.append(&expander);
+}
+
 pub(crate) struct TargetPreviewHit {
     pub name: String,
     pub before: [f64; 2],
@@ -634,6 +667,12 @@ fn chosen_inspector(
         } else {
             report_panel(&calc, reports, group);
         }
+        let timing = app_core::skills::snapshot_action_timing(
+            group,
+            reports,
+            &crate::build_view::overview_release(),
+        );
+        timing_evidence(&calc, &timing);
         panel.append(&calc);
     } else {
         inert_damage(&panel, group, source, recorded);
@@ -2159,6 +2198,34 @@ mod shared_calculation_tests {
         assert!(result().contains("75.00–183.33"));
         cold.set_text("");
         assert!(result().contains("Enter effective resistance"));
+    }
+
+    #[test]
+    #[ignore = "requires a local GTK display"]
+    fn native_action_timing_evidence_never_claims_hit_frequency() {
+        gtk::init().unwrap();
+        let data = json!({"id":"Metadata/Items/Gems/SkillGemFrostBomb","lv":20});
+        let rows =
+            app_core::skills::snapshot_action_timing(&data, &[], &catalog::default_release());
+        let body = vertical(4);
+        timing_evidence(&body, &rows);
+        let expander = body
+            .first_child()
+            .unwrap()
+            .downcast::<gtk::Expander>()
+            .unwrap();
+        expander.set_expanded(true);
+        let details = expander.child().unwrap().downcast::<gtk::Box>().unwrap();
+        let line = details
+            .last_child()
+            .unwrap()
+            .downcast::<gtk::Label>()
+            .unwrap()
+            .text();
+        assert!(line.contains("0.800 s listed action time"), "{line}");
+        assert!(line.contains("6.000 s base cooldown"), "{line}");
+        assert!(line.contains("1 stored use"), "{line}");
+        assert!(!line.contains("DPS") && !line.contains("hits/s"), "{line}");
     }
 
     #[test]

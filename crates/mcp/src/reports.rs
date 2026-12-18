@@ -156,6 +156,28 @@ fn skill_damage(
         .filter(|(id, _)| !reports.iter().any(|r| r.group_id == *id))
         .map(|(_, name)| name)
         .collect();
+    let timing = native_catalog.map(|root| {
+        v["gems"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|group| {
+                let id = group["id"].as_str()?;
+                let timing = app_core::skills::snapshot_action_timing(group, &reports, root);
+                (!timing.is_empty()).then(|| {
+                    let actions: Vec<_> = timing
+                        .into_iter()
+                        .map(|t| {
+                            json!({"actionId":t.action_id,
+                    "name":t.name,"activity":t.activity.label(),"listedActionMs":t.listed_action_ms,
+                    "baseCooldownMs":t.cooldown_ms,"storedUses":t.stored_uses})
+                        })
+                        .collect();
+                    json!({"skillId":id,"actions":actions})
+                })
+            })
+            .collect::<Vec<_>>()
+    });
     let skills: Vec<_> = reports.iter().map(|r| {
         let actor = match r.actor {
             Actor::Player => "player",
@@ -195,7 +217,7 @@ fn skill_damage(
         json!({"skill":r.name,"skillId":r.group_id,"actor":actor,"effectiveLevel":r.effective_level,
             "count":r.count,"parts":parts,"sources":r.sources})
     }).collect();
-    json!({"skills":skills,"withoutModeledDamage":unavailable,
+    json!({"skills":skills,"withoutModeledDamage":unavailable,"baseActionTiming":timing,
         "projection":if native_catalog.is_some() {"sharedNative"} else {"bundledReference"},
         "scope":"Bundled planned build, baseline conditions. Hit bounds are before criticals and enemy mitigation. No cross-skill sum, overlap, target uptime or encounter DPS. Null means not reported, never zero."})
 }

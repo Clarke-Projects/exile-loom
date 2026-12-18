@@ -39,6 +39,7 @@ pub struct Report {
     pub parts: Vec<IntrinsicPart>,
     pub resources: skill_resources::Report,
     pub subtotal_sources: Vec<String>,
+    pub action_timing: Vec<catalog_skill::ActionTiming>,
 }
 
 fn stat_applies(key: &str, has: impl Fn(&str) -> bool) -> bool {
@@ -317,10 +318,14 @@ fn spell_modifiers_apply_to_dot(action: &str, component: &str) -> bool {
 pub fn evaluate(input: Input<'_>) -> Report {
     let rank = rank(&input);
     let mut parts = Vec::new();
+    let mut action_timing = Vec::new();
     let mut scale = None;
     let mut spell_dot_sources = std::collections::BTreeSet::new();
     if let Ok(catalog) = catalog_skill::evaluate(input.detail, rank.effective) {
         for action in catalog.actions {
+            if let Some(timing) = action.timing() {
+                action_timing.push(timing);
+            }
             let player_spell = action.is_direct_player_spell() && action.has_type("Hit");
             let plant = action.has_type("Plant");
             use crate::damage::Actor;
@@ -472,6 +477,7 @@ pub fn evaluate(input: Input<'_>) -> Report {
         parts,
         resources,
         subtotal_sources,
+        action_timing,
     }
 }
 

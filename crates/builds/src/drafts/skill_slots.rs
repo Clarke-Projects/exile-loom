@@ -252,6 +252,7 @@ mod tests {
         let mut totals = [0; 6];
         let mut projection_classes = [0u32; 4];
         let mut evaluated = 0u32;
+        let mut exact_timing_rows = 0usize;
         let passives = calc::skill_modifiers::HitModifiers::default();
         for row in all {
             let Some(min) = data.planned_gem_minimum(&row.id) else {
@@ -281,6 +282,14 @@ mod tests {
                     Coverage::RecordedEffects => 3,
                 };
                 projection_classes[class] += 1;
+                for timing in &group.catalog.action_timing {
+                    assert!(!timing.action_id.is_empty() && !timing.name.is_empty());
+                    assert!(
+                        timing.listed_action_ms.or(timing.cooldown_ms).is_some()
+                            || timing.stored_uses.is_some()
+                    );
+                    exact_timing_rows += 1;
+                }
                 evaluated += 1;
                 if let Ok(ref damage) = group.damage {
                     for p in &damage.parts {
@@ -326,6 +335,8 @@ mod tests {
             projection_classes[2],
             projection_classes[3]
         );
+        eprintln!("exact action timing rows={exact_timing_rows}");
+        assert!(exact_timing_rows > 500);
         assert!(totals[1] >= 47, "intrinsic coverage regressed");
         assert!(totals[2] >= 86, "weapon table coverage regressed");
         assert!(totals[4] >= 286, "resource projection coverage regressed");

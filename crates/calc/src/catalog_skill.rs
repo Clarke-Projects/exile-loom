@@ -61,6 +61,31 @@ pub enum Activity {
     Other,
 }
 
+impl Activity {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::MinionCommand => "minion command",
+            Self::MinionCreation => "minion creation",
+            Self::ProxyCreation => "proxy creation",
+            Self::ProxyUse => "proxy action",
+            Self::Triggered => "triggered action",
+            Self::Attack => "attack",
+            Self::Spell => "spell",
+            Self::Other => "skill effect",
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct ActionTiming {
+    pub action_id: String,
+    pub name: String,
+    pub activity: Activity,
+    pub listed_action_ms: Option<f64>,
+    pub cooldown_ms: Option<f64>,
+    pub stored_uses: Option<u16>,
+}
+
 #[derive(Debug, PartialEq)]
 pub struct Component {
     /// Keep RePoE's exact stat-set label, which may represent an alternate or a
@@ -79,6 +104,8 @@ pub struct Action {
     pub activity: Activity,
     /// Catalog cast time, not measured cadence (may be trap/command/placement).
     pub listed_cast_ms: Option<f64>,
+    pub cooldown_ms: Option<f64>,
+    pub stored_uses: Option<u16>,
     pub has_exact_level: bool,
     pub costs: BTreeMap<String, f64>,
     pub reservations: BTreeMap<String, f64>,
@@ -87,6 +114,21 @@ pub struct Action {
 }
 
 impl Action {
+    pub fn timing(&self) -> Option<ActionTiming> {
+        (self.has_exact_level
+            && (self.listed_cast_ms.is_some()
+                || self.cooldown_ms.is_some()
+                || self.stored_uses.is_some()))
+        .then(|| ActionTiming {
+            action_id: self.id.clone(),
+            name: self.name.clone(),
+            activity: self.activity,
+            listed_action_ms: self.listed_cast_ms,
+            cooldown_ms: self.cooldown_ms,
+            stored_uses: self.stored_uses,
+        })
+    }
+
     pub fn has_type(&self, name: &str) -> bool {
         self.types.iter().any(|tag| tag == name)
     }
@@ -233,10 +275,29 @@ pub fn evaluate(detail: &Value, exact_level: u64) -> Result<CatalogSkill, &'stat
             .collect();
         actions.push(Action {
             id: id.into(),
-            name: effect["name"].as_str().unwrap_or(id).into(),
+            name: effect["name"]
+                .as_str()
+                .filter(|name| !name.trim().is_empty())
+                .unwrap_or(id)
+                .into(),
             activity: activity(&types),
             types,
-            listed_cast_ms: effect["castMs"].as_f64().and_then(finite_nonnegative),
+            listed_cast_ms: effect["castMs"]
+                .as_f64()
+                .filter(|ms| (1. ..=3_600_000.).contains(ms)),
+            cooldown_ms: exact.and_then(|row| {
+                row.get("cooldown")
+                    .unwrap_or(&effect["static"]["cooldown"])
+                    .as_f64()
+                    .filter(|ms| (1. ..=3_600_000.).contains(ms))
+            }),
+            stored_uses: exact.and_then(|row| {
+                row.get("stored_uses")
+                    .unwrap_or(&effect["static"]["stored_uses"])
+                    .as_u64()
+                    .and_then(|n| u16::try_from(n).ok())
+                    .filter(|n| *n > 0)
+            }),
             has_exact_level: exact.is_some(),
             costs: exact.map_or_else(BTreeMap::new, |level| {
                 amounts(level.get("costs").unwrap_or(&effect["static"]["costs"]))
@@ -262,6 +323,24 @@ pub fn evaluate(detail: &Value, exact_level: u64) -> Result<CatalogSkill, &'stat
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn exact_rank_timing_prefers_level_without_defaulting_invalid_or_missing_data() {
+        let detail = serde_json::json!({"effects":[
+            {"id":"Command","name":"Command","types":["CommandsMinions"],"castMs":1250,
+             "static":{"cooldown":6000,"stored_uses":2},
+             "levels":{"1":{},"2":{"cooldown":4500,"stored_uses":1},"3":{"cooldown":0,"stored_uses":0}}}
+        ]});
+        let timing = |level| evaluate(&detail, level).unwrap().actions[0].timing();
+        assert_eq!(timing(1).unwrap().cooldown_ms, Some(6000.));
+        let at_two = timing(2).unwrap();
+        assert_eq!(at_two.cooldown_ms, Some(4500.));
+        assert_eq!(at_two.stored_uses, Some(1));
+        assert_eq!(at_two.activity, Activity::MinionCommand);
+        assert_eq!(timing(3).unwrap().cooldown_ms, None);
+        assert_eq!(timing(3).unwrap().stored_uses, None);
+        assert_eq!(timing(4), None);
+    }
 
     #[test]
     fn exact_intrinsic_dot_and_hit_do_not_mix_or_infer_decay() {

@@ -313,6 +313,7 @@ fn summary(
             let coverage = result.coverage();
             let projected = result.catalog;
             if is_bind {
+                ui::timing_evidence(&panel, &projected.action_timing);
                 panel.append(&skill_numbers(i, &detail, level, &projected.resources));
             } else {
                 let report = result.damage;
@@ -762,6 +763,7 @@ fn skill_result(
             }
         }
     }
+    ui::timing_evidence(&out, &projected.action_timing);
     out.append(&skill_numbers(index, detail, level, &projected.resources));
     out
 }
