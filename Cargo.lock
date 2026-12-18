@@ -51,6 +51,7 @@ dependencies = [
  "calc",
  "catalog",
  "crafting",
+ "filters",
  "loadout",
  "passives",
  "rusqlite",

@@ -4,6 +4,7 @@ use rusqlite::{Connection, OptionalExtension, params};
 mod deletion;
 pub use deletion::DeletedBuild;
 pub mod captured_gems;
+pub mod filter_proposals;
 pub mod gem_picker;
 mod passive_edits;
 mod planned_hound;
