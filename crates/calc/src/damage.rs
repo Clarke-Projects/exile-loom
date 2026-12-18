@@ -162,6 +162,20 @@ pub struct MinionRosterDps {
     pub total: f64,
 }
 
+impl MinionRosterDps {
+    pub fn from_known(count: u64, per_minion: f64) -> Option<Self> {
+        if !per_minion.is_finite() || per_minion < 0. {
+            return None;
+        }
+        let total = per_minion * count as f64;
+        total.is_finite().then_some(Self {
+            count,
+            per_minion,
+            total,
+        })
+    }
+}
+
 impl SkillReport {
     pub fn minion_roster_dps(&self) -> Option<MinionRosterDps> {
         if self.actor != Actor::Minion {
@@ -182,13 +196,7 @@ impl SkillReport {
         {
             return None;
         }
-        let per_minion = part.dps.filter(|dps| dps.is_finite() && *dps >= 0.)?;
-        let total = per_minion * count as f64;
-        total.is_finite().then_some(MinionRosterDps {
-            count,
-            per_minion,
-            total,
-        })
+        MinionRosterDps::from_known(count, part.dps?)
     }
 }
 

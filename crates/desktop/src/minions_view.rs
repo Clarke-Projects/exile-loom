@@ -138,13 +138,29 @@ fn render(
         let c = card();
         c.append(&section(&a.name));
         c.append(&label(&format!(
-            "{} · Base skill level {} → effective {} · {} selected",
-            a.action, a.base_level, a.effective_level, a.count
+            "{} · Base skill level {} → effective {} · {}",
+            a.action,
+            a.base_level,
+            a.effective_level,
+            a.recorded_count
+                .map_or_else(|| "count not recorded".into(), |n| format!("{n} selected"))
         )));
         c.append(&note(&reservation(reserves, &a.name)));
         let headline = section(&format!("{:.2} modeled DPS / minion", a.dps_per_minion));
         headline.add_css_class("plan-ice");
         c.append(&headline);
+        if let Some(total) = a
+            .recorded_count
+            .and_then(|count| calc::damage::MinionRosterDps::from_known(count, a.dps_per_minion))
+        {
+            let group = label(&format!(
+                "{} modeled basic-action DPS · {} minions",
+                crate::build_view::number(total.total),
+                total.count
+            ));
+            group.set_widget_name("minions-roster-dps");
+            c.append(&group);
+        }
         c.append(&label(&format!(
             "{} · {:.2} {}/s · base action time {:.3} s",
             hit_text(&a.hit),
