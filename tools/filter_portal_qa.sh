@@ -20,7 +20,20 @@ mkdir "$tmp/home" "$tmp/config" "$tmp/data" "$tmp/cache" "$tmp/state"
 game="$tmp/Steam Library/steamapps/compatdata/2694490/pfx/drive_c/users/steamuser/Documents/My Games/Path of Exile 2"
 mkdir -p "$game" "$tmp/config/xdg-desktop-portal" "$tmp/config/gtk-3.0"
 touch "$tmp/config/gtk-3.0/bookmarks"
-printf '\357\273\277# exact round trip\r\nHide\r\n    Rarity Normal\r\n' >"$game/Source.filter"
+if [[ "${EXILE_FILTER_LARGE_FIXTURE:-0}" == 1 ]]; then
+    # 475 twelve-line blocks = 5,700 lines. The deliberately missing exact
+    # BaseType exercises real warning grouping, not a fixture-only lint stub.
+    {
+        printf '\357\273\277'
+        for ((i = 1; i <= 475; i++)); do
+            printf '%s\r\n' '# fixture' '# comment' '# comment' '# comment' '# comment' \
+                '# comment' '# comment' '# comment' '# comment' '# comment' \
+                'Show' '    BaseType == "__ExileLoom missing fixture base__"'
+        done
+    } >"$game/Source.filter"
+else
+    printf '\357\273\277# exact round trip\r\nHide\r\n    Rarity Normal\r\n' >"$game/Source.filter"
+fi
 printf '[preferred]\ndefault=gtk\norg.freedesktop.impl.portal.FileChooser=gtk\n' >"$tmp/config/xdg-desktop-portal/portals.conf"
 "${XVFB:-Xvfb}" -displayfd 3 -screen 0 1280x800x24 -nolisten tcp 3>"$tmp/display" >"$out/xvfb.log" 2>&1 & xv=$!
 for _ in {1..70}; do test -s "$tmp/display" && break; sleep .1; done

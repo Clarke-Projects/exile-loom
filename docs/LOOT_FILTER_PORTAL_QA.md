@@ -16,6 +16,12 @@ fallback cannot silently pass. Home, XDG profile, bus, display, and
 chooser paths are disposable. No installed filter or game files are
 opened.
 
+Set `EXILE_FILTER_LARGE_FIXTURE=1` for the large case (also run by the
+opt-in native QA gate). Its 5,700 lines exercise the visible spinner and
+loading message, disabled export while loading, 475 missing-catalog
+warnings, restored controls after completion, and the same exact export
+round-trip.
+
 This is a desktop portal functional fixture, not a Flatpak permission
 acceptance, in-game parser verification, or a Steam Deck/controller
 performance claim. Those require the corresponding packaging and Deck
