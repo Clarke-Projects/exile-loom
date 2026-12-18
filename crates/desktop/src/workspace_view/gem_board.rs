@@ -333,6 +333,9 @@ fn summary(
             let prefers_catalog = result.prefers_catalog();
             let coverage = result.coverage();
             let projected = result.catalog;
+            if shown_level.is_some() {
+                ui::curse_evidence(&panel, &skill, projected.rank.effective);
+            }
             if is_bind {
                 ui::timing_evidence(&panel, &projected.action_timing);
                 panel.append(&skill_numbers(i, &detail, level, &projected.resources));

@@ -2,6 +2,7 @@
 use serde_json::Value;
 pub mod campaign;
 pub mod catalog_skill;
+pub mod curse_preview;
 mod character_level;
 mod character_stats;
 pub mod damage;

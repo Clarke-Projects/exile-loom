@@ -12,6 +12,9 @@ use std::{
     rc::Rc,
 };
 
+mod curse_view;
+pub(crate) use curse_view::curse_evidence;
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Source {
     Planned,
@@ -393,7 +396,7 @@ pub(crate) fn target_preview(out: &gtk::Box, hits: impl IntoIterator<Item = Targ
     let expander = gtk::Expander::new(Some("Target defences preview"));
     expander.set_child(Some(&body));
     expander.set_widget_name("skill-target-defences");
-    body.append(&minor("Enter the target's Armour and effective resistances. Blank is unknown; enter 0 for none. This previews one pre-critical hit, not DPS. No penetration, armour break or other effects are assumed."));
+    body.append(&minor("Enter the target's Armour and effective resistances. Blank is unknown; enter 0 for none. This previews one pre-critical hit, not DPS. No penetration, armour break or curse effects are inferred."));
     let grid = gtk::Grid::builder()
         .column_spacing(8)
         .row_spacing(4)
@@ -427,6 +430,9 @@ pub(crate) fn target_preview(out: &gtk::Box, hits: impl IntoIterator<Item = Targ
         return;
     }
     body.append(&grid);
+    let kinds = fields.iter().map(|(kind, _)| *kind).collect::<Vec<_>>();
+    let curse = curse_view::Controls::append(&body, &kinds);
+    let read_curse = curse.as_ref().map(curse_view::Controls::read);
     let result = vertical(3);
     result.set_widget_name("skill-target-result");
     result.append(&minor("Enter target defences to preview a hit."));
@@ -470,20 +476,43 @@ pub(crate) fn target_preview(out: &gtk::Box, hits: impl IntoIterator<Item = Targ
             result.append(&minor(e));
             return;
         }
+        let (target, applied) = match &read_curse {
+            Some(read) => match read(target) {
+                Ok(pair) => pair,
+                Err(e) => {
+                    result.append(&minor(e));
+                    return;
+                }
+            },
+            None => (target, None),
+        };
         for h in &hits {
             let text = match target_hit::preview(&h.parts, h.before, target) {
                 Ok(p) => format!(
-                    "{}: {:.2}–{:.2} damage after entered defences",
-                    h.name, p.bounds[0], p.bounds[1]
+                    "{}: {:.2}–{:.2} damage after entered defences{}",
+                    h.name,
+                    p.bounds[0],
+                    p.bounds[1],
+                    if applied.is_some() {
+                        " and one active curse"
+                    } else {
+                        ""
+                    }
                 ),
                 Err(e) => format!("{}: {e}", h.name),
             };
             result.append(&minor(&text));
         }
+        if let Some(applied) = applied {
+            result.append(&minor(&applied));
+        }
     });
     for (_, entry) in fields {
         let redraw = redraw.clone();
         entry.connect_changed(move |_| redraw());
+    }
+    if let Some(curse) = &curse {
+        curse.attach(redraw);
     }
     body.append(&result);
     out.append(&expander);
@@ -673,6 +702,23 @@ fn chosen_inspector(
             &crate::build_view::overview_release(),
         );
         timing_evidence(&calc, &timing);
+        if let Some(id) = group["id"].as_str() {
+            let ranks: std::collections::BTreeSet<_> = matches
+                .iter()
+                .filter(|r| r.actor != Actor::DemonMagus)
+                .map(|r| r.effective_level)
+                .collect();
+            let rank = if ranks.is_empty() {
+                group["lv"].as_u64()
+            } else if ranks.len() == 1 {
+                ranks.first().copied()
+            } else {
+                None
+            };
+            if let Some(rank) = rank {
+                curse_evidence(&calc, id, rank);
+            }
+        }
         panel.append(&calc);
     } else {
         inert_damage(&panel, group, source, recorded);
