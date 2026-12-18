@@ -944,6 +944,66 @@ fn socket_button(
     b
 }
 
+fn observed_energy_preview() -> gtk::Expander {
+    let section = gtk::Expander::new(Some("Events before the next trigger"));
+    section.set_widget_name("linked-skill-observed-energy");
+    let body = vertical(4);
+    section.set_child(Some(&body));
+    body.append(&note("Enter actual Energy values for this setup. This counts equal, qualifying events to the first trigger only; it does not estimate seconds, successful procs or DPS."));
+    let grid = gtk::Grid::builder()
+        .column_spacing(8)
+        .row_spacing(4)
+        .build();
+    let mut fields = Vec::new();
+    for (row, title) in [
+        "Actual maximum Energy",
+        "Current Energy",
+        "Energy gained per event",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let entry = gtk::Entry::new();
+        entry.set_widget_name(&format!("meta-observed-energy-{row}"));
+        entry.update_property(&[gtk::accessible::Property::Label(title)]);
+        grid.attach(&label(title), 0, row as i32, 1, 1);
+        grid.attach(&entry, 1, row as i32, 1, 1);
+        fields.push(entry);
+    }
+    body.append(&grid);
+    let status = note("Enter all three Energy values. Enter 0 explicitly when empty.");
+    status.set_widget_name("meta-observed-energy-result");
+    let inputs: Vec<_> = fields.iter().map(|e| e.downgrade()).collect();
+    let weak = status.downgrade();
+    let redraw = Rc::new(move || {
+        let Some(status) = weak.upgrade() else { return };
+        let observed: Option<Vec<_>> = inputs
+            .iter()
+            .map(|entry| calc::meta_energy::parse_observed_energy(entry.upgrade()?.text().as_str()))
+            .collect();
+        let Some(values) = observed else {
+            status.set_text("Enter valid non-negative Energy values with up to two decimals.");
+            return;
+        };
+        match calc::meta_energy::events_until_threshold(values[0], values[1], values[2]) {
+            Some(0) => status.set_text("Already at the entered Energy threshold."),
+            Some(n) => status.set_text(&format!(
+                "{n} qualifying {} until the first trigger.",
+                if n == 1 { "event" } else { "events" }
+            )),
+            None => status.set_text(
+                "Maximum and gain must be positive; current Energy cannot exceed the maximum.",
+            ),
+        }
+    });
+    for input in fields {
+        let redraw = redraw.clone();
+        input.connect_changed(move |_| redraw());
+    }
+    body.append(&status);
+    section
+}
+
 fn linked_skill_panel(
     ctrl: &Controller,
     group_index: usize,
@@ -980,6 +1040,9 @@ fn linked_skill_panel(
         ));
         row.set_widget_name("linked-skill-base-energy");
         panel.append(&row);
+        if energy.automatic_at_threshold {
+            panel.append(&observed_energy_preview());
+        }
     }
     for (slot, child) in group.linked_skills().iter().enumerate() {
         let name = catalog
@@ -1898,6 +1961,28 @@ mod tests {
             "{budget}"
         );
 
+        find(board.upcast_ref(), "linked-skill-observed-energy")
+            .unwrap()
+            .downcast::<gtk::Expander>()
+            .unwrap()
+            .set_expanded(true);
+        for (index, value) in ["120", "5", "39.25"].into_iter().enumerate() {
+            find(board.upcast_ref(), &format!("meta-observed-energy-{index}"))
+                .unwrap()
+                .downcast::<gtk::Entry>()
+                .unwrap()
+                .set_text(value);
+        }
+        let result = find(board.upcast_ref(), "meta-observed-energy-result")
+            .unwrap()
+            .downcast::<gtk::Label>()
+            .unwrap()
+            .text();
+        assert_eq!(result, "3 qualifying events until the first trigger.");
+        assert_eq!(
+            workspace,
+            db.load_workspace(build.id, &release).unwrap().unwrap().1
+        );
         assert_eq!(workspace.skill_slots(&Catalog::new(&release)).used, 1);
         click(board.upcast_ref(), "linked-skill-edit-0");
         let dlg = picker();

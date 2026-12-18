@@ -17,3 +17,9 @@ It is not the final Energy requirement if TotalCastTime modifiers apply.
 Trigger or proxy frequency, minion summoning behaviour, actual hit overlap and
 DPS are not inferred. Unsupported or incomplete children have no aggregate.
 [PoB2 v0.26.0 calculation](https://github.com/PathOfBuildingCommunity/PathOfBuilding-PoE2/blob/v0.26.0/src/Modules/CalcTriggers.lua#L43-L92)
+
+For automatic threshold links, an optional scenario counts qualifying events
+until the first trigger using the actual maximum, current Energy and gain
+per event supplied by the user. It stores no scenario in the build. Values
+are kept in exact hundredths; no default event success, per-second rate,
+or subsequent trigger scheduling is assumed.
