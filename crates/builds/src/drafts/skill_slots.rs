@@ -249,6 +249,9 @@ mod tests {
         let weapon: serde_json::Value =
             serde_json::from_str(include_str!("../../../calc/src/weapon-attack-data.json"))
                 .unwrap();
+        let proxy: serde_json::Value =
+            serde_json::from_str(include_str!("../../../calc/src/proxy-hit-data.json")).unwrap();
+        let mut proxy_rows = 0;
         let mut totals = [0; 6];
         let mut projection_classes = [0u32; 4];
         let mut evaluated = 0u32;
@@ -317,6 +320,8 @@ mod tests {
                     .any(|a| a.has_exact_level || !a.always.is_empty());
             }
             let attack = weapon["rows"][&row.id].is_object();
+            let proxy_hit = proxy["rows"][&row.id].is_object();
+            proxy_rows += usize::from(proxy_hit);
             eprintln!(
                 "SKILL_COVERAGE {}",
                 serde_json::json!({
@@ -328,6 +333,7 @@ mod tests {
                     "recordedOnlyRanks": by_rank[3],
                     "timedActionIds": timing,
                     "hasPinnedWeaponRow": attack,
+                    "hasPinnedProxyWeaponRow": proxy_hit,
                 })
             );
             totals[1] += usize::from(intrinsic);
@@ -355,7 +361,8 @@ mod tests {
         eprintln!("exact action timing rows={exact_timing_rows}");
         assert!(exact_timing_rows > 500);
         assert!(totals[1] >= 47, "intrinsic coverage regressed");
-        assert!(totals[2] >= 86, "weapon table coverage regressed");
+        assert!(totals[2] >= 101, "weapon table coverage regressed");
+        assert!(proxy_rows >= 3, "proxy weapon table coverage regressed");
         assert!(totals[4] >= 286, "resource projection coverage regressed");
         assert!(totals[5] == totals[0], "action evidence coverage regressed");
     }
