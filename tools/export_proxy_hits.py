@@ -60,7 +60,7 @@ def export(catalog: Path, archive: Path, repoe: Path) -> dict:
             child_id = OWNERSHIP.get(owner["id"])
             if child_id is None:
                 if "ThrowsTrap" in owner["types"]:
-                    reason = "No exact declared weapon requirement for the child's attack or Act gameplay ownership proof; native loadout does not classify the Traps weapon class."
+                    reason = "The pinned skill coefficients do not establish which TrapTool base damage fields feed the detonation. The installed client verifies the TrapTool requirement, but its class-specific damage stat links are absent; no weapon-base projection is assumed."
                     if len(ids) == 1:
                         reason = "No exact trap detonation Hit action granted by this native row."
                 elif any("Spell" in e["types"] and "Hit" in e["types"] for e in proxy):

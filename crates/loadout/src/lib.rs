@@ -135,6 +135,9 @@ impl GearClass {
             "Flails" => Self::PairedMelee(PairedMelee::Flail),
             "Spears" | "Wands" => Self::OneHandWeapon,
             "Bows" => Self::Bow,
+            // Steam 27491293: WieldableClasses row 22 → ItemClasses row 98
+            // (TrapTool), TwoWeaponSlots = 1. This is eligibility only.
+            "Traps" => Self::TwoHandWeapon,
             "Crossbows" | "Quarterstaves" | "Staves" | "Two Hand Axes" | "Two Hand Maces"
             | "Two Hand Swords" | "Talismans" => Self::TwoHandWeapon,
             "Sceptres" => Self::Sceptre,

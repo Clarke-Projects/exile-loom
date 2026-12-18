@@ -444,6 +444,31 @@ mod tests {
     }
 
     #[test]
+    fn trap_weapon_requires_main_hand_and_does_not_change_other_set() {
+        let path = catalog::default_release();
+        let data = Catalog::new(&path);
+        let trap = "Metadata/Items/Weapons/TwoHandWeapons/Traps/FourTrap1";
+        let wand = "Metadata/Items/Weapons/OneHandWeapons/Wands/FourWand1";
+        let focus = "Metadata/Items/Armours/Focii/FourFocus1";
+        let mut build = Workspace::default();
+        build.equip_base(Slot::MainHand, Some(wand), &data).unwrap();
+        build.equip_base(Slot::OffHand, Some(focus), &data).unwrap();
+        assert!(build.equip_base(Slot::MainHand, Some(trap), &data).is_err());
+        assert_eq!(build.loadout.equipped(Slot::MainHand), Some(wand));
+        build.weapon_view = 2;
+        assert!(build.equip_base(Slot::OffHand, Some(trap), &data).is_err());
+        build.equip_base(Slot::MainHand, Some(trap), &data).unwrap();
+        assert!(build.equip_base(Slot::OffHand, Some(focus), &data).is_err());
+        let reopened = Workspace::from_json(&build.to_json(), &path).unwrap();
+        assert_eq!(reopened.weapon_view, 2);
+        assert_eq!(reopened.loadout.equipped(Slot::MainHand), Some(wand));
+        assert_eq!(reopened.loadout.equipped(Slot::OffHand), Some(focus));
+        let other = reopened.swap_gear.as_ref().unwrap();
+        assert_eq!(other.equipped(Slot::MainHand), Some(trap));
+        assert_eq!(other.equipped(Slot::OffHand), None);
+    }
+
+    #[test]
     fn dual_weapon_setup_roundtrips_and_only_applies_in_the_selected_set() {
         let path = catalog::default_release();
         let data = Catalog::new(&path);
