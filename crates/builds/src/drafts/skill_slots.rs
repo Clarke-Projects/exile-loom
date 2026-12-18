@@ -256,6 +256,8 @@ mod tests {
         let mut projection_classes = [0u32; 4];
         let mut evaluated = 0u32;
         let mut exact_timing_rows = 0usize;
+        let mut action_rank_rows = 0usize;
+        let mut ranked_action_rows = 0usize;
         let passives = calc::skill_modifiers::HitModifiers::default();
         for row in all {
             let Some(min) = data.planned_gem_minimum(&row.id) else {
@@ -268,6 +270,10 @@ mod tests {
             let mut evidence = false;
             let mut by_rank: [Vec<u64>; 4] = Default::default();
             let mut timing = std::collections::BTreeSet::new();
+            let mut action_coverage: std::collections::BTreeMap<
+                String,
+                (&'static str, Vec<u64>, Vec<u64>, Vec<u64>),
+            > = Default::default();
             for base in u64::from(min)..=20 {
                 use calc::skill_system::Coverage;
                 let group = calc::skill_system::evaluate_group(
@@ -313,15 +319,49 @@ mod tests {
                 }
                 intrinsic |= !group.catalog.parts.is_empty();
                 resources |= !group.catalog.resources.actions.is_empty();
-                evidence |= calc::catalog_skill::evaluate(&detail, base)
-                    .unwrap()
-                    .actions
-                    .iter()
-                    .any(|a| a.has_exact_level || !a.always.is_empty());
+                let exact = calc::catalog_skill::evaluate(&detail, base).unwrap();
+                let mut seen_actions = BTreeSet::new();
+                for action in exact.actions {
+                    assert!(
+                        seen_actions.insert(action.id.clone()),
+                        "duplicate action {} in {}@{base}",
+                        action.id,
+                        row.id
+                    );
+                    evidence |= action.has_exact_level || !action.always.is_empty();
+                    action_rank_rows += 1;
+                    let entry = action_coverage.entry(action.id).or_insert_with(|| {
+                        (action.activity.label(), Vec::new(), Vec::new(), Vec::new())
+                    });
+                    if action.has_exact_level {
+                        ranked_action_rows += 1;
+                        entry.1.push(base);
+                    }
+                    if !action.costs.is_empty() || !action.reservations.is_empty() {
+                        entry.2.push(base);
+                    }
+                    if action
+                        .components
+                        .iter()
+                        .any(|component| !component.damage.is_empty())
+                    {
+                        entry.3.push(base);
+                    }
+                }
             }
             let attack = weapon["rows"][&row.id].is_object();
             let proxy_hit = proxy["rows"][&row.id].is_object();
             proxy_rows += usize::from(proxy_hit);
+            let actions = action_coverage
+                .into_iter()
+                .map(|(id, (activity, exact, resource, numeric_text))| {
+                    serde_json::json!({
+                        "id": id, "activity": activity,
+                        "exactSourceRanks": exact, "resourceSourceRanks": resource,
+                        "intrinsicNumericTextRanks": numeric_text,
+                    })
+                })
+                .collect::<Vec<_>>();
             eprintln!(
                 "SKILL_COVERAGE {}",
                 serde_json::json!({
@@ -332,6 +372,7 @@ mod tests {
                     "resourceOnlyRanks": by_rank[2],
                     "recordedOnlyRanks": by_rank[3],
                     "timedActionIds": timing,
+                    "sourceActions": actions,
                     "hasPinnedWeaponRow": attack,
                     "hasPinnedProxyWeaponRow": proxy_hit,
                 })
@@ -360,6 +401,12 @@ mod tests {
         );
         eprintln!("exact action timing rows={exact_timing_rows}");
         assert!(exact_timing_rows > 500);
+        eprintln!(
+            "action_rank_pairs={action_rank_rows} exact_source_pairs={ranked_action_rows} no_exact_source_pairs={}",
+            action_rank_rows - ranked_action_rows
+        );
+        assert!(action_rank_rows >= evaluated as usize);
+        assert!(ranked_action_rows > 0);
         assert!(totals[1] >= 47, "intrinsic coverage regressed");
         assert!(totals[2] >= 101, "weapon table coverage regressed");
         assert!(proxy_rows >= 3, "proxy weapon table coverage regressed");
