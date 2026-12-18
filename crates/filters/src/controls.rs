@@ -117,6 +117,7 @@ pub enum Error {
     Range,
     InvalidBase,
     NotMovable(usize),
+    Rejected(String),
 }
 impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -134,6 +135,7 @@ impl fmt::Display for Error {
             Self::NotMovable(line) => {
                 return write!(f, "The rule at line {line} has comments or blank lines between its directives; move, copy or delete it manually in the source editor so those lines stay attached.");
             }
+            Self::Rejected(message) => return write!(f, "{message}"),
         })
     }
 }
@@ -522,6 +524,182 @@ pub fn delete_rule(document: &str, from: usize) -> Result<String, Error> {
     out.extend(lines);
     Ok(out)
 }
+
+/// The directives the LF3 rule-editor form may write. Everything else the
+/// parser knows stays manual in the source editor; the form cannot construct
+/// it and the engine refuses it with a reason.
+const EDITABLE: [&str; 6] = [
+    "BaseType",
+    "Class",
+    "ItemLevel",
+    "Rarity",
+    "Corrupted",
+    "Mirrored",
+];
+fn unsupported(name: &str) -> Error {
+    Error::Rejected(format!(
+        "{name} is not a condition the rule editor supports; edit it in the source editor."
+    ))
+}
+/// First '#' outside a quoted run — a quoted name may legally contain one.
+fn comment_start(s: &str) -> Option<usize> {
+    let mut quoted = false;
+    for (i, c) in s.char_indices() {
+        if c == '"' {
+            quoted = !quoted;
+        } else if c == '#' && !quoted {
+            return Some(i);
+        }
+    }
+    None
+}
+fn find_block(d: &Document, rule_line: usize) -> Result<&Block, Error> {
+    d.blocks()
+        .iter()
+        .find(|b| b.line == rule_line)
+        .ok_or(Error::UnknownRule)
+}
+/// Swap the Show/Hide header token in place. Indentation, trailing comments,
+/// BOM, line endings and every other byte stay exactly as they were.
+pub fn set_action(document: &str, rule_line: usize, action: Action) -> Result<String, Error> {
+    let d = check(document)?;
+    let b = find_block(&d, rule_line)?;
+    let raw = d.as_text();
+    let h = &raw[b.header.clone()];
+    let lead = h.len() - h.trim_start_matches([' ', '\t']).len();
+    let word = h[lead..]
+        .split(|c: char| c.is_whitespace() || c == '#')
+        .next()
+        .unwrap_or("");
+    if word != "Show" && word != "Hide" {
+        return Err(Error::Malformed);
+    }
+    let name = if action == Action::Show {
+        "Show"
+    } else {
+        "Hide"
+    };
+    let mut out = String::with_capacity(document.len());
+    out.push_str(&raw[..b.header.start + lead]);
+    out.push_str(name);
+    out.push_str(&raw[b.header.start + lead + word.len()..]);
+    Ok(out)
+}
+/// Set one condition directive on a rule. The value is validated through the
+/// real parser and linter before anything is written; failures come back as
+/// `Error::Rejected` with the concrete reason. An existing occurrence is
+/// replaced in place (indent and trailing comment preserved); a new one is
+/// inserted before `Continue`, else after the block's last directive.
+pub fn set_directive(
+    document: &str,
+    rule_line: usize,
+    name: &str,
+    value: &str,
+) -> Result<String, Error> {
+    if !EDITABLE.contains(&name) {
+        return Err(unsupported(name));
+    }
+    let d = check(document)?;
+    let b = find_block(&d, rule_line)?;
+    let value = value.trim();
+    let raw: Vec<&str> = d.as_text().split_inclusive('\n').collect();
+    let indent = b.directives.first().map_or("    ", |dir| {
+        let entry = raw[dir.line - 1];
+        &entry[..entry.len() - entry.trim_start_matches([' ', '\t']).len()]
+    });
+    let candidate = format!("{indent}{name} {value}");
+    let probe = Document::parse(&format!("Show\n{candidate}\n"));
+    if let Some(e) = probe
+        .lint(|_| true)
+        .into_iter()
+        .find(|x| x.severity == Severity::Error)
+    {
+        return Err(Error::Rejected(format!("{name}: {}", e.message)));
+    }
+    let existing: Vec<usize> = b
+        .directives
+        .iter()
+        .filter(|x| x.name == name)
+        .map(|x| x.line - 1)
+        .collect();
+    let eol = if raw[b.line - 1].ends_with("\r\n") {
+        "\r\n"
+    } else {
+        "\n"
+    };
+    let mut out = String::new();
+    match existing.as_slice() {
+        [] => {
+            let at = b
+                .directives
+                .iter()
+                .find(|x| x.name == "Continue")
+                .map(|x| x.line - 1)
+                .or_else(|| b.directives.last().map(|x| x.line))
+                .unwrap_or(b.line);
+            let mut inserted = false;
+            for (i, s) in raw.iter().enumerate() {
+                if i == at && !inserted {
+                    out.push_str(&candidate);
+                    out.push_str(eol);
+                    inserted = true;
+                }
+                out.push_str(s);
+            }
+            if !inserted {
+                if !out.ends_with('\n') {
+                    out.push_str(eol);
+                }
+                out.push_str(&candidate);
+                out.push_str(eol);
+            }
+        }
+        [line] => {
+            let entry = raw[*line];
+            let content = entry.trim_end_matches(['\r', '\n']);
+            let newline = &entry[content.len()..];
+            let lead = entry.len() - entry.trim_start_matches([' ', '\t']).len();
+            let tail = content.get(lead..).ok_or(Error::Malformed)?;
+            let comment = comment_start(tail).map(|i| format!(" {}", &tail[i..]));
+            out.push_str(&raw[..*line].concat());
+            out.push_str(&format!(
+                "{}{name} {value}{}",
+                &entry[..lead],
+                comment.unwrap_or_default()
+            ));
+            out.push_str(newline);
+            out.push_str(&raw[*line + 1..].concat());
+        }
+        _ => return Err(Error::Duplicate(name.into())),
+    }
+    Ok(out)
+}
+/// Remove one condition directive line from a rule. A rule without the
+/// condition is a no-op; duplicates must be resolved in the source editor.
+pub fn remove_directive(document: &str, rule_line: usize, name: &str) -> Result<String, Error> {
+    if !EDITABLE.contains(&name) {
+        return Err(unsupported(name));
+    }
+    let d = check(document)?;
+    let b = find_block(&d, rule_line)?;
+    let existing: Vec<usize> = b
+        .directives
+        .iter()
+        .filter(|x| x.name == name)
+        .map(|x| x.line - 1)
+        .collect();
+    match existing.as_slice() {
+        [] => Ok(document.to_owned()),
+        [line] => {
+            let (bom, mut lines) = body_lines(document);
+            lines.drain(*line..*line + 1);
+            let mut out = bom;
+            out.extend(lines);
+            Ok(out)
+        }
+        _ => Err(Error::Duplicate(name.into())),
+    }
+}
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -689,5 +867,70 @@ mod tests {
             Err(Error::Malformed)
         ));
         assert_eq!(move_rule(clean, 1, 1).unwrap(), clean);
+    }
+    #[test]
+    fn rule_condition_edits_are_validated_and_lossless() {
+        let source = "\u{feff}# header\r\nShow # keep\r\n  BaseType == \"Clasped Sceptre\" # pinned\r\n  Rarity Normal\r\n  Continue\r\nHide\r\n  Rarity Rare";
+        // Action swap keeps indentation, comment, CRLF and the BOM.
+        let t = set_action(source, 2, Action::Hide).unwrap();
+        assert!(t.starts_with("\u{feff}# header\r\nHide # keep\r\n"));
+        assert!(t.ends_with("Hide\r\n  Rarity Rare"));
+        // Replacing an existing condition keeps the line indent and comment.
+        let t = set_directive(&t, 2, "BaseType", "== \"Bone Wand\"").unwrap();
+        assert!(t.contains("  BaseType == \"Bone Wand\" # pinned\r\n"));
+        // A new condition is inserted before Continue with the block indent.
+        let t = set_directive(&t, 2, "ItemLevel", ">= 60").unwrap();
+        assert!(t.contains("  ItemLevel >= 60\r\n  Continue\r\n"));
+        // Removing a condition drops its line; absent ones are a no-op.
+        let t = remove_directive(&t, 2, "Rarity").unwrap();
+        assert!(!t.contains("Rarity Normal"));
+        assert_eq!(remove_directive(&t, 2, "Corrupted").unwrap(), t);
+        // Form-edited output lints clean (no errors).
+        let d = Document::parse(&t);
+        assert!(
+            d.lint(|_| true)
+                .iter()
+                .all(|x| x.severity != Severity::Error)
+        );
+        // Unknown directives are refused with a reason, never written.
+        match set_directive(&t, 2, "FutureOp", "1") {
+            Err(Error::Rejected(m)) => assert!(m.contains("FutureOp")),
+            other => panic!("{other:?}"),
+        }
+        assert!(matches!(
+            remove_directive(&t, 2, "FutureOp"),
+            Err(Error::Rejected(_))
+        ));
+        // Invalid values are refused by the real linter with a reason.
+        match set_directive(&t, 2, "ItemLevel", ">= abc") {
+            Err(Error::Rejected(m)) => assert!(m.contains("ItemLevel")),
+            other => panic!("{other:?}"),
+        }
+        assert!(matches!(
+            set_directive(&t, 2, "Rarity", ""),
+            Err(Error::Rejected(_))
+        ));
+        assert!(matches!(
+            set_directive(&t, 2, "BaseType", "== \"Ba\"se\""),
+            Err(Error::Rejected(_))
+        ));
+        // Guards: unknown rule, malformed source, duplicates.
+        assert!(matches!(
+            set_action(source, 99, Action::Show),
+            Err(Error::UnknownRule)
+        ));
+        assert!(matches!(
+            set_directive("Show bogus\n", 1, "Rarity", "Normal"),
+            Err(Error::Malformed)
+        ));
+        let dup = "Show\n  Rarity Normal\n  Rarity Rare\n";
+        assert!(matches!(
+            set_directive(dup, 1, "Rarity", "Magic"),
+            Err(Error::Duplicate(_))
+        ));
+        assert!(matches!(
+            remove_directive(dup, 1, "Rarity"),
+            Err(Error::Duplicate(_))
+        ));
     }
 }

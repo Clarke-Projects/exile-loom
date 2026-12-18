@@ -540,6 +540,229 @@ pub fn panel(
         Some(&gtk::Label::new(Some("Appearance"))),
     );
 
+    // LF3: the rule editor form — visibility + conditions, restricted to the
+    // parser's vocabulary. The engine validates every value through the real
+    // parser+linter; refusals surface as reasons in the status line.
+    let conditions = content();
+    conditions.set_widget_name("filter-rule-conditions");
+    conditions.append(&heading("Rule conditions"));
+    conditions.append(&note("Writes only conditions this editor validates against the filter syntax. Refusals name the reason; anything else stays manual in the source editor."));
+    let cmodes = ["Keep existing", "Set", "Remove"];
+    let vis = choices(&["Keep existing", "Show", "Hide"], "Rule visibility");
+    vis.set_widget_name("filter-rule-visibility");
+    let bt_mode = choices(&cmodes, "BaseType edit action");
+    bt_mode.set_widget_name("filter-rule-basetype-mode");
+    let bt_entry = gtk::Entry::builder()
+        .placeholder_text("Name, e.g. Clasped Sceptre")
+        .max_length(160)
+        .build();
+    bt_entry.set_widget_name("filter-rule-basetype");
+    bt_entry.update_property(&[gtk::accessible::Property::Label("BaseType condition name")]);
+    let cls_mode = choices(&cmodes, "Class edit action");
+    cls_mode.set_widget_name("filter-rule-class-mode");
+    let cls_entry = gtk::Entry::builder()
+        .placeholder_text("e.g. Wand")
+        .max_length(80)
+        .build();
+    cls_entry.set_widget_name("filter-rule-class");
+    cls_entry.update_property(&[gtk::accessible::Property::Label("Class condition name")]);
+    let il_mode = choices(&cmodes, "Item level edit action");
+    il_mode.set_widget_name("filter-rule-itemlevel-mode");
+    let il_op = choices(&[">=", "=", "<="], "Item level operator");
+    il_op.set_widget_name("filter-rule-itemlevel-op");
+    let il_value = spin(1., 100., 60.);
+    il_value.set_widget_name("filter-rule-itemlevel");
+    il_value.update_property(&[gtk::accessible::Property::Label("Item level value")]);
+    let rar_mode = choices(&cmodes, "Rarity edit action");
+    rar_mode.set_widget_name("filter-rule-rarity-mode");
+    let rar_box = gtk::Box::new(gtk::Orientation::Horizontal, 7);
+    let mut rarity_checks = Vec::new();
+    for name in ["Normal", "Magic", "Rare", "Unique"] {
+        let c = gtk::CheckButton::with_label(name);
+        c.set_widget_name(&format!("filter-rule-rarity-{}", name.to_lowercase()));
+        rar_box.append(&c);
+        rarity_checks.push(c);
+    }
+    let cor = choices(&["Keep existing", "True", "False"], "Corrupted condition");
+    cor.set_widget_name("filter-rule-corrupted");
+    let mir = choices(&["Keep existing", "True", "False"], "Mirrored condition");
+    mir.set_widget_name("filter-rule-mirrored");
+    let cgrid = gtk::Grid::builder()
+        .column_spacing(7)
+        .row_spacing(8)
+        .build();
+    for (r, title, widgets) in [
+        (0, "Visibility", vec![vis.upcast_ref::<gtk::Widget>()]),
+        (
+            1,
+            "BaseType",
+            vec![bt_mode.upcast_ref::<gtk::Widget>(), bt_entry.upcast_ref()],
+        ),
+        (
+            2,
+            "Class",
+            vec![cls_mode.upcast_ref::<gtk::Widget>(), cls_entry.upcast_ref()],
+        ),
+        (
+            3,
+            "Item level",
+            vec![
+                il_mode.upcast_ref::<gtk::Widget>(),
+                il_op.upcast_ref::<gtk::Widget>(),
+                il_value.upcast_ref(),
+            ],
+        ),
+        (
+            4,
+            "Rarity",
+            vec![rar_mode.upcast_ref::<gtk::Widget>(), rar_box.upcast_ref()],
+        ),
+        (5, "Corrupted", vec![cor.upcast_ref::<gtk::Widget>()]),
+        (6, "Mirrored", vec![mir.upcast_ref::<gtk::Widget>()]),
+    ] {
+        cgrid.attach(&label(title), 0, r, 1, 1);
+        for (i, w) in widgets.into_iter().enumerate() {
+            cgrid.attach(w, i as i32 + 1, r, 1, 1);
+        }
+    }
+    conditions.append(&cgrid);
+    let apply_conditions = gtk::Button::with_label("Apply rule conditions");
+    apply_conditions.add_css_class("suggested-action");
+    apply_conditions.set_widget_name("filter-rule-apply-conditions");
+    conditions.append(&apply_conditions);
+    tabs.append_page(
+        &scrolled(&conditions),
+        Some(&gtk::Label::new(Some("Conditions"))),
+    );
+    {
+        let (rules, picker, source, change, refresh, status) = (
+            rules.clone(),
+            picker.clone(),
+            source.clone(),
+            change.clone(),
+            refresh.clone(),
+            status.clone(),
+        );
+        apply_conditions.connect_clicked(move |_| {
+            let Some(line) = rules.borrow().get(picker.selected() as usize).copied() else {
+                status.set_text("Open a filter containing a rule first.");
+                return;
+            };
+            fn attempt(failed: &mut Option<String>, doc: &mut String, r: Result<String, Error>) {
+                if failed.is_some() {
+                    return;
+                }
+                match r {
+                    Ok(t) => *doc = t,
+                    Err(e) => *failed = Some(e.to_string()),
+                }
+            }
+            let original = source();
+            let mut doc = original.clone();
+            let mut failed: Option<String> = None;
+            match vis.selected() {
+                1 => {
+                    let r = set_action(&doc, line, Action::Show);
+                    attempt(&mut failed, &mut doc, r);
+                }
+                2 => {
+                    let r = set_action(&doc, line, Action::Hide);
+                    attempt(&mut failed, &mut doc, r);
+                }
+                _ => {}
+            }
+            for (mode, entry, name) in [
+                (&bt_mode, &bt_entry, "BaseType"),
+                (&cls_mode, &cls_entry, "Class"),
+            ] {
+                match explicit(mode, ()) {
+                    Edit::Apply(_) => {
+                        let v = entry.text().trim().to_string();
+                        if v.is_empty() {
+                            failed = Some(format!(
+                                "{name}: enter a name first, or keep the existing condition."
+                            ));
+                        } else {
+                            let r = set_directive(&doc, line, name, &format!("== \"{v}\""));
+                            attempt(&mut failed, &mut doc, r);
+                        }
+                    }
+                    Edit::Remove => {
+                        let r = remove_directive(&doc, line, name);
+                        attempt(&mut failed, &mut doc, r);
+                    }
+                    Edit::Keep => {}
+                }
+            }
+            match explicit(&il_mode, ()) {
+                Edit::Apply(_) => {
+                    let op = [">=", "=", "<="]
+                        .get(il_op.selected() as usize)
+                        .copied()
+                        .unwrap_or(">=");
+                    let r = set_directive(
+                        &doc,
+                        line,
+                        "ItemLevel",
+                        &format!("{op} {}", il_value.value_as_int()),
+                    );
+                    attempt(&mut failed, &mut doc, r);
+                }
+                Edit::Remove => {
+                    let r = remove_directive(&doc, line, "ItemLevel");
+                    attempt(&mut failed, &mut doc, r);
+                }
+                Edit::Keep => {}
+            }
+            match explicit(&rar_mode, ()) {
+                Edit::Apply(_) => {
+                    let picked: Vec<&str> = ["Normal", "Magic", "Rare", "Unique"]
+                        .iter()
+                        .zip(rarity_checks.iter())
+                        .filter(|(_, c)| c.is_active())
+                        .map(|(name, _)| *name)
+                        .collect();
+                    if picked.is_empty() {
+                        failed = Some(
+                            "Rarity: tick at least one rarity, or keep the existing condition."
+                                .to_string(),
+                        );
+                    } else {
+                        let r = set_directive(&doc, line, "Rarity", &picked.join(" "));
+                        attempt(&mut failed, &mut doc, r);
+                    }
+                }
+                Edit::Remove => {
+                    let r = remove_directive(&doc, line, "Rarity");
+                    attempt(&mut failed, &mut doc, r);
+                }
+                Edit::Keep => {}
+            }
+            for (dd, name) in [(&cor, "Corrupted"), (&mir, "Mirrored")] {
+                match dd.selected() {
+                    1 => {
+                        let r = set_directive(&doc, line, name, "True");
+                        attempt(&mut failed, &mut doc, r);
+                    }
+                    2 => {
+                        let r = set_directive(&doc, line, name, "False");
+                        attempt(&mut failed, &mut doc, r);
+                    }
+                    _ => {}
+                }
+            }
+            if let Some(m) = failed {
+                status.set_text(&m);
+            } else if doc != original {
+                change(doc);
+                refresh();
+                status.set_text("Conditions updated in this draft; nothing installed.");
+            } else {
+                status.set_text("No condition changes to apply.");
+            }
+        });
+    }
+
     // Add a new exact-base rule or preview the current rules for an item.
     let checks = content();
     checks.append(&heading("Exact base and rule preview"));
