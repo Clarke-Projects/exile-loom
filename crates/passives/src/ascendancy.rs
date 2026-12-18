@@ -27,7 +27,17 @@ impl AscendancyGraph {
                     && n.ascendancy.as_deref().is_some_and(|id| {
                         id.strip_prefix(class).is_some_and(|suffix| {
                             !suffix.is_empty() && suffix.as_bytes().iter().all(u8::is_ascii_digit)
-                        }) && (id == choice || n.name == choice)
+                        }) && (id == choice
+                            || n.name == choice
+                            // Pinned Witch class metadata names Witch3 "Lich";
+                            // its exact legacy start row still says Necromancer.
+                            || (class == "Witch"
+                                && choice == "Lich"
+                                && id == "Witch3"
+                                && n.id == "23710"
+                                && n.name == "Necromancer"
+                                && r["ascendancyId"] == "Witch3"
+                                && r["skill"] == 23710))
                     })
             })
             .map(|(n, _)| n)
@@ -132,6 +142,37 @@ mod tests {
     use super::*;
     use crate::{RouteGraph, RouteState};
     use serde_json::json;
+
+    #[test]
+    fn canonical_lich_matches_the_exact_legacy_witch_start_and_route() {
+        let release = catalog::default_release();
+        catalog::verify(&release).unwrap();
+        assert_eq!(
+            catalog::ascendancy_id(&release, "Witch", "Lich")
+                .unwrap()
+                .as_deref(),
+            Some("Witch3")
+        );
+        let data = catalog::tree(&release).unwrap();
+        let route = [
+            "58751", "39241", "33141", "33570", "62797", "23352", "8611", "59",
+        ];
+        let plan = |asc| {
+            let g = RouteGraph::with_ascendancy(&data, "Witch", asc).unwrap();
+            assert_eq!(g.ascendancy_root(), Some("23710"));
+            let mut s = RouteState::default();
+            for node in route {
+                s = g.toggle(&s, node).unwrap();
+            }
+            assert_eq!(g.ascendancy_spent(&s), 8);
+            assert!(s.allocated.is_empty());
+            s
+        };
+        assert_eq!(plan("Lich"), plan("Witch3"));
+        assert_eq!(plan("Lich"), plan("Necromancer"));
+        assert!(RouteGraph::with_ascendancy(&data, "Sorceress", "Lich").is_err());
+        assert!(RouteGraph::with_ascendancy(&data, "Witch", "lich").is_err());
+    }
 
     #[test]
     fn exact_pinned_variant_parents_are_reachable_and_effects_are_exclusive() {
