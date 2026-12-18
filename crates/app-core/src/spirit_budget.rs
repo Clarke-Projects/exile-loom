@@ -1,5 +1,6 @@
 //! Draft adapter for the shared Spirit scorer. A missing activation record,
 //! ambiguous action, or unverified grant is not zero reservation.
+use crate::ascendancy_grants::{Identity, VariantGrant};
 use builds::drafts::{Catalog, Workspace, skill_slots::SlotState, spirit_plan::Mode};
 use calc::{
     draft_sheet::Sheet, skill_modifiers::HitModifiers, skill_resources, skill_system, spirit,
@@ -40,6 +41,45 @@ fn support_may_reserve(detail: &Value) -> bool {
         })
 }
 
+// Identity evidence does not establish activation, rank, support links or a
+// reservation amount for an ascendancy-granted action.
+fn variant_reservation_note(catalog: &Catalog<'_>, grant: &VariantGrant) -> Option<String> {
+    let source = format!(
+        "Ascendancy passive #{}, effect #{}",
+        grant.node_id, grant.effect_id
+    );
+    let (gem, actions) = match &grant.identity {
+        Identity::Unavailable(reason) => {
+            return Some(format!(
+                "{source}: Spirit reservation is unverified. {reason}."
+            ));
+        }
+        Identity::Verified { gem_id, action_ids } => (gem_id, action_ids),
+    };
+    let detail = catalog.skill_detail(gem);
+    let exact = detail.as_ref().and_then(|d| d["effects"].as_array());
+    let no_reservation = exact.is_some_and(|effects| {
+        !effects.is_empty()
+            && effects.iter().all(|effect| {
+                effect["types"].as_array().is_some_and(|types| {
+                    !types.is_empty()
+                        && types.iter().all(|tag| tag.as_str().is_some())
+                        && !types
+                            .iter()
+                            .any(|tag| tag == "ReserveInAllSets" || tag == "MultipleReservation")
+                }) && !skill_resources::reserves_spirit(effect)
+            })
+    });
+    if no_reservation {
+        return None;
+    }
+    let label = catalog.gem_label(gem, false).unwrap_or_else(|| gem.clone());
+    Some(format!(
+        "{source} ({label}; {}): Spirit reservation or activation is not verified for this weapon set.",
+        actions.join(", ")
+    ))
+}
+
 pub fn draft_budget(
     draft: &Workspace,
     root: &Path,
@@ -47,6 +87,7 @@ pub fn draft_budget(
     passive_hits: &HitModifiers,
     sheet: &Sheet,
     unknown_passive_grant: bool,
+    variant_grants: &[VariantGrant],
 ) -> Budget {
     let catalog = Catalog::new(root);
     let diagnostics = draft.loadout.validate(&catalog);
@@ -156,6 +197,11 @@ pub fn draft_budget(
             "An allocated passive grants a skill that is not modeled in this Spirit plan.".into(),
         );
     }
+    budget.unresolved.extend(
+        variant_grants
+            .iter()
+            .filter_map(|grant| variant_reservation_note(&catalog, grant)),
+    );
     let complete = budget.unresolved.is_empty();
     budget.known_reserved = (complete || counted).then_some(total);
     budget.available = spirit::remaining(sheet.spirit_pool, total, complete);
@@ -323,7 +369,7 @@ mod tests {
             gear: calc::skill_system::GearContext::from_recorded(&gear),
         })
         .unwrap();
-        draft_budget(w, root, &gear, &HitModifiers::default(), &sheet, false)
+        draft_budget(w, root, &gear, &HitModifiers::default(), &sheet, false, &[])
     }
 
     #[test]

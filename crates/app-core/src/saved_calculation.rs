@@ -165,6 +165,12 @@ pub fn evaluate_workspace(
             .map(|row| (row.name.clone(), row.stats.clone()))
             .collect::<Vec<_>>(),
     );
+    let variant_grants = crate::ascendancy_grants::selected_grants(
+        graph,
+        data,
+        saved,
+        &builds::drafts::Catalog::new(release),
+    )?;
     let budget = crate::spirit_budget::draft_budget(
         w,
         release,
@@ -172,6 +178,7 @@ pub fn evaluate_workspace(
         &passives,
         &result,
         unknown_grant,
+        &variant_grants,
     );
     Ok((result, budget))
 }
@@ -299,6 +306,118 @@ mod tests {
     impl Drop for TempStore {
         fn drop(&mut self) {
             let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn exact_selected_formative_years_qualifies_spirit_without_auto_activating() {
+        let path = std::env::temp_dir().join(format!(
+            "exile-formative-years-spirit-{}",
+            std::process::id()
+        ));
+        std::fs::create_dir(&path).unwrap();
+        let fixture = TempStore(path);
+        let release = catalog::default_release();
+        let cat = Catalog::new(&release);
+        let tree = catalog::tree(&release).unwrap();
+        let graph = RouteGraph::with_ascendancy(&tree, "Duelist", "Duelist1").unwrap();
+        let mut route = RouteState::default();
+        for node in ["45394", "30726", "1276", "57008"] {
+            route = graph.toggle(&route, node).unwrap();
+        }
+        assert_eq!(graph.ascendancy_spent(&route), 4);
+        let store = fixture.open();
+        let build = store
+            .create("Spirit variant QA", "Duelist", "Master at Arms", false)
+            .unwrap();
+        let unrelated = store
+            .create("Spirit variant QA", "Witch", "Infernalist", false)
+            .unwrap();
+        let mut w = Workspace::default();
+        w.equip_base(Slot::MainHand, Some(SCEPTRE), &cat).unwrap();
+        w.place_skill(0, WIND_DANCER, &cat).unwrap();
+        w.record_reservation(1, WIND_DANCER, Some(1), &cat).unwrap();
+        w.weapon_view = 2;
+        w.equip_base(Slot::MainHand, Some(SCEPTRE), &cat).unwrap();
+        w.record_reservation(2, WIND_DANCER, Some(0), &cat).unwrap();
+        store.save_workspace(build.id, 0, &w, &release).unwrap();
+        store.select(unrelated.id).unwrap();
+        let mut rev = 0;
+        for (parent, effect, reserving) in [
+            ("30726", None, false),
+            ("57008", Some(60964), false), // selected stat-only variant
+            ("30726", Some(19496), false), // Blades of the Blackguard
+            ("30726", Some(49529), true),  // Blood of the Arena
+            ("30726", Some(52303), false), // Sand of the Dunes
+            ("30726", None, false),        // explicitly cleared
+        ] {
+            route = graph.set_ascendancy_effect(&route, parent, effect).unwrap();
+            rev = fixture
+                .open()
+                .save_route_at(build.id, rev, &route.to_json(), &release)
+                .unwrap();
+            // Reopen the selected build; the other build stays active.
+            let reopened = fixture.open();
+            let backup_before = reopened.export_backup(build.id).unwrap();
+            for (set, existing) in [(ActiveWeaponSet::I, 30.), (ActiveWeaponSet::II, 0.)] {
+                let Calculation::Workspace(result) =
+                    calculate_build(&reopened, &release, build.id, set).unwrap()
+                else {
+                    panic!("expected verified workspace")
+                };
+                assert_eq!(result.spirit.known_reserved, Some(existing));
+                assert_eq!(result.sheet.spirit_pool, Some(100.));
+                assert_eq!(
+                    result.spirit.available,
+                    (!reserving).then_some(100. - existing)
+                );
+                if reserving {
+                    assert_eq!(result.spirit.unresolved.len(), 1);
+                    let note = &result.spirit.unresolved[0];
+                    assert!(note.contains("passive #30726, effect #49529"));
+                    assert!(note.contains("Blood of the Arena"));
+                    assert!(note.contains("WeaponmasterBloodLossReservationPlayer"));
+                } else {
+                    assert!(result.spirit.unresolved.is_empty());
+                }
+            }
+            assert_eq!(reopened.active().unwrap(), unrelated.id);
+            assert_eq!(reopened.export_backup(build.id).unwrap(), backup_before);
+        }
+    }
+
+    #[test]
+    fn exact_unresolved_bannerlord_grant_qualifies_spirit_only_after_selection() {
+        let release = catalog::default_release();
+        let tree = catalog::tree(&release).unwrap();
+        let g = RouteGraph::with_ascendancy(&tree, "Duelist", "Duelist2").unwrap();
+        let route = g.toggle(&RouteState::default(), "3731").unwrap();
+        let route = g.toggle(&route, "36189").unwrap();
+        let selected = g
+            .set_ascendancy_effect(&route, "36189", Some(20710))
+            .unwrap();
+        let w = Workspace::default();
+        for (route, complete) in [(route, true), (selected, false)] {
+            let (_, spirit) = evaluate_workspace(WorkspaceInput {
+                workspace: &w,
+                release: &release,
+                tree: &tree,
+                route_graph: &g,
+                weapon_graph: None,
+                saved_route: &route,
+                base_attributes: catalog::class_attributes(&release, "Duelist").unwrap(),
+                campaign: Totals {
+                    spirit: 42,
+                    ..Totals::default()
+                },
+            })
+            .unwrap();
+            assert_eq!(spirit.available, complete.then_some(42.));
+            if !complete {
+                assert_eq!(spirit.known_reserved, None);
+                assert!(spirit.unresolved[0].contains("passive #36189, effect #20710"));
+                assert!(spirit.unresolved[0].contains("No unique checked skill grant"));
+            }
         }
     }
 
