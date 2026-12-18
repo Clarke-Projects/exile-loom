@@ -67,3 +67,23 @@ not a claim that transferred Spirit can be used by a minion. Fractional local-he
 rounding is separate: PoB rounds 110 × 1.38 to 152; the current native helper floors
 it to 151. This structural test deliberately uses integer products, without changing
 the rounding rule or claiming in-game parity for that fractional case.
+
+### Atomic ownership resolution (verification only)
+
+A checked resolution consumes the exact active allocated rule and one proven
+item slot from that same weapon set. A known-empty slot is not an unrecorded
+one. Alternate-set allocations are ignored when definitively inactive and
+blocked when a recorded snapshot cannot identify their active set. Bad
+identity, repeated active rules, incomplete item evidence, unverified local
+modifiers, ranks, resources, item grants, and instills cannot produce a
+partial actor view. The resolver returns the offending source instance IDs.
+Distinct source instances of a repeated numeric stat can be retained once
+each; duplicate instance IDs are rejected.
+
+The neutral native minion regression consumes the plan in the existing hit
+arithmetic. It checks off → on → alternate set → off with exact attack and
+spell readouts. Its test-only header remains on the wearer side; it does not
+become an inferred global Spirit roll or disappear with the moved modifiers.
+The real planned amulet numeric rows still block on global Spirit, maximum
+Mana, and spell gem rank. Live equipment/player/minion and Spirit panes
+continue to report the mechanic as unmodeled, not a verified transfer.

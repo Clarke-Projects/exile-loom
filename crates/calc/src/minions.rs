@@ -938,6 +938,121 @@ mod tests {
         assert_eq!(h.average.map(|x| decimal(x, 2)), average);
     }
     #[test]
+    fn exact_ownership_plan_consumes_atomic_recipient_effects_with_set_switch() {
+        use crate::ownership_redirect::{
+            AllocationScope, Effect, Equipment, Evidence, Resolution, ScopedAllocation, resolve,
+        };
+        use crate::skill_system::{ActiveWeaponSet, GearScope};
+        use serde_json::json;
+        let n = crate::passive_coverage::OmittedLine {
+            id: crate::passive_coverage::NECROMANTIC_TALISMAN.into(),
+            name: "Necromantic Talisman".into(),
+            text:
+                "All bonuses from [Equipped] Amulet apply to your [Minion|Minions] instead of you"
+                    .into(),
+        };
+        let alloc = [ScopedAllocation {
+            scope: AllocationScope::Weapon(ActiveWeaponSet::I),
+            node: &n,
+        }];
+        let effects = [
+            Effect {
+                id: "intrinsic-header",
+                evidence: Evidence::SpiritHeader { exact_value: 138 },
+            },
+            Effect {
+                id: "spell-affix",
+                evidence: Evidence::Global {
+                    code: "spell_damage_+%",
+                    value: 40,
+                },
+            },
+            Effect {
+                id: "crit-affix",
+                evidence: Evidence::Global {
+                    code: "base_critical_strike_multiplier_+",
+                    value: 25,
+                },
+            },
+        ];
+        let score = |scope, active| {
+            let mods = &mut Mods::default();
+            let resolution = resolve(
+                scope,
+                active,
+                Equipment::Equipped {
+                    slot: loadout::Slot::Amulet,
+                    scope,
+                    item_id: "neutral-test-only",
+                    complete: true,
+                    effects: &effects,
+                },
+            );
+            match resolution {
+                Resolution::Checked(plan) => {
+                    assert_eq!(plan.retained_wearer_evidence(), [&effects[0]]);
+                    assert_eq!(plan.transferred_minion_effects().len(), 2);
+                    for (effect, route) in plan.transferred_minion_effects() {
+                        let Evidence::Global { code, value } = effect.evidence else {
+                            panic!("non-numeric recipient effect");
+                        };
+                        assert!(apply_routed(
+                            mods,
+                            *route,
+                            f64::from(value),
+                            code,
+                            "Verified fixture",
+                            Default::default()
+                        ));
+                    }
+                }
+                Resolution::Unchanged => {
+                    for effect in effects {
+                        if let Evidence::Global { code, value } = effect.evidence {
+                            add(
+                                mods,
+                                code,
+                                f64::from(value),
+                                code,
+                                "Wearer fixture",
+                                Default::default(),
+                            );
+                        }
+                    }
+                }
+                Resolution::Unavailable(blocks) => panic!("unexpected blocks {blocks:?}"),
+            }
+            let attack = hit(
+                &json!([100., 200.]),
+                mods,
+                Default::default(),
+                "physical",
+                Some(10.),
+                true,
+            )
+            .unwrap();
+            let spell = hit(
+                &json!([100., 200.]),
+                mods,
+                Default::default(),
+                "cold",
+                Some(10.),
+                false,
+            )
+            .unwrap();
+            (attack.minimum, attack.average, spell.minimum, spell.average)
+        };
+        let base = (100., Some(165.), 100., Some(165.));
+        assert_eq!(score(GearScope::SetI, &[]), base);
+        assert_eq!(
+            score(GearScope::SetI, &alloc),
+            (100., Some(168.75), 140., Some(236.25))
+        );
+        assert_eq!(score(GearScope::SetII, &alloc), base);
+        assert_eq!(score(GearScope::SetI, &[]), base);
+    }
+
+    #[test]
     fn exact_minion_recipient_routes_owned_stats_without_wearer_leakage() {
         use crate::equipment_effects::{Owner, Route, Unavailable, route_minion};
         use serde_json::json;
