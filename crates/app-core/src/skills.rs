@@ -458,4 +458,48 @@ mod shared_calculation_tests {
             }
         }
     }
+    #[test]
+    fn named_multipart_spells_match_between_snapshot_and_draft_gear_projection() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../data/poe2-1.0.0.4-native-seed-v1");
+        let catalog = builds::drafts::Catalog::new(&root);
+        let mut snapshot = calc::planned();
+        snapshot["character_class"] = json!("Sorceress");
+        snapshot["ascendancy"] = json!("Stormweaver");
+        snapshot["tree"] = json!([]);
+        for id in [
+            "Metadata/Items/Gem/SkillGemFireball",
+            "Metadata/Items/Gem/SkillGemBonestorm",
+        ] {
+            snapshot["gems"] = json!([{"id":id,"lv":15,"links":[]}]);
+            let items =
+                snapshot_skill_equipment(calc::checked_snapshot_equipment(&snapshot).unwrap());
+            let detail = catalog.skill_detail(id).unwrap();
+            let from_draft = calc::skill_system::evaluate_group(
+                id,
+                calc::skill_system::Input {
+                    detail: &detail,
+                    base: 15,
+                    equipment: &items,
+                    links: Some(&[]),
+                    passives: &Default::default(),
+                },
+            )
+            .damage
+            .unwrap();
+            let reports = evaluate_snapshot_groups(&snapshot, &root, Default::default());
+            let from_snapshot = reports.iter().find(|r| r.group_id == id).unwrap();
+            assert_eq!(from_snapshot.effective_level, from_draft.effective_level);
+            assert_eq!(from_snapshot.parts.len(), from_draft.parts.len());
+            for (snapshot_part, draft_part) in from_snapshot.parts.iter().zip(from_draft.parts) {
+                assert_eq!(snapshot_part.name, draft_part.name);
+                assert_eq!(
+                    [snapshot_part.minimum, snapshot_part.maximum],
+                    [draft_part.minimum, draft_part.maximum]
+                );
+                assert_eq!(snapshot_part.crit_chance, draft_part.crit_chance);
+                assert_eq!(snapshot_part.mana_per_use, draft_part.mana_per_use);
+            }
+        }
+    }
 }
