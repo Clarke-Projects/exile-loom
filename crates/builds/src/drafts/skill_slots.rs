@@ -263,6 +263,8 @@ mod tests {
             let mut intrinsic = false;
             let mut resources = false;
             let mut evidence = false;
+            let mut by_rank: [Vec<u64>; 4] = Default::default();
+            let mut timing = std::collections::BTreeSet::new();
             for base in u64::from(min)..=20 {
                 use calc::skill_system::Coverage;
                 let group = calc::skill_system::evaluate_group(
@@ -282,12 +284,14 @@ mod tests {
                     Coverage::RecordedEffects => 3,
                 };
                 projection_classes[class] += 1;
-                for timing in &group.catalog.action_timing {
-                    assert!(!timing.action_id.is_empty() && !timing.name.is_empty());
+                by_rank[class].push(base);
+                for action in &group.catalog.action_timing {
+                    assert!(!action.action_id.is_empty() && !action.name.is_empty());
                     assert!(
-                        timing.listed_action_ms.or(timing.cooldown_ms).is_some()
-                            || timing.stored_uses.is_some()
+                        action.listed_action_ms.or(action.cooldown_ms).is_some()
+                            || action.stored_uses.is_some()
                     );
+                    timing.insert(action.action_id.as_str().to_owned());
                     exact_timing_rows += 1;
                 }
                 evaluated += 1;
@@ -313,6 +317,19 @@ mod tests {
                     .any(|a| a.has_exact_level || !a.always.is_empty());
             }
             let attack = weapon["rows"][&row.id].is_object();
+            eprintln!(
+                "SKILL_COVERAGE {}",
+                serde_json::json!({
+                    "id": row.id,
+                    "name": row.name,
+                    "scopedRanks": by_rank[0],
+                    "intrinsicOnlyRanks": by_rank[1],
+                    "resourceOnlyRanks": by_rank[2],
+                    "recordedOnlyRanks": by_rank[3],
+                    "timedActionIds": timing,
+                    "hasPinnedWeaponRow": attack,
+                })
+            );
             totals[1] += usize::from(intrinsic);
             totals[2] += usize::from(attack);
             totals[3] += usize::from(intrinsic || attack);
