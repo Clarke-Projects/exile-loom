@@ -243,6 +243,14 @@ mod tests {
 
     #[test]
     fn native_skill_engine_checks_every_selectable_catalog_row() {
+        #[derive(Default)]
+        struct ActionEvidence {
+            activity: &'static str,
+            exact: Vec<u64>,
+            resource: Vec<u64>,
+            intrinsic_numeric_text: Vec<u64>,
+        }
+
         let path = catalog::default_release();
         let data = Catalog::new(&path);
         let all = catalog::search_gems(&path, catalog::Module::Skills, "").unwrap();
@@ -270,10 +278,7 @@ mod tests {
             let mut evidence = false;
             let mut by_rank: [Vec<u64>; 4] = Default::default();
             let mut timing = std::collections::BTreeSet::new();
-            let mut action_coverage: std::collections::BTreeMap<
-                String,
-                (&'static str, Vec<u64>, Vec<u64>, Vec<u64>),
-            > = Default::default();
+            let mut action_coverage = std::collections::BTreeMap::<String, ActionEvidence>::new();
             for base in u64::from(min)..=20 {
                 use calc::skill_system::Coverage;
                 let group = calc::skill_system::evaluate_group(
@@ -330,22 +335,26 @@ mod tests {
                     );
                     evidence |= action.has_exact_level || !action.always.is_empty();
                     action_rank_rows += 1;
-                    let entry = action_coverage.entry(action.id).or_insert_with(|| {
-                        (action.activity.label(), Vec::new(), Vec::new(), Vec::new())
-                    });
+                    let entry =
+                        action_coverage
+                            .entry(action.id)
+                            .or_insert_with(|| ActionEvidence {
+                                activity: action.activity.label(),
+                                ..Default::default()
+                            });
                     if action.has_exact_level {
                         ranked_action_rows += 1;
-                        entry.1.push(base);
+                        entry.exact.push(base);
                     }
                     if !action.costs.is_empty() || !action.reservations.is_empty() {
-                        entry.2.push(base);
+                        entry.resource.push(base);
                     }
                     if action
                         .components
                         .iter()
                         .any(|component| !component.damage.is_empty())
                     {
-                        entry.3.push(base);
+                        entry.intrinsic_numeric_text.push(base);
                     }
                 }
             }
@@ -354,11 +363,11 @@ mod tests {
             proxy_rows += usize::from(proxy_hit);
             let actions = action_coverage
                 .into_iter()
-                .map(|(id, (activity, exact, resource, numeric_text))| {
+                .map(|(id, action)| {
                     serde_json::json!({
-                        "id": id, "activity": activity,
-                        "exactSourceRanks": exact, "resourceSourceRanks": resource,
-                        "intrinsicNumericTextRanks": numeric_text,
+                        "id": id, "activity": action.activity,
+                        "exactSourceRanks": action.exact, "resourceSourceRanks": action.resource,
+                        "intrinsicNumericTextRanks": action.intrinsic_numeric_text,
                     })
                 })
                 .collect::<Vec<_>>();
