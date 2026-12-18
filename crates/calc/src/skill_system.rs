@@ -172,7 +172,7 @@ pub fn rank(input: &Input<'_>) -> SkillRank {
     }
 }
 
-fn damage_type(t: DamageType) -> skill_modifiers::DamageType {
+pub(crate) fn damage_type(t: DamageType) -> skill_modifiers::DamageType {
     use skill_modifiers::DamageType as Out;
     match t {
         DamageType::Physical => Out::Physical,

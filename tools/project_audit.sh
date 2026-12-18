@@ -61,7 +61,8 @@ source_integrity() {
     cargo xtask verify &&
     cargo xtask verify-layouts "$PWD/data/layouts-73854d1d-v1" &&
     python3 tools/export_gem_picker.py --check &&
-    python3 tools/export_weapon_attack_curves.py --check
+    python3 tools/export_weapon_attack_curves.py --check &&
+    python3 tools/export_skill_damage_curves.py --check
 }
 run git-diff git diff --check HEAD
 run rustfmt cargo fmt --all -- --check

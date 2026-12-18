@@ -1812,7 +1812,9 @@ mod tests {
                 w.place_skill(0, "Metadata/Items/Gem/SkillGemEntangle", c)?;
                 w.place_skill(1, "Metadata/Items/Gems/SkillGemBladePlunge", c)?;
                 w.place_skill(2, "Metadata/Items/Gem/SkillGemThrashingVines", c)?;
-                w.place_skill(3, "Metadata/Items/Gems/SkillGemThunderstorm", c)
+                w.place_skill(3, "Metadata/Items/Gems/SkillGemThunderstorm", c)?;
+                w.place_skill(4, "Metadata/Items/Gem/SkillGemFireball", c)?;
+                w.place_skill(5, "Metadata/Items/Gem/SkillGemBonestorm", c)
             })
             .unwrap();
             gem_board(ctrl)
@@ -1876,7 +1878,7 @@ mod tests {
                 )
                 .is_some()
             );
-            let each_spell = |slot: usize, text: &str| {
+            let each_spell = |slot: usize, text: &str, has_mana: bool| {
                 let gem = find(board.upcast_ref(), &format!("draft-main-gem-{slot}"))
                     .unwrap()
                     .downcast::<gtk::Button>()
@@ -1892,8 +1894,12 @@ mod tests {
                     values.iter().any(|label| label.contains(text)),
                     "{values:?}"
                 );
-                assert!(
-                    values.iter().any(|label| label.contains("mana/use")),
+                assert_eq!(
+                    values
+                        .iter()
+                        .filter(|label| label.contains("mana/use"))
+                        .count(),
+                    usize::from(has_mana),
                     "{values:?}"
                 );
                 assert!(
@@ -1903,9 +1909,17 @@ mod tests {
                 values
             };
             let advanced = [
-                each_spell(2, "Vine hit · Overgrown"),
-                each_spell(3, "Lightning impact"),
+                each_spell(2, "Vine hit · Overgrown", true),
+                each_spell(3, "Lightning impact", true),
+                each_spell(4, "Requires consuming a Fire Infusion", true),
+                each_spell(5, "Explosion", false),
             ];
+            assert!(
+                advanced[2]
+                    .iter()
+                    .any(|line| line.starts_with("Firebolts · "))
+            );
+            assert!(advanced[3].iter().any(|line| line.contains("Mana/min")));
             if expected_advanced.is_empty() {
                 expected_advanced.extend(advanced);
             } else {

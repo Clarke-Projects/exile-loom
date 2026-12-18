@@ -1,0 +1,17 @@
+{
+  "Metadata/Items/Gem/SkillGemFireball": {
+    "action": "FireballPlayer",
+    "components": [
+      {"id": "FireballPlayer", "label": "Projectile", "crit": 7.0},
+      {"id": "FireballExplosionPlayer", "label": "Explosion"},
+      {"id": "FireballSecondaryProjectilePlayer", "label": "Firebolts", "condition": "fire-infusion"}
+    ]
+  },
+  "Metadata/Items/Gem/SkillGemBonestorm": {
+    "action": "BonestormPlayer",
+    "components": [
+      {"id": "BonestormPlayer", "label": "Projectile", "crit": 15.0},
+      {"id": "BonestormExplosionPlayer", "label": "Explosion"}
+    ]
+  }
+}

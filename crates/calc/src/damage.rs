@@ -275,12 +275,58 @@ const MAGNIFIED_AREA_II: &str = "Metadata/Items/Gems/SupportGemMagnifiedEffectTw
 
 /// Only checked action/component records use this projection. No branch in
 /// the arithmetic depends on the selected build or display name.
+#[derive(serde::Deserialize)]
+struct ReviewedComponent {
+    // Verified against the independently pinned source at the audit gate.
+    #[serde(rename = "id")]
+    _stat_set_id: String,
+    label: String,
+    crit: Option<f64>,
+    condition: Option<HitCondition>,
+}
+
+#[derive(Clone, Copy, serde::Deserialize)]
+#[serde(rename_all = "kebab-case")]
+enum HitCondition {
+    FireInfusion,
+}
+
+impl HitCondition {
+    fn note(self) -> &'static str {
+        match self {
+            Self::FireInfusion => {
+                "Requires consuming a Fire Infusion. Hits are not combined with the projectile or explosion."
+            }
+        }
+    }
+}
+
+#[derive(serde::Deserialize)]
+struct ReviewedProfile {
+    action: String,
+    components: Vec<ReviewedComponent>,
+}
+
+static REVIEWED_SPELLS: std::sync::LazyLock<std::collections::BTreeMap<String, ReviewedProfile>> =
+    std::sync::LazyLock::new(|| {
+        serde_json::from_str(include_str!("reviewed-spell-components.json"))
+            .expect("bundled reviewed player spell components")
+    });
+
 struct DirectSpellProfile {
     action: &'static str,
     supplemental_crit: Option<f64>,
+    named_components: Option<&'static [ReviewedComponent]>,
 }
 
 fn direct_spell_profile(gem: &str) -> Option<DirectSpellProfile> {
+    if let Some(review) = REVIEWED_SPELLS.get(gem) {
+        return Some(DirectSpellProfile {
+            action: &review.action,
+            supplemental_crit: None,
+            named_components: Some(&review.components),
+        });
+    }
     let (action, supplemental_crit) = match gem {
         ENTANGLE => ("EntanglePlayer", None),
         "Metadata/Items/Gem/SkillGemThrashingVines" => ("ThrashingVinesPlayer", None),
@@ -292,6 +338,7 @@ fn direct_spell_profile(gem: &str) -> Option<DirectSpellProfile> {
     Some(DirectSpellProfile {
         action,
         supplemental_crit,
+        named_components: None,
     })
 }
 
@@ -752,8 +799,34 @@ fn draft_calculation(
         r.sources.extend(passive_hits.sources().iter().cloned());
     }
 
+    let named_action = if profile.named_components.is_some() {
+        let c = crate::catalog_skill::evaluate(
+            catalog_detail.ok_or("Missing checked spell catalog entry.")?,
+            effective,
+        )?;
+        let mut actions = c.actions.into_iter().filter(|action| {
+            action.id == profile.action
+                && action.is_direct_player_spell()
+                && action.has_exact_level
+                && action.has_type("Hit")
+        });
+        Some(
+            actions
+                .next()
+                .filter(|_| actions.next().is_none())
+                .ok_or("Missing or ambiguous reviewed direct player action.")?,
+        )
+    } else {
+        None
+    };
+    if profile
+        .named_components
+        .is_some_and(|components| components.len() != r.parts.len())
+    {
+        return Err("Missing or ambiguous reviewed spell curves at this level.");
+    }
     let mut alternates = Vec::new();
-    for p in &mut r.parts {
+    for (index, p) in r.parts.iter_mut().enumerate() {
         let raw = CATALOG["rows"][skill_id]["parts"]
             .as_array()
             .and_then(|parts| parts.iter().find(|row| row["label"] == p.name))
@@ -768,6 +841,25 @@ fn draft_calculation(
             _ => return Err("Missing pinned hit component damage type."),
         };
         let base = [p.minimum, p.maximum];
+        let reviewed = profile.named_components.and_then(|rows| rows.get(index));
+        if let (Some(component), Some(action)) = (reviewed, &named_action) {
+            use crate::catalog_skill::IntrinsicDamage;
+            if p.name != format!("Stat set {}", index + 1) {
+                return Err("Reviewed spell stat-set order differs from the checked curve.");
+            }
+            let mut matching = action
+                .components
+                .iter()
+                .filter(|part| part.label == component.label);
+            let verified = matching.next().filter(|_| matching.next().is_none()).is_some_and(|row| {
+                matches!(row.damage.as_slice(), [IntrinsicDamage::Hit { element, low, high }]
+                    if [*low, *high] == base && crate::skill_system::damage_type(*element) == primary)
+            });
+            if !verified {
+                return Err("Reviewed spell component differs from the exact catalog action.");
+            }
+            p.name.clone_from(&component.label);
+        }
         let calc_bounds = |alternate_more: f64| {
             let mut total = [0., 0.];
             for ty in [
@@ -815,7 +907,10 @@ fn draft_calculation(
         };
         let crit_bonus = (100. + gear.critical_bonus + passive_hits.critical_bonus()).max(0.);
         let crit_increase = gear.critical_chance + passive_hits.critical_chance();
-        let base_crit = raw["hitCritChance"].as_f64().or(profile.supplemental_crit);
+        let base_crit = raw["hitCritChance"]
+            .as_f64()
+            .or_else(|| reviewed.and_then(|component| component.crit))
+            .or(profile.supplemental_crit);
         let hit_report = |part: &mut PartReport, multiplier| {
             [part.minimum, part.maximum] = calc_bounds(multiplier);
             part.average = Some((part.minimum + part.maximum) / 2.);
@@ -833,6 +928,9 @@ fn draft_calculation(
         let bounds_changed = calc_bounds(1.) != base;
         if bounds_changed || effective != level || passive_change || base_crit.is_some() {
             hit_report(p, 1.);
+        }
+        if let Some(condition) = reviewed.and_then(|component| component.condition) {
+            p.note = Some(condition.note().into());
         }
         if let Some(more) = raw["overgrownMore"].as_f64() {
             let mut overgrown = p.clone();
@@ -898,8 +996,11 @@ pub(crate) fn apply_checked_action_costs(
     let Some(action) = actions.next().filter(|_| actions.next().is_none()) else {
         return;
     };
+    let Some(base) = action.costs.get("Mana").copied() else {
+        return;
+    };
     let scoped = action.has_type("Plant") || action.has_type("Storm");
-    let checked = action.costs.get("Mana").copied().and_then(|base| {
+    let checked = {
         crate::skill_resources::upfront_mana(
             base,
             input.links,
@@ -911,7 +1012,7 @@ pub(crate) fn apply_checked_action_costs(
             input.passives.mana_efficiency()
                 + SpellGear::from_equipment(input.equipment).mana_efficiency,
         )
-    });
+    };
     part.mana_per_use = checked.as_ref().map(|(cost, _)| *cost);
     if let Some((_, sources)) = checked {
         report.sources.extend(sources);

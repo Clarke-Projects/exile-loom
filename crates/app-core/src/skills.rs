@@ -376,4 +376,86 @@ mod shared_calculation_tests {
                 .any(|s| s.contains("Unverified support links"))
         );
     }
+    #[test]
+    fn named_spell_components_keep_area_infusion_and_channelled_mana_separate() {
+        use calc::{
+            skill_modifiers::HitModifiers,
+            skill_resources::Support,
+            skill_system::{Input, evaluate_group},
+        };
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../data/poe2-1.0.0.4-native-seed-v1");
+        let catalog = builds::drafts::Catalog::new(&root);
+        let support = "Metadata/Items/Gems/SupportGemConcentratedEffect";
+        let support_detail = catalog.support_detail(support).unwrap();
+        let links = [Support {
+            id: support,
+            name: "Concentrated Area",
+            detail: Some(&support_detail),
+        }];
+        let passives = HitModifiers::default();
+        for (id, amounts, labels) in [
+            (
+                "Metadata/Items/Gem/SkillGemFireball",
+                [[266., 399.], [346., 519.]],
+                &["Projectile", "Explosion", "Firebolts"][..],
+            ),
+            (
+                "Metadata/Items/Gem/SkillGemBonestorm",
+                [[116., 175.], [116., 174.]],
+                &["Projectile", "Explosion"][..],
+            ),
+        ] {
+            let detail = catalog.skill_detail(id).unwrap();
+            let result = evaluate_group(
+                id,
+                Input {
+                    detail: &detail,
+                    base: 20,
+                    equipment: &[],
+                    links: Some(&links),
+                    passives: &passives,
+                },
+            );
+            assert!(!result.prefers_catalog());
+            let report = result.damage.unwrap();
+            assert_eq!(
+                report
+                    .parts
+                    .iter()
+                    .map(|p| p.name.as_str())
+                    .collect::<Vec<_>>(),
+                labels
+            );
+            for (p, expected) in report.parts.iter().zip(amounts) {
+                assert_eq!([p.minimum, p.maximum], expected);
+            }
+            assert!(
+                report
+                    .parts
+                    .iter()
+                    .all(|p| p.dps.is_none() && p.rate.is_none())
+            );
+            assert!(report.parts[1].crit_chance.is_none());
+            if let Some(bolts) = report.parts.get(2) {
+                assert_eq!(report.parts[0].mana_per_use, Some(104.));
+                assert_eq!(report.parts[0].crit_chance, Some(7.));
+                assert_eq!([bolts.minimum, bolts.maximum], amounts[0]);
+                assert!(bolts.note.as_deref().unwrap().contains("Fire Infusion"));
+                assert!(report.parts[1..].iter().all(|p| p.mana_per_use.is_none()));
+            } else {
+                assert_eq!(report.parts[0].crit_chance, Some(15.));
+                assert!(report.parts.iter().all(|p| p.mana_per_use.is_none()));
+                assert!(
+                    result
+                        .catalog
+                        .resources
+                        .actions
+                        .iter()
+                        .flat_map(|a| &a.costs)
+                        .any(|c| c.key == "ManaPerMinute" && c.base == 3634.)
+                );
+            }
+        }
+    }
 }
