@@ -1189,6 +1189,125 @@ impl Store {
         tx.commit()?;
         Ok(next)
     }
+    /// Save a workspace edit and a route edit atomically: one transaction,
+    /// both expected revisions checked inside it, either both written or
+    /// neither. This closes the window where a concurrent editor could land
+    /// between two sequential saves and leave a half-applied proposal
+    /// (equipment committed, route refused). Mirrors the guards of
+    /// `save_workspace` and `save_route_at` exactly.
+    pub fn save_build_edit_transactional(
+        &self,
+        id: i64,
+        workspace: Option<(&drafts::Workspace, i64)>,
+        route: Option<(&Value, i64)>,
+        release: &Path,
+    ) -> Result<(Option<i64>, Option<i64>)> {
+        // Pure validation first; nothing is written unless everything passes.
+        let checked_ws = if let Some((next, _)) = workspace {
+            let json = next.to_json();
+            let checked = drafts::Workspace::from_json(&json, release)?;
+            Some((json, checked))
+        } else {
+            None
+        };
+        if let Some((draft, _)) = route {
+            route_shape(draft)?;
+        }
+        let tx = rusqlite::Transaction::new_unchecked(
+            &self.db,
+            rusqlite::TransactionBehavior::Immediate,
+        )?;
+        let (class, snapshot, payload, ascendancy) = if id == 0 && self.example_visible()? {
+            let original = Build::original();
+            (original.class, true, None::<String>, original.ascendancy)
+        } else {
+            tx.query_row(
+                "SELECT class,snapshot,payload,ascendancy FROM builds WHERE id=?1 AND archived=0",
+                [id],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+            )
+            .optional()?
+            .ok_or("This build is archived or no longer available.")?
+        };
+        if let Some((_, checked)) = checked_ws.as_ref() {
+            if snapshot {
+                if id != 0 && self.active()? != id {
+                    return Err(
+                        "Choose this snapshot as the active build to edit My loadout.".into(),
+                    );
+                }
+                if let Some(p) = payload.as_deref() {
+                    let v = pinned_payload(p)?;
+                    if v["kind"] == "external-reference" {
+                        return Err(
+                            "Imported references do not accept a personal loadout draft.".into(),
+                        );
+                    }
+                }
+                checked.validate_snapshot_equipment()?;
+            }
+            if let Some(ref path) = checked.weapon_scope
+                && path["class"] != class
+            {
+                return Err("The scoped route cannot cross to another class.".into());
+            }
+        }
+        if route.is_some()
+            && Self::workspace_row(&tx, id)?.is_some_and(|(_, v)| v["weapon_scope"].is_object())
+        {
+            return Err(
+                "This build uses scoped weapon routes. Edit its shared nodes there instead.".into(),
+            );
+        }
+        if let Some((draft, _)) = route {
+            verified_route(release, &class, &ascendancy, draft)?;
+        }
+        let mut ws_rev = None;
+        if let Some((json, _)) = checked_ws.as_ref() {
+            let (_, expected) = workspace.unwrap();
+            let rev = Self::workspace_row(&tx, id)?.map_or(0, |(r, _)| r);
+            if rev != expected {
+                return Err(
+                    "This loadout changed in another window. Reopen this build before editing."
+                        .into(),
+                );
+            }
+            let next = rev
+                .checked_add(1)
+                .ok_or("Native loadout revision exhausted.")?;
+            tx.execute(
+                "INSERT INTO workspace_drafts(build_id,rev,payload) VALUES(?1,?2,?3)
+               ON CONFLICT(build_id) DO UPDATE SET rev=excluded.rev,payload=excluded.payload",
+                params![id, next, json.to_string()],
+            )?;
+            ws_rev = Some(next);
+        }
+        let mut route_rev = None;
+        if let Some((draft, expected)) = route {
+            let rev = tx
+                .query_row(
+                    "SELECT rev FROM route_drafts WHERE build_id=?1",
+                    [id],
+                    |r| r.get::<_, i64>(0),
+                )
+                .optional()?
+                .unwrap_or(0);
+            if rev != expected {
+                return Err(
+                    "This route changed in another window. Reopen the build before editing.".into(),
+                );
+            }
+            let next = expected.checked_add(1).ok_or("Route revision exhausted.")?;
+            tx.execute(
+                "INSERT INTO route_drafts(build_id,rev,payload) VALUES(?1,?2,?3)
+               ON CONFLICT(build_id) DO UPDATE SET rev=excluded.rev,payload=excluded.payload",
+                params![id, next, draft.to_string()],
+            )?;
+            route_rev = Some(next);
+        }
+        tx.commit()?;
+        Ok((ws_rev, route_rev))
+    }
     pub fn gear_options(&self, b: &Build) -> Result<Vec<rolls::Choice>> {
         let payload = b
             .payload
