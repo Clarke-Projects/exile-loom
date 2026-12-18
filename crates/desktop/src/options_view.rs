@@ -534,8 +534,8 @@ mod tests {
         };
         press("mcp-start-server");
         timed(&|| service(|s| s.phase == Phase::Running));
-        // 3 core/catalog tools + the 6 proposal tools behind --builds-db.
-        assert_eq!(service(|s| s.tools.len()), 9);
+        // 3 core/catalog tools + the 6 proposal tools and 3 filter tools behind --builds-db.
+        assert_eq!(service(|s| s.tools.len()), 12);
         assert_eq!(service(|s| s.port), Some(first));
         let cat = widget("mcp-catalog-lookup")
             .downcast::<gtk::CheckButton>()

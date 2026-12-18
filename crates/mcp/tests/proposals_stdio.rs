@@ -263,6 +263,55 @@ fn auto_approve_applies_validated_proposals_immediately() {
 }
 
 #[test]
+fn filter_tools_round_trip_over_the_wire() {
+    let db = Wire::temp_db("filter-tools");
+    let mut wire = Wire::launch(&["--builds-db", db.to_str().unwrap()]);
+    wire.session("filter-test");
+    let filter = std::env::temp_dir().join(format!(
+        "wire-filter-{}-{}.filter",
+        std::process::id(),
+        db.to_string_lossy().len()
+    ));
+    std::fs::write(&filter, "Show\n").unwrap();
+    let v = wire.call(
+        2,
+        "validate_filter",
+        json!({"target": filter.to_str().unwrap(), "text": "Show\n    Class \"Ring\"\n"}),
+    );
+    assert_eq!(
+        v["result"]["structuredContent"]["validation"]["parsed"],
+        json!(true),
+        "{v}"
+    );
+    let p = wire.call(
+        3,
+        "propose_filter",
+        json!({"target": filter.to_str().unwrap(), "text": "Show\n    Class \"Ring\"\n", "agent_note": "wire"}),
+    );
+    let sc = p["result"]["structuredContent"].clone();
+    assert_eq!(sc["proposal"]["status"], json!("pending"), "{p}");
+    let id = sc["proposal"]["id"].as_str().unwrap().to_owned();
+    let g = wire.call(4, "get_filter_proposal", json!({"proposal_id": id}));
+    assert_eq!(
+        g["result"]["structuredContent"]["proposal"]["id"],
+        json!(id),
+        "{g}"
+    );
+    // Unknown fields are refused by name, over the wire. (ops is a legal
+    // field since the rule-ops batch; the probe must use a truly unknown one.)
+    let bad = wire.call(
+        5,
+        "propose_filter",
+        json!({"target": filter.to_str().unwrap(), "text": "Show\n", "teleport": true}),
+    );
+    // The wire-level field guard rejects unknown fields before the engine
+    // parse, so the tool error names the accepted fields.
+    assert!(bad.to_string().contains("accepts only"), "{bad}");
+    let _ = std::fs::remove_file(&filter);
+    let _ = std::fs::remove_dir_all(db.parent().unwrap());
+}
+
+#[test]
 fn builds_db_without_release_is_a_usage_error() {
     let status = Command::new(env!("CARGO_BIN_EXE_demon-planner-mcp"))
         .arg("--builds-db")
