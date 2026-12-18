@@ -320,6 +320,9 @@ fn summary(
                 })
                 .collect::<Vec<_>>();
             let skill = group.gem().to_owned();
+            let roster = shown_level.and_then(|_| {
+                app_core::skills::workspace_minion_count(&draft, active_set, &catalog, &skill)
+            });
             let project = |options| {
                 let links = exact
                     .iter()
@@ -341,7 +344,10 @@ fn summary(
                     options,
                 )
             };
-            let result = project(calc::minions::MinionOptions::default());
+            let mut result = project(calc::minions::MinionOptions::default());
+            if let (Some(roster), Ok(report)) = (&roster, &mut result.damage) {
+                roster.attach(report);
+            }
             let prefers_catalog = result.prefers_catalog();
             let coverage = result.coverage();
             let projected = result.catalog;
@@ -367,7 +373,7 @@ fn summary(
                             detail: detail.as_ref(),
                         })
                         .collect::<Vec<_>>();
-                    app_core::skills::bound_spectre_basic(
+                    let mut report = app_core::skills::bound_spectre_basic(
                         &skill,
                         bound.as_deref(),
                         &calc::skill_system::Input {
@@ -378,7 +384,11 @@ fn summary(
                             passives: &passives,
                         },
                         options,
-                    )
+                    )?;
+                    if let Some(roster) = &roster {
+                        roster.attach(&mut report);
+                    }
+                    Ok(report)
                 };
                 let card = ui::card("skill-browser-calc");
                 card.append(&ui::title("Bound Spectre · Basic Attack"));
@@ -447,7 +457,7 @@ fn summary(
                                 detail: detail.as_ref(),
                             })
                             .collect::<Vec<_>>();
-                        let fresh = calc::skill_system::evaluate_group_with_options(
+                        let mut fresh = calc::skill_system::evaluate_group_with_options(
                             &skill,
                             calc::skill_system::Input {
                                 detail: &detail,
@@ -458,6 +468,9 @@ fn summary(
                             },
                             options,
                         );
+                        if let (Some(roster), Ok(report)) = (&roster, &mut fresh.damage) {
+                            roster.attach(report);
+                        }
                         let prefer = fresh.prefers_catalog();
                         out.append(&skill_result(
                             i,

@@ -20,6 +20,170 @@ pub fn evaluate_snapshot_groups(
     )
 }
 
+/// Verified plan metadata, not a count measured in-game.
+#[derive(Clone, Debug)]
+pub struct WorkspaceMinionCount {
+    gem: String,
+    count: u16,
+    set: calc::skill_system::ActiveWeaponSet,
+}
+
+impl WorkspaceMinionCount {
+    /// Keep a roster count on its basic action only. A command, proxy, or
+    /// linked Demon Magus hit never becomes a second copy of this roster.
+    pub fn attach(&self, report: &mut SkillReport) {
+        use calc::damage::{Actor, DpsKind};
+        if report.actor != Actor::Minion || report.group_id != self.gem {
+            return;
+        }
+        let [part] = report.parts.as_slice() else {
+            return;
+        };
+        let bound_basic = self.gem == builds::drafts::BIND_SPECTRE
+            && part.name == "Basic Attack"
+            && part.kind == Basis::DraftSubtotal;
+        if part.dps_kind != Some(DpsKind::PerMinionAction) && !bound_basic {
+            return;
+        }
+        report.count = Some(u64::from(self.count));
+        let set = match self.set {
+            calc::skill_system::ActiveWeaponSet::I => "I",
+            calc::skill_system::ActiveWeaponSet::II => "II",
+        };
+        let source = format!(
+            "Explicit planned minion count: {} · Weapon Set {set}.",
+            self.count
+        );
+        if !report.sources.contains(&source) {
+            report.sources.push(source);
+        }
+    }
+}
+
+/// Read the exact equipped group and the same weapon set as its calculation.
+/// Missing and explicit zero remain distinct; no catalog/default or capacity
+/// numbers are used as selected/summoned counts.
+pub fn workspace_minion_count(
+    draft: &builds::drafts::Workspace,
+    set: calc::skill_system::ActiveWeaponSet,
+    catalog: &builds::drafts::Catalog<'_>,
+    group_id: &str,
+) -> Option<WorkspaceMinionCount> {
+    use builds::drafts::skill_slots::SlotState;
+    use calc::skill_system::ActiveWeaponSet;
+    let index = match set {
+        ActiveWeaponSet::I => 1,
+        ActiveWeaponSet::II => 2,
+    };
+    if draft.weapon_view != index {
+        return None;
+    }
+    let mut groups = draft
+        .loadout
+        .groups()
+        .iter()
+        .enumerate()
+        .filter(|(_, group)| group.gem() == group_id);
+    let (slot, _) = groups.next()?;
+    if groups.next().is_some()
+        || draft.skill_slots(catalog).rows.get(slot) != Some(&SlotState::Equipped)
+    {
+        return None;
+    }
+    let count = draft.reservation_count(index, group_id)?;
+    Some(WorkspaceMinionCount {
+        gem: group_id.into(),
+        count,
+        set,
+    })
+}
+
+#[cfg(test)]
+mod roster_tests {
+    use super::*;
+    use builds::drafts::{Catalog, Workspace};
+    use calc::{
+        damage::{Actor, DpsKind},
+        skill_system::{ActiveWeaponSet, GearContext, Input},
+    };
+
+    const BRUTE: &str = "Metadata/Items/Gems/SkillGemSkeletalBrute";
+    const MAGE: &str = "Metadata/Items/Gems/SkillGemSkeletalFrostMage";
+
+    #[test]
+    fn exact_planned_minion_counts_accept_zero_and_do_not_mix_sets_or_commands() {
+        let root = catalog::default_release();
+        let data = Catalog::new(&root);
+        let mut saved = Workspace::default();
+        for (slot, gem) in [(0, BRUTE), (1, MAGE)] {
+            saved.place_skill(slot, gem, &data).unwrap();
+            saved.set_planned_gem_level(slot, Some(20), &data).unwrap();
+        }
+        let store = builds::Store::memory().unwrap();
+        let original = store
+            .create("Roster draft test", "Sorceress", "", false)
+            .unwrap();
+        assert!(workspace_minion_count(&saved, ActiveWeaponSet::I, &data, BRUTE).is_none());
+        saved.record_reservation(1, BRUTE, Some(0), &data).unwrap();
+        saved.record_reservation(1, MAGE, Some(3), &data).unwrap();
+        saved.record_reservation(2, BRUTE, Some(12), &data).unwrap();
+        store.save_workspace(original.id, 0, &saved, &root).unwrap();
+        let original_bytes = store.export_backup(original.id).unwrap();
+        let fresh = builds::Store::memory().unwrap();
+        let imported = fresh.import_backup_at(&original_bytes, &root).unwrap();
+        let (_, mut loaded) = fresh.load_workspace(imported.id, &root).unwrap().unwrap();
+        assert_eq!(loaded, saved);
+        let base = |gem, set| {
+            let detail = data.skill_detail(gem).unwrap();
+            calc::skill_system::evaluate_group(
+                gem,
+                Input {
+                    detail: &detail,
+                    base: 20,
+                    equipment: GearContext::from_selected_set(set, &[]),
+                    links: Some(&[]),
+                    passives: &Default::default(),
+                },
+            )
+            .damage
+            .unwrap()
+        };
+        let brute_i = workspace_minion_count(&loaded, ActiveWeaponSet::I, &data, BRUTE).unwrap();
+        let mage_i = workspace_minion_count(&loaded, ActiveWeaponSet::I, &data, MAGE).unwrap();
+        assert!(workspace_minion_count(&loaded, ActiveWeaponSet::II, &data, BRUTE).is_none());
+        let mut a = base(BRUTE, ActiveWeaponSet::I);
+        let mut m = base(MAGE, ActiveWeaponSet::I);
+        assert!(a.count.is_none() && m.count.is_none());
+        brute_i.attach(&mut m);
+        assert!(m.count.is_none());
+        let plain_dps = a.parts[0].dps.unwrap();
+        brute_i.attach(&mut a);
+        mage_i.attach(&mut m);
+        assert_eq!((a.count, m.count), (Some(0), Some(3)));
+        assert_eq!(a.parts[0].dps, Some(plain_dps));
+
+        loaded.weapon_view = 2;
+        assert!(workspace_minion_count(&loaded, ActiveWeaponSet::II, &data, MAGE).is_none());
+        let brute_ii = workspace_minion_count(&loaded, ActiveWeaponSet::II, &data, BRUTE).unwrap();
+        let mut b = base(BRUTE, ActiveWeaponSet::II);
+        brute_ii.attach(&mut b);
+        assert_eq!(b.count, Some(12));
+        assert_eq!(b.parts[0].dps_kind, Some(DpsKind::PerMinionAction));
+        assert_eq!(b.parts[0].dps, Some(plain_dps));
+        let mut command = base(BRUTE, ActiveWeaponSet::II);
+        command.parts[0].name = "Command".into();
+        command.parts[0].dps = None;
+        command.parts[0].dps_kind = None;
+        brute_ii.attach(&mut command);
+        assert!(command.count.is_none());
+        let mut proxy = base(BRUTE, ActiveWeaponSet::II);
+        proxy.actor = Actor::DemonMagus;
+        brute_ii.attach(&mut proxy);
+        assert!(proxy.count.is_none());
+        assert_eq!(store.export_backup(original.id).unwrap(), original_bytes);
+    }
+}
+
 /// Catalog timing for the exact saved group. Use an unambiguous modeled rank
 /// if present; never substitute a Demon Magus child spell's rank.
 pub fn snapshot_action_timing(

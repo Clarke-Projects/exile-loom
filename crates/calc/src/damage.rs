@@ -1669,7 +1669,7 @@ pub fn evaluate_actor_groups(b: &Value, options: minions::MinionOptions) -> Vec<
                 name: a.name,
                 actor: Actor::Minion,
                 effective_level: a.effective_level,
-                count: Some(a.count),
+                count: a.recorded_count,
                 parts: vec![p],
                 sources: a.sources,
             });
@@ -1701,7 +1701,7 @@ pub fn evaluate_actor_groups(b: &Value, options: minions::MinionOptions) -> Vec<
                     name: s.name,
                     actor: Actor::DemonMagus,
                     effective_level: s.effective_level,
-                    count: Some(1),
+                    count: None,
                     parts,
                     sources,
                 });
@@ -1754,6 +1754,74 @@ mod tests {
         assert!(report.minion_roster_dps().is_none());
     }
     use super::*;
+    #[test]
+    fn snapshot_minion_actor_never_converts_missing_or_duplicate_count_to_one() {
+        use serde_json::json;
+        const BRUTE: &str = "Metadata/Items/Gems/SkillGemSkeletalBrute";
+        const MAGE: &str = "Metadata/Items/Gems/SkillGemSkeletalFrostMage";
+        let mut b: Value =
+            serde_json::from_str(include_str!("../../../assets/preview/planned-input.json"))
+                .unwrap();
+        let idx = b["gems"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .position(|g| g["id"] == BRUTE)
+            .unwrap();
+        let mage_idx = b["gems"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .position(|g| g["id"] == MAGE)
+            .unwrap();
+        let project = |input: &Value| {
+            evaluate_actor_groups(input, Default::default())
+                .into_iter()
+                .filter(|r| r.group_id == BRUTE)
+                .collect::<Vec<_>>()
+        };
+        let mut original = project(&b);
+        assert_eq!(original.len(), 1);
+        let start = original.remove(0);
+        assert_eq!(start.count, None);
+        let modeled_rate = start.parts[0].dps.unwrap();
+        for (value, wanted) in [
+            (json!(0), Some(0)),
+            (json!(12), Some(12)),
+            (json!("12"), None),
+            (json!(-1), None),
+        ] {
+            b["gems"][idx]["count"] = value;
+            let r = project(&b).remove(0);
+            assert_eq!(r.count, wanted);
+            assert_eq!(r.parts[0].dps, Some(modeled_rate));
+        }
+        b["gems"][idx]["count"] = json!(12);
+        b["gems"][mage_idx]["count"] = json!(3);
+        let output = evaluate_actor_groups(&b, Default::default());
+        assert!(
+            output
+                .iter()
+                .any(|r| r.group_id == BRUTE && r.count == Some(12))
+        );
+        assert!(
+            output
+                .iter()
+                .any(|r| r.group_id == MAGE && r.count == Some(3))
+        );
+        assert!(
+            output
+                .iter()
+                .filter(|r| r.actor == Actor::DemonMagus)
+                .all(|r| r.count.is_none())
+        );
+        let duplicate = b["gems"][idx].clone();
+        b["gems"].as_array_mut().unwrap().push(duplicate);
+        let duplicated = project(&b);
+        assert_eq!(duplicated.len(), 2);
+        assert!(duplicated.iter().all(|r| r.count.is_none()));
+    }
+
     #[test]
     fn weapon_rank_support_accounting_uses_id_not_display_text() {
         use crate::skill_resources::Support;

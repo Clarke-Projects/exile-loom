@@ -123,7 +123,10 @@ pub struct BasicAction {
     pub hit: Hit,
     pub action_rate: f64,
     pub dps_per_minion: f64,
+    /// Legacy standalone preview count; absent input used one model instance.
     pub count: u64,
+    /// Explicit count on a unique exact saved snapshot group. None is not one.
+    pub recorded_count: Option<u64>,
     pub sources: Vec<String>,
 }
 #[derive(Debug)]
@@ -706,6 +709,7 @@ fn basic(
         action_rate,
         dps_per_minion,
         count: g["count"].as_u64().unwrap_or(1),
+        recorded_count: None,
         sources: m.sources,
     })
 }
@@ -926,7 +930,20 @@ fn evaluate_scoped(
                 Err("No pinned basic-action model for an active minion")
             };
             match result {
-                Ok(report) => out.basic_actions.push(report),
+                Ok(mut report) => {
+                    // A legacy one-actor preview is not a recorded roster.
+                    // Multiple exact groups are ambiguous rather than additive.
+                    let unique = b["gems"].as_array().is_some_and(|groups| {
+                        groups.iter().filter(|row| row["id"] == id).count() == 1
+                    });
+                    report.recorded_count = unique.then(|| g["count"].as_u64()).flatten();
+                    if let Some(recorded) = report.recorded_count {
+                        report.sources.push(format!(
+                            "Explicit count in this saved snapshot: {recorded}."
+                        ));
+                    }
+                    out.basic_actions.push(report);
+                }
                 Err(message) if partial => out.unmodeled_minions.push((
                     gem_name(g).into(),
                     g["lv"].as_u64(),
