@@ -264,6 +264,11 @@ fn summary(
             damage = monster.map(|row| row.name.clone());
         }
         if slots.rows[i] == SlotState::Equipped
+            && let Some(mode) = catalog.reservation_mode(group.gem())
+        {
+            panel.append(&reservation_controls(ctrl, &draft, group.gem(), mode));
+        }
+        if slots.rows[i] == SlotState::Equipped
             && let Some(level) = legal_level.or(minimum.filter(|_| shown_level.is_none()))
             && let Some(detail) = catalog.skill_detail(group.gem())
         {
@@ -528,6 +533,91 @@ fn skill_numbers(
         source.append(&rows);
     }
     source
+}
+
+fn reservation_controls(
+    ctrl: &Controller,
+    draft: &Workspace,
+    id: &str,
+    mode: builds::drafts::spirit_plan::Mode,
+) -> gtk::Box {
+    use builds::drafts::spirit_plan::{MAX_RECORDED_COPIES, Mode};
+    let controls = vertical(4);
+    let set = draft.weapon_view;
+    controls.append(&ui::style(
+        &format!("SPIRIT PLAN · SET {}", if set == 2 { "II" } else { "I" }),
+        "kicker",
+    ));
+    let states = if mode == Mode::Ambiguous {
+        &["Not recorded", "Inactive"][..]
+    } else {
+        &["Not recorded", "Inactive", "Active"][..]
+    };
+    let choice = gtk::DropDown::from_strings(states);
+    choice.set_widget_name("draft-spirit-activation");
+    choice.update_property(&[gtk::accessible::Property::Label(
+        "Recorded Spirit activation",
+    )]);
+    let stored = draft.reservation_count(set, id);
+    choice.set_selected(stored.map_or(0, |count| if count == 0 { 1 } else { 2 }));
+    controls.append(&choice);
+    let copies = gtk::SpinButton::with_range(0.0, f64::from(MAX_RECORDED_COPIES), 1.0);
+    copies.set_numeric(true);
+    copies.set_widget_name("draft-spirit-copies");
+    copies.update_property(&[gtk::accessible::Property::Label("Recorded active copies")]);
+    copies.set_value(f64::from(stored.unwrap_or(0)));
+    if mode == Mode::PerEntity {
+        controls.append(&note(
+            "Enter the active copy count. This does not assume or calculate a roster cap.",
+        ));
+        controls.append(&copies);
+        copies.set_sensitive(choice.selected() == 2);
+        let field = copies.downgrade();
+        choice.connect_selected_notify(move |s| {
+            if let Some(field) = field.upgrade() {
+                field.set_sensitive(s.selected() == 2);
+            }
+        });
+    } else if mode == Mode::Ambiguous {
+        controls.append(&note(
+            "This skill’s exact reservation action is not modeled. It can only be marked inactive.",
+        ));
+    }
+    let status = note("Planning record only; it does not change the game.");
+    let apply = gtk::Button::with_label("Save Spirit state");
+    apply.set_widget_name("draft-spirit-save");
+    let (choice, copies, response) = (choice.downgrade(), copies, status.clone());
+    let ctrl = ctrl.clone();
+    let id = id.to_owned();
+    apply.connect_clicked(move |_| {
+        let Some(choice) = choice.upgrade() else {
+            return;
+        };
+        let count = match choice.selected() {
+            0 => None,
+            1 => Some(0),
+            2 if mode == Mode::Single => Some(1),
+            2 if mode == Mode::PerEntity && copies.value_as_int() > 0 => {
+                Some(copies.value_as_int() as u16)
+            }
+            _ => {
+                response.set_text("Enter a positive recorded count before saving Active.");
+                return;
+            }
+        };
+        match ctrl.edit(|draft, catalogue| {
+            if draft.weapon_view != set {
+                return Err("The selected weapon set changed. Reopen this skill.".into());
+            }
+            draft.record_reservation(set, &id, count, catalogue)
+        }) {
+            Ok(()) => response.set_text("Spirit state saved."),
+            Err(reason) => response.set_text(&reason.to_string()),
+        }
+    });
+    controls.append(&apply);
+    controls.append(&status);
+    controls
 }
 
 fn requirement_label(id: &str, level: u8) -> Option<String> {
@@ -1365,6 +1455,72 @@ fn picker(host: &gtk::Window, ctrl: Controller, socket: Socket) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    #[ignore = "requires a local GTK display"]
+    fn native_draft_spirit_budget_waits_for_explicit_activation() {
+        use gtk::prelude::*;
+        gtk::init().unwrap();
+        let db = Rc::new(builds::Store::memory().unwrap());
+        let release = catalog::default_release();
+        let build = db
+            .create("Spirit QA", "Ranger", "Pathfinder", false)
+            .unwrap();
+        let ctrl = Controller::open(&build, &release, db.clone(), Rc::new(|_| {})).unwrap();
+        let id = "Metadata/Items/Gem/SkillGemWindDancer";
+        ctrl.edit(|draft, catalogue| {
+            draft.level = Some(60);
+            draft.equip_base(
+                loadout::Slot::MainHand,
+                Some("Metadata/Items/Weapons/OneHandWeapons/Sceptres/FourSceptre8"),
+                catalogue,
+            )?;
+            draft.place_skill(0, id, catalogue)
+        })
+        .unwrap();
+        let sheet =
+            |ctrl: &Controller| crate::workspace_view::draft_overview::known_sheet(&build, ctrl);
+        let value = |ctrl: &Controller| {
+            let outer = sheet(ctrl);
+            let row = find(outer.upcast_ref(), "overview-spirit-available").unwrap();
+            let top = row.first_child().unwrap();
+            let label = top
+                .first_child()
+                .unwrap()
+                .next_sibling()
+                .unwrap()
+                .downcast::<gtk::Label>()
+                .unwrap();
+            label.text().to_string()
+        };
+        assert_eq!(value(&ctrl), "—");
+
+        let gems = gem_board(ctrl.clone());
+        let activation = find(gems.upcast_ref(), "draft-spirit-activation")
+            .unwrap()
+            .downcast::<gtk::DropDown>()
+            .unwrap();
+        assert_eq!(activation.selected(), 0);
+        activation.set_selected(2);
+        let save = find(gems.upcast_ref(), "draft-spirit-save")
+            .unwrap()
+            .downcast::<gtk::Button>()
+            .unwrap();
+        save.emit_clicked();
+        assert_eq!(ctrl.snapshot().reservation_count(1, id), Some(1));
+        assert_eq!(value(&ctrl), "70");
+
+        let reopened = Controller::open(&build, &release, db, Rc::new(|_| {})).unwrap();
+        assert_eq!(value(&reopened), "70");
+        reopened
+            .edit(|draft, _| {
+                draft.weapon_view = 2;
+                Ok(())
+            })
+            .unwrap();
+        assert_eq!(value(&reopened), "—");
+        assert_eq!(reopened.snapshot().reservation_count(1, id), Some(1));
+    }
 
     fn find(w: &gtk::Widget, name: &str) -> Option<gtk::Widget> {
         if w.widget_name() == name {

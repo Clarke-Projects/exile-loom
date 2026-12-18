@@ -279,6 +279,14 @@ fn draft_report(
     ctrl: &Controller,
     set: Option<u8>,
 ) -> Result<calc::draft_sheet::Sheet> {
+    draft_character(build, ctrl, set).map(|(sheet, _)| sheet)
+}
+
+fn draft_character(
+    build: &Build,
+    ctrl: &Controller,
+    set: Option<u8>,
+) -> Result<(calc::draft_sheet::Sheet, app_core::spirit_budget::Budget)> {
     let base = ctrl.base_attributes()?;
     let mut w = ctrl.snapshot();
     if let Some(set) = set {
@@ -378,7 +386,25 @@ fn draft_report(
             "Active shared + {scope} route. Nodes from the other set are not counted."
         ));
     }
-    Ok(result)
+    let unknown_grant = ordinary.iter().flat_map(|node| &node.stats).any(|line| {
+        let lower = line.to_ascii_lowercase();
+        lower.contains("grants skill") || lower.contains("grants the skill")
+    });
+    let passives = calc::skill_modifiers::HitModifiers::from_passives(
+        &ordinary
+            .iter()
+            .map(|row| (row.name.clone(), row.stats.clone()))
+            .collect::<Vec<_>>(),
+    );
+    let budget = app_core::spirit_budget::draft_budget(
+        &w,
+        &ctrl.release,
+        &items,
+        &passives,
+        &result,
+        unknown_grant,
+    );
+    Ok((result, budget))
 }
 
 mod draft_overview;

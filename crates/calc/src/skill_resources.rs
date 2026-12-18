@@ -15,6 +15,7 @@ pub struct Cost {
 
 #[derive(Clone, Debug)]
 pub struct Action {
+    pub id: String,
     pub name: String,
     pub costs: Vec<Cost>,
     pub spirit: Option<f64>,
@@ -153,6 +154,16 @@ fn support_mods(report: &mut Report, links: Option<&[Support<'_>]>) -> Mods {
     mods
 }
 
+pub fn reserves_spirit(effect: &Value) -> bool {
+    effect["types"]
+        .as_array()
+        .is_some_and(|t| t.iter().any(|k| k == "HasReservation"))
+        || !effect["static"]["reservations"]["spirit"].is_null()
+        || effect["levels"].as_object().is_some_and(|rows| {
+            rows.values()
+                .any(|row| !row["reservations"]["spirit"].is_null())
+        })
+}
 pub fn evaluate(detail: &Value, level: Option<u64>, links: Option<&[Support<'_>]>) -> Report {
     let mut report = Report::default();
     let mods = support_mods(&mut report, links);
@@ -205,6 +216,7 @@ pub fn evaluate(detail: &Value, level: Option<u64>, links: Option<&[Support<'_>]
             .as_array()
             .is_some_and(|types| types.iter().any(|t| t == "MultipleReservation"));
         report.actions.push(Action {
+            id: effect["id"].as_str().unwrap_or("").into(),
             name: name.into(),
             costs,
             spirit,

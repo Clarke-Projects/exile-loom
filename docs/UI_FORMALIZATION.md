@@ -20,11 +20,13 @@ adapters. The reviewed legacy advanced spell, minion, and character-sheet
 paths remain until the common service can reproduce their verified results.
 The shared Character Stats core handles recognized attributes, resistance
 contributions and caps, maximum Life/Mana, Mana regeneration, planned
-Armour/Evasion, and Energy Shield/recharge/regeneration from scoped inputs.
-Recorded final armour properties are not reapplied as bases. Drafts show
-verified subtotals and both formats show allocated lines outside their
-current sheet calculation. Unsupported conditional recovery, Spirit
-reservation, and special redirects are still incomplete across save formats.
+Armour/Evasion, Energy Shield/recharge/regeneration, and verified Spirit
+pool and reservation arithmetic. Draft reservation selections are recorded per
+weapon set. Missing activation, external grants, unmodeled modifiers, or an
+unknown active roster prevent an authoritative balance; equipped is not the
+same as active. Older saves have no recorded activation until the user
+records it. Unsupported conditional recovery and special redirects are still
+incomplete across save formats.
 
 One row per domain. A domain has exactly one owning module; every page that shows the domain mounts that module. Forking a second editor/view/panel for the same domain is prohibited.
 

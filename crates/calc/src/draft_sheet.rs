@@ -1,6 +1,6 @@
 //! Verified subtotals for general native drafts. A base template is not
 //! a rolled item; unique ranges and effects that require combat state are not guessed.
-use crate::character_stats::{self, Modifiers, scale};
+use crate::character_stats::{self, Modifiers};
 use serde_json::Value;
 
 pub const IGNIFERIS_ID: &str = "unique:140";
@@ -62,6 +62,9 @@ pub struct Sheet {
     pub known_mana: Option<i64>,
     pub known_mana_regen: Option<f64>,
     pub known_spirit: i64,
+    pub spirit_pool: Option<f64>,
+    pub spirit_efficiency: crate::spirit::Efficiency,
+    pub spirit_efficiency_verified: bool,
     pub periodic_life_recovery: Option<PeriodicLifeRecovery>,
     pub cast_speed_increased: i64,
     pub minion_damage_increased: i64,
@@ -99,17 +102,26 @@ struct Mods {
     character: Modifiers,
     mana_recovery: crate::mana_recovery::ManaRecovery,
     no_int_mana: bool,
+    no_spirit: bool,
+    spirit_efficiency: crate::spirit::Efficiency,
     pool: [i64; 3],
     pool_inc: [i64; 3],
     cast_speed: i64,
     minion_damage: i64,
 }
 fn passive(mods: &mut Mods, lower: &str) -> bool {
+    if lower == "you have no spirit" {
+        mods.no_spirit = true;
+        return true;
+    }
     if lower == "gain no inherent bonus from intelligence" {
         mods.no_int_mana = true;
         return true;
     }
-    if mods.character.passive(lower) || mods.mana_recovery.passive(lower) {
+    if mods.character.passive(lower)
+        || mods.mana_recovery.passive(lower)
+        || mods.spirit_efficiency.passive(lower)
+    {
         return true;
     }
     let Some((number, rest)) = lower.split_once(' ') else {
@@ -154,7 +166,10 @@ fn passive(mods: &mut Mods, lower: &str) -> bool {
     false
 }
 fn typed(mods: &mut Mods, key: &str, value: i64) -> bool {
-    if mods.character.typed(key, value) || mods.mana_recovery.typed(key, value as f64) {
+    if mods.character.typed(key, value)
+        || mods.mana_recovery.typed(key, value as f64)
+        || mods.spirit_efficiency.typed(key, value as f64)
+    {
         return true;
     }
     let dst = match key {
@@ -257,6 +272,19 @@ pub fn evaluate(i: Input<'_>) -> Result<Sheet, &'static str> {
         let [a, b, c, d] = i.campaign.resistances;
         sources.push(format!("Recorded campaign resistances: {a:+}% Fire / {b:+}% Cold / {c:+}% Lightning / {d:+}% Chaos"));
     }
+    let mut spirit_pool_verified = true;
+    let mut spirit_efficiency_verified = true;
+    let from_life = i
+        .ordinary
+        .iter()
+        .any(|node| node.id == crate::spirit::BEIDATS_WILL_PASSIVE);
+    let spirit_scope = |line: &str| {
+        let line = line.to_ascii_lowercase();
+        (
+            line.contains("spirit") && !line.contains("reserv"),
+            line.contains("reserv") && (line.contains("efficien") || line.contains("spirit")),
+        )
+    };
     let mut omitted_passives = Vec::new();
     for node in i.ordinary {
         for line in node
@@ -272,7 +300,15 @@ pub fn evaluate(i: Input<'_>) -> Result<Sheet, &'static str> {
                     && crate::passive_coverage::mana_from_life_line(&node.id, line))
             {
                 sources.push(format!("{} #{}: {line}", node.name, node.id));
+            } else if from_life
+                && node.id == crate::spirit::BEIDATS_WILL_PASSIVE
+                && lower == "+1 to maximum spirit per 25 maximum life"
+            {
+                // Coverage is recorded below only if maximum Life is known.
             } else {
+                let (pool, efficiency) = spirit_scope(line);
+                spirit_pool_verified &= !pool;
+                spirit_efficiency_verified &= !efficiency;
                 omitted_passives.push(crate::passive_coverage::OmittedLine {
                     id: node.id.clone(),
                     name: node.name.clone(),
@@ -293,10 +329,27 @@ pub fn evaluate(i: Input<'_>) -> Result<Sheet, &'static str> {
         let unique = item["rarity"] == "Unique";
         let exact = item["craft_exact"] == true;
         if item["rarity"] != "Base target" && !exact && !unique {
+            spirit_pool_verified = false;
+            spirit_efficiency_verified = false;
             omitted.push(format!("{name}: not a supported equipment record."));
             continue;
         }
         if unique {
+            let fixed = item["verified_template_lines"].as_array();
+            for line in item["lines"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_str)
+            {
+                if !fixed.is_some_and(|rows| rows.iter().any(|row| row == line))
+                    || (line.contains('(') && line.contains('-'))
+                {
+                    let (pool, efficiency) = spirit_scope(line);
+                    spirit_pool_verified &= !pool;
+                    spirit_efficiency_verified &= !efficiency;
+                }
+            }
             for line in item["verified_template_lines"]
                 .as_array()
                 .into_iter()
@@ -306,6 +359,10 @@ pub fn evaluate(i: Input<'_>) -> Result<Sheet, &'static str> {
                 for s in line.lines().map(str::trim) {
                     if passive(&mut mods, &s.to_ascii_lowercase()) {
                         sources.push(format!("{name}: {s} · fixed unique template modifier"));
+                    } else {
+                        let (pool, efficiency) = spirit_scope(s);
+                        spirit_pool_verified &= !pool;
+                        spirit_efficiency_verified &= !efficiency;
                     }
                 }
             }
@@ -361,6 +418,9 @@ pub fn evaluate(i: Input<'_>) -> Result<Sheet, &'static str> {
                     };
                     sources.push(format!("{name}: {value:+} {display} · {spec}"));
                 } else if !crate::energy_shield::is_typed_key(key) {
+                    let (pool, efficiency) = spirit_scope(key);
+                    spirit_pool_verified &= !pool;
+                    spirit_efficiency_verified &= !efficiency;
                     omitted.push(format!(
                         "{name}: {spec} / {key} has no evaluator on this sheet."
                     ));
@@ -368,24 +428,36 @@ pub fn evaluate(i: Input<'_>) -> Result<Sheet, &'static str> {
             }
         }
         for stat in item["socket_stats"].as_array().into_iter().flatten() {
-            if let (
-                Some(key @ ("base_fire_damage_resistance_%" | "base_cold_damage_resistance_%")),
-                Some(amount),
-                Some(source),
-            ) = (
+            if let (Some(key), Some(amount), Some(source)) = (
                 stat[0].as_str(),
                 stat[1].as_i64().filter(|n| (1..=100).contains(n)),
                 stat[2].as_str(),
-            ) {
-                typed(&mut mods, key, amount);
-                let element = if key == "base_fire_damage_resistance_%" {
-                    "Fire"
-                } else {
-                    "Cold"
+            ) && typed(&mut mods, key, amount)
+            {
+                let label = match key {
+                    "base_fire_damage_resistance_%" => "Fire Resistance",
+                    "base_cold_damage_resistance_%" => "Cold Resistance",
+                    _ => key,
                 };
-                sources.push(format!(
-                    "{name}: +{amount}% {element} Resistance · {source}"
-                ));
+                sources.push(format!("{name}: +{amount} {label} · {source}"));
+            }
+        }
+        for socket in item["socket_details"].as_array().into_iter().flatten() {
+            if socket["state"] == "unknown" {
+                spirit_pool_verified = false;
+                spirit_efficiency_verified = false;
+            }
+            // Socket text is reference evidence only unless the exact
+            // supported effect appears among the verified typed rows.
+            for line in socket["effects"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_str)
+            {
+                let (pool, efficiency) = spirit_scope(line);
+                spirit_pool_verified &= !pool;
+                spirit_efficiency_verified &= !efficiency;
             }
         }
         omitted.extend(
@@ -398,12 +470,13 @@ pub fn evaluate(i: Input<'_>) -> Result<Sheet, &'static str> {
         );
         if sceptre {
             if let Some([low, _]) = number(&p["spirit"]).filter(|[a, b]| a == b) {
-                let total = low * (100 + local_spirit).max(0) / 100;
+                let total = crate::spirit::local_pool(low as f64, local_spirit as f64) as i64;
                 mods.pool[2] += total;
                 sources.push(format!(
                     "{name}: +{total} Spirit ({low} base, {local_spirit:+}% local)"
                 ));
             } else {
+                spirit_pool_verified = false;
                 omitted.push(format!(
                     "{name}: no verified fixed base Spirit in this record."
                 ));
@@ -466,12 +539,46 @@ pub fn evaluate(i: Input<'_>) -> Result<Sheet, &'static str> {
                 .contains(&(row.id.clone(), row.text.clone()))
         });
     }
+    let pool = crate::spirit::total_pool(
+        mods.pool[2] as f64,
+        mods.pool_inc[2] as f64,
+        mods.no_spirit,
+        from_life,
+        max_life.map(|n| n as f64),
+    );
+    let spirit_pool = (spirit_pool_verified || mods.no_spirit)
+        .then_some(pool)
+        .flatten();
+    let known_spirit = pool.unwrap_or_else(|| {
+        crate::spirit::total_pool(
+            mods.pool[2] as f64,
+            mods.pool_inc[2] as f64,
+            false,
+            false,
+            None,
+        )
+        .unwrap_or_default()
+    }) as i64;
+    if from_life {
+        if max_life.is_some() {
+            sources.push("Beidat's Will · recorded maximum Life contributes to Spirit.".into());
+        } else {
+            omitted_passives.push(crate::passive_coverage::OmittedLine {
+                id: crate::spirit::BEIDATS_WILL_PASSIVE.into(),
+                name: "Beidat's Will".into(),
+                text: "+1 to Maximum Spirit per 25 Maximum Life (maximum Life unrecorded)".into(),
+            });
+        }
+    }
     Ok(Sheet {
         attributes,
         known_life: max_life,
         known_mana: max_mana,
         known_mana_regen,
-        known_spirit: scale(mods.pool[2], mods.pool_inc[2]),
+        known_spirit,
+        spirit_pool,
+        spirit_efficiency: mods.spirit_efficiency,
+        spirit_efficiency_verified,
         periodic_life_recovery: i
             .gear
             .iter()

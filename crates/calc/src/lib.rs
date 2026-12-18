@@ -18,6 +18,7 @@ pub mod skill_resources;
 pub mod skill_system;
 pub mod socket_effects;
 pub mod spell_parts;
+pub mod spirit;
 
 /// Verified passive granting maximum Mana based on maximum Life.
 pub const BEIDATS_GAZE_PASSIVE: &str = "36564";

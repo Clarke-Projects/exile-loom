@@ -1,6 +1,6 @@
 //! Editable-build content inside the same responsive Overview as saved plans.
 //! It displays only the selected workspace's evidence and verified sheet.
-use super::{Controller, draft_report, note, replace, styled, success, target_items, tool};
+use super::{Controller, draft_character, note, replace, styled, success, target_items, tool};
 use crate::{
     build_view::{
         chapter, connect_anchor, gear_panel_portrait, number, sourced_stat, stat_lines, stats_core,
@@ -39,8 +39,9 @@ pub(super) fn known_sheet(build: &Build, ctrl: &Controller) -> gtk::Box {
         crate::passive_view::profile_portrait(ctrl.release(), &build.class, &build.ascendancy),
     );
     b.set_widget_name("overview-character-stats");
-    let report = draft_report(build, ctrl, None);
-    let r = report.as_ref().ok();
+    let report = draft_character(build, ctrl, None);
+    let r = report.as_ref().ok().map(|(sheet, _)| sheet);
+    let budget = report.as_ref().ok().map(|(_, budget)| budget);
     let evidence = r.map(|r| r.sources.as_slice()).unwrap_or_default();
     let base_attributes = ctrl.base_attributes().ok();
     let stat = |name, value: &str, css, mut lines: Vec<String>, fallback: &str| {
@@ -249,12 +250,57 @@ pub(super) fn known_sheet(build: &Build, ctrl: &Controller) -> gtk::Box {
             "Mana flask recovery is not modeled for this workspace.",
         ),
     ];
-    let spirit_budget = [
-        placeholder("Modeled reservation", ""),
-        placeholder("Available Spirit", ""),
-    ];
+    let spirit_budget = if let Some(budget) = budget {
+        let sources = budget
+            .lines
+            .iter()
+            .chain(&budget.unresolved)
+            .cloned()
+            .collect::<Vec<_>>();
+        let reserved = budget.known_reserved.map_or_else(
+            || "—".into(),
+            |value| {
+                if budget.available.is_some() {
+                    format!("{value:.0}")
+                } else {
+                    format!("{value:.0} known")
+                }
+            },
+        );
+        let available = budget
+            .available
+            .map_or_else(|| "—".into(), |value| format!("{value:.0}"));
+        let reservation_row = stat(
+            "Modeled reservation",
+            &reserved,
+            "",
+            sources.clone(),
+            "Record which persistent skills are active.",
+        );
+        reservation_row.set_widget_name("overview-spirit-reserved");
+        let available_row = stat(
+            "Available Spirit",
+            &available,
+            "",
+            sources,
+            "Full Spirit balance requires verified inputs.",
+        );
+        available_row.set_widget_name("overview-spirit-available");
+        [reservation_row, available_row]
+    } else {
+        [
+            placeholder("Modeled reservation", ""),
+            placeholder("Available Spirit", ""),
+        ]
+    };
     let details = stats_detail_card();
-    details.append(&label("Shows verified Energy Shield and Mana regeneration subtotals. Unmodeled flask recovery and Spirit reservation are not zero."));
+    details.append(&label("Shows verified recovery subtotals and recorded Spirit reservations. Unknown inputs are not treated as zero."));
+    if let Some(budget) = budget {
+        details.append(&label("Record activation and any minion count in the Skill Gems inspector for this weapon set."));
+        for line in budget.lines.iter().chain(&budget.unresolved) {
+            details.append(&label(line));
+        }
+    }
     if let Some(report) = shield {
         if let Some([low, high]) = report.regeneration {
             details.append(&label(&format!(
