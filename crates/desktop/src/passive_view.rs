@@ -3717,13 +3717,26 @@ mod gtk_tests {
             canvas.is_mapped() && win.is_fullscreen() && win.is_active() && canvas.width() > 0
         });
         let send = |args: &[&str]| {
-            assert!(
-                std::process::Command::new(&injector)
-                    .args(args)
-                    .status()
-                    .unwrap()
-                    .success()
-            );
+            // The helper creates the compositor pointer dynamically. GTK
+            // must drain its seat notification before the pointer clicks.
+            let mut child = std::process::Command::new(&injector)
+                .args(args)
+                .spawn()
+                .unwrap();
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(8);
+            loop {
+                while ctx.iteration(false) {}
+                if let Some(status) = child.try_wait().unwrap() {
+                    assert!(status.success(), "native input helper failed: {args:?}");
+                    break;
+                }
+                if std::time::Instant::now() >= deadline {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    panic!("native input helper timed out: {args:?}");
+                }
+                std::thread::sleep(std::time::Duration::from_millis(6));
+            }
         };
         let key = |number| send(&["key", number]);
         let pixels = || {
