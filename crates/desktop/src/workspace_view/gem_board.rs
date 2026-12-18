@@ -2127,6 +2127,59 @@ mod tests {
 
     #[test]
     #[ignore = "requires a local GTK display"]
+    fn native_herald_observation_on_both_editor_entry_points_never_saves() {
+        gtk::init().unwrap();
+        let db = Rc::new(Store::memory().unwrap());
+        let release = catalog::default_release();
+        let build = db.create("Herald QA", "Witch", "", false).unwrap();
+        let ctrl = Controller::open(&build, &release, db.clone(), Rc::new(|_| {})).unwrap();
+        let id = "Metadata/Items/Gem/SkillGemHeraldOfPlague";
+        ctrl.edit(|work, catalog| {
+            work.place_skill(0, id, catalog)?;
+            work.set_planned_gem_level(0, Some(20), catalog)
+        })
+        .unwrap();
+        let base = db.load_workspace(build.id, &release).unwrap().unwrap().1;
+        let overview = super::super::overview(
+            &build,
+            ctrl.clone(),
+            std::array::from_fn(|_| gtk::Button::new()),
+            Rc::new(|_| {}),
+            crate::passive_view::HubAccess {
+                store: db.clone(),
+                build: build.clone(),
+                changed: Rc::new(|_| {}),
+            },
+            &std::cell::OnceCell::new(),
+        );
+        let spells = super::super::skills(ctrl);
+        for view in [overview.upcast(), spells.upcast()] {
+            let result = find(&view, "herald-scenario-result")
+                .unwrap()
+                .downcast::<gtk::Label>()
+                .unwrap();
+            let check = find(&view, "herald-observation-confirmed")
+                .unwrap()
+                .downcast::<gtk::CheckButton>()
+                .unwrap();
+            assert!(result.text().contains("No active effect"));
+            check.set_active(true);
+            assert!(
+                result.text().contains("within 1.8 metres; 29% chance"),
+                "{}",
+                result.text()
+            );
+            check.set_active(false);
+            assert!(result.text().contains("No active effect"));
+        }
+        assert_eq!(
+            base,
+            db.load_workspace(build.id, &release).unwrap().unwrap().1
+        );
+    }
+
+    #[test]
+    #[ignore = "requires a local GTK display"]
     fn native_remnant_evidence_on_both_editor_entry_points() {
         gtk::init().unwrap();
         let db = Rc::new(Store::memory().unwrap());
