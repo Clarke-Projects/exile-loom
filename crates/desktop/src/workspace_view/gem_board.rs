@@ -3352,20 +3352,20 @@ mod tests {
                 && after.contains("633.83 total"),
             "{after}"
         );
-        let interval = find(board.upcast_ref(), "skill-timed-dot-repeat-interval")
-            .unwrap()
-            .downcast::<gtk::Entry>()
-            .unwrap();
         let scenario = find(board.upcast_ref(), "skill-timed-dot-repeat")
             .unwrap()
             .downcast::<gtk::Expander>()
             .unwrap();
-        let result = find(board.upcast_ref(), "skill-timed-dot-repeat-result")
+        assert!(!scenario.is_expanded());
+        scenario.set_expanded(true);
+        let interval = find(scenario.upcast_ref(), "skill-timed-dot-repeat-interval")
+            .unwrap()
+            .downcast::<gtk::Entry>()
+            .unwrap();
+        let result = find(scenario.upcast_ref(), "skill-timed-dot-repeat-result")
             .unwrap()
             .downcast::<gtk::Label>()
             .unwrap();
-        assert!(!scenario.is_expanded() && result.text().is_empty());
-        scenario.set_expanded(true);
         assert!(result.text().is_empty());
         interval.set_text("9");
         assert!(
