@@ -3326,6 +3326,15 @@ mod session_tests {
                     .is_some_and(|l| l.text() == text)
             })
         };
+        assert!(
+            find(&root, |w| w.is_mapped()
+                && w.downcast_ref::<gtk::Label>()
+                    .is_some_and(
+                        |l| l.text().contains("25,195.15") && l.text().contains("tooltip DPS")
+                    ))
+            .is_some(),
+            "Snapshot must render the verified shared Fissure tooltip result."
+        );
         assert!(has_label("Edit Entangle").is_none());
         assert!(
             find(&root, |w| w.is_mapped()

@@ -12,7 +12,11 @@ pub fn evaluate_snapshot_groups(
     root: &std::path::Path,
     options: calc::minions::MinionOptions,
 ) -> Vec<SkillReport> {
-    catalog_groups(data, calc::damage::evaluate(data, options), root)
+    catalog_groups(
+        data,
+        calc::damage::evaluate_except_player_entangle(data, options),
+        root,
+    )
 }
 
 fn snapshot_skill_equipment(items: Vec<Value>) -> Vec<Value> {
@@ -49,6 +53,7 @@ fn catalog_groups(
         .iter()
         .filter_map(|row| {
             Some((
+                row["id"].as_str()?.to_owned(),
                 row["name"].as_str()?.to_owned(),
                 array(&row["stats"])
                     .iter()
@@ -58,7 +63,11 @@ fn catalog_groups(
             ))
         })
         .collect::<Vec<_>>();
-    let passives = calc::skill_modifiers::HitModifiers::from_passives(&nodes);
+    let passives = calc::skill_modifiers::HitModifiers::from_allocated(
+        nodes
+            .iter()
+            .map(|(id, name, lines)| (id.as_str(), name.as_str(), lines.as_slice())),
+    );
     let groups = array(&data["gems"]);
     for group in groups {
         let Some(id) = group["id"].as_str() else {
@@ -84,6 +93,7 @@ fn catalog_groups(
         };
         let ids = array(&group["links"])
             .iter()
+            .filter(|link| !link.is_null())
             .map(|link| link["id"].as_str().map(str::to_owned))
             .collect::<Option<Vec<_>>>();
         let verified_links = ids.as_ref().and_then(|ids| {
@@ -233,5 +243,55 @@ mod shared_calculation_tests {
         assert!(no_passive[0].parts[0].dps.unwrap() < lookup[0].parts[0].dps.unwrap());
         snapshot["items"][0]["stats"][0][1] = json!(999);
         assert!(catalog_groups(&snapshot, vec![], &root).is_empty());
+    }
+    #[test]
+    fn exact_snapshot_replays_the_advanced_spell_through_the_shared_group() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../data/poe2-1.0.0.4-native-seed-v1");
+        let snapshot = calc::planned();
+        let expected = calc::evaluate(&snapshot).unwrap();
+        let reports = evaluate_snapshot_groups(&snapshot, &root, Default::default());
+        let shared = reports
+            .iter()
+            .find(|r| r.group_id == "Metadata/Items/Gem/SkillGemEntangle")
+            .unwrap();
+        let p = &shared.parts[0];
+        assert_eq!(shared.effective_level, expected.effective);
+        assert_eq!([p.minimum, p.maximum], [expected.low, expected.high]);
+        assert!((p.dps.unwrap() - expected.dps).abs() < 1e-8);
+        assert_eq!(p.mana_per_use, Some(expected.mana_per_cast));
+        assert!(shared.parts[1].dps.is_none());
+    }
+    #[test]
+    fn plant_scope_follows_the_action_and_a_real_passive_change_not_snapshot_class() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../data/poe2-1.0.0.4-native-seed-v1");
+        let mut snapshot = calc::planned();
+        let id = "Metadata/Items/Gem/SkillGemEntangle";
+        let dps = |data: &Value| {
+            evaluate_snapshot_groups(data, &root, Default::default())
+                .into_iter()
+                .find(|report| report.group_id == id)
+                .unwrap()
+                .parts[0]
+                .dps
+                .unwrap()
+        };
+        let original = dps(&snapshot);
+        snapshot["character_class"] = json!("Shadow");
+        snapshot["ascendancy"] = json!("Assassin");
+        assert_eq!(dps(&snapshot), original);
+        snapshot["tree"]
+            .as_array_mut()
+            .unwrap()
+            .retain(|node| node["id"] != "49363");
+        assert!(dps(&snapshot) < original);
+        let without = dps(&snapshot);
+        snapshot["tree"].as_array_mut().unwrap().push(json!({
+            "id": "49364", "name": "Unverified", "stats": [
+                "Storm and Plant Spells: • deal 50% more damage • cost 50% less • have 75% less duration"
+            ]
+        }));
+        assert_eq!(dps(&snapshot), without);
     }
 }

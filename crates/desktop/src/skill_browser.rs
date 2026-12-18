@@ -463,7 +463,11 @@ fn chosen_inspector(
                         minions_in_presence: p.is_active(),
                     };
                     clear(&h);
-                    let fresh = calc::damage::evaluate(&m, opts);
+                    let fresh = app_core::skills::evaluate_snapshot_groups(
+                        &m,
+                        &crate::build_view::overview_release(),
+                        opts,
+                    );
                     report_panel(&h, &fresh, &g);
                 }
             });

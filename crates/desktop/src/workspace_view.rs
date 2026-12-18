@@ -211,9 +211,12 @@ impl Controller {
                 .filter_map(Value::as_str)
                 .map(crate::clean_game_text)
                 .collect::<Vec<_>>();
-            rows.push((node.name.clone(), lines));
+            rows.push((node.id.clone(), node.name.clone(), lines));
         }
-        Ok(calc::skill_modifiers::HitModifiers::from_passives(&rows))
+        Ok(calc::skill_modifiers::HitModifiers::from_allocated(
+            rows.iter()
+                .map(|(id, name, lines)| (id.as_str(), name.as_str(), lines.as_slice())),
+        ))
     }
     pub fn snapshot(&self) -> Workspace {
         self.workspace.borrow().clone()

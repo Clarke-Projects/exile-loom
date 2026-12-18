@@ -215,7 +215,7 @@ pub fn evaluate_group(skill_id: &str, input: Input<'_>) -> GroupReport {
         .flatten()
         .map(|link| link.id.to_owned())
         .collect::<Vec<_>>();
-    let damage = crate::damage::draft_with_build_effects(
+    let mut damage = crate::damage::draft_with_build_effects(
         skill_id,
         Some(input.base),
         &support_ids,
@@ -226,6 +226,9 @@ pub fn evaluate_group(skill_id: &str, input: Input<'_>) -> GroupReport {
             rank: Some(&catalog.rank),
         },
     );
+    if let Ok(report) = &mut damage {
+        crate::damage::apply_checked_action_costs(report, &input);
+    }
     GroupReport { catalog, damage }
 }
 
@@ -244,11 +247,22 @@ pub fn evaluate(input: Input<'_>) -> Report {
                 for amount in component.damage {
                     let passive_hit_subtotal = match amount {
                         IntrinsicDamage::Hit { element, low, high } if player_spell => {
-                            let multiplier = input.passives.spell_multiplier(damage_type(element));
-                            (multiplier != 1.).then_some([
-                                (low * multiplier).round(),
-                                (high * multiplier).round(),
-                            ])
+                            let multiplier = input.passives.scoped_spell_multiplier(
+                                damage_type(element),
+                                has("Plant"),
+                                // An action can contain alternative components with
+                                // different area scope. Do not copy its Area tag.
+                                false,
+                            );
+                            (multiplier != 1.).then_some(
+                                crate::hit_rules::Component {
+                                    share: 1.,
+                                    increased_multiplier: multiplier,
+                                    more: 1.,
+                                    maximum_only: 1.,
+                                }
+                                .hit([low, high]),
+                            )
                         }
                         _ => None,
                     };

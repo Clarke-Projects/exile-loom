@@ -260,6 +260,8 @@ pub fn base_reference(name_or_id: &str, level: u64) -> Option<SkillReport> {
 const ENTANGLE: &str = "Metadata/Items/Gem/SkillGemEntangle";
 const BLADE_PLUNGE: &str = "Metadata/Items/Gems/SkillGemBladePlunge";
 const CONSIDERED_CASTING: &str = "Metadata/Items/Gem/SupportGemConsideredCasting";
+const FREEZE: &str = "Metadata/Items/Gems/SupportGemGlaciation";
+const EFFICIENCY_II: &str = "Metadata/Items/Gems/SupportGemInspirationTwo";
 const HEFT: &str = "Metadata/Items/Gem/SupportGemHeft";
 const COLD_ATTUNEMENT: &str = "Metadata/Items/Gems/SupportGemColdInfusion";
 const ACCELERATED_GROWTH: &str = "Metadata/Items/Gems/SupportGemExplosiveGrowth";
@@ -496,19 +498,14 @@ impl SpellGear {
     }
 }
 
-fn entangle_tooltip(
+fn spell_tooltip(
+    raw: &Value,
     p: &mut PartReport,
     cast_speed: f64,
     cast_more: f64,
     crit_increase: f64,
     crit_bonus: f64,
 ) {
-    let Some(raw) = CATALOG["rows"][ENTANGLE]["parts"]
-        .as_array()
-        .and_then(|parts| parts.iter().find(|r| r["label"] == p.name))
-    else {
-        return;
-    };
     let (Some(time), Some(critical_chance)) = (
         raw["tooltip"]["castMs"].as_f64(),
         raw["tooltip"]["critChance"].as_f64(),
@@ -526,7 +523,6 @@ fn entangle_tooltip(
     p.rate_kind = Some(RateKind::CastsPerSecond);
     p.crit_chance = Some(crit);
     p.crit_bonus = Some(crit_bonus);
-    p.note = Some("Fissure tooltip DPS for the verified modifiers only, before mitigation. Vine, Overgrowth, and encounter uptime are not included.".into());
 }
 
 fn draft_calculation(
@@ -643,10 +639,17 @@ fn draft_calculation(
         ACCELERATED_GROWTH,
         PHYSICAL_MASTERY,
         CONSIDERED_CASTING,
+        FREEZE,
+        EFFICIENCY_II,
     ];
     let gear = SpellGear::from_equipment(equipment);
     let total_cold = gear.extra_cold + if cold { 25. } else { 0. };
-    let more = gear.more.iter().product::<f64>() * if considered { 1.35 } else { 1. };
+    let wildsurge = passive_hits.wildsurge(
+        draft_effect(catalog_detail, "EntanglePlayer").is_some_and(plant_or_storm_spell),
+    );
+    let more = gear.more.iter().product::<f64>()
+        * if considered { 1.35 } else { 1. }
+        * if wildsurge { 1.5 } else { 1. };
     let cast_more = if considered { 0.85 } else { 1. };
     r.sources.extend(gear.sources.iter().cloned());
     if considered {
@@ -662,16 +665,15 @@ fn draft_calculation(
     if growth {
         r.sources.push("Accelerated Growth: separate triggered skill when a plant Overgrows; not modeled as part of these individual Entangle hits.".into());
     }
-    if !supports.is_empty()
-        && supports
-            .iter()
-            .all(|id| recognized.contains(&id.as_str()) && id != CONSIDERED_CASTING)
-    {
+    let cost_is_known = supports.iter().all(|id| {
+        matches!(
+            id.as_str(),
+            HEFT | COLD_ATTUNEMENT | ACCELERATED_GROWTH | PHYSICAL_MASTERY
+        )
+    });
+    if effects.rank.is_none() && !supports.is_empty() && cost_is_known {
         r.sources.push("Support cost multipliers verified in RePoE 1.0.0.4 and PoB2 v0.26.0: Heft 120%; Cold Attunement, Accelerated Growth and Physical Mastery 100%.".into());
     }
-    let cost_is_known = supports
-        .iter()
-        .all(|id| recognized.contains(&id.as_str()) && id != CONSIDERED_CASTING);
     let mana = draft_effect(catalog_detail, "EntanglePlayer")
         .and_then(|e| e["levels"][effective.to_string()]["costs"]["Mana"].as_u64())
         .filter(|&n| n <= 10_000);
@@ -680,22 +682,25 @@ fn draft_calculation(
             "Pinned RePoE Entangle base cost at effective level {effective}: {base_mana} Mana."
         ));
     }
-    if !cost_is_known {
+    if !cost_is_known && effects.rank.is_none() {
         r.sources.push("Mana/use is not shown because at least one linked support has an unmodeled cost multiplier.".into());
     }
-    let physical_multiplier = (passive_hits.spell_multiplier(DamageType::Physical)
-        + (gear.increase + gear.physical) / 100.)
-        .max(0.);
-    let cold_multiplier = (passive_hits.spell_multiplier(DamageType::Cold)
-        + (gear.increase + gear.cold) / 100.)
-        .max(0.);
     let passive_change = !passive_hits.sources().is_empty();
     if passive_change {
-        r.sources.push(format!("Verified unconditional spell passives: Physical ×{physical_multiplier:.2}, Cold ×{cold_multiplier:.2} before rounding."));
         r.sources.extend(passive_hits.sources().iter().cloned());
     }
     r.sources.push("Fissure uses pinned 900 ms base cast time and 10% base crit, with 100% base critical damage bonus. Tooltip DPS multiplies the crit-weighted mean by the displayed cast rate.".into());
     for p in &mut r.parts {
+        let raw = CATALOG["rows"][skill_id]["parts"]
+            .as_array()
+            .and_then(|parts| parts.iter().find(|row| row["label"] == p.name))
+            .ok_or("Missing pinned hit component scope.")?;
+        let area = raw["area"].as_bool().ok_or("Missing pinned area scope.")?;
+        let physical_multiplier =
+            passive_hits.scoped_spell_multiplier(DamageType::Physical, true, area)
+                + (gear.increase + gear.physical) / 100.;
+        let cold_multiplier = passive_hits.scoped_spell_multiplier(DamageType::Cold, true, area)
+            + (gear.increase + gear.cold) / 100.;
         let base_min = p.minimum;
         let base_max = p.maximum;
         if heft
@@ -706,19 +711,27 @@ fn draft_calculation(
             || passive_change
             || physical_multiplier != 1.
         {
-            let physical = physical_multiplier * (1. + gear.extra_physical / 100.).max(0.) * more;
-            let minimum = (base_min * physical).round();
-            let maximum = (base_max * physical * if heft { 1.3 } else { 1. }).round();
-            let extra_cold = total_cold.max(0.) / 100. * cold_multiplier * more;
-            let cold_min = (base_min * extra_cold).round();
-            let cold_max = (base_max * extra_cold).round();
+            let [minimum, maximum] = crate::hit_rules::Component {
+                share: 1. + (gear.extra_physical + passive_hits.extra_physical()) / 100.,
+                increased_multiplier: physical_multiplier,
+                more,
+                maximum_only: if heft { 1.3 } else { 1. },
+            }
+            .hit([base_min, base_max]);
+            let [cold_min, cold_max] = crate::hit_rules::Component {
+                share: total_cold / 100.,
+                increased_multiplier: cold_multiplier,
+                more,
+                maximum_only: 1.,
+            }
+            .hit([base_min, base_max]);
             p.minimum = minimum + cold_min;
             p.maximum = maximum + cold_max;
             p.average = Some((p.minimum + p.maximum) / 2.);
             p.kind = Basis::DraftSubtotal;
             p.note = Some(format!(
                 "Before crit or mitigation: Physical {minimum}–{maximum}{}; excludes unmodeled gear, passives, supports and overlap.",
-                if extra_cold != 0. {
+                if total_cold != 0. {
                     format!(" + Cold {cold_min}–{cold_max}")
                 } else {
                     String::new()
@@ -726,23 +739,89 @@ fn draft_calculation(
             ));
         }
         // Entangle pays on Fissure cast, not again for each Vine hit.
-        if p.name == "Fissure" {
+        if raw["tooltip"].is_object() {
             if cost_is_known {
                 p.mana_per_use =
                     mana.map(|base| ((if heft { base * 120 } else { base * 100 }) / 100) as f64);
             }
             if effects.rank.is_some() {
-                entangle_tooltip(
+                spell_tooltip(
+                    raw,
                     p,
                     gear.cast_speed + passive_hits.cast_speed(),
                     cast_more,
                     gear.critical_chance,
                     (100. + gear.critical_bonus).max(0.),
                 );
+                p.note = Some("Tooltip DPS for modeled modifiers, before mitigation. Vine, Overgrowth, and encounter uptime are not included.".into());
             }
         }
     }
     Ok(r)
+}
+
+fn plant_or_storm_spell(action: &Value) -> bool {
+    action["types"].as_array().is_some_and(|types| {
+        types.iter().any(|t| t == "Spell") && types.iter().any(|t| t == "Plant" || t == "Storm")
+    })
+}
+
+/// Attach cost only to the independently identified player cast, never to its
+/// child hits. The scope comes from the catalog action, not the build identity.
+pub(crate) fn apply_checked_action_costs(
+    report: &mut SkillReport,
+    input: &crate::skill_system::Input<'_>,
+) {
+    if report.actor != Actor::Player {
+        return;
+    }
+    for part in &mut report.parts {
+        if part.rate_kind != Some(RateKind::CastsPerSecond) {
+            continue;
+        }
+        let mut actions = input.detail["effects"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|action| {
+                action["types"].as_array().is_some_and(|types| {
+                    types.iter().any(|t| t == "Spell")
+                        && !types.iter().any(|t| {
+                            matches!(
+                                t.as_str(),
+                                Some("Triggered" | "UsedByProxy" | "MinionSkill")
+                            )
+                        })
+                }) && action["levels"][report.effective_level.to_string()]["costs"]["Mana"]
+                    .is_number()
+            });
+        let Some(action) = actions.next().filter(|_| actions.next().is_none()) else {
+            part.mana_per_use = None;
+            continue;
+        };
+        let scoped = plant_or_storm_spell(action);
+        let base = action["levels"][report.effective_level.to_string()]["costs"]["Mana"].as_f64();
+        let checked = base.and_then(|base| {
+            crate::skill_resources::upfront_mana(
+                base,
+                input.links,
+                if input.passives.wildsurge(scoped) {
+                    0.5
+                } else {
+                    1.
+                },
+                input.passives.mana_efficiency(),
+            )
+        });
+        part.mana_per_use = checked.as_ref().map(|(cost, _)| *cost);
+        if let Some((_, sources)) = checked {
+            report.sources.extend(sources);
+        } else {
+            report
+                .sources
+                .push("Mana/use is not shown because the full cost could not be verified.".into());
+        }
+    }
 }
 
 // Blood Ground is an exact stance-dependent DoT component, independent
@@ -827,7 +906,7 @@ fn hit(name: String, minimum: f64, maximum: f64, average: Option<f64>) -> PartRe
 /// Calculate supported combat actions in this one loadout/tree/gem profile.
 /// A missing report is unsupported, never zero; see base_reference separately.
 pub fn evaluate(b: &Value, options: minions::MinionOptions) -> Vec<SkillReport> {
-    let mut out = Vec::new();
+    let mut out = evaluate_except_player_entangle(b, options);
     if let Ok(r) = crate::evaluate(b) {
         let mut p = hit("Fissure".into(), r.low, r.high, Some(r.average));
         p.dps = Some(r.dps);
@@ -847,16 +926,29 @@ pub fn evaluate(b: &Value, options: minions::MinionOptions) -> Vec<SkillReport> 
             p.note = Some("Non-area vine hit. No verified Vine crit or per-target hit rate in the pinned curve.".into());
             parts.push(p);
         }
-        out.push(SkillReport {
-            group_id: ENTANGLE.into(),
-            name: "Entangle".into(),
-            actor: Actor::Player,
-            effective_level: r.effective,
-            count: None,
-            parts,
-            sources: r.sources,
-        });
+        out.insert(
+            0,
+            SkillReport {
+                group_id: ENTANGLE.into(),
+                name: "Entangle".into(),
+                actor: Actor::Player,
+                effective_level: r.effective,
+                count: None,
+                parts,
+                sources: r.sources,
+            },
+        );
     }
+    out
+}
+
+/// Snapshot-only actor reports that have not yet moved to the shared
+/// calculation entry point. The legacy Entangle oracle is not invoked here.
+pub fn evaluate_except_player_entangle(
+    b: &Value,
+    options: minions::MinionOptions,
+) -> Vec<SkillReport> {
+    let mut out = Vec::new();
     use spell_parts::PlayerSpell::{ThrashingVines, Thunderstorm};
     for (skill, name, id) in [
         (
