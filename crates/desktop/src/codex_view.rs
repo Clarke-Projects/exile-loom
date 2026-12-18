@@ -6,7 +6,7 @@ use std::cell::{Cell, RefCell};
 use std::path::Path;
 use std::rc::Rc;
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 enum Browse {
     Items(ItemScope),
     Records(Module),
@@ -476,6 +476,7 @@ pub(super) fn page(release: &Path) -> gtk::Box {
     b.append(&controls);
     b.append(&entry);
     let status = label("");
+    status.set_widget_name("codex-search-status");
     status.add_css_class("dim-label");
     b.append(&status);
     let list = gtk::ListBox::new();
@@ -570,7 +571,8 @@ pub(super) fn page(release: &Path) -> gtk::Box {
         );
         let release = release.to_owned();
         let busy = busy.clone();
-        Rc::new(move || {
+        let last_request = RefCell::new(None);
+        Rc::new(move |explicit: bool| {
             if busy.get() {
                 return;
             }
@@ -583,22 +585,31 @@ pub(super) fn page(release: &Path) -> gtk::Box {
                 .then(|| t.selected_item()?.downcast::<gtk::StringObject>().ok())
                 .flatten()
                 .map(|s| s.string());
+            let order = if s.selected() == 1 {
+                ItemOrder::Type
+            } else {
+                ItemOrder::Name
+            };
+            let request = (mode(p.selected()), q.text(), selected, order);
+            // GTK can deliver the delayed search signal after Enter or a filter
+            // has already applied this exact request. Keep its result/selection.
+            // Enter is an explicit retry, including when the catalog was offline.
+            if !explicit && last_request.borrow().as_ref() == Some(&request) {
+                return;
+            }
             populate(
                 &list,
                 &status,
                 &rows,
                 &release,
                 Search {
-                    mode: mode(p.selected()),
-                    query: &q.text(),
-                    item_type: selected.as_deref(),
-                    order: if s.selected() == 1 {
-                        ItemOrder::Type
-                    } else {
-                        ItemOrder::Name
-                    },
+                    mode: request.0,
+                    query: &request.1,
+                    item_type: request.2.as_deref(),
+                    order: request.3,
                 },
             );
+            last_request.replace(Some(request));
         })
     };
     let refresh_types = {
@@ -637,26 +648,47 @@ pub(super) fn page(release: &Path) -> gtk::Box {
     };
     entry.set_text("Bone Wand");
     refresh_types(&picker);
-    refresh();
+    refresh(false);
     {
         let refresh = refresh.clone();
-        entry.connect_search_changed(move |_| refresh());
+        let pending_clear = Rc::new(Cell::new(false));
+        entry.connect_search_changed(move |entry| {
+            if !entry.text().is_empty() {
+                refresh(false);
+                return;
+            }
+            // SearchEntry emits empty synchronously while replacing text.
+            // Wait one main-loop turn so that intermediate value cannot
+            // rebuild the entire list. A deliberate clear still browses all.
+            if pending_clear.replace(true) {
+                return;
+            }
+            let entry = entry.downgrade();
+            let pending = pending_clear.clone();
+            let refresh = refresh.clone();
+            gtk::glib::idle_add_local_once(move || {
+                pending.set(false);
+                if entry.upgrade().is_some_and(|entry| entry.text().is_empty()) {
+                    refresh(false);
+                }
+            });
+        });
     }
     {
         let refresh = refresh.clone();
-        entry.connect_activate(move |_| refresh());
+        entry.connect_activate(move |_| refresh(true));
     }
     {
         let refresh = refresh.clone();
-        type_picker.connect_selected_notify(move |_| refresh());
+        type_picker.connect_selected_notify(move |_| refresh(false));
     }
     {
         let refresh = refresh.clone();
-        ordering.connect_selected_notify(move |_| refresh());
+        ordering.connect_selected_notify(move |_| refresh(false));
     }
     picker.connect_selected_notify(move |p| {
         refresh_types(p);
-        refresh();
+        refresh(false);
     });
     b
 }
@@ -664,6 +696,163 @@ pub(super) fn page(release: &Path) -> gtk::Box {
 #[cfg(test)]
 mod tests {
     use super::*;
+    fn named(root: &gtk::Widget, name: &str) -> Option<gtk::Widget> {
+        if root.widget_name() == name {
+            return Some(root.clone());
+        }
+        let mut next = root.first_child();
+        while let Some(node) = next {
+            if let Some(found) = named(&node, name) {
+                return Some(found);
+            }
+            next = node.next_sibling();
+        }
+        None
+    }
+
+    fn settle_for(milliseconds: u32) {
+        let until =
+            std::time::Instant::now() + std::time::Duration::from_millis(milliseconds.into());
+        let main = gtk::glib::MainContext::default();
+        while std::time::Instant::now() < until {
+            for _ in 0..8 {
+                if !main.iteration(false) {
+                    break;
+                }
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+    }
+
+    #[test]
+    #[ignore = "requires an isolated native GTK display and pinned catalog"]
+    fn native_codex_replacement_refreshes_once_and_deliberate_clear_still_browses_all() {
+        gtk::init().unwrap();
+        let root = catalog::default_release();
+        let view = page(&root);
+        let win = gtk::Window::builder()
+            .child(&view)
+            .default_width(1230)
+            .default_height(800)
+            .build();
+        crate::build_view::install_theme(&win);
+        win.present();
+        let find = |name| named(view.upcast_ref(), name).unwrap();
+        let query = find("codex-query").downcast::<gtk::SearchEntry>().unwrap();
+        let list = find("codex-results").downcast::<gtk::ListBox>().unwrap();
+        let detail = find("codex-readable-record")
+            .downcast::<gtk::TextView>()
+            .unwrap();
+        let list_items = list.observe_children();
+        let counts = Rc::new(Cell::new((0, 0)));
+        list_items.connect_items_changed({
+            let counts = counts.clone();
+            move |_, _, removed, added| {
+                let (r, a) = counts.get();
+                counts.set((r + removed, a + added));
+            }
+        });
+        let delay = query.search_delay() + 120;
+        settle_for(delay);
+        for text in ["a", "sangu", "Bone Wand", ""] {
+            counts.set((0, 0));
+            let before = list_items.n_items();
+            let source =
+                catalog::codex_search_items(&root, ItemScope::All, text, None, ItemOrder::Name)
+                    .unwrap();
+            query.set_text(text);
+            assert_eq!(
+                counts.get(),
+                (0, 0),
+                "transient empty must not update the current list"
+            );
+            assert_eq!(list_items.n_items(), before);
+            settle_for(delay);
+            assert_eq!(
+                counts.get(),
+                (before, source.len() as u32),
+                "one exact rebuild for {text:?}"
+            );
+            let record = detail.buffer();
+            assert!(
+                record
+                    .text(&record.start_iter(), &record.end_iter(), true)
+                    .starts_with(&source[0].name)
+            );
+            if text == "sangu" {
+                assert!(source.len() > 1);
+                let row = list.row_at_index(1).unwrap();
+                list.select_row(Some(&row));
+                counts.set((0, 0));
+                query.emit_by_name::<()>("search-changed", &[]);
+                settle_for(delay);
+                assert_eq!(
+                    counts.get(),
+                    (0, 0),
+                    "identical automatic signal preserves selection"
+                );
+                assert_eq!(list.selected_row().as_ref(), Some(&row));
+            }
+            if text.is_empty() {
+                assert_eq!(list_items.n_items(), catalog::CODEX_ITEM_LIMIT as u32);
+            }
+        }
+        counts.set((0, 0));
+        query.set_text("Bone Wand");
+        query.emit_by_name::<()>("activate", &[]);
+        settle_for(delay);
+        assert_eq!(counts.get(), (catalog::CODEX_ITEM_LIMIT as u32, 1));
+        assert!(find("codex-detail-art").is_visible());
+        win.close();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    #[ignore = "requires an isolated native GTK display and pinned catalog"]
+    fn native_codex_explicit_retry_preserves_error_and_restores_exact_item() {
+        gtk::init().unwrap();
+        let source = catalog::default_release();
+        let fixture =
+            std::env::temp_dir().join(format!("exile-codex-source-retry-{}", std::process::id()));
+        std::fs::create_dir(&fixture).unwrap();
+        let view = page(&fixture);
+        let win = gtk::Window::builder()
+            .child(&view)
+            .default_width(1100)
+            .default_height(800)
+            .build();
+        crate::build_view::install_theme(&win);
+        win.present();
+        let find = |name| named(view.upcast_ref(), name).unwrap();
+        let status = find("codex-search-status")
+            .downcast::<gtk::Label>()
+            .unwrap();
+        let query = find("codex-query").downcast::<gtk::SearchEntry>().unwrap();
+        let list = find("codex-results").downcast::<gtk::ListBox>().unwrap();
+        assert!(status.text().starts_with("Could not read the catalog:"));
+        assert!(list.first_child().is_none());
+        for module in [Module::Bases, Module::Uniques] {
+            std::os::unix::fs::symlink(source.join(module.file()), fixture.join(module.file()))
+                .unwrap();
+        }
+        query.emit_by_name::<()>("search-changed", &[]);
+        assert!(status.text().starts_with("Could not read the catalog:"));
+        query.emit_by_name::<()>("activate", &[]);
+        assert_eq!(status.text(), "1 shown");
+        let detail = find("codex-readable-record")
+            .downcast::<gtk::TextView>()
+            .unwrap()
+            .buffer();
+        assert!(
+            detail
+                .text(&detail.start_iter(), &detail.end_iter(), true)
+                .starts_with("Bone Wand")
+        );
+        assert!(find("codex-detail-art").is_visible());
+        win.close();
+        std::fs::remove_dir_all(fixture).unwrap();
+    }
+
     #[test]
     fn patch_notes_do_not_override_inactive_catalog_values() {
         let root = catalog::default_release();
