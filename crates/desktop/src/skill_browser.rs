@@ -13,7 +13,9 @@ use std::{
 };
 
 mod curse_view;
+mod remnant_view;
 pub(crate) use curse_view::curse_evidence;
+pub(crate) use remnant_view::append as remnant_evidence;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Source {
@@ -671,6 +673,29 @@ fn chosen_inspector(
     }
     if group["inheritedSockets"].as_bool().unwrap_or_default() {
         panel.append(&minor("The slot layout carries forward earlier recorded sockets; this view did not confirm them again."));
+    }
+    if let Some(id) = group["id"].as_str() {
+        let rank = if source.kind == Source::Planned {
+            let exact = for_group(reports, group)
+                .iter()
+                .filter(|report| report.actor != Actor::DemonMagus)
+                .map(|report| report.effective_level)
+                .collect::<std::collections::BTreeSet<_>>();
+            (exact.len() == 1).then(|| exact.first().copied()).flatten()
+        } else {
+            group["lv"].as_u64().filter(|_| {
+                group["recordedOutsideSet"] != true && group["userEditedCapture"] != true
+            })
+        };
+        remnant_evidence(
+            &panel,
+            id,
+            rank,
+            array(&group["links"])
+                .iter()
+                .filter(|support| support["unknown"] != true)
+                .filter_map(|support| support["id"].as_str()),
+        );
     }
     if source.kind == Source::Planned {
         let calc = card("skill-browser-calc");

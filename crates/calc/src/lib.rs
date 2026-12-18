@@ -14,6 +14,7 @@ mod mana_recovery;
 pub mod minions;
 pub mod passive_coverage;
 pub mod recovery;
+pub mod remnant_evidence;
 pub mod requirements;
 pub mod skill_modifiers;
 pub mod skill_resources;

@@ -273,6 +273,7 @@ fn summary(
                 slots.rows[i] == SlotState::Equipped,
             ));
         }
+        let mut remnant_rank = None;
         let mut damage = None;
         if is_bind {
             panel.append(&spectre_panel(
@@ -335,6 +336,7 @@ fn summary(
             let projected = result.catalog;
             if shown_level.is_some() {
                 ui::curse_evidence(&panel, &skill, projected.rank.effective);
+                remnant_rank = links_verified.then_some(projected.rank.effective);
             }
             if is_bind {
                 ui::timing_evidence(&panel, &projected.action_timing);
@@ -479,6 +481,12 @@ fn summary(
             ));
             panel.append(&calc);
         }
+        ui::remnant_evidence(
+            &panel,
+            group.gem(),
+            remnant_rank,
+            group.supports().iter().map(String::as_str),
+        );
         let facts = match (shown_level, minimum, legal_level) {
             (Some(level), _, Some(_)) => format!("Base Lv {level}"),
             (None, Some(level), _) => format!("Base Lv {level} preview"),
@@ -1953,6 +1961,109 @@ fn picker(host: &gtk::Window, ctrl: Controller, socket: Socket) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    #[ignore = "requires a local GTK display"]
+    fn native_remnant_evidence_on_both_editor_entry_points() {
+        gtk::init().unwrap();
+        let db = Rc::new(Store::memory().unwrap());
+        let build = db.create("Static Remnants", "Witch", "", false).unwrap();
+        let ctrl = Controller::open(
+            &build,
+            &catalog::default_release(),
+            db.clone(),
+            Rc::new(|_| {}),
+        )
+        .unwrap();
+        const MANA: &str = "Metadata/Items/Gem/SkillGemManaRemnants";
+        const SELFLESS: &str = "Metadata/Items/Gem/SupportGemFigurehead";
+        ctrl.edit(|w, c| {
+            w.place_skill(0, MANA, c)?;
+            w.set_planned_gem_level(0, Some(20), c)?;
+            w.loadout = w.loadout.add_support(0, SELFLESS, c)?;
+            Ok(())
+        })
+        .unwrap();
+        let shown = ctrl.snapshot();
+        let overview = super::super::overview(
+            &build,
+            ctrl.clone(),
+            std::array::from_fn(|_| gtk::Button::new()),
+            Rc::new(|_| {}),
+            crate::passive_view::HubAccess {
+                store: db.clone(),
+                build: build.clone(),
+                changed: Rc::new(|_| {}),
+            },
+            &std::cell::OnceCell::new(),
+        );
+        let spells = super::super::skills(ctrl.clone());
+        fn text(w: &gtk::Widget) -> String {
+            if let Some(label) = w.downcast_ref::<gtk::Label>() {
+                return label.text().to_string();
+            }
+            let mut out = String::new();
+            let mut child = w.first_child();
+            while let Some(w) = child {
+                out.push_str(&text(&w));
+                child = w.next_sibling();
+            }
+            out
+        }
+        let win = gtk::Window::builder()
+            .default_width(1200)
+            .default_height(800)
+            .build();
+        let pages = gtk::Stack::new();
+        pages.add_named(&overview, Some("overview"));
+        pages.add_named(&spells, Some("skills"));
+        crate::build_view::install_theme(&win);
+        win.set_child(Some(&pages));
+        win.present();
+        let context = gtk::glib::MainContext::default();
+        for (page, widget) in [("overview", &overview), ("skills", spells.upcast_ref())] {
+            pages.set_visible_child_name(page);
+            while context.pending() {
+                context.iteration(false);
+            }
+            let evidence = find(widget, "skill-remnant-evidence").expect(page);
+            let section = evidence.downcast::<gtk::Expander>().unwrap();
+            section.set_expanded(true);
+            let labels = text(&section.child().unwrap());
+            for exact in [
+                "ManaRemnantsPlayer",
+                "Exact catalog rank 20",
+                "25% chance to spawn a Remnant on killing an enemy affected by an Elemental Ailment",
+                "Each Remnant grants 281 Mana",
+                "SupportSelflessRemnantsPlayer",
+                "affect Allies in your Presence instead of you when collected",
+                "passes the source remnant-sharing rule",
+            ] {
+                assert!(labels.contains(exact), "{page} missing {exact}: {labels}");
+            }
+        }
+        assert_eq!(ctrl.snapshot().loadout.groups(), shown.loadout.groups());
+
+        let unresolved = vertical(5);
+        ui::remnant_evidence(&unresolved, MANA, None, []);
+        ui::remnant_evidence(
+            &unresolved,
+            "Metadata/Items/Gem/SkillGemGrimFeast",
+            None,
+            [SELFLESS],
+        );
+        let mut labels = String::new();
+        let mut child = unresolved.first_child();
+        while let Some(w) = child {
+            let section = w.clone().downcast::<gtk::Expander>().unwrap();
+            labels.push_str(&text(&section.child().unwrap()));
+            child = w.next_sibling();
+        }
+        assert!(labels.contains("Exact rank evidence unavailable"));
+        assert!(!labels.contains("Each Remnant grants 281 Mana"));
+        assert!(labels.contains("GrimFeastPlayer · excluded by sharing rule"));
+        win.close();
+    }
 
     #[test]
     #[ignore = "requires a local GTK display"]
