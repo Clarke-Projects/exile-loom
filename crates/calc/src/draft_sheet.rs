@@ -71,6 +71,7 @@ pub struct Sheet {
     /// These are not final character defences.
     pub item_bases: [[i64; 2]; 4],
     pub defences: Result<crate::defences::Report, &'static str>,
+    pub energy_shield: Result<crate::energy_shield::DraftReport, &'static str>,
     pub sources: Vec<String>,
     pub omitted: Vec<String>,
     pub omitted_passives: Vec<crate::passive_coverage::OmittedLine>,
@@ -359,7 +360,7 @@ pub fn evaluate(i: Input<'_>) -> Result<Sheet, &'static str> {
                         _ => key,
                     };
                     sources.push(format!("{name}: {value:+} {display} · {spec}"));
-                } else {
+                } else if !crate::energy_shield::is_typed_key(key) {
                     omitted.push(format!(
                         "{name}: {spec} / {key} has no evaluator on this sheet."
                     ));
@@ -453,6 +454,18 @@ pub fn evaluate(i: Input<'_>) -> Result<Sheet, &'static str> {
                 .contains(&(row.id.clone(), row.text.clone()))
         });
     }
+    let energy_shield = crate::energy_shield::evaluate_draft(
+        i.gear,
+        i.ordinary,
+        max_life.map(|value| value as f64),
+    );
+    if let Ok(verified) = &energy_shield {
+        omitted_passives.retain(|row| {
+            !verified
+                .applied_passives
+                .contains(&(row.id.clone(), row.text.clone()))
+        });
+    }
     Ok(Sheet {
         attributes,
         known_life: max_life,
@@ -469,6 +482,7 @@ pub fn evaluate(i: Input<'_>) -> Result<Sheet, &'static str> {
         max_resistance_contributions: mods.character.maximum_resistance,
         item_bases: bases,
         defences,
+        energy_shield,
         sources,
         omitted,
         omitted_passives,

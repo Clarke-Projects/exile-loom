@@ -167,6 +167,36 @@ pub(super) fn known_sheet(build: &Build, ctrl: &Controller) -> gtk::Box {
             ),
         }
     };
+    let shield = r.and_then(|r| r.energy_shield.as_ref().ok());
+    let shield_stat = |name, values: Option<[f64; 2]>, precision, unit: &str| {
+        let value = values.map_or_else(
+            || "—".into(),
+            |[low, high]| {
+                let display = |n: f64| format!("{n:.precision$}");
+                if low == high {
+                    format!("{}{unit}", display(low))
+                } else {
+                    format!("{}–{}{unit}", display(low), display(high))
+                }
+            },
+        );
+        let lines = if let Some(report) = shield {
+            report
+                .sources
+                .iter()
+                .chain(&report.notes)
+                .cloned()
+                .collect::<Vec<_>>()
+        } else {
+            r.and_then(|s| s.energy_shield.as_ref().err())
+                .map_or_else(Vec::new, |why| {
+                    vec![format!(
+                        "Verified Energy Shield subtotal unavailable: {why}"
+                    )]
+                })
+        };
+        stat(name, &value, "", lines, "")
+    };
     let defence_basis = "Recorded item bases only; not final defences.";
     let spirit = defence(
         "Spirit",
@@ -182,12 +212,7 @@ pub(super) fn known_sheet(build: &Build, ctrl: &Controller) -> gtk::Box {
             &["life"],
             life_mana,
         ),
-        defence(
-            "Energy Shield",
-            base(2),
-            &["energy shield", "energy_shield"],
-            defence_basis,
-        ),
+        shield_stat("Energy Shield", shield.and_then(|s| s.maximum), 0, ""),
         defence(
             "Maximum Mana",
             pool(r.and_then(|r| r.known_mana)),
@@ -217,11 +242,8 @@ pub(super) fn known_sheet(build: &Build, ctrl: &Controller) -> gtk::Box {
             row.set_widget_name("overview-stat-mana-regen");
             row
         },
-        placeholder(
-            "ES recharge",
-            "Energy Shield recharge is not modeled for this workspace.",
-        ),
-        placeholder("Recharge delay", ""),
+        shield_stat("ES recharge", shield.and_then(|s| s.recharge), 1, "/s"),
+        shield_stat("Recharge delay", shield.and_then(|s| s.delay), 2, " s"),
         placeholder(
             "Mana flask",
             "Mana flask recovery is not modeled for this workspace.",
@@ -232,7 +254,22 @@ pub(super) fn known_sheet(build: &Build, ctrl: &Controller) -> gtk::Box {
         placeholder("Available Spirit", ""),
     ];
     let details = stats_detail_card();
-    details.append(&label("Shows a verified Mana regeneration subtotal. Unmodeled Energy Shield and flask recovery and Spirit reservation are not zero."));
+    details.append(&label("Shows verified Energy Shield and Mana regeneration subtotals. Unmodeled flask recovery and Spirit reservation are not zero."));
+    if let Some(report) = shield {
+        if let Some([low, high]) = report.regeneration {
+            details.append(&label(&format!(
+                "Energy Shield regeneration: {}/s, separate from recharge.",
+                if low == high {
+                    format!("{low:.1}")
+                } else {
+                    format!("{low:.1}–{high:.1}")
+                }
+            )));
+        }
+        for source in report.sources.iter().chain(&report.notes) {
+            details.append(&label(source));
+        }
+    }
     if let Some(r) = r {
         for source in stat_lines(&r.sources, &["mana regeneration", "mana_regeneration"]) {
             details.append(&label(&source));
@@ -838,6 +875,19 @@ mod stats_layout_tests {
         // Shadow starts at 11 Intelligence. No gear or campaign bonus.
         assert_eq!(value(&leveled_custom, "Maximum Mana"), "292");
         assert_eq!(value(&leveled_custom, "Mana regen"), "11.7/s");
+        ctrl.edit(|draft, catalogue| {
+            draft.equip_base(
+                loadout::Slot::Helmet,
+                Some("Metadata/Items/Armours/Helmets/FourHelmetInt8Endgame"),
+                catalogue,
+            )
+        })
+        .unwrap();
+        let equipped_custom = known_sheet(&build, &ctrl);
+        assert_eq!(value(&equipped_custom, "Energy Shield"), "109");
+        assert_eq!(value(&equipped_custom, "ES recharge"), "13.6/s");
+        assert_eq!(value(&equipped_custom, "Recharge delay"), "4.00 s");
+
         let preview = gtk::Box::new(gtk::Orientation::Horizontal, 16);
         preview.set_homogeneous(true);
         preview.append(&reference);
