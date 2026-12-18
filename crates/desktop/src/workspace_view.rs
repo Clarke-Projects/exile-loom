@@ -169,27 +169,17 @@ impl Controller {
             .ok()?;
         Some((b.shared_tree_points, b.per_weapon_set_limit))
     }
-    fn active_passives(
+    pub(crate) fn active_passives(
         &self,
         draft: &Workspace,
         saved: &passives::RouteState,
     ) -> Result<std::collections::BTreeSet<String>> {
-        let Some(scope) = &draft.weapon_scope else {
-            return Ok(saved.all_allocated());
-        };
-        let graph = self.weapon_graph()?;
-        let routes = passives::weapon_sets::WeaponRoutes::from_json(scope, &graph)?;
-        let set = if draft.weapon_view == 2 {
-            passives::weapon_sets::Set::II
-        } else {
-            passives::weapon_sets::Set::I
-        };
-        Ok(routes
-            .active(set)
-            .into_iter()
-            .chain(saved.ascendancy.iter().map(String::as_str))
-            .map(str::to_owned)
-            .collect())
+        let graph = draft
+            .weapon_scope
+            .as_ref()
+            .map(|_| self.weapon_graph())
+            .transpose()?;
+        app_core::saved_calculation::active_passives(draft, saved, graph.as_deref())
     }
 
     pub(crate) fn skill_modifiers(
@@ -290,125 +280,34 @@ fn draft_character(
     ctrl: &Controller,
     set: Option<u8>,
 ) -> Result<(calc::draft_sheet::Sheet, app_core::spirit_budget::Budget)> {
-    let base = ctrl.base_attributes()?;
-    let mut w = ctrl.snapshot();
+    let mut workspace = ctrl.snapshot();
     if let Some(set) = set {
-        w.weapon_view = set;
+        workspace.weapon_view = set;
     }
-    let data = ctrl.tree_data()?;
-    let graph = ctrl.route_graph()?;
-    let saved = ctrl
-        .store
-        .load_route(build.id)?
-        .map(|(_, x)| passives::RouteState::from_json(&x))
-        .transpose()?
-        .unwrap_or_default();
-    let active = ctrl.active_passives(&w, &saved)?;
-    let (chosen, unassigned, route_label) = if w.weapon_scope.is_some() {
-        let mut selected = [0u64; 3];
-        let mut blank = 0;
-        for id in &active {
-            if let Some(n) = graph.attribute_point_value(id) {
-                if let Some(a) = w
-                    .scope_attributes
-                    .as_ref()
-                    .unwrap_or(&saved.attributes)
-                    .get(id)
-                {
-                    let ix = passives::Attribute::ALL
-                        .iter()
-                        .position(|k| k == a)
-                        .unwrap_or_default();
-                    selected[ix] += u64::from(n);
-                } else {
-                    blank += 1;
-                }
-            }
-        }
-        (
-            selected,
-            blank,
-            Some(if w.weapon_view == 2 {
-                "Set II"
-            } else {
-                "Set I"
-            }),
-        )
-    } else {
-        let (totals, unknown) = graph.attributes(&saved).map_err(|e| e.note())?;
-        (totals, unknown, None)
-    };
-    let attribute_choices = if w.weapon_scope.is_some() {
-        w.scope_attributes.as_ref().unwrap_or(&saved.attributes)
-    } else {
-        &saved.attributes
-    };
-    let ordinary = data
-        .nodes
-        .iter()
-        .filter(|n| {
-            active.contains(&n.id)
-                && (graph.attribute_point_value(&n.id).is_none()
-                    || !attribute_choices.contains_key(&n.id))
-        })
-        .filter_map(|n| {
-            let raw: Value = serde_json::from_str(&n.raw).ok()?;
-            let rows = raw["stats"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .filter_map(Value::as_str)
-                .map(crate::clean_game_text)
-                .collect::<Vec<_>>();
-            Some(calc::draft_sheet::PassiveInput {
-                id: n.id.clone(),
-                name: n.name.clone(),
-                stats: rows,
-            })
-        })
-        .collect::<Vec<_>>();
+    let tree = ctrl.tree_data()?;
+    let route_graph = ctrl.route_graph()?;
+    let weapon_graph = workspace
+        .weapon_scope
+        .as_ref()
+        .map(|_| ctrl.weapon_graph())
+        .transpose()?;
+    let saved_route = ctrl.ordinary()?;
     let campaign = ctrl
         .store
         .load_campaign(build.id)?
         .map(|(_, v)| calc::campaign::evaluate(&v).map(|p| p.totals))
         .transpose()?
         .unwrap_or_default();
-    let active_set = calc::skill_system::ActiveWeaponSet::try_from(w.weapon_view)?;
-    let items = w.calculation_items(&ctrl.release);
-    let mut result = calc::draft_sheet::evaluate(calc::draft_sheet::Input {
-        class: base,
-        level: w.level,
-        chosen,
-        unassigned,
-        ordinary: &ordinary,
+    app_core::saved_calculation::evaluate_workspace(app_core::saved_calculation::WorkspaceInput {
+        workspace: &workspace,
+        release: &ctrl.release,
+        tree: &tree,
+        route_graph: &route_graph,
+        weapon_graph: weapon_graph.as_deref(),
+        saved_route: &saved_route,
+        base_attributes: ctrl.base_attributes()?,
         campaign,
-        mana_from_one_sixth_of_life: active.contains(calc::BEIDATS_GAZE_PASSIVE),
-        gear: calc::skill_system::GearContext::from_selected_set(active_set, &items),
-    })?;
-    if let Some(scope) = route_label {
-        result.sources.push(format!(
-            "Active shared + {scope} route. Nodes from the other set are not counted."
-        ));
-    }
-    let unknown_grant = ordinary.iter().flat_map(|node| &node.stats).any(|line| {
-        let lower = line.to_ascii_lowercase();
-        lower.contains("grants skill") || lower.contains("grants the skill")
-    });
-    let passives = calc::skill_modifiers::HitModifiers::from_passives(
-        &ordinary
-            .iter()
-            .map(|row| (row.name.clone(), row.stats.clone()))
-            .collect::<Vec<_>>(),
-    );
-    let budget = app_core::spirit_budget::draft_budget(
-        &w,
-        &ctrl.release,
-        &items,
-        &passives,
-        &result,
-        unknown_grant,
-    );
-    Ok((result, budget))
+    })
 }
 
 mod draft_overview;
@@ -1844,6 +1743,60 @@ mod gtk_tests {
             .label()
             .to_string()
     }
+    #[test]
+    #[ignore = "requires an isolated native GTK display"]
+    fn native_workspace_and_explicit_saved_calculation_share_values() {
+        use app_core::{
+            saved_calculation::calculate_build,
+            stat_explanation::{Stat, Unavailable, Value, explain_stat},
+        };
+        use calc::skill_system::ActiveWeaponSet;
+        gtk::init().unwrap();
+        let db = Rc::new(Store::memory().unwrap());
+        let build = db
+            .create("Native parity", "Witch", "Infernalist", false)
+            .unwrap();
+        let release = catalog::default_release();
+        let ctrl = Controller::open(&build, &release, db.clone(), Rc::new(|_| {})).unwrap();
+        let gem = "Metadata/Items/Gem/SkillGemWindDancer";
+        ctrl.edit(|w, c| {
+            w.level = Some(60);
+            w.equip_base(
+                Slot::MainHand,
+                Some("Metadata/Items/Weapons/OneHandWeapons/Sceptres/FourSceptre8"),
+                c,
+            )?;
+            w.place_skill(0, gem, c)?;
+            w.record_reservation(1, gem, Some(1), c)?;
+            w.weapon_view = 2;
+            Ok(())
+        })
+        .unwrap();
+        let read = |key| {
+            let outer = known_sheet(&build, &ctrl);
+            stat_value(outer.upcast_ref(), key)
+        };
+        let report = calculate_build(&db, &release, build.id, ActiveWeaponSet::II).unwrap();
+        assert_eq!(read("spirit-available"), "—");
+        assert_eq!(
+            explain_stat(&report, Stat::AvailableSpirit).value,
+            Err(Unavailable::UnverifiedReservation)
+        );
+        ctrl.edit(|w, _| {
+            w.weapon_view = 1;
+            Ok(())
+        })
+        .unwrap();
+        let report = calculate_build(&db, &release, build.id, ActiveWeaponSet::I).unwrap();
+        assert_eq!(read("spirit-available"), "70");
+        assert!(
+            matches!(explain_stat(&report,Stat::AvailableSpirit).value,Ok((Value::Number(n),_)) if n==70.0)
+        );
+        assert!(
+            matches!(explain_stat(&report,Stat::Strength).value,Ok((Value::Integer(n),_)) if n.to_string()==read("strength"))
+        );
+    }
+
     #[test]
     #[ignore = "requires a local GTK display"]
     fn native_fresh_overview_shows_equipment_stats_gems_and_passive_windows() {

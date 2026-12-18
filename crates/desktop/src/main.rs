@@ -80,24 +80,7 @@ fn clear(list: &gtk::ListBox) {
         list.remove(&child);
     }
 }
-// Keep player-facing details readable. The raw record remains available on request.
-fn clean_game_text(s: &str) -> String {
-    let mut out = String::new();
-    let mut tail = s;
-    while let Some((before, rest)) = tail.split_once('[') {
-        out.push_str(before);
-        if let Some((tag, after)) = rest.split_once(']') {
-            out.push_str(tag.rsplit('|').next().unwrap_or(tag));
-            tail = after;
-        } else {
-            out.push('[');
-            out.push_str(rest);
-            return out;
-        }
-    }
-    out.push_str(tail);
-    out
-}
+use app_core::game_text::clean_game_text;
 fn friendly(key: &str) -> String {
     let key = key.replace('_', " ");
     let mut chars = key.chars();

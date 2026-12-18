@@ -1,0 +1,458 @@
+//! Canonical projection of an explicitly selected native workspace.
+//! The GTK sheet and headless tool share this adapter and the same calc crates.
+pub use crate::stat_explanation::explain_stat;
+use builds::{
+    Store,
+    calculation_snapshot::{Read, RecordedScope},
+    drafts::Workspace,
+};
+use calc::{campaign::Totals, draft_sheet::Sheet, skill_system::ActiveWeaponSet};
+use passives::{
+    RouteGraph, RouteState,
+    weapon_sets::{Set, WeaponGraph, WeaponRoutes},
+};
+use serde_json::Value;
+use std::{collections::BTreeSet, path::Path};
+
+type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
+
+pub struct WorkspaceInput<'a> {
+    pub workspace: &'a Workspace,
+    pub release: &'a Path,
+    pub tree: &'a catalog::Tree,
+    pub route_graph: &'a RouteGraph,
+    pub weapon_graph: Option<&'a WeaponGraph>,
+    pub saved_route: &'a RouteState,
+    pub base_attributes: [i64; 3],
+    pub campaign: Totals,
+}
+
+pub fn active_passives(
+    draft: &Workspace,
+    saved: &RouteState,
+    graph: Option<&WeaponGraph>,
+) -> Result<BTreeSet<String>> {
+    let Some(scope) = &draft.weapon_scope else {
+        return Ok(saved.all_allocated());
+    };
+    let graph = graph.ok_or("Scoped allocation has no verified weapon graph.")?;
+    let routes = WeaponRoutes::from_json(scope, graph)?;
+    let set = match ActiveWeaponSet::try_from(draft.weapon_view)? {
+        ActiveWeaponSet::I => Set::I,
+        ActiveWeaponSet::II => Set::II,
+    };
+    Ok(routes
+        .active(set)
+        .into_iter()
+        .chain(saved.ascendancy.iter().map(String::as_str))
+        .map(str::to_owned)
+        .collect())
+}
+
+/// Only the provided canonical input is used; there is no profile fallback.
+/// The caller may reuse already-loaded verified graph/catalog handles.
+pub fn evaluate_workspace(
+    input: WorkspaceInput<'_>,
+) -> Result<(Sheet, crate::spirit_budget::Budget)> {
+    let WorkspaceInput {
+        workspace: w,
+        release,
+        tree: data,
+        route_graph: graph,
+        weapon_graph,
+        saved_route: saved,
+        base_attributes: base,
+        campaign,
+    } = input;
+    if w.weapon_scope.is_some() {
+        // The scoped route replaces main allocations, not the separately
+        // saved Ascendancy. Ordinary routes are checked by attributes below.
+        graph.validate(saved).map_err(|e| e.note())?;
+    }
+    let active = active_passives(w, saved, weapon_graph)?;
+    let (chosen, unassigned, route_label) = if w.weapon_scope.is_some() {
+        let mut selected = [0u64; 3];
+        let mut blank = 0;
+        for id in &active {
+            if let Some(n) = graph.attribute_point_value(id) {
+                if let Some(a) = w
+                    .scope_attributes
+                    .as_ref()
+                    .unwrap_or(&saved.attributes)
+                    .get(id)
+                {
+                    let ix = passives::Attribute::ALL
+                        .iter()
+                        .position(|k| k == a)
+                        .unwrap_or_default();
+                    selected[ix] += u64::from(n);
+                } else {
+                    blank += 1;
+                }
+            }
+        }
+        (
+            selected,
+            blank,
+            Some(if w.weapon_view == 2 {
+                "Set II"
+            } else {
+                "Set I"
+            }),
+        )
+    } else {
+        let (totals, unknown) = graph.attributes(saved).map_err(|e| e.note())?;
+        (totals, unknown, None)
+    };
+    let attribute_choices = if w.weapon_scope.is_some() {
+        w.scope_attributes.as_ref().unwrap_or(&saved.attributes)
+    } else {
+        &saved.attributes
+    };
+    let ordinary = data
+        .nodes
+        .iter()
+        .filter(|n| {
+            active.contains(&n.id)
+                && (graph.attribute_point_value(&n.id).is_none()
+                    || !attribute_choices.contains_key(&n.id))
+        })
+        .map(|n| {
+            let raw: Value = serde_json::from_str(&n.raw)?;
+            let rows = raw["stats"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_str)
+                .map(crate::game_text::clean_game_text)
+                .collect::<Vec<_>>();
+            Ok(calc::draft_sheet::PassiveInput {
+                id: n.id.clone(),
+                name: n.name.clone(),
+                stats: rows,
+            })
+        })
+        .collect::<Result<Vec<_>>>()?;
+    let active_set = calc::skill_system::ActiveWeaponSet::try_from(w.weapon_view)?;
+    let items = w.calculation_items(release);
+    let mut result = calc::draft_sheet::evaluate(calc::draft_sheet::Input {
+        class: base,
+        level: w.level,
+        chosen,
+        unassigned,
+        ordinary: &ordinary,
+        campaign,
+        mana_from_one_sixth_of_life: active.contains(calc::BEIDATS_GAZE_PASSIVE),
+        gear: calc::skill_system::GearContext::from_selected_set(active_set, &items),
+    })?;
+    if let Some(scope) = route_label {
+        result.sources.push(format!(
+            "Active shared + {scope} route. Nodes from the other set are not counted."
+        ));
+    }
+    let unknown_grant = ordinary.iter().flat_map(|node| &node.stats).any(|line| {
+        let lower = line.to_ascii_lowercase();
+        lower.contains("grants skill") || lower.contains("grants the skill")
+    });
+    let passives = calc::skill_modifiers::HitModifiers::from_passives(
+        &ordinary
+            .iter()
+            .map(|row| (row.name.clone(), row.stats.clone()))
+            .collect::<Vec<_>>(),
+    );
+    let budget =
+        crate::spirit_budget::draft_budget(w, release, &items, &passives, &result, unknown_grant);
+    Ok((result, budget))
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct SavedRevisions {
+    pub workspace: Option<i64>,
+    pub route: Option<i64>,
+    pub campaign: Option<i64>,
+}
+
+#[derive(Debug)]
+pub struct Calculated {
+    pub saved_id: i64,
+    pub set: ActiveWeaponSet,
+    pub level: Option<u8>,
+    pub revisions: SavedRevisions,
+    pub sheet: Sheet,
+    pub spirit: crate::spirit_budget::Budget,
+}
+
+#[derive(Debug)]
+pub enum Calculation {
+    Workspace(Box<Calculated>),
+    Unavailable {
+        saved_id: i64,
+        set: ActiveWeaponSet,
+        scope: RecordedScope,
+    },
+    MissingBuild(i64),
+}
+
+/// Verify the provided catalog before linking it to the saved class/route.
+/// Does not select, edit, or clone a build, and never opens a default store.
+pub fn calculate_build(
+    store: &Store,
+    release: &Path,
+    saved_id: i64,
+    set: ActiveWeaponSet,
+) -> Result<Calculation> {
+    catalog::verify(release)?;
+    let selected = match store.calculation_snapshot(saved_id, release)? {
+        None => return Ok(Calculation::MissingBuild(saved_id)),
+        Some(Read::Unsupported(scope)) => {
+            return Ok(Calculation::Unavailable {
+                saved_id,
+                set,
+                scope,
+            });
+        }
+        Some(Read::Workspace(inputs)) => inputs,
+    };
+    let revisions = SavedRevisions {
+        workspace: selected.workspace.as_ref().map(|(rev, _)| *rev),
+        route: selected.route.as_ref().map(|(rev, _)| *rev),
+        campaign: selected.campaign.as_ref().map(|(rev, _)| *rev),
+    };
+    let build = selected.build;
+    let mut workspace = selected.workspace.map(|(_, w)| w).unwrap_or_default();
+    workspace.weapon_view = match set {
+        ActiveWeaponSet::I => 1,
+        ActiveWeaponSet::II => 2,
+    };
+    let saved_route = selected
+        .route
+        .map(|(_, r)| RouteState::from_json(&r))
+        .transpose()?
+        .unwrap_or_default();
+    let campaign = selected
+        .campaign
+        .map(|(_, c)| calc::campaign::evaluate(&c).map(|p| p.totals))
+        .transpose()?
+        .unwrap_or_default();
+    let tree = catalog::tree(release)?;
+    let route_graph = RouteGraph::with_ascendancy(&tree, &build.class, &build.ascendancy)
+        .map_err(|e| e.note())?;
+    let weapon_graph = workspace
+        .weapon_scope
+        .as_ref()
+        .map(|_| WeaponGraph::new(&tree, &build.class))
+        .transpose()?;
+    let (sheet, spirit) = evaluate_workspace(WorkspaceInput {
+        workspace: &workspace,
+        release,
+        tree: &tree,
+        route_graph: &route_graph,
+        weapon_graph: weapon_graph.as_ref(),
+        saved_route: &saved_route,
+        base_attributes: catalog::class_attributes(release, &build.class)?,
+        campaign,
+    })?;
+    Ok(Calculation::Workspace(Box::new(Calculated {
+        saved_id,
+        set,
+        level: workspace.level,
+        revisions,
+        sheet,
+        spirit,
+    })))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::stat_explanation::{Basis, Stat, Unavailable, Value};
+    use builds::drafts::Catalog;
+    use loadout::Slot;
+
+    const WIND_DANCER: &str = "Metadata/Items/Gem/SkillGemWindDancer";
+    const SCEPTRE: &str = "Metadata/Items/Weapons/OneHandWeapons/Sceptres/FourSceptre8";
+    const WAND: &str = "Metadata/Items/Weapons/OneHandWeapons/Wands/FourWand2";
+
+    struct TempStore(std::path::PathBuf);
+    impl TempStore {
+        fn new() -> Self {
+            let path = std::env::temp_dir()
+                .join(format!("exile-saved-calculation-{}", std::process::id()));
+            std::fs::create_dir(&path).unwrap();
+            Self(path)
+        }
+        fn open(&self) -> Store {
+            Store::open(&self.0.join("fixture.sqlite")).unwrap()
+        }
+    }
+    impl Drop for TempStore {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn exact_saved_sets_and_reservations_follow_reopened_build_without_writes() {
+        let fixture = TempStore::new();
+        let data = catalog::default_release();
+        let catalogue = Catalog::new(&data);
+        let store = fixture.open();
+        let edited = store
+            .create("Identical name", "Witch", "Infernalist", false)
+            .unwrap();
+        let independent = store
+            .create("Identical name", "Ranger", "Pathfinder", false)
+            .unwrap();
+        let empty = calculate_build(&store, &data, edited.id, ActiveWeaponSet::I).unwrap();
+        assert_eq!(
+            explain_stat(&empty, Stat::MaximumLife).value,
+            Err(Unavailable::MissingLevel)
+        );
+        assert_eq!(
+            explain_stat(&empty, Stat::FireResistanceContribution).value,
+            Ok((Value::Integer(0), Basis::BeforeAreaPenaltiesAndCaps))
+        );
+        let tree = catalog::tree(&data).unwrap();
+        let graph = RouteGraph::with_ascendancy(&tree, &edited.class, &edited.ascendancy).unwrap();
+        let empty = RouteState {
+            budget: Some(40),
+            ..RouteState::default()
+        };
+        let id = graph
+            .allocatable_frontier(&empty)
+            .into_iter()
+            .next()
+            .unwrap();
+        let route = graph.toggle(&empty, &id).unwrap();
+
+        let mut workspace = Workspace::default();
+        workspace.level = Some(60);
+        workspace
+            .equip_base(Slot::MainHand, Some(SCEPTRE), &catalogue)
+            .unwrap();
+        workspace.place_skill(0, WIND_DANCER, &catalogue).unwrap();
+        workspace
+            .record_reservation(1, WIND_DANCER, Some(1), &catalogue)
+            .unwrap();
+        workspace.weapon_view = 2;
+        workspace
+            .equip_base(Slot::MainHand, Some(WAND), &catalogue)
+            .unwrap();
+        store
+            .save_workspace(edited.id, 0, &workspace, &data)
+            .unwrap();
+        store
+            .save_route_at(edited.id, 0, &route.to_json(), &data)
+            .unwrap();
+        store.select(independent.id).unwrap();
+        drop(store);
+
+        let store = fixture.open();
+        let before = store.export_backup(edited.id).unwrap();
+        let i = calculate_build(&store, &data, edited.id, ActiveWeaponSet::I).unwrap();
+        let ii = calculate_build(&store, &data, edited.id, ActiveWeaponSet::II).unwrap();
+        let other = calculate_build(&store, &data, independent.id, ActiveWeaponSet::I).unwrap();
+        assert_eq!(
+            explain_stat(&i, Stat::AvailableSpirit).value,
+            Ok((
+                Value::Number(70.0),
+                Basis::AvailableAfterVerifiedReservation
+            ))
+        );
+        assert_eq!(
+            explain_stat(&ii, Stat::SpiritPool).value,
+            Ok((Value::Number(0.0), Basis::VerifiedSubtotal))
+        );
+        assert_eq!(
+            explain_stat(&ii, Stat::AvailableSpirit).value,
+            Err(Unavailable::UnverifiedReservation)
+        );
+        assert_eq!(
+            explain_stat(&other, Stat::MaximumLife).value,
+            Err(Unavailable::MissingLevel)
+        );
+        assert!(explain_stat(&i, Stat::MaximumLife).value.is_ok());
+        let Calculation::Workspace(r) = i else {
+            panic!("expected native workspace")
+        };
+        assert_eq!(
+            r.revisions,
+            SavedRevisions {
+                workspace: Some(1),
+                route: Some(1),
+                campaign: None
+            }
+        );
+        let cited = r.sheet.sources.iter().any(|line| line.contains(&id))
+            || r.sheet.omitted_passives.iter().any(|line| line.id == id);
+        assert!(
+            cited,
+            "allocated passive #{id} has no provenance: {:?}",
+            r.sheet.sources
+        );
+        assert_eq!(store.active().unwrap(), independent.id);
+        assert_eq!(store.export_backup(edited.id).unwrap(), before);
+        assert_eq!(
+            store
+                .load_workspace(edited.id, &data)
+                .unwrap()
+                .unwrap()
+                .1
+                .weapon_view,
+            2
+        );
+
+        workspace
+            .record_reservation(2, WIND_DANCER, Some(0), &catalogue)
+            .unwrap();
+        store
+            .save_workspace(edited.id, 1, &workspace, &data)
+            .unwrap();
+        drop(store);
+        let store = fixture.open();
+        let after = calculate_build(&store, &data, edited.id, ActiveWeaponSet::II).unwrap();
+        assert_eq!(
+            explain_stat(&after, Stat::KnownSpiritReservation).value,
+            Ok((Value::Number(0.0), Basis::KnownActiveReservationSubtotal))
+        );
+        assert_eq!(
+            explain_stat(&after, Stat::AvailableSpirit).value,
+            Ok((Value::Number(0.0), Basis::AvailableAfterVerifiedReservation))
+        );
+    }
+
+    #[test]
+    fn refuses_snapshot_substitution_missing_ids_and_wrong_release() {
+        let store = Store::memory().unwrap();
+        let data = catalog::default_release();
+        let copy = store
+            .create("Snapshot", "Witch", "Infernalist", true)
+            .unwrap();
+        assert!(matches!(
+            calculate_build(&store, &data, 0, ActiveWeaponSet::II).unwrap(),
+            Calculation::Unavailable {
+                saved_id: 0,
+                set: ActiveWeaponSet::II,
+                scope: RecordedScope::BuiltinPlan
+            }
+        ));
+        let report = calculate_build(&store, &data, copy.id, ActiveWeaponSet::II).unwrap();
+        assert_eq!(
+            explain_stat(&report, Stat::MaximumLife).value,
+            Err(Unavailable::RecordedScope(RecordedScope::NativeSnapshot))
+        );
+        assert!(matches!(
+            calculate_build(&store, &data, 999, ActiveWeaponSet::I).unwrap(),
+            Calculation::MissingBuild(999)
+        ));
+        assert!(
+            calculate_build(
+                &store,
+                &data.join("not-a-release"),
+                copy.id,
+                ActiveWeaponSet::I
+            )
+            .is_err()
+        );
+    }
+}
