@@ -59,8 +59,10 @@ fn spin(l: f64, h: f64, value: f64) -> gtk::SpinButton {
 }
 /// LF1 (2026-12-18): the rule tools live as an in-page tab, not a transient
 /// modal window. Returns the embeddable shell plus a refresh closure the host
-/// page calls when the tab becomes visible.
+/// page calls when the tab becomes visible. LF2 adds the structured rule list
+/// (order = priority) with move/duplicate/delete operations.
 pub fn panel(
+    win: &gtk::ApplicationWindow,
     names: Rc<BTreeSet<String>>,
     source: Source,
     change: Change,
@@ -68,6 +70,37 @@ pub fn panel(
     let tabs = gtk::Notebook::new();
     let status = note("");
     let shell = vertical(6);
+    // LF2: structured rule list — order is priority, top wins.
+    let list = gtk::ListBox::new();
+    list.set_widget_name("filter-rule-list");
+    list.set_selection_mode(gtk::SelectionMode::Single);
+    let list_scroll = scrolled(&list);
+    list_scroll.set_vexpand(false);
+    list_scroll.set_min_content_height(96);
+    let ops = gtk::Box::new(gtk::Orientation::Horizontal, 7);
+    let up = gtk::Button::with_label("Move up");
+    up.set_widget_name("filter-rule-move-up");
+    let down = gtk::Button::with_label("Move down");
+    down.set_widget_name("filter-rule-move-down");
+    let copy = gtk::Button::with_label("Duplicate");
+    copy.set_widget_name("filter-rule-duplicate");
+    let del = gtk::Button::with_label("Delete rule");
+    del.set_widget_name("filter-rule-delete");
+    del.add_css_class("destructive-action");
+    ops.append(&up);
+    ops.append(&down);
+    ops.append(&copy);
+    ops.append(&del);
+    let rules_head = vertical(6);
+    rules_head.set_margin_top(14);
+    rules_head.set_margin_bottom(4);
+    rules_head.set_margin_start(22);
+    rules_head.set_margin_end(22);
+    rules_head.append(&heading("Rules"));
+    rules_head.append(&note("Rule order is priority: the first matching rule wins. Select a rule, then move, duplicate or delete it. Changes apply to this draft only."));
+    rules_head.append(&list_scroll);
+    rules_head.append(&ops);
+    shell.append(&rules_head);
     shell.append(&tabs);
     tabs.set_vexpand(true);
     shell.append(&status);
@@ -84,11 +117,48 @@ pub fn panel(
     picker.set_hexpand(true);
     visual.append(&picker);
     let rules = Rc::new(RefCell::new(Vec::<usize>::new()));
+    let sync = Rc::new(RefCell::new(false));
     let refresh: Rc<dyn Fn()> = {
-        let (r, p, s) = (rules.clone(), picker.downgrade(), source.clone());
+        let (r, p, s, l, sync) = (
+            rules.clone(),
+            picker.downgrade(),
+            source.clone(),
+            list.downgrade(),
+            sync.clone(),
+        );
         Rc::new(move || {
             let Some(p) = p.upgrade() else { return };
             let current = p.selected();
+            fn rebuild(l: &gtk::ListBox, shown: &[&str]) {
+                while let Some(child) = l.first_child() {
+                    l.remove(&child);
+                }
+                if shown.is_empty() {
+                    let row = gtk::ListBoxRow::new();
+                    row.set_selectable(false);
+                    let lab = gtk::Label::new(Some("No rules in the current filter"));
+                    lab.set_xalign(0.0);
+                    lab.set_margin_top(6);
+                    lab.set_margin_bottom(6);
+                    lab.set_margin_start(10);
+                    lab.set_margin_end(10);
+                    row.set_child(Some(&lab));
+                    l.append(&row);
+                } else {
+                    for title in shown {
+                        let row = gtk::ListBoxRow::new();
+                        let lab = gtk::Label::new(Some(title));
+                        lab.set_xalign(0.0);
+                        lab.set_ellipsize(gtk::pango::EllipsizeMode::End);
+                        lab.set_margin_top(4);
+                        lab.set_margin_bottom(4);
+                        lab.set_margin_start(10);
+                        lab.set_margin_end(10);
+                        row.set_child(Some(&lab));
+                        l.append(&row);
+                    }
+                }
+            }
             let raw = s();
             if raw.len() > 2_000_000 {
                 r.borrow_mut().clear();
@@ -98,6 +168,11 @@ pub fn panel(
                     "Filter too large to list rules",
                 ])));
                 p.set_selected(0);
+                if let Some(l) = l.upgrade() {
+                    *sync.borrow_mut() = true;
+                    rebuild(&l, &[]);
+                    *sync.borrow_mut() = false;
+                }
                 return;
             }
             let doc = Document::parse(&raw);
@@ -130,19 +205,63 @@ pub fn panel(
                 })
                 .collect::<Vec<_>>();
             r.replace(doc.blocks().iter().map(|b| b.line).collect());
-            let shown: Vec<&str> = if titles.is_empty() {
+            let picker_items: Vec<&str> = if titles.is_empty() {
                 vec!["No rules in the current filter"]
             } else {
                 titles.iter().map(String::as_str).collect()
             };
-            p.set_model(Some(&gtk::StringList::new(&shown)));
-            p.set_selected(if titles.is_empty() || current as usize >= titles.len() {
+            p.set_model(Some(&gtk::StringList::new(&picker_items)));
+            let keep = if titles.is_empty() || current as usize >= titles.len() {
                 0
             } else {
                 current
-            });
+            };
+            *sync.borrow_mut() = true;
+            p.set_selected(keep);
+            if let Some(l) = l.upgrade() {
+                let list_items: Vec<&str> = titles.iter().map(String::as_str).collect();
+                rebuild(&l, &list_items);
+                if !titles.is_empty() {
+                    if let Some(row) = l.row_at_index(keep as i32) {
+                        l.select_row(Some(&row));
+                    }
+                }
+            }
+            *sync.borrow_mut() = false;
         })
     };
+    {
+        let (p, sync) = (picker.downgrade(), sync.clone());
+        list.connect_selected_rows_changed(move |l| {
+            if *sync.borrow() {
+                return;
+            }
+            let Some(row) = l.selected_row() else { return };
+            let idx = row.index();
+            if idx < 0 {
+                return;
+            }
+            if let Some(p) = p.upgrade() {
+                *sync.borrow_mut() = true;
+                p.set_selected(idx as u32);
+                *sync.borrow_mut() = false;
+            }
+        });
+    }
+    {
+        let (l, sync) = (list.downgrade(), sync.clone());
+        picker.connect_selected_notify(move |p| {
+            if *sync.borrow() {
+                return;
+            }
+            let Some(l) = l.upgrade() else { return };
+            if let Some(row) = l.row_at_index(p.selected() as i32) {
+                *sync.borrow_mut() = true;
+                l.select_row(Some(&row));
+                *sync.borrow_mut() = false;
+            }
+        });
+    }
     let modes = ["Keep existing", "Replace", "Remove from rule"];
     let beam = choices(&modes, "Beam edit action");
     let beam_color = choices(&Color::ALL.map(Color::name), "Beam colour");
@@ -201,7 +320,13 @@ pub fn panel(
     visual.append(&apply);
     let status_rule = status.clone();
     {
-        let (source, change, refresh) = (source.clone(), change.clone(), refresh.clone());
+        let (source, change, refresh, rules, picker) = (
+            source.clone(),
+            change.clone(),
+            refresh.clone(),
+            rules.clone(),
+            picker.clone(),
+        );
         apply.connect_clicked(move |_| {
             let Some(line) = rules.borrow().get(picker.selected() as usize).copied() else {
                 status_rule.set_text("Open a filter containing a rule first.");
@@ -238,6 +363,176 @@ pub fn panel(
                 Ok(_) => status_rule.set_text("No appearance changes to apply."),
                 Err(e) => status_rule.set_text(&e.to_string()),
             }
+        });
+    }
+    // LF2 rule-list operations. Up/Down/Duplicate act directly; Delete asks
+    // first, matching the build-deletion confirmation pattern.
+    {
+        let (rules, picker, source, change, refresh, status, list, sync) = (
+            rules.clone(),
+            picker.downgrade(),
+            source.clone(),
+            change.clone(),
+            refresh.clone(),
+            status.clone(),
+            list.downgrade(),
+            sync.clone(),
+        );
+        for (button, op) in [(up.clone(), 0u8), (down.clone(), 1u8), (copy.clone(), 2u8)] {
+            let (rules, picker, source, change, refresh, status, list, sync) = (
+                rules.clone(),
+                picker.clone(),
+                source.clone(),
+                change.clone(),
+                refresh.clone(),
+                status.clone(),
+                list.clone(),
+                sync.clone(),
+            );
+            button.connect_clicked(move |_| {
+                let Some(p) = picker.upgrade() else { return };
+                if rules.borrow().is_empty() {
+                    status.set_text("Open a filter containing a rule first.");
+                    return;
+                }
+                let idx = p.selected() as usize;
+                let count = rules.borrow().len();
+                if idx >= count {
+                    status.set_text("Select a rule first.");
+                    return;
+                }
+                let cur = source();
+                let outcome = match op {
+                    0 => {
+                        if idx == 0 {
+                            status.set_text("Already the top rule.");
+                            return;
+                        }
+                        move_rule(&cur, idx, idx - 1)
+                    }
+                    1 => {
+                        if idx + 1 >= count {
+                            status.set_text("Already the bottom rule.");
+                            return;
+                        }
+                        move_rule(&cur, idx, idx + 1)
+                    }
+                    _ => duplicate_rule(&cur, idx),
+                };
+                match outcome {
+                    Ok(text) if text != cur => {
+                        change(text);
+                        refresh();
+                        // Keep the operated rule selected; after a duplicate
+                        // that is the fresh copy directly below the original.
+                        let keep = if op == 0 { idx - 1 } else { idx + 1 };
+                        *sync.borrow_mut() = true;
+                        p.set_selected(keep as u32);
+                        if let Some(l) = list.upgrade() {
+                            if let Some(row) = l.row_at_index(keep as i32) {
+                                l.select_row(Some(&row));
+                            }
+                        }
+                        *sync.borrow_mut() = false;
+                        let msg = match op {
+                            0 => format!("Moved to position {} of {}.", idx, count),
+                            1 => format!("Moved to position {} of {}.", idx + 2, count),
+                            _ => "Duplicated directly below the original.".to_string(),
+                        };
+                        status.set_text(&msg);
+                    }
+                    Ok(_) => status.set_text("No change."),
+                    Err(e) => status.set_text(&e.to_string()),
+                }
+            });
+        }
+    }
+    {
+        let (rules, picker, source, change, refresh, status, win) = (
+            rules.clone(),
+            picker.downgrade(),
+            source.clone(),
+            change.clone(),
+            refresh.clone(),
+            status.clone(),
+            win.clone(),
+        );
+        del.connect_clicked(move |_| {
+            let Some(p) = picker.upgrade() else { return };
+            if rules.borrow().is_empty() {
+                status.set_text("Open a filter containing a rule first.");
+                return;
+            }
+            let idx = p.selected() as usize;
+            if idx >= rules.borrow().len() {
+                status.set_text("Select a rule first.");
+                return;
+            }
+            let line = rules.borrow()[idx];
+            let dialog = gtk::Window::builder()
+                .title("Delete rule?")
+                .transient_for(&win)
+                .modal(true)
+                .default_width(460)
+                .resizable(false)
+                .build();
+            dialog.add_css_class("planner-app");
+            dialog.set_widget_name("filter-rule-delete-dialog");
+            let body = content();
+            body.append(&heading(&format!("Delete the rule at line {line}?")));
+            body.append(&label("The rule is removed from this filter draft. Revert edits on the Loot Filters page restores the saved filter; unsaved draft changes are lost."));
+            let actions = gtk::Box::new(gtk::Orientation::Horizontal, 7);
+            actions.set_halign(gtk::Align::End);
+            let cancel = gtk::Button::with_label("Cancel");
+            cancel.set_widget_name("filter-rule-delete-cancel");
+            let confirm = gtk::Button::with_label("Delete rule");
+            confirm.set_widget_name("filter-rule-delete-confirm");
+            confirm.add_css_class("destructive-action");
+            actions.append(&cancel);
+            actions.append(&confirm);
+            body.append(&actions);
+            dialog.set_child(Some(&body));
+            dialog.set_default_widget(Some(&cancel));
+            let dismiss = dialog.downgrade();
+            cancel.connect_clicked(move |_| {
+                if let Some(d) = dismiss.upgrade() {
+                    d.close();
+                }
+            });
+            let dismiss = dialog.downgrade();
+            let escape = gtk::EventControllerKey::new();
+            escape.connect_key_pressed(move |_, key, _, _| {
+                if key == gtk::gdk::Key::Escape {
+                    if let Some(d) = dismiss.upgrade() {
+                        d.close();
+                    }
+                    return gtk::glib::Propagation::Stop;
+                }
+                gtk::glib::Propagation::Proceed
+            });
+            dialog.add_controller(escape);
+            let (source, change, refresh, status) = (
+                source.clone(),
+                change.clone(),
+                refresh.clone(),
+                status.clone(),
+            );
+            let dismiss = dialog.downgrade();
+            confirm.connect_clicked(move |_| {
+                match delete_rule(&source(), idx) {
+                    Ok(text) => {
+                        change(text);
+                        refresh();
+                        status.set_text("Rule deleted from this draft.");
+                        if let Some(d) = dismiss.upgrade() {
+                            d.close();
+                        }
+                    }
+                    Err(e) => status.set_text(&e.to_string()),
+                }
+            });
+            dialog.present();
+            cancel.grab_focus();
         });
     }
     tabs.append_page(

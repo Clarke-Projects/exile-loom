@@ -1,5 +1,5 @@
 //! Typed lossless edits for common visual effects and conservative preview.
-use super::{Action, Decision, Directive, Document, Severity, op};
+use super::{Action, Block, Decision, Directive, Document, Severity, op};
 use std::fmt;
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Color {
@@ -116,6 +116,7 @@ pub enum Error {
     Duplicate(String),
     Range,
     InvalidBase,
+    NotMovable(usize),
 }
 impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -130,6 +131,9 @@ impl fmt::Display for Error {
             }
             Self::Range => "The value is outside the supported filter rule range.",
             Self::InvalidBase => "Expected a verified exact base name for a new rule.",
+            Self::NotMovable(line) => {
+                return write!(f, "The rule at line {line} has comments or blank lines between its directives; move, copy or delete it manually in the source editor so those lines stay attached.");
+            }
         })
     }
 }
@@ -413,6 +417,109 @@ pub fn insert_base_rule(
     output.push_str(raw);
     Ok(output)
 }
+
+/// LF2 rule-list surgery. A rule owns its header line and its directive
+/// lines. Operations permute or drop whole lines (terminators included), so
+/// BOM, mixed CRLF/LF and the terminal newline state survive byte-exactly.
+/// A rule whose header-to-last-directive span contains a line it does not
+/// own (an interleaved comment or blank line) is refused with `NotMovable` —
+/// attribution would be a guess, and the source editor stays the manual path.
+fn owned_span(b: &Block) -> Option<(usize, usize)> {
+    let start = b.line - 1;
+    let end = b
+        .directives
+        .iter()
+        .map(|x| x.line - 1)
+        .max()
+        .unwrap_or(start);
+    let owned: std::collections::BTreeSet<usize> = std::iter::once(b.line)
+        .chain(b.directives.iter().map(|x| x.line))
+        .collect();
+    (start..=end)
+        .all(|l| owned.contains(&(l + 1)))
+        .then_some((start, end))
+}
+fn body_lines(document: &str) -> (String, Vec<String>) {
+    let (bom, body) = match document.strip_prefix('\u{feff}') {
+        Some(_) => ("\u{feff}".to_owned(), &document[3..]),
+        None => (String::new(), document),
+    };
+    (bom, body.split_inclusive('\n').map(str::to_owned).collect())
+}
+fn check(document: &str) -> Result<Document, Error> {
+    let d = Document::parse(document);
+    if d.lint(|_| true)
+        .iter()
+        .any(|x| x.severity == Severity::Error)
+    {
+        return Err(Error::Malformed);
+    }
+    Ok(d)
+}
+fn selected<'a>(d: &'a Document, from: usize) -> Result<&'a Block, Error> {
+    d.blocks().get(from).ok_or(Error::UnknownRule)
+}
+/// Move the block at index `from` to index `to` (Vec remove/insert
+/// semantics: the block lands at position `to` in the final block order).
+pub fn move_rule(document: &str, from: usize, to: usize) -> Result<String, Error> {
+    let d = check(document)?;
+    let n = d.blocks().len();
+    if from >= n {
+        return Err(Error::UnknownRule);
+    }
+    if to >= n {
+        return Err(Error::Range);
+    }
+    if from == to {
+        return Ok(document.to_owned());
+    }
+    let block = selected(&d, from)?;
+    let (start, end) = owned_span(block).ok_or(Error::NotMovable(block.line))?;
+    let (bom, mut lines) = body_lines(document);
+    let moved: Vec<String> = lines.drain(start..=end).collect();
+    // Insertion point: before the target's header when moving up, after the
+    // target's last line when moving down (drain shifts later lines left).
+    let target = &d.blocks()[to];
+    let mut at = if to > from {
+        let target_end = target
+            .directives
+            .iter()
+            .map(|x| x.line - 1)
+            .max()
+            .unwrap_or(target.line - 1);
+        target_end + 1 - (end - start + 1)
+    } else {
+        target.line - 1
+    };
+    at = at.max(0).min(lines.len());
+    lines.splice(at..at, moved);
+    let mut out = bom;
+    out.extend(lines);
+    Ok(out)
+}
+/// Copy the block at index `from` and insert the copy directly below it.
+pub fn duplicate_rule(document: &str, from: usize) -> Result<String, Error> {
+    let d = check(document)?;
+    let block = selected(&d, from)?;
+    let (start, end) = owned_span(block).ok_or(Error::NotMovable(block.line))?;
+    let (bom, mut lines) = body_lines(document);
+    let copy: Vec<String> = lines[start..=end].to_vec();
+    lines.splice((end + 1)..(end + 1), copy);
+    let mut out = bom;
+    out.extend(lines);
+    Ok(out)
+}
+/// Delete the block at index `from` together with its owned lines.
+pub fn delete_rule(document: &str, from: usize) -> Result<String, Error> {
+    let d = check(document)?;
+    let block = selected(&d, from)?;
+    let (start, end) = owned_span(block).ok_or(Error::NotMovable(block.line))?;
+    let (bom, mut lines) = body_lines(document);
+    lines.drain(start..=end);
+    let mut out = bom;
+    out.extend(lines);
+    Ok(out)
+}
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -511,5 +618,74 @@ mod tests {
             )
             .is_err()
         );
+    }
+    #[test]
+    fn rule_list_surgery_permutes_whole_lines_byte_exactly() {
+        let source = "Show\n    BaseType == \"Clasped Sceptre\"\n    Rarity Normal Magic Rare\n    SetTextColor 175 244 255 255\n\nHide\n    BaseType == \"Bone Wand\"\n    Rarity Normal\n\nShow\n    BaseType == \"Clasped Sceptre\"\n    MinimapIcon 1 Cyan Triangle\n";
+        let moved = move_rule(source, 0, 2).unwrap();
+        let expect = "\nHide\n    BaseType == \"Bone Wand\"\n    Rarity Normal\n\nShow\n    BaseType == \"Clasped Sceptre\"\n    MinimapIcon 1 Cyan Triangle\nShow\n    BaseType == \"Clasped Sceptre\"\n    Rarity Normal Magic Rare\n    SetTextColor 175 244 255 255\n";
+        assert_eq!(moved, expect);
+        let mut a: Vec<&str> = source.split_inclusive('\n').collect();
+        let mut b: Vec<&str> = moved.split_inclusive('\n').collect();
+        a.sort_unstable();
+        b.sort_unstable();
+        assert_eq!(a, b);
+        let d = Document::parse(&moved);
+        assert_eq!(
+            d.blocks()
+                .iter()
+                .map(|x| (x.line, x.action))
+                .collect::<Vec<_>>(),
+            [(2, Action::Hide), (6, Action::Show), (9, Action::Show)]
+        );
+        // Moving the middle block back to the front restores the order.
+        let back = move_rule(&moved, 1, 0).unwrap();
+        let d2 = Document::parse(&back);
+        assert_eq!(
+            d2.blocks().iter().map(|x| x.action).collect::<Vec<_>>(),
+            vec![Action::Show, Action::Hide, Action::Show]
+        );
+    }
+    #[test]
+    fn rule_surgery_refuses_ambiguous_rules_and_keeps_bom_crlf() {
+        let commented = "Show\n    BaseType == \"Clasped Sceptre\"\n    # keep me attached\n    Rarity Normal\nHide\n";
+        assert!(matches!(
+            move_rule(commented, 0, 1),
+            Err(Error::NotMovable(1))
+        ));
+        assert!(matches!(
+            duplicate_rule(commented, 0),
+            Err(Error::NotMovable(1))
+        ));
+        assert!(matches!(
+            delete_rule(commented, 0),
+            Err(Error::NotMovable(1))
+        ));
+        // The clean rule next to it can still be moved.
+        assert_eq!(
+            move_rule(commented, 1, 0).unwrap(),
+            "Hide\nShow\n    BaseType == \"Clasped Sceptre\"\n    # keep me attached\n    Rarity Normal\n"
+        );
+        let source = "\u{feff}Show # a\r\n    BaseType == \"Clasped Sceptre\"\r\n\r\nHide\r\n    Rarity Normal";
+        let dup = duplicate_rule(source, 0).unwrap();
+        assert!(dup.starts_with(
+            "\u{feff}Show # a\r\n    BaseType == \"Clasped Sceptre\"\r\nShow # a\r\n"
+        ));
+        assert_eq!(Document::parse(&dup).blocks().len(), 3);
+        assert!(dup.ends_with("Hide\r\n    Rarity Normal"));
+        assert_eq!(
+            delete_rule(source, 0).unwrap(),
+            "\u{feff}\r\nHide\r\n    Rarity Normal"
+        );
+        let clean = "Show\n    BaseType == \"Bone Wand\"\nHide\n    Rarity Normal\n";
+        assert!(matches!(move_rule(clean, 5, 0), Err(Error::UnknownRule)));
+        assert!(matches!(move_rule(clean, 0, 5), Err(Error::Range)));
+        assert!(matches!(duplicate_rule(clean, 9), Err(Error::UnknownRule)));
+        assert!(matches!(delete_rule(clean, 9), Err(Error::UnknownRule)));
+        assert!(matches!(
+            move_rule("Show bogus\n  BaseType ==\n", 0, 0),
+            Err(Error::Malformed)
+        ));
+        assert_eq!(move_rule(clean, 1, 1).unwrap(), clean);
     }
 }

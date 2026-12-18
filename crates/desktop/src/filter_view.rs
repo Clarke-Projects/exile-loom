@@ -345,7 +345,7 @@ pub fn page(win: &gtk::ApplicationWindow, release: &Path, active: Active) -> gtk
         })
     };
     let (tools_shell, tools_refresh) =
-        crate::filter_controls::panel(names.clone(), source.clone(), apply);
+        crate::filter_controls::panel(&win, names.clone(), source.clone(), apply);
     tools_shell.set_widget_name("filter-rule-tools-tab");
     let root_tabs = gtk::Notebook::new();
     root_tabs.set_widget_name("filter-root-tabs");
@@ -651,6 +651,123 @@ mod tests {
             first.starts_with("Line 1") && first.contains("Hide"),
             "picker entry should summarize the rule, got {first:?}"
         );
+        win.close();
+    }
+
+    #[test]
+    #[ignore = "requires a local GTK display"]
+    fn native_loot_filter_rule_list_reorders_and_deletes() {
+        gtk::init().unwrap();
+        fn widgets(w: &gtk::Widget) -> Vec<gtk::Widget> {
+            let mut out = vec![w.clone()];
+            let mut child = w.first_child();
+            while let Some(c) = child {
+                out.extend(widgets(&c));
+                child = c.next_sibling();
+            }
+            out
+        }
+        fn named(all: &[gtk::Widget], name: &str) -> gtk::Widget {
+            all.iter()
+                .find(|w| w.widget_name() == name)
+                .unwrap_or_else(|| panic!("missing widget {name}"))
+                .clone()
+        }
+        fn rows(list: &gtk::ListBox) -> Vec<gtk::ListBoxRow> {
+            let mut out = Vec::new();
+            let mut child = list.first_child();
+            while let Some(c) = child {
+                if let Some(r) = c.downcast_ref::<gtk::ListBoxRow>() {
+                    out.push(r.clone());
+                }
+                child = c.next_sibling();
+            }
+            out
+        }
+        fn row_text(row: &gtk::ListBoxRow) -> String {
+            row.child()
+                .and_then(|c| c.downcast::<gtk::Label>().ok())
+                .map(|l| l.text().to_string())
+                .unwrap_or_default()
+        }
+        fn button(all: &[gtk::Widget], label: &str) -> gtk::Button {
+            all.iter()
+                .filter_map(|w| w.downcast_ref::<gtk::Button>())
+                .find(|b| b.label().as_deref() == Some(label))
+                .unwrap_or_else(|| panic!("missing button {label}"))
+                .clone()
+        }
+        let win = gtk::ApplicationWindow::builder()
+            .default_width(1076)
+            .default_height(766)
+            .build();
+        let view = page(
+            &win,
+            &catalog::default_release(),
+            Rc::new(RefCell::new(Value::Null)),
+        );
+        win.set_child(Some(&view));
+        win.present();
+        let all = widgets(view.upcast_ref());
+        let source = all
+            .iter()
+            .filter_map(|w| w.downcast_ref::<gtk::TextView>())
+            .next()
+            .unwrap()
+            .clone();
+        source.buffer().set_text(
+            "Show\n    BaseType == \"Clasped Sceptre\"\n    Rarity Normal Magic Rare\n\nHide\n    BaseType == \"Bone Wand\"\n    Rarity Normal\n\nShow\n    BaseType == \"Clasped Sceptre\"\n    MinimapIcon 1 Cyan Triangle\n",
+        );
+        // Opening the Rule tools tab rebuilds the list from the buffer.
+        button(&all, "Rule tools").emit_clicked();
+        let list = named(&all, "filter-rule-list")
+            .downcast::<gtk::ListBox>()
+            .unwrap();
+        let listed = rows(&list);
+        assert_eq!(listed.len(), 3);
+        assert!(row_text(&listed[0]).starts_with("Line 1 · Show"));
+        assert!(row_text(&listed[0]).contains("Clasped Sceptre"));
+        // Move the first rule down: the Hide rule becomes the first block.
+        list.select_row(Some(&listed[0]));
+        button(&all, "Move down").emit_clicked();
+        let text = buffer_text(&source);
+        let doc = filters::Document::parse(&text);
+        assert_eq!(
+            doc.blocks().iter().map(|b| b.action).collect::<Vec<_>>(),
+            vec![
+                filters::Action::Hide,
+                filters::Action::Show,
+                filters::Action::Show
+            ]
+        );
+        assert!(text.starts_with("\nHide\n"));
+        // Duplicate the moved Show rule; the copy lands directly below.
+        let listed = rows(&list);
+        assert_eq!(listed.len(), 3);
+        list.select_row(Some(&listed[1]));
+        button(&all, "Duplicate").emit_clicked();
+        let text = buffer_text(&source);
+        assert_eq!(text.matches("Clasped Sceptre").count(), 3);
+        assert_eq!(rows(&list).len(), 4);
+        // Delete the Hide rule through the confirmation dialog.
+        let listed = rows(&list);
+        list.select_row(Some(&listed[0]));
+        button(&all, "Delete rule").emit_clicked();
+        let dialog = gtk::Window::list_toplevels()
+            .into_iter()
+            .find(|w| w.widget_name() == "filter-rule-delete-dialog")
+            .expect("delete confirmation dialog");
+        let confirm = widgets(dialog.upcast_ref())
+            .iter()
+            .filter_map(|w| w.downcast_ref::<gtk::Button>())
+            .find(|b| b.widget_name() == "filter-rule-delete-confirm")
+            .unwrap()
+            .clone();
+        confirm.emit_clicked();
+        let text = buffer_text(&source);
+        assert!(!text.contains("Bone Wand"));
+        assert_eq!(rows(&list).len(), 3);
+        assert!(text.starts_with("\nShow\n"));
         win.close();
     }
 
