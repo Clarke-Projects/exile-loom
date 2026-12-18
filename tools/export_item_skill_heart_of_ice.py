@@ -32,9 +32,21 @@ def pinned(raw: bytes, digest: str, member: str) -> bytes:
     return raw
 
 
-def export(pob_dir: Path, repoe: Path) -> dict:
-    src = {name: pinned((pob_dir / name).read_bytes(), sha, name).decode()
-        for name, sha in POB.items()}
+def export(repoe: Path, pob_dir: Path | None, skills_archive: Path | None, gear_archive: Path | None) -> dict:
+    if pob_dir:
+        src = {name: pinned((pob_dir / name).read_bytes(), sha, name).decode()
+            for name, sha in POB.items()}
+    elif skills_archive and gear_archive:
+        inputs = {
+            "act_int.lua": (skills_archive, "pob/src/Data/Skills/act_int.lua"),
+            "sceptre.lua": (gear_archive, "pob/src/Data/Bases/sceptre.lua"),
+        }
+        src = {}
+        for file, (path, member) in inputs.items():
+            with tarfile.open(path, "r:gz") as archive:
+                src[file] = pinned(read_member(archive, member), POB[file], member).decode()
+    else:
+        raise ValueError("Provide both established PoB archives or the reviewed raw files")
     with tarfile.open(repoe, "r:gz") as archive:
         bases, skills, gems = [
             json.loads(pinned(read_member(archive, member), sha, member))
@@ -77,11 +89,14 @@ def export(pob_dir: Path, repoe: Path) -> dict:
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--pob-dir", type=Path, required=True)
+    pob = parser.add_mutually_exclusive_group(required=True)
+    pob.add_argument("--pob-dir", type=Path)
+    pob.add_argument("--pob-archive", type=Path)
+    parser.add_argument("--pob-gear-archive", type=Path)
     parser.add_argument("--repoe-archive", type=Path, required=True)
     parser.add_argument("--check", action="store_true")
     args = parser.parse_args()
-    encoded = json.dumps(export(args.pob_dir, args.repoe_archive),
+    encoded = json.dumps(export(args.repoe_archive, args.pob_dir, args.pob_archive, args.pob_gear_archive),
         sort_keys=True, separators=(",", ":")) + "\n"
     if args.check:
         if OUT.read_text() != encoded:

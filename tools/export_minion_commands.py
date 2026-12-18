@@ -12,6 +12,8 @@ from source_archive import read_member
 
 ROOT = Path(__file__).resolve().parents[1]
 OUT = ROOT / "crates/calc/src/minion-command-data.json"
+ACTORS = ROOT / "docs/evidence/minion-command-actor-links.json"
+ACTORS_SHA = "13bbba27a0bd57f7014b4760f72d61eff85db9e903f27667b8a26c8d8fa17b98"
 SUMMON = "SummonSkeletalSnipersPlayer"
 WRAPPER = "CommandSkeletalSniperPlayer"
 ACTOR = "RaisedSkeletonSniper"
@@ -23,18 +25,39 @@ REPOE_PINS = {
 }
 
 
-def source(path: Path, sha: str) -> str:
-    raw = path.read_bytes()
+def source(raw: bytes, sha: str, member: str) -> str:
     if hashlib.sha256(raw).hexdigest() != sha:
-        raise ValueError(f"Unexpected source SHA-256: {path.name}")
+        raise ValueError(f"Unexpected source SHA-256: {member}")
     return raw.decode("utf-8")
 
 
-def export(pob_dir: Path, repoe: Path) -> dict:
-    with tarfile.open(repoe, "r:gz") as src:
+def actor_links(path: Path) -> dict[str, list[str]]:
+    """Read the reviewed two-actor extract, not a substitute for raw Lua."""
+    actor_proof = json.loads(source(path.read_bytes(), ACTORS_SHA, path.name))
+    if actor_proof["schema"] != 1 or actor_proof["raw_sha256"] != PINS["Minions.lua"]:
+        raise ValueError("Unexpected reviewed actor links provenance")
+    return actor_proof["skill_lists"]
+
+
+def export(repoe: Path, pob_dir: Path | None, pob_archive: Path | None) -> dict:
+    actors = actor_links(ACTORS)
+    if pob_dir:
+        src = {file: source((pob_dir / file).read_bytes(), PINS[file], file)
+            for file in ("act_int.lua", "minion.lua", "Minions.lua")}
+        for actor, skills_for_actor in actors.items():
+            if names(block(src["Minions.lua"], "minions", actor), "skillList") != skills_for_actor:
+                raise ValueError(f"Reviewed actor list differs from full source: {actor}")
+    elif pob_archive:
+        with tarfile.open(pob_archive, "r:gz") as archive:
+            src = {file: source(read_member(archive, f"pob/src/Data/Skills/{file}"), PINS[file], file)
+                for file in ("act_int.lua", "minion.lua")}
+    else:
+        raise ValueError("Provide the original files or the established PoB skills archive")
+
+    with tarfile.open(repoe, "r:gz") as repoe_sources:
         raws = {}
         for file, pin in REPOE_PINS.items():
-            raw = read_member(src, file)
+            raw = read_member(repoe_sources, file)
             if hashlib.sha256(raw).hexdigest() != pin:
                 raise ValueError(f"Unexpected RePoE source pin: {file}")
             raws[file] = json.loads(raw)
@@ -54,10 +77,9 @@ def export(pob_dir: Path, repoe: Path) -> dict:
         or "is_commandable_skill" not in {x["id"] for x in statset["static"]["stats"]}
         or any(v.get("damage_multiplier") for v in statset["per_level"].values())):
         raise ValueError("Unexpected Gas Arrow Impact definition")
-    src = {file: source(pob_dir / file, PINS[file]) for file in ("act_int.lua", "minion.lua", "Minions.lua")}
     if names(block(src["act_int.lua"], "skills", SUMMON), "minionList") != [ACTOR]:
         raise ValueError("Unexpected summon-to-actor ownership")
-    if IMPACT not in names(block(src["Minions.lua"], "minions", ACTOR), "skillList"):
+    if IMPACT not in actors[ACTOR]:
         raise ValueError("Unexpected actor-to-command ownership")
     pob_child = block(src["minion.lua"], "skills", IMPACT)
     coeff = re.search(r"baseMultiplier = (\d+\.\d+),", pob_child.split("statSets", 1)[0])
@@ -80,7 +102,7 @@ def export(pob_dir: Path, repoe: Path) -> dict:
     pob_brute = block(src["minion.lua"], "skills", brute_child)
     actual_stats = [x["id"] for x in brute_set["static"]["stats"]]
     if (names(summon, "minionList") != [brute_actor]
-        or brute_child not in names(block(src["Minions.lua"], "minions", brute_actor), "skillList")
+        or brute_child not in actors[brute_actor]
         or not {"Warcry", "Hit", "Cold", "Cooldown", "SkillConsumesFreeze"} <= set(brute["active_skill"]["types"])
         or actual_stats[:2] != ["secondary_minimum_base_cold_damage", "secondary_maximum_base_cold_damage"]
         or "is_commandable_skill" not in actual_stats
@@ -120,22 +142,28 @@ def export(pob_dir: Path, repoe: Path) -> dict:
         "listed_ms": brute["cast_time"], "cooldown_ms": brute["static"]["cooldown"],
         "stored_uses": brute["static"]["stored_uses"],
         "note": "The player wrapper and Warcry have no unconditional damage here. One explosion requires consuming Freeze on a frozen enemy or ally; target count, overlap, encounter frequency, crit and modifiers are not inferred.",
-    }], "pob_sha256": {file: PINS[file] for file in src}, "repoe_sha256": REPOE_PINS}
+    }], "pob_sha256": {file: PINS[file] for file in ("act_int.lua", "minion.lua", "Minions.lua")}, "repoe_sha256": REPOE_PINS}
 
 
 
 def main() -> None:
     p = argparse.ArgumentParser(description=__doc__)
-    p.add_argument("--pob-dir", type=Path, required=True)
+    pob = p.add_mutually_exclusive_group(required=True)
+    pob.add_argument("--pob-dir", type=Path)
+    pob.add_argument("--pob-archive", type=Path)
     p.add_argument("--repoe-archive", type=Path, required=True)
     p.add_argument("--check", action="store_true")
     args = p.parse_args()
-    text = json.dumps(export(args.pob_dir, args.repoe_archive), sort_keys=True, separators=(",", ":")) + "\n"
+    text = json.dumps(export(args.repoe_archive, args.pob_dir, args.pob_archive), sort_keys=True, separators=(",", ":")) + "\n"
     if args.check:
         if OUT.read_text(encoding="utf-8") != text:
             raise SystemExit("Pinned minion command evidence differs")
     else:
         OUT.write_text(text, encoding="utf-8")
+    if args.pob_archive:
+        print("Actor skill lists: reviewed provenance extract (not a full Minions.lua replay).")
+    else:
+        print("Actor skill lists: independently matched to full pinned Minions.lua.")
     print("Sniper Gas Arrow 80% impact; Brute Shattering Roar 40 exact Cold ranks and child timing.")
 
 
