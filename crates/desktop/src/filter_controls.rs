@@ -6,6 +6,7 @@ use std::{cell::RefCell, collections::BTreeSet, rc::Rc};
 
 type Source = Rc<dyn Fn() -> String>;
 type Change = Rc<dyn Fn(String)>;
+type ReflectHook = Rc<RefCell<Option<Rc<dyn Fn()>>>>;
 fn note(s: &str) -> gtk::Label {
     let l = label(s);
     l.add_css_class("planner-note");
@@ -57,10 +58,32 @@ fn spin(l: f64, h: f64, value: f64) -> gtk::SpinButton {
     x.set_numeric(true);
     x
 }
+/// LF5: the selected rule's list index, when a real row is selected. The
+/// list is the single source of truth for which rule the editors act on.
+fn selected_index(list: &gtk::ListBox) -> Option<usize> {
+    let i = list.selected_row()?.index();
+    (i >= 0).then_some(i as usize)
+}
+/// LF5: the editing-target label names the rule the list selection points
+/// at, for every editor page.
+fn set_editing_label(list: &gtk::ListBox, target: &gtk::Label) {
+    let text = list
+        .selected_row()
+        .and_then(|row| row.child())
+        .and_then(|c| c.downcast::<gtk::Label>().ok())
+        .map(|l| l.text().to_string());
+    match text {
+        Some(t) => target.set_text(&format!("Editing: {t}")),
+        None => target.set_text("Editing: no rule selected"),
+    }
+}
 /// LF1 (2026-12-18): the rule tools live as an in-page tab, not a transient
-/// modal window. Returns the embeddable shell plus a refresh closure the host
-/// page calls when the tab becomes visible. LF2 adds the structured rule list
-/// (order = priority) with move/duplicate/delete operations.
+/// modal window. LF2 added the structured rule list (order = priority) with
+/// move/duplicate/delete operations. LF5 (owner feedback 2026-12-18, from the
+/// Maxroll rule-first UI audit): list and rule editor sit side by side in a
+/// horizontal Paned so the list stays visible while editing, and the list
+/// selection is the single source of truth — the old separate appearance
+/// picker is gone.
 pub fn panel(
     win: &gtk::ApplicationWindow,
     names: Rc<BTreeSet<String>>,
@@ -68,6 +91,7 @@ pub fn panel(
     change: Change,
 ) -> (gtk::Box, Rc<dyn Fn()>) {
     let tabs = gtk::Notebook::new();
+    tabs.set_widget_name("filter-rule-editor-tabs");
     let status = note("");
     let shell = vertical(6);
     // LF2: structured rule list — order is priority, top wins.
@@ -75,8 +99,11 @@ pub fn panel(
     list.set_widget_name("filter-rule-list");
     list.set_selection_mode(gtk::SelectionMode::Single);
     let list_scroll = scrolled(&list);
-    list_scroll.set_vexpand(false);
-    list_scroll.set_min_content_height(96);
+    // LF5: the list fills the left pane's height so long filters scroll
+    // comfortably (the owner's filter has 478 rules) instead of showing a
+    // three-row window inside a stacked column.
+    list_scroll.set_vexpand(true);
+    list_scroll.set_min_content_height(200);
     let ops = gtk::Box::new(gtk::Orientation::Horizontal, 7);
     let up = gtk::Button::with_label("Move up");
     up.set_widget_name("filter-rule-move-up");
@@ -91,18 +118,37 @@ pub fn panel(
     ops.append(&down);
     ops.append(&copy);
     ops.append(&del);
-    let rules_head = vertical(6);
-    rules_head.set_margin_top(14);
-    rules_head.set_margin_bottom(4);
-    rules_head.set_margin_start(22);
-    rules_head.set_margin_end(22);
-    rules_head.append(&heading("Rules"));
-    rules_head.append(&note("Rule order is priority: the first matching rule wins. Select a rule, then move, duplicate or delete it. Changes apply to this draft only."));
-    rules_head.append(&list_scroll);
-    rules_head.append(&ops);
-    shell.append(&rules_head);
-    shell.append(&tabs);
+    let rules_col = vertical(6);
+    rules_col.set_margin_top(8);
+    rules_col.set_margin_bottom(8);
+    rules_col.set_margin_start(14);
+    rules_col.set_margin_end(7);
+    rules_col.append(&heading("Rules"));
+    rules_col.append(&note("Rule order is priority: the first matching rule wins. Select a rule to edit it, then move, duplicate or delete it. Changes apply to this draft only."));
+    rules_col.append(&list_scroll);
+    rules_col.append(&ops);
+    // LF5: the editing-target label names the rule the list selection points
+    // at; it replaces the old second selector inside the Appearance page.
+    let editing = note("Editing: no rule selected");
+    editing.set_widget_name("filter-rule-editing-target");
+    let editor_col = vertical(6);
+    editor_col.set_margin_top(8);
+    editor_col.set_margin_bottom(8);
+    editor_col.set_margin_start(7);
+    editor_col.set_margin_end(14);
+    editor_col.append(&editing);
+    editor_col.append(&tabs);
     tabs.set_vexpand(true);
+    let paned = gtk::Paned::builder()
+        .orientation(gtk::Orientation::Horizontal)
+        .wide_handle(true)
+        .vexpand(true)
+        .build();
+    paned.set_widget_name("filter-rule-paned");
+    paned.set_start_child(Some(&rules_col));
+    paned.set_end_child(Some(&editor_col));
+    paned.set_position(380);
+    shell.append(&paned);
     shell.append(&status);
     status.set_margin_start(10);
     status.set_margin_end(10);
@@ -111,32 +157,31 @@ pub fn panel(
     // Per-rule visual effects.
     let visual = content();
     visual.append(&heading("Rule appearance"));
-    visual.append(&note("Select an existing rule. Change only the selected properties; all other source lines stay as they were."));
-    let picker = choices(&[], "Rule to edit");
-    picker.set_widget_name("filter-rule-picker");
-    picker.set_hexpand(true);
-    visual.append(&picker);
+    visual.append(&note("The rule selected in the list is edited here. Change only the selected properties; all other source lines stay as they were."));
     let rules = Rc::new(RefCell::new(Vec::<usize>::new()));
-    let sync = Rc::new(RefCell::new(false));
+    // The Conditions form reflects the selected rule. The form widgets are
+    // built further down, so refresh calls whatever closure is registered
+    // here (and the selection connection calls it too).
+    let reflect_hook: ReflectHook = Rc::new(RefCell::new(None));
     let refresh: Rc<dyn Fn()> = {
-        let (r, p, s, l, sync) = (
+        let (r, s, l, e, reflect_hook) = (
             rules.clone(),
-            picker.downgrade(),
             source.clone(),
             list.downgrade(),
-            sync.clone(),
+            editing.downgrade(),
+            reflect_hook.clone(),
         );
         Rc::new(move || {
-            let Some(p) = p.upgrade() else { return };
-            let current = p.selected();
-            fn rebuild(l: &gtk::ListBox, shown: &[&str]) {
+            let Some(l) = l.upgrade() else { return };
+            let current = selected_index(&l);
+            fn rebuild(l: &gtk::ListBox, shown: &[&str], placeholder: &str) {
                 while let Some(child) = l.first_child() {
                     l.remove(&child);
                 }
                 if shown.is_empty() {
                     let row = gtk::ListBoxRow::new();
                     row.set_selectable(false);
-                    let lab = gtk::Label::new(Some("No rules in the current filter"));
+                    let lab = gtk::Label::new(Some(placeholder));
                     lab.set_xalign(0.0);
                     lab.set_margin_top(6);
                     lab.set_margin_bottom(6);
@@ -162,16 +207,14 @@ pub fn panel(
             let raw = s();
             if raw.len() > 2_000_000 {
                 r.borrow_mut().clear();
-                // An explicit honest item replaces GTK's localized "(none)"
-                // placeholder (de_DE rendered "(keine)" in this picker).
-                p.set_model(Some(&gtk::StringList::new(&[
-                    "Filter too large to list rules",
-                ])));
-                p.set_selected(0);
-                if let Some(l) = l.upgrade() {
-                    *sync.borrow_mut() = true;
-                    rebuild(&l, &[]);
-                    *sync.borrow_mut() = false;
+                // An explicit honest placeholder replaces GTK's localized
+                // "(none)" string (de_DE rendered "(keine)" in the old picker).
+                rebuild(&l, &[], "Filter too large to list rules");
+                if let Some(e) = e.upgrade() {
+                    e.set_text("Editing: no rules — the filter is too large to list");
+                }
+                if let Some(f) = reflect_hook.borrow().as_ref() {
+                    f();
                 }
                 return;
             }
@@ -185,12 +228,24 @@ pub fn panel(
                         .iter()
                         .find(|f| matches!(f.name.as_str(), "BaseType" | "Class"))
                         .map(|r| {
-                            r.args
+                            // LF5: honest, compact titles — drop the operator
+                            // token and collapse long name lists instead of
+                            // splicing up to five raw args into the row.
+                            let vals: Vec<&str> = r
+                                .args
                                 .iter()
                                 .map(|q| q.text.as_str())
-                                .take(5)
-                                .collect::<Vec<_>>()
-                                .join(" ")
+                                .filter(|t| {
+                                    !matches!(*t, "==" | "=" | "!=" | "!" | "<" | ">" | "<=" | ">=")
+                                })
+                                .collect();
+                            match vals.split_first() {
+                                Some((first, [])) => first.to_string(),
+                                Some((first, rest)) => {
+                                    format!("{} +{} more", first, rest.len())
+                                }
+                                None => String::new(),
+                            }
                         })
                         .unwrap_or_default();
                     let mut title = format!("Line {} · {}", b.line, action_title(b.action));
@@ -205,60 +260,35 @@ pub fn panel(
                 })
                 .collect::<Vec<_>>();
             r.replace(doc.blocks().iter().map(|b| b.line).collect());
-            let picker_items: Vec<&str> = if titles.is_empty() {
-                vec!["No rules in the current filter"]
-            } else {
-                titles.iter().map(String::as_str).collect()
-            };
-            p.set_model(Some(&gtk::StringList::new(&picker_items)));
-            let keep = if titles.is_empty() || current as usize >= titles.len() {
-                0
-            } else {
-                current
-            };
-            *sync.borrow_mut() = true;
-            p.set_selected(keep);
-            if let Some(l) = l.upgrade() {
-                let list_items: Vec<&str> = titles.iter().map(String::as_str).collect();
-                rebuild(&l, &list_items);
-                if !titles.is_empty()
-                    && let Some(row) = l.row_at_index(keep as i32)
-                {
-                    l.select_row(Some(&row));
-                }
+            let keep = current.filter(|i| *i < titles.len()).unwrap_or(0);
+            rebuild(
+                &l,
+                &titles.iter().map(String::as_str).collect::<Vec<_>>(),
+                "No rules in the current filter",
+            );
+            if !titles.is_empty()
+                && let Some(row) = l.row_at_index(keep as i32)
+            {
+                l.select_row(Some(&row));
             }
-            *sync.borrow_mut() = false;
+            if let Some(e) = e.upgrade() {
+                set_editing_label(&l, &e);
+            }
+            if let Some(f) = reflect_hook.borrow().as_ref() {
+                f();
+            }
         })
     };
     {
-        let (p, sync) = (picker.downgrade(), sync.clone());
+        // LF5: one selection source — the list drives the editing-target
+        // label and the form reflection directly; no sync guards needed.
+        let (e, hook) = (editing.downgrade(), reflect_hook.clone());
         list.connect_selected_rows_changed(move |l| {
-            if *sync.borrow() {
-                return;
+            if let Some(e) = e.upgrade() {
+                set_editing_label(l, &e);
             }
-            let Some(row) = l.selected_row() else { return };
-            let idx = row.index();
-            if idx < 0 {
-                return;
-            }
-            if let Some(p) = p.upgrade() {
-                *sync.borrow_mut() = true;
-                p.set_selected(idx as u32);
-                *sync.borrow_mut() = false;
-            }
-        });
-    }
-    {
-        let (l, sync) = (list.downgrade(), sync.clone());
-        picker.connect_selected_notify(move |p| {
-            if *sync.borrow() {
-                return;
-            }
-            let Some(l) = l.upgrade() else { return };
-            if let Some(row) = l.row_at_index(p.selected() as i32) {
-                *sync.borrow_mut() = true;
-                l.select_row(Some(&row));
-                *sync.borrow_mut() = false;
+            if let Some(f) = hook.borrow().as_ref() {
+                f();
             }
         });
     }
@@ -320,16 +350,21 @@ pub fn panel(
     visual.append(&apply);
     let status_rule = status.clone();
     {
-        let (source, change, refresh, rules, picker) = (
+        let (source, change, refresh, rules, list) = (
             source.clone(),
             change.clone(),
             refresh.clone(),
             rules.clone(),
-            picker.clone(),
+            list.downgrade(),
         );
         apply.connect_clicked(move |_| {
-            let Some(line) = rules.borrow().get(picker.selected() as usize).copied() else {
+            let Some(l) = list.upgrade() else { return };
+            if rules.borrow().is_empty() {
                 status_rule.set_text("Open a filter containing a rule first.");
+                return;
+            }
+            let Some(line) = selected_index(&l).and_then(|i| rules.borrow().get(i).copied()) else {
+                status_rule.set_text("Select a rule first.");
                 return;
             };
             let doc = Document::parse(&source());
@@ -368,34 +403,33 @@ pub fn panel(
     // LF2 rule-list operations. Up/Down/Duplicate act directly; Delete asks
     // first, matching the build-deletion confirmation pattern.
     {
-        let (rules, picker, source, change, refresh, status, list, sync) = (
+        let (rules, source, change, refresh, status, list) = (
             rules.clone(),
-            picker.downgrade(),
             source.clone(),
             change.clone(),
             refresh.clone(),
             status.clone(),
             list.downgrade(),
-            sync.clone(),
         );
         for (button, op) in [(up.clone(), 0u8), (down.clone(), 1u8), (copy.clone(), 2u8)] {
-            let (rules, picker, source, change, refresh, status, list, sync) = (
+            let (rules, source, change, refresh, status, list) = (
                 rules.clone(),
-                picker.clone(),
                 source.clone(),
                 change.clone(),
                 refresh.clone(),
                 status.clone(),
                 list.clone(),
-                sync.clone(),
             );
             button.connect_clicked(move |_| {
-                let Some(p) = picker.upgrade() else { return };
+                let Some(l) = list.upgrade() else { return };
                 if rules.borrow().is_empty() {
                     status.set_text("Open a filter containing a rule first.");
                     return;
                 }
-                let idx = p.selected() as usize;
+                let Some(idx) = selected_index(&l) else {
+                    status.set_text("Select a rule first.");
+                    return;
+                };
                 let count = rules.borrow().len();
                 if idx >= count {
                     status.set_text("Select a rule first.");
@@ -426,14 +460,9 @@ pub fn panel(
                         // Keep the operated rule selected; after a duplicate
                         // that is the fresh copy directly below the original.
                         let keep = if op == 0 { idx - 1 } else { idx + 1 };
-                        *sync.borrow_mut() = true;
-                        p.set_selected(keep as u32);
-                        if let Some(l) = list.upgrade()
-                            && let Some(row) = l.row_at_index(keep as i32)
-                        {
+                        if let Some(row) = l.row_at_index(keep as i32) {
                             l.select_row(Some(&row));
                         }
-                        *sync.borrow_mut() = false;
                         let msg = match op {
                             0 => format!("Moved to position {} of {}.", idx, count),
                             1 => format!("Moved to position {} of {}.", idx + 2, count),
@@ -448,22 +477,25 @@ pub fn panel(
         }
     }
     {
-        let (rules, picker, source, change, refresh, status, win) = (
+        let (rules, source, change, refresh, status, win, list) = (
             rules.clone(),
-            picker.downgrade(),
             source.clone(),
             change.clone(),
             refresh.clone(),
             status.clone(),
             win.clone(),
+            list.downgrade(),
         );
         del.connect_clicked(move |_| {
-            let Some(p) = picker.upgrade() else { return };
+            let Some(l) = list.upgrade() else { return };
             if rules.borrow().is_empty() {
                 status.set_text("Open a filter containing a rule first.");
                 return;
             }
-            let idx = p.selected() as usize;
+            let Some(idx) = selected_index(&l) else {
+                status.set_text("Select a rule first.");
+                return;
+            };
             if idx >= rules.borrow().len() {
                 status.set_text("Select a rule first.");
                 return;
@@ -573,6 +605,13 @@ pub fn panel(
     let il_value = spin(1., 100., 60.);
     il_value.set_widget_name("filter-rule-itemlevel");
     il_value.update_property(&[gtk::accessible::Property::Label("Item level value")]);
+    let ar_mode = choices(&cmodes, "Area level edit action");
+    ar_mode.set_widget_name("filter-rule-arealevel-mode");
+    let ar_op = choices(&[">=", "=", "<="], "Area level operator");
+    ar_op.set_widget_name("filter-rule-arealevel-op");
+    let ar_value = spin(1., 100., 65.);
+    ar_value.set_widget_name("filter-rule-arealevel");
+    ar_value.update_property(&[gtk::accessible::Property::Label("Area level value")]);
     let rar_mode = choices(&cmodes, "Rarity edit action");
     rar_mode.set_widget_name("filter-rule-rarity-mode");
     let rar_box = gtk::Box::new(gtk::Orientation::Horizontal, 7);
@@ -614,11 +653,20 @@ pub fn panel(
         ),
         (
             4,
+            "Area level",
+            vec![
+                ar_mode.upcast_ref::<gtk::Widget>(),
+                ar_op.upcast_ref::<gtk::Widget>(),
+                ar_value.upcast_ref(),
+            ],
+        ),
+        (
+            5,
             "Rarity",
             vec![rar_mode.upcast_ref::<gtk::Widget>(), rar_box.upcast_ref()],
         ),
-        (5, "Corrupted", vec![cor.upcast_ref::<gtk::Widget>()]),
-        (6, "Mirrored", vec![mir.upcast_ref::<gtk::Widget>()]),
+        (6, "Corrupted", vec![cor.upcast_ref::<gtk::Widget>()]),
+        (7, "Mirrored", vec![mir.upcast_ref::<gtk::Widget>()]),
     ] {
         cgrid.attach(&label(title), 0, r, 1, 1);
         for (i, w) in widgets.into_iter().enumerate() {
@@ -635,17 +683,39 @@ pub fn panel(
         Some(&gtk::Label::new(Some("Conditions"))),
     );
     {
-        let (rules, picker, source, change, refresh, status) = (
+        let (rules, source, change, refresh, status, list) = (
             rules.clone(),
-            picker.clone(),
             source.clone(),
             change.clone(),
             refresh.clone(),
             status.clone(),
+            list.downgrade(),
         );
+        let (vis, bt_mode, bt_entry, cls_mode, cls_entry, il_mode, il_op, il_value) = (
+            vis.clone(),
+            bt_mode.clone(),
+            bt_entry.clone(),
+            cls_mode.clone(),
+            cls_entry.clone(),
+            il_mode.clone(),
+            il_op.clone(),
+            il_value.clone(),
+        );
+        let (rar_mode, rarity_checks, cor, mir) = (
+            rar_mode.clone(),
+            rarity_checks.clone(),
+            cor.clone(),
+            mir.clone(),
+        );
+        let (ar_mode, ar_op, ar_value) = (ar_mode.clone(), ar_op.clone(), ar_value.clone());
         apply_conditions.connect_clicked(move |_| {
-            let Some(line) = rules.borrow().get(picker.selected() as usize).copied() else {
+            let Some(l) = list.upgrade() else { return };
+            if rules.borrow().is_empty() {
                 status.set_text("Open a filter containing a rule first.");
+                return;
+            }
+            let Some(line) = selected_index(&l).and_then(|i| rules.borrow().get(i).copied()) else {
+                status.set_text("Select a rule first.");
                 return;
             };
             fn attempt(failed: &mut Option<String>, doc: &mut String, r: Result<String, Error>) {
@@ -714,6 +784,26 @@ pub fn panel(
                 }
                 Edit::Keep => {}
             }
+            match explicit(&ar_mode, ()) {
+                Edit::Apply(_) => {
+                    let op = [">=", "=", "<="]
+                        .get(ar_op.selected() as usize)
+                        .copied()
+                        .unwrap_or(">=");
+                    let r = set_directive(
+                        &doc,
+                        line,
+                        "AreaLevel",
+                        &format!("{op} {}", ar_value.value_as_int()),
+                    );
+                    attempt(&mut failed, &mut doc, r);
+                }
+                Edit::Remove => {
+                    let r = remove_directive(&doc, line, "AreaLevel");
+                    attempt(&mut failed, &mut doc, r);
+                }
+                Edit::Keep => {}
+            }
             match explicit(&rar_mode, ()) {
                 Edit::Apply(_) => {
                     let picked: Vec<&str> = ["Normal", "Magic", "Rare", "Unique"]
@@ -761,6 +851,122 @@ pub fn panel(
                 status.set_text("No condition changes to apply.");
             }
         });
+    }
+
+    // Reflect the selected rule into the form. Only values the form can write
+    // back unchanged are reflected (canonical exact-name conditions, the
+    // supported item-level operators, known rarity names, True/False flags);
+    // hand-written variants stay on Keep so applying can never silently
+    // change their semantics.
+    {
+        let (list, source) = (list.downgrade(), source.clone());
+        let reflect: Rc<dyn Fn()> = Rc::new(move || {
+            vis.set_selected(0);
+            bt_mode.set_selected(0);
+            bt_entry.set_text("");
+            cls_mode.set_selected(0);
+            cls_entry.set_text("");
+            il_mode.set_selected(0);
+            il_op.set_selected(0);
+            il_value.set_value(60.);
+            ar_mode.set_selected(0);
+            ar_op.set_selected(0);
+            ar_value.set_value(65.);
+            rar_mode.set_selected(0);
+            for c in rarity_checks.iter() {
+                c.set_active(false);
+            }
+            cor.set_selected(0);
+            mir.set_selected(0);
+            let Some(l) = list.upgrade() else { return };
+            let Some(sel) = selected_index(&l) else {
+                return;
+            };
+            let raw = source();
+            if raw.len() > 2_000_000 {
+                return;
+            }
+            let doc = Document::parse(&raw);
+            let Some(b) = doc.blocks().get(sel) else {
+                return;
+            };
+            vis.set_selected(if b.action == Action::Show { 1 } else { 2 });
+            let args_of = |d: &filters::Directive| -> Vec<String> {
+                d.args.iter().map(|t| t.text.clone()).collect()
+            };
+            let is_op = |t: &str| matches!(t, "==" | "=" | "!=" | "!" | "<" | ">" | "<=" | ">=");
+            for (name, mode, entry) in [
+                ("BaseType", &bt_mode, &bt_entry),
+                ("Class", &cls_mode, &cls_entry),
+            ] {
+                let Some(d) = b.directives.iter().find(|x| x.name == name) else {
+                    continue;
+                };
+                let args = args_of(d);
+                let (op, vals) = match args.first() {
+                    Some(first) if is_op(first) => (Some(first.as_str()), &args[1..]),
+                    _ => (None, args.as_slice()),
+                };
+                if vals.len() == 1 && op.is_some_and(|o| o == "==" || o == "=") {
+                    mode.set_selected(1);
+                    entry.set_text(&vals[0]);
+                }
+            }
+            for (name, mode, op_widget, value) in [
+                ("ItemLevel", &il_mode, &il_op, &il_value),
+                ("AreaLevel", &ar_mode, &ar_op, &ar_value),
+            ] {
+                let Some(d) = b.directives.iter().find(|x| x.name == name) else {
+                    continue;
+                };
+                let args = args_of(d);
+                let (parsed, vals) = match args.first() {
+                    Some(first) if is_op(first) => (Some(first.as_str()), &args[1..]),
+                    _ => (None, args.as_slice()),
+                };
+                if let (Some(o), [v]) = (parsed, vals)
+                    && matches!(o, ">=" | "=" | "<=")
+                    && let Ok(n) = v.parse::<i32>()
+                    && (1..=100).contains(&n)
+                {
+                    mode.set_selected(1);
+                    op_widget.set_selected(match o {
+                        ">=" => 0,
+                        "=" => 1,
+                        _ => 2,
+                    });
+                    value.set_value(n as f64);
+                }
+            }
+            if let Some(d) = b.directives.iter().find(|x| x.name == "Rarity") {
+                let args = args_of(d);
+                if !args.is_empty()
+                    && args
+                        .iter()
+                        .all(|a| matches!(a.as_str(), "Normal" | "Magic" | "Rare" | "Unique"))
+                {
+                    rar_mode.set_selected(1);
+                    for (c, name) in rarity_checks
+                        .iter()
+                        .zip(["Normal", "Magic", "Rare", "Unique"])
+                    {
+                        c.set_active(args.iter().any(|a| a == name));
+                    }
+                }
+            }
+            for (d_name, dd) in [("Corrupted", &cor), ("Mirrored", &mir)] {
+                let Some(d) = b.directives.iter().find(|x| x.name == d_name) else {
+                    continue;
+                };
+                match args_of(d).as_slice() {
+                    [v] if v == "True" => dd.set_selected(1),
+                    [v] if v == "False" => dd.set_selected(2),
+                    _ => {}
+                }
+            }
+        });
+        *reflect_hook.borrow_mut() = Some(reflect.clone());
+        reflect();
     }
 
     // Add a new exact-base rule or preview the current rules for an item.
