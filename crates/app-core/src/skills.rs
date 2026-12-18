@@ -218,7 +218,7 @@ fn catalog_groups(
                     name: part,
                     minimum,
                     maximum,
-                    typed_damage: Vec::new(),
+                    typed_damage: row.typed_damage,
                     average: None,
                     dps,
                     dps_kind,
@@ -701,6 +701,13 @@ mod shared_calculation_tests {
         assert!(!enhanced.sources.iter().any(|s| s.contains("spell_damage_")));
         assert_eq!(enhanced.parts.len(), 1);
         let conditional = compute(&gear, &links, true);
+        let breakdown = &conditional.parts[0].typed_damage;
+        assert!(!breakdown.is_empty());
+        assert!(breakdown.iter().all(|d| d.share_bps.is_none()));
+        assert_eq!(
+            breakdown.iter().map(|d| d.bounds[0]).sum::<f64>(),
+            conditional.parts[0].minimum
+        );
         assert!(conditional.parts[0].minimum > enhanced.parts[0].minimum);
         assert!(conditional.parts[0].dps.unwrap() > enhanced.parts[0].dps.unwrap());
         assert_eq!(conditional.parts[0].rate, enhanced.parts[0].rate);

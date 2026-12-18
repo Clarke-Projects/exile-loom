@@ -30,6 +30,7 @@ pub struct IntrinsicPart {
     pub scope: crate::damage::Actor,
     pub amount: IntrinsicDamage,
     pub hit_subtotal: Option<[f64; 2]>,
+    pub typed_damage: Vec<crate::damage::TypedDamage>,
     pub dot_subtotal: Option<f64>,
 }
 
@@ -343,37 +344,56 @@ pub fn evaluate(input: Input<'_>) -> Report {
                     continue;
                 }
                 for &amount in &component.damage {
-                    let hit_subtotal = match amount {
+                    let typed_damage = match amount {
                         IntrinsicDamage::Hit { element, low, high }
                             if player_spell
                                 && component.damage.len() == 1
                                 && input.detail["state"] == "released" =>
                         {
-                            let subtotal = scale
+                            scale
                                 .get_or_insert_with(|| {
                                     crate::damage::IntrinsicSpellScale::from_inputs(&input)
                                 })
-                                .score([low, high], damage_type(element), &action, input.passives);
-                            (subtotal != [low, high]).then_some(subtotal)
+                                .breakdown(
+                                    [low, high],
+                                    damage_type(element),
+                                    &action,
+                                    input.passives,
+                                )
                         }
-                        IntrinsicDamage::Hit { element, low, high } if player_spell => {
-                            let multiplier = input.passives.scoped_spell_multiplier(
-                                damage_type(element),
-                                plant,
-                                // An action can contain alternative components with
-                                // different area scope. Do not copy its Area tag.
-                                false,
-                                0.,
-                            );
-                            (multiplier != 1.).then_some(
+                        IntrinsicDamage::Hit { element, low, high } => {
+                            let kind = damage_type(element);
+                            let multiplier = if player_spell {
+                                // A mixed catalog component does not prove Area scope or global gain.
+                                input
+                                    .passives
+                                    .scoped_spell_multiplier(kind, plant, false, 0.)
+                            } else {
+                                1.
+                            };
+                            let bounds = if multiplier != 1. {
                                 crate::hit_rules::Component {
                                     share: 1.,
                                     increased_multiplier: multiplier,
                                     more: 1.,
                                     maximum_only: 1.,
                                 }
-                                .hit([low, high]),
-                            )
+                                .hit([low, high])
+                            } else {
+                                [low, high]
+                            };
+                            vec![crate::damage::TypedDamage {
+                                kind,
+                                share_bps: None,
+                                bounds,
+                            }]
+                        }
+                        _ => Vec::new(),
+                    };
+                    let hit_subtotal = match amount {
+                        IntrinsicDamage::Hit { low, high, .. } => {
+                            let total = crate::damage::total_typed(&typed_damage);
+                            (total != [low, high]).then_some(total)
                         }
                         _ => None,
                     };
@@ -409,6 +429,7 @@ pub fn evaluate(input: Input<'_>) -> Report {
                         scope,
                         amount,
                         hit_subtotal,
+                        typed_damage,
                         dot_subtotal,
                     });
                 }

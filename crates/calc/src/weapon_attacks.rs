@@ -475,7 +475,7 @@ pub(super) fn evaluate_with_rank(
                     .filter(|i| shares[*i] > 0)
                     .map(|i| super::TypedDamage {
                         kind: DamageType::ALL[i],
-                        share_bps: shares[i],
+                        share_bps: Some(shares[i]),
                         bounds: ranges[i],
                     })
                     .collect();
@@ -485,7 +485,7 @@ pub(super) fn evaluate_with_rank(
                     .map(|d| {
                         format!(
                             "{} {} ({}–{})",
-                            percentage(d.share_bps),
+                            percentage(d.share_bps.unwrap_or_default()),
                             d.kind.label(),
                             d.bounds[0],
                             d.bounds[1]
@@ -500,7 +500,7 @@ pub(super) fn evaluate_with_rank(
             } else {
                 part.typed_damage = vec![super::TypedDamage {
                     kind: DamageType::Physical,
-                    share_bps: 10_000,
+                    share_bps: Some(10_000),
                     bounds: [low, high],
                 }];
                 String::new()
@@ -806,7 +806,10 @@ mod tests {
         );
         let breakdown = &report.parts[0].typed_damage;
         assert_eq!(breakdown.len(), 3);
-        assert_eq!(breakdown.iter().map(|d| d.share_bps).sum::<u64>(), 10_000);
+        assert_eq!(
+            breakdown.iter().filter_map(|d| d.share_bps).sum::<u64>(),
+            10_000
+        );
         assert_eq!(breakdown.iter().map(|d| d.bounds[0]).sum::<f64>(), expected);
         assert!(!note.contains("Cold"));
     }

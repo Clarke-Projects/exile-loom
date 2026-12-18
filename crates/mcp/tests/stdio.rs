@@ -249,6 +249,18 @@ fn catalog_backed_mcp_uses_the_native_skill_projection() {
         .unwrap();
     assert_eq!(entangle["skillId"], "Metadata/Items/Gem/SkillGemEntangle");
     assert!((entangle["parts"][0]["dps"].as_f64().unwrap() - 25195.15).abs() < 0.01);
+    let part = &entangle["parts"][0];
+    let damage = part["typedDamage"].as_array().unwrap();
+    assert!(damage.iter().any(|d| d["type"] == "Physical"));
+    assert!(damage.iter().any(|d| d["type"] == "Cold"));
+    assert!(damage.iter().all(|d| d["shareBasisPoints"].is_null()));
+    for index in 0..2 {
+        let total: f64 = damage
+            .iter()
+            .map(|d| d["hitRange"][index].as_f64().unwrap())
+            .sum();
+        assert_eq!(total, part["hitRange"][index].as_f64().unwrap());
+    }
     assert!(entangle["parts"][1]["dps"].is_null());
     let storm = rows
         .iter()

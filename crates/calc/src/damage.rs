@@ -47,8 +47,32 @@ pub enum DpsKind {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct TypedDamage {
     pub kind: DamageType,
-    pub share_bps: u64,
+    /// Partition of raw Physical weapon base when an exact split exists.
+    /// Spell gains and minion flat additions are not conversion shares.
+    pub share_bps: Option<u64>,
     pub bounds: [f64; 2],
+}
+
+impl TypedDamage {
+    fn minion(hit: &minions::Hit) -> Vec<Self> {
+        DamageType::ALL
+            .into_iter()
+            .filter_map(|kind| {
+                let bounds = *hit.damage_types.get(&kind.label().to_ascii_lowercase())?;
+                Some(Self {
+                    kind,
+                    share_bps: None,
+                    bounds,
+                })
+            })
+            .collect()
+    }
+}
+
+pub(crate) fn total_typed(parts: &[TypedDamage]) -> [f64; 2] {
+    parts.iter().fold([0., 0.], |[min, max], p| {
+        [min + p.bounds[0], max + p.bounds[1]]
+    })
 }
 
 #[derive(Clone, Debug)]
@@ -254,6 +278,7 @@ pub(crate) fn checked_minion_basic(
     )
     .ok()?;
     let p = report.parts.first_mut()?;
+    p.typed_damage = TypedDamage::minion(&projection.hit);
     p.minimum = projection.hit.minimum;
     p.maximum = projection.hit.maximum;
     p.average = projection.hit.average;
@@ -737,8 +762,8 @@ struct SpellHitScale<'a> {
 }
 
 impl SpellHitScale<'_> {
-    fn score(&self, primary: DamageType, base: [f64; 2]) -> [f64; 2] {
-        let mut total = [0., 0.];
+    fn breakdown(&self, primary: DamageType, base: [f64; 2]) -> Vec<TypedDamage> {
+        let mut typed = Vec::new();
         for ty in [
             DamageType::Physical,
             DamageType::Fire,
@@ -785,10 +810,13 @@ impl SpellHitScale<'_> {
                 },
             }
             .hit(base);
-            total[0] += bounds[0];
-            total[1] += bounds[1];
+            typed.push(TypedDamage {
+                kind: ty,
+                share_bps: None,
+                bounds,
+            });
         }
-        total
+        typed
     }
 }
 
@@ -864,13 +892,13 @@ impl IntrinsicSpellScale {
         self.gear.sources.iter().chain(&self.mods.sources)
     }
 
-    pub fn score(
+    pub fn breakdown(
         &self,
         base: [f64; 2],
         ty: DamageType,
         action: &crate::catalog_skill::Action,
         passives: &HitModifiers,
-    ) -> [f64; 2] {
+    ) -> Vec<TypedDamage> {
         let plant = action.has_type("Plant");
         let storm_or_plant = plant || action.has_type("Storm");
         SpellHitScale {
@@ -889,7 +917,7 @@ impl IntrinsicSpellScale {
             less_fire_lightning: if self.cold_attunement { 0.5 } else { 1. },
             maximum_physical: self.mods.physical_maximum_more,
         }
-        .score(ty, base)
+        .breakdown(ty, base)
     }
 }
 fn spell_tooltip(
@@ -1194,7 +1222,7 @@ fn draft_calculation(
                 .unwrap_or(&component.label)
                 .clone();
         }
-        let calc_bounds = |alternate_more: f64| {
+        let calculate_types = |alternate_more: f64| {
             SpellHitScale {
                 gear: &gear,
                 passives: passive_hits,
@@ -1211,7 +1239,7 @@ fn draft_calculation(
                 less_fire_lightning: if cold { 0.5 } else { 1. },
                 maximum_physical: additional.physical_maximum_more * if heft { 1.3 } else { 1. },
             }
-            .score(primary, base)
+            .breakdown(primary, base)
         };
         let crit_bonus = (100. + gear.critical_bonus + passive_hits.critical_bonus()).max(0.);
         let crit_increase = gear.critical_chance + passive_hits.critical_chance();
@@ -1221,7 +1249,8 @@ fn draft_calculation(
             .or(profile.supplemental_crit)
             .or_else(|| (!additional.can_crit).then_some(0.));
         let hit_report = |part: &mut PartReport, multiplier| {
-            [part.minimum, part.maximum] = calc_bounds(multiplier);
+            part.typed_damage = calculate_types(multiplier);
+            [part.minimum, part.maximum] = total_typed(&part.typed_damage);
             part.average = Some((part.minimum + part.maximum) / 2.);
             part.kind = Basis::DraftSubtotal;
             part.note = Some("Per landed hit before mitigation; unmodeled modifiers, overlap and cadence are excluded.".into());
@@ -1238,9 +1267,12 @@ fn draft_calculation(
                     .map(|avg| avg * (1. + crit * crit_bonus / 10000.));
             }
         };
-        let bounds_changed = calc_bounds(1.) != base;
+        let baseline_types = calculate_types(1.);
+        let bounds_changed = total_typed(&baseline_types) != base;
         if bounds_changed || effective != level || passive_change || base_crit.is_some() {
             hit_report(p, 1.);
+        } else {
+            p.typed_damage = baseline_types;
         }
         if let Some(condition) = reviewed.and_then(|component| component.condition) {
             p.note = Some(condition.note().into());
@@ -1523,6 +1555,7 @@ pub fn evaluate_actor_groups(b: &Value, options: minions::MinionOptions) -> Vec<
         for a in r.basic_actions {
             let h = a.hit;
             let mut p = hit(a.action, h.minimum, h.maximum, h.average);
+            p.typed_damage = TypedDamage::minion(&h);
             p.dps = Some(a.dps_per_minion);
             p.dps_kind = Some(DpsKind::PerMinionAction);
             p.rate = Some(a.action_rate);
@@ -1552,6 +1585,7 @@ pub fn evaluate_actor_groups(b: &Value, options: minions::MinionOptions) -> Vec<
                     .map(|a| {
                         let h = a.hit;
                         let mut p = hit(a.name, h.minimum, h.maximum, h.average);
+                        p.typed_damage = TypedDamage::minion(&h);
                         p.mana_per_use = s.mana_per_cast;
                         p.crit_chance = h.crit_chance;
                         p.crit_bonus = h.crit_bonus;
