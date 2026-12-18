@@ -23,3 +23,10 @@ unrecorded quality or conditional duration contribution is assumed. The UI
 shows damage/sec while applied, this modeled duration, and their product
 before enemy mitigation. An unresolved link withholds the single-application
 calculation without erasing independently projected damage/sec.
+
+The mandatory source-integrity audit runs tools/verify_timed_dot.py against
+the pinned archives and native catalog. It compares all four shipped action
+contracts, checks all 40 native rank rows per unconditional component, and
+independently binds all seven allowed supports to their exact effect and
+single stat. A changed duration, source/application, or support identity
+fails the gate rather than trusting the runtime card text alone.
