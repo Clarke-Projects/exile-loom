@@ -263,6 +263,7 @@ mod tests {
         let mut scoped_trigger_only = 0;
         let mut command_rank_rows = 0;
         let mut herald_scenario_pairs = 0;
+        let mut herald_intrinsic_to_scenario = 0;
         let mut totals = [0; 6];
         let mut projection_classes = [0u32; 4];
         let mut evaluated = 0u32;
@@ -403,6 +404,15 @@ mod tests {
             let proxy_hit = proxy["rows"][&row.id].is_object();
             proxy_rows += usize::from(proxy_hit);
             scoped_trigger_only += usize::from(!intrinsic && !observed_trigger_ranks.is_empty());
+            if !herald_scenario_ranks.is_empty()
+                && action_coverage
+                    .values()
+                    .any(|action| !action.intrinsic_numeric_text.is_empty())
+            {
+                assert_eq!(row.id, "Metadata/Items/Gem/SkillGemHeraldOfBlood");
+                assert!(!intrinsic);
+                herald_intrinsic_to_scenario += 1;
+            }
             let actions = action_coverage
                 .into_iter()
                 .map(|(id, action)| {
@@ -479,8 +489,13 @@ mod tests {
         // An explicitly observed secondary effect must not satisfy the
         // ordinary/always-active display count or vanish from the coverage audit.
         assert_eq!(scoped_trigger_only, 1);
+        // Blood is the one previously counted intrinsic skill moved into an
+        // explicitly observed kill, not a disappearance of its source damage.
+        // Lock that specific reclassification instead of relaxing the floor
+        // for every other skill.
+        assert_eq!(herald_intrinsic_to_scenario, 1);
         assert!(
-            totals[1] >= 46 && totals[1] + scoped_trigger_only >= 47,
+            totals[1] >= 45 && totals[1] + scoped_trigger_only + herald_intrinsic_to_scenario >= 47,
             "intrinsic coverage regressed"
         );
         assert!(totals[2] >= 101, "weapon table coverage regressed");

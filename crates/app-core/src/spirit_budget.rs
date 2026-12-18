@@ -482,5 +482,23 @@ mod tests {
             .remove_support(0, ESSENCE, &catalog)
             .unwrap();
         assert_eq!(read(&reopened, &root).known_reserved, Some(124.));
+        // The native helmet's minion-only efficiency is applied after the
+        // verified link multiplier, with exactly one rounding per minion.
+        use builds::drafts::item_sockets::Socket;
+        const HELMET: &str = "Metadata/Items/Armours/Helmets/FourHelmetInt8Endgame";
+        reopened.level = Some(50);
+        reopened
+            .equip_base(Slot::Helmet, Some(HELMET), &catalog)
+            .unwrap();
+        reopened
+            .set_item_sockets(
+                Slot::Helmet,
+                Some(vec![Socket::Filled("TalismanSpecial7".into())]),
+                &catalog,
+            )
+            .unwrap();
+        assert_eq!(read(&reopened, &root).known_reserved, Some(116.));
+        reopened.loadout = reopened.loadout.add_support(0, ESSENCE, &catalog).unwrap();
+        assert_eq!(read(&reopened, &root).known_reserved, Some(128.));
     }
 }
