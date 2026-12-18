@@ -7,6 +7,7 @@ use std::collections::{BTreeMap, BTreeSet};
 pub(super) struct AscendancyGraph {
     pub(super) root: String,
     pub(super) adjacency: BTreeMap<String, BTreeSet<String>>,
+    pub(super) variants: BTreeMap<String, BTreeSet<u32>>,
     pub(super) free: BTreeSet<String>,
 }
 
@@ -35,6 +36,7 @@ impl AscendancyGraph {
             return Err(Error::Start);
         };
         let mut adjacency: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+        let mut variants = BTreeMap::new();
         let mut free = BTreeSet::new();
         for (n, r) in data.nodes.iter().zip(raw) {
             if n.ascendancy != start.ascendancy {
@@ -49,12 +51,26 @@ impl AscendancyGraph {
                 "hideConnection",
                 "isMultipleChoice",
                 "isMultipleChoiceOption",
-                "isMultipleChoiceVariant",
                 "multipleChoiceParent",
-                "variantEffects",
             ]
             .iter()
             .any(|key| flag(r, key));
+            let variant = match (
+                flag(r, "isMultipleChoiceVariant"),
+                flag(r, "variantEffects"),
+            ) {
+                (false, false) => None,
+                (true, true)
+                    if r["isMultipleChoiceVariant"] == true
+                        && r["ascendancyId"].as_str() == start.ascendancy.as_deref() =>
+                {
+                    let Some(effects) = variant_effects(r) else {
+                        continue;
+                    };
+                    Some(effects)
+                }
+                _ => continue,
+            };
             if n.id == start.id
                 || (allowed
                     && matches!(n.kind.as_str(), "other" | "notable" | "keystone")
@@ -63,6 +79,11 @@ impl AscendancyGraph {
                     && r["out"].is_array())
             {
                 adjacency.insert(n.id.clone(), BTreeSet::new());
+                if n.id != start.id
+                    && let Some(effects) = variant
+                {
+                    variants.insert(n.id.clone(), effects);
+                }
                 if r["isFree"] == true {
                     free.insert(n.id.clone());
                 }
@@ -86,7 +107,225 @@ impl AscendancyGraph {
         Ok(Self {
             root: start.id.clone(),
             adjacency,
+            variants,
             free,
         })
+    }
+}
+
+// The official export embeds these IDs on the parent. They are not node IDs
+// or skill IDs. Reject the entire topology exception if any entry is malformed.
+fn variant_effects(node: &Value) -> Option<BTreeSet<u32>> {
+    let rows = node["variantEffects"].as_array()?;
+    let mut effects = BTreeSet::new();
+    for row in rows {
+        let id = row["effect"].as_u64().and_then(|n| u32::try_from(n).ok())?;
+        if id == 0 || !effects.insert(id) {
+            return None;
+        }
+    }
+    (effects.len() >= 2).then_some(effects)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{RouteGraph, RouteState};
+    use serde_json::json;
+
+    #[test]
+    fn exact_pinned_variant_parents_are_reachable_and_effects_are_exclusive() {
+        let data = catalog::tree(&catalog::default_release()).unwrap();
+        let routes: [(&str, &str, &[&str], &[u32]); 15] = [
+            (
+                "Mercenary",
+                "Mercenary3",
+                &["34882", "11641", "55582", "60287"],
+                &[32952, 63259, 37397],
+            ),
+            (
+                "Duelist",
+                "Duelist2",
+                &["3731", "36189", "30474", "52121"],
+                &[48839, 996],
+            ),
+            (
+                "Duelist",
+                "Duelist2",
+                &["3731", "36189"],
+                &[20710, 21650, 44073, 55212, 4106],
+            ),
+            (
+                "Witch",
+                "Witch1",
+                &["63484", "18158"],
+                &[60556, 14424, 10155],
+            ),
+            (
+                "Duelist",
+                "Duelist1",
+                &["42459", "635"],
+                &[19007, 19993, 20051],
+            ),
+            (
+                "Duelist",
+                "Duelist1",
+                &["45394", "30726", "1276", "57008"],
+                &[60964, 14514, 25284],
+            ),
+            (
+                "Duelist",
+                "Duelist1",
+                &["45394", "30726"],
+                &[19496, 49529, 52303],
+            ),
+            (
+                "Shadow",
+                "Shadow2",
+                &["56451", "38263", "43555", "42151"],
+                &[15108, 42117, 54955],
+            ),
+            (
+                "Shadow",
+                "Shadow2",
+                &["13317", "15622"],
+                &[53147, 51605, 9043, 53928],
+            ),
+            ("Shadow", "Shadow1", &["25344", "11312"], &[176, 7897]),
+            ("Ranger", "Ranger1", &["61461", "42416"], &[59542, 41875]),
+            (
+                "Ranger",
+                "Ranger3",
+                &["49503", "57141"],
+                &[38004, 18940, 56618, 58379, 9710],
+            ),
+            ("Ranger", "Ranger3", &["12183", "16433"], &[12795, 57253]),
+            (
+                "Monk",
+                "Monk3",
+                &["1347", "50098", "47344", "3781"],
+                &[63530, 48096, 53592, 42427],
+            ),
+            (
+                "Monk",
+                "Monk3",
+                &["1347", "50098", "11771", "52395"],
+                &[664, 26283, 56331],
+            ),
+        ];
+        let exact_ids: BTreeSet<_> = data
+            .nodes
+            .iter()
+            .filter(|n| {
+                serde_json::from_str::<Value>(&n.raw).unwrap()["isMultipleChoiceVariant"] == true
+            })
+            .map(|n| n.id.as_str())
+            .collect();
+        assert_eq!(
+            routes
+                .iter()
+                .map(|(_, _, ids, _)| *ids.last().unwrap())
+                .collect::<BTreeSet<_>>(),
+            exact_ids
+        );
+        for (class, asc, path, effects) in routes {
+            let g = RouteGraph::with_ascendancy(&data, class, asc).unwrap();
+            let parent = path.last().unwrap();
+            assert_eq!(
+                g.ascendancy_effect_options(parent),
+                Some(&effects.iter().copied().collect())
+            );
+            let mut s = RouteState::default();
+            assert_eq!(
+                g.set_ascendancy_effect(&s, parent, Some(effects[0])),
+                Err(Error::AscendancyVariant)
+            );
+            for id in path {
+                s = g
+                    .toggle(&s, id)
+                    .unwrap_or_else(|e| panic!("{asc} {id}: {e:?}"));
+            }
+            // No implicit default, including legacy JSON omitting the new field.
+            assert!(s.to_json().get("ascendancy_variants").is_none());
+            assert!(
+                g.selected_ascendancy_effects(&RouteState::from_json(&s.to_json()).unwrap())
+                    .unwrap()
+                    .is_empty()
+            );
+            let spent = g.ascendancy_spent(&s);
+            assert!(spent <= path.len());
+            assert!(s.allocated.is_empty());
+            for &effect in effects {
+                s = g.set_ascendancy_effect(&s, parent, Some(effect)).unwrap();
+                assert_eq!(
+                    g.selected_ascendancy_effects(&s).unwrap(),
+                    &BTreeMap::from([(parent.to_string(), effect)])
+                );
+                assert_eq!(g.ascendancy_spent(&s), spent);
+                assert_eq!(RouteState::from_json(&s.to_json()).unwrap(), s);
+                assert_eq!(g.toggle(&s, &effect.to_string()), Err(Error::Blocked));
+            }
+            assert_eq!(
+                g.set_ascendancy_effect(&s, parent, Some(999_999)),
+                Err(Error::AscendancyVariant)
+            );
+            let refunded = g.toggle(&s, parent).unwrap();
+            assert_eq!(g.ascendancy_spent(&refunded), spent - 1);
+            let reallocated = g.toggle(&refunded, parent).unwrap();
+            assert!(
+                g.selected_ascendancy_effects(&reallocated)
+                    .unwrap()
+                    .is_empty()
+            );
+            assert_eq!(g.set_ascendancy_effect(&s, parent, None), Ok(reallocated));
+        }
+    }
+
+    #[test]
+    fn malformed_inactive_or_foreign_variant_ownership_refuses_to_load() {
+        let base = json!({"budget":null,"allocated":[],"ascendancy":["49503","57141"]});
+        let data = catalog::tree(&catalog::default_release()).unwrap();
+        let pathfinder = RouteGraph::with_ascendancy(&data, "Ranger", "Ranger3").unwrap();
+        let deadeye = RouteGraph::with_ascendancy(&data, "Ranger", "Ranger1").unwrap();
+        for choices in [
+            json!([{"node":"57141","effect":38004},{"node":"57141","effect":18940}]),
+            json!([{"node":"57141","effect":0}]),
+            json!([{"node":"57141","effect":"38004"}]),
+            json!([{"node":"57141","effect":38004,"extra":false}]),
+            json!([{"node":"055","effect":38004}]),
+            json!({"57141":38004}),
+        ] {
+            let mut doc = base.clone();
+            doc["ascendancy_variants"] = choices;
+            assert!(RouteState::from_json(&doc).is_err());
+        }
+        for (parent, effect) in [("49503", 38004), ("57141", 12795), ("57141", 20710)] {
+            let mut doc = base.clone();
+            doc["ascendancy_variants"] = json!([{"node":parent,"effect":effect}]);
+            assert_eq!(
+                pathfinder.selected_ascendancy_effects(&RouteState::from_json(&doc).unwrap()),
+                Err(Error::AscendancyVariant)
+            );
+        }
+        let mut doc = base;
+        doc["ascendancy_variants"] = json!([{"node":"57141","effect":38004}]);
+        let s = RouteState::from_json(&doc).unwrap();
+        assert!(deadeye.selected_ascendancy_effects(&s).is_err());
+
+        for invalid in [
+            ("variantEffects", json!([{"effect":38004},{"effect":38004}])),
+            ("isMultipleChoiceVariant", json!("truthy")),
+            ("isMultipleChoiceOption", json!(true)),
+            ("ascendancyId", json!("Witch1")),
+            ("in", json!(["00000"])),
+        ] {
+            let mut tampered = data.clone();
+            let row = tampered.nodes.iter_mut().find(|r| r.id == "57141").unwrap();
+            let mut raw: Value = serde_json::from_str(&row.raw).unwrap();
+            raw[invalid.0] = invalid.1;
+            row.raw = raw.to_string();
+            let graph = RouteGraph::with_ascendancy(&tampered, "Ranger", "Ranger3").unwrap();
+            assert!(graph.selected_ascendancy_effects(&s).is_err());
+        }
     }
 }

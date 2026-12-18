@@ -248,3 +248,85 @@ mod tests {
         );
     }
 }
+
+#[cfg(test)]
+mod variant_tests {
+    use super::*;
+
+    #[test]
+    fn saved_explicit_ascendancy_variant_survives_reopen_and_refund() {
+        let release = catalog::default_release();
+        let data = catalog::tree(&release).unwrap();
+        let graph = RouteGraph::with_ascendancy(&data, "Ranger", "Ranger3").unwrap();
+        let directory =
+            std::env::temp_dir().join(format!("exile-ascendancy-variants-{}", std::process::id()));
+        std::fs::create_dir(&directory).unwrap();
+        let path = directory.join("builds.sqlite");
+        let (id, other_id, expected) = {
+            let store = Store::open(&path).unwrap();
+            let build = store
+                .create("Variants", "Ranger", "Pathfinder", false)
+                .unwrap();
+            let other = store
+                .create("Variants", "Ranger", "Deadeye", false)
+                .unwrap();
+            let state = graph.toggle(&RouteState::default(), "49503").unwrap();
+            let state = graph.toggle(&state, "57141").unwrap();
+            let state = graph
+                .set_ascendancy_effect(&state, "57141", Some(56618))
+                .unwrap();
+            assert_eq!(
+                store
+                    .save_route_at(build.id, 0, &state.to_json(), &release)
+                    .unwrap(),
+                1
+            );
+            assert!(
+                store
+                    .save_route_at(other.id, 0, &state.to_json(), &release)
+                    .is_err()
+            );
+            assert!(store.load_route(other.id).unwrap().is_none());
+            let mut invalid = state.clone();
+            invalid.ascendancy_variants.insert("57141".into(), 20710);
+            assert!(
+                store
+                    .save_route_at(build.id, 1, &invalid.to_json(), &release)
+                    .is_err()
+            );
+            assert_eq!(store.load_route(build.id).unwrap().unwrap().0, 1);
+            store.select(other.id).unwrap();
+            (build, other.id, state)
+        };
+        {
+            let store = Store::open(&path).unwrap();
+            let (rev, saved) = store.passive_plan(&id, &release, &Value::Null).unwrap();
+            assert_eq!(saved, expected);
+            assert_eq!(
+                graph
+                    .selected_ascendancy_effects(&saved)
+                    .unwrap()
+                    .get("57141"),
+                Some(&56618)
+            );
+            assert_eq!(store.active().unwrap(), other_id);
+            let refunded = graph.toggle(&saved, "57141").unwrap();
+            assert_eq!(
+                store
+                    .save_route_at(id.id, rev, &refunded.to_json(), &release)
+                    .unwrap(),
+                2
+            );
+            let saved = store.passive_plan(&id, &release, &Value::Null).unwrap().1;
+            assert!(
+                graph
+                    .selected_ascendancy_effects(&saved)
+                    .unwrap()
+                    .is_empty()
+            );
+            assert_eq!(graph.ascendancy_spent(&saved), 1);
+            assert!(store.load_route(other_id).unwrap().is_none());
+        }
+        std::fs::remove_dir_all(directory).unwrap();
+    }
+}

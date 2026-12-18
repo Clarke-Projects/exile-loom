@@ -2445,10 +2445,8 @@ fn page_inner(
                     let current = state.borrow();
                     RouteState {
                         budget: current.budget,
-                        allocated: BTreeSet::new(),
-                        ascendancy: BTreeSet::new(),
                         marks: current.marks.clone(),
-                        attributes: BTreeMap::new(),
+                        ..RouteState::default()
                     }
                 };
                 sync(Ok(reset));
@@ -2959,9 +2957,8 @@ mod tests {
         let state = RouteState {
             budget: Some(3),
             allocated: BTreeSet::from(["44871".to_string()]),
-            ascendancy: BTreeSet::new(),
             marks: BTreeSet::from(["44871".to_string()]),
-            attributes: BTreeMap::new(),
+            ..RouteState::default()
         };
         let bytes = serde_json::to_vec(&state.to_json()).unwrap();
         let back = parse_route_import(&bytes).unwrap();

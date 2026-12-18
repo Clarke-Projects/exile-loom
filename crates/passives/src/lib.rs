@@ -36,6 +36,9 @@ pub struct RouteState {
     pub allocated: BTreeSet<String>,
     /// Allocations on the chosen ascendancy's separate graph.
     pub ascendancy: BTreeSet<String>,
+    /// Explicit effect ID per allocated parent, scoped to this ascendancy.
+    /// No choice is inferred from allocation, order, text, or skill name.
+    pub ascendancy_variants: BTreeMap<String, u32>,
     /// Nodes the owner marked for attention without spending points — the
     /// HTML planner's `state.marks` ("Marked. No points changed."). Marks are
     /// independent of allocation: marking or refunding never removes a mark,
@@ -55,17 +58,30 @@ impl RouteState {
         if !self.ascendancy.is_empty() {
             value["ascendancy"] = serde_json::json!(self.ascendancy);
         }
+        if !self.ascendancy_variants.is_empty() {
+            value["ascendancy_variants"] = Value::Array(
+                self.ascendancy_variants
+                    .iter()
+                    .map(|(node, effect)| serde_json::json!({"node":node,"effect":effect}))
+                    .collect(),
+            );
+        }
         value
     }
     pub fn from_json(v: &Value) -> Result<Self, String> {
         let o = v
             .as_object()
             .filter(|o| {
-                (2..=5).contains(&o.len())
+                (2..=6).contains(&o.len())
                     && o.keys().all(|k| {
                         matches!(
                             k.as_str(),
-                            "budget" | "allocated" | "marks" | "attributes" | "ascendancy"
+                            "budget"
+                                | "allocated"
+                                | "marks"
+                                | "attributes"
+                                | "ascendancy"
+                                | "ascendancy_variants"
                         )
                     })
             })
@@ -138,10 +154,34 @@ impl RouteState {
                 }
             }
         }
+        let mut ascendancy_variants = BTreeMap::new();
+        if let Some(raw) = o.get("ascendancy_variants") {
+            for v in raw.as_array().ok_or("Malformed ascendancy choices.")? {
+                let row = v
+                    .as_object()
+                    .filter(|o| o.len() == 2)
+                    .ok_or("Malformed ascendancy choice.")?;
+                let id = row
+                    .get("node")
+                    .and_then(Value::as_str)
+                    .filter(|id| ascendancy.contains(*id))
+                    .ok_or("Only an allocated ascendancy node can have a variant choice.")?;
+                let effect = row
+                    .get("effect")
+                    .and_then(Value::as_u64)
+                    .and_then(|n| u32::try_from(n).ok())
+                    .filter(|&n| n > 0)
+                    .ok_or("Invalid ascendancy effect ID.")?;
+                if ascendancy_variants.insert(id.to_owned(), effect).is_some() {
+                    return Err("Repeated ascendancy variant choice.".into());
+                }
+            }
+        }
         Ok(Self {
             budget,
             allocated,
             ascendancy,
+            ascendancy_variants,
             marks,
             attributes,
         })
@@ -190,6 +230,7 @@ pub enum Error {
     Budget,
     AscendancyBudget,
     Attribute,
+    AscendancyVariant,
 }
 impl Error {
     pub fn note(self) -> &'static str {
@@ -204,6 +245,9 @@ impl Error {
             Self::NoBudget => "Set your planned point budget first.",
             Self::Budget => "Points must fit your planning budget (123 maximum).",
             Self::AscendancyBudget => "Ascendancy points have a separate limit of 8.",
+            Self::AscendancyVariant => {
+                "Choose an effect belonging to this allocated ascendancy passive."
+            }
             Self::Attribute => "Only an allocated generic attribute passive accepts a choice.",
         }
     }
@@ -411,6 +455,44 @@ impl RouteGraph {
         self.ascendancy.as_ref().map(|g| g.root.as_str())
     }
 
+    /// Exact official effects owned by this variant parent on this graph.
+    pub fn ascendancy_effect_options(&self, parent: &str) -> Option<&BTreeSet<u32>> {
+        self.ascendancy.as_ref()?.variants.get(parent)
+    }
+
+    /// Verified selected effects for this graph. Missing entries mean that no
+    /// choice was recorded; this is not a projection into skill or stat IDs.
+    pub fn selected_ascendancy_effects<'a>(
+        &self,
+        state: &'a RouteState,
+    ) -> Result<&'a BTreeMap<String, u32>, Error> {
+        self.validate(state)?;
+        Ok(&state.ascendancy_variants)
+    }
+
+    pub fn set_ascendancy_effect(
+        &self,
+        state: &RouteState,
+        parent: &str,
+        effect: Option<u32>,
+    ) -> Result<RouteState, Error> {
+        self.validate(state)?;
+        let options = self
+            .ascendancy_effect_options(parent)
+            .filter(|_| state.ascendancy.contains(parent))
+            .ok_or(Error::AscendancyVariant)?;
+        let mut next = state.clone();
+        if let Some(effect) = effect {
+            if !options.contains(&effect) {
+                return Err(Error::AscendancyVariant);
+            }
+            next.ascendancy_variants.insert(parent.to_owned(), effect);
+        } else {
+            next.ascendancy_variants.remove(parent);
+        }
+        Ok(next)
+    }
+
     pub fn ascendancy_spent(&self, state: &RouteState) -> usize {
         self.ascendancy.as_ref().map_or(0, |g| {
             state
@@ -493,6 +575,14 @@ impl RouteGraph {
         if state.allocated.contains(&self.root) || !self.connected(&state.allocated) {
             return Err(Error::Unverified);
         }
+        if state.ascendancy_variants.iter().any(|(id, effect)| {
+            !state.ascendancy.contains(id)
+                || self
+                    .ascendancy_effect_options(id)
+                    .is_none_or(|options| !options.contains(effect))
+        }) {
+            return Err(Error::AscendancyVariant);
+        }
         if !state.ascendancy.is_empty() {
             let graph = self.ascendancy.as_ref().ok_or(Error::Unverified)?;
             if state.ascendancy.contains(&graph.root)
@@ -530,6 +620,7 @@ impl RouteGraph {
                 .ok_or(Error::Blocked)?;
             let mut next = state.clone();
             if next.ascendancy.remove(id) {
+                next.ascendancy_variants.remove(id);
                 if !connected(&graph.adjacency, &graph.root, &next.ascendancy) {
                     return Err(Error::Disconnect);
                 }
