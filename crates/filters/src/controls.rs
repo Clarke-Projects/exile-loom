@@ -531,14 +531,17 @@ pub fn delete_rule(document: &str, from: usize) -> Result<String, Error> {
 /// leveling-section condition: the syntax family has no character-level-relative
 /// or affix-tier conditions (verified against the GGG filter guide), so
 /// AreaLevel is the only leveling tool the form exposes.
-const EDITABLE: [&str; 7] = [
+const MAX_DIRECTIVE_VALUE_BYTES: usize = 4096;
+const EDITABLE: [&str; 9] = [
     "BaseType",
     "Class",
     "ItemLevel",
     "AreaLevel",
+    "Quality",
     "Rarity",
     "Corrupted",
     "Mirrored",
+    "Identified",
 ];
 fn unsupported(name: &str) -> Error {
     Error::Rejected(format!(
@@ -603,6 +606,16 @@ pub fn set_directive(
     if !EDITABLE.contains(&name) {
         return Err(unsupported(name));
     }
+    if value.len() > MAX_DIRECTIVE_VALUE_BYTES {
+        return Err(Error::Rejected(format!(
+            "{name}: condition value exceeds {MAX_DIRECTIVE_VALUE_BYTES} bytes."
+        )));
+    }
+    if value.chars().any(|c| c.is_control() && c != '\t') || comment_start(value).is_some() {
+        return Err(Error::Rejected(format!(
+            "{name}: expected one condition value, without line breaks or inline comments."
+        )));
+    }
     let d = check(document)?;
     let b = find_block(&d, rule_line)?;
     let value = value.trim();
@@ -619,6 +632,14 @@ pub fn set_directive(
         .find(|x| x.severity == Severity::Error)
     {
         return Err(Error::Rejected(format!("{name}: {}", e.message)));
+    }
+    if !matches!(
+        probe.blocks(),
+        [block] if matches!(block.directives.as_slice(), [directive] if directive.name == name)
+    ) {
+        return Err(Error::Rejected(format!(
+            "{name}: expected exactly one matching condition."
+        )));
     }
     let existing: Vec<usize> = b
         .directives
@@ -872,6 +893,39 @@ mod tests {
         ));
         assert_eq!(move_rule(clean, 1, 1).unwrap(), clean);
     }
+    #[test]
+    fn typed_conditions_are_bounded_and_roundtrip_cleanly() {
+        let start =
+            "\u{feff}Show\r\n    Quality >= 12 # native comment\r\n    Continue\r\nHide\r\n";
+        let with_identified = set_directive(start, 1, "Identified", "False").unwrap();
+        assert_eq!(
+            with_identified,
+            start.replace("    Continue", "    Identified False\r\n    Continue")
+        );
+        let updated = set_directive(&with_identified, 1, "Quality", "<= 25").unwrap();
+        assert_eq!(updated, with_identified.replace(">= 12", "<= 25"));
+        assert_eq!(
+            remove_directive(&updated, 1, "Identified").unwrap(),
+            start.replace(">= 12", "<= 25")
+        );
+        for value in ["False\n", "False\r", "False # comment", "False\0"] {
+            assert!(matches!(
+                set_directive(start, 1, "Identified", value),
+                Err(Error::Rejected(_))
+            ));
+        }
+        let over_limit = "x".repeat(MAX_DIRECTIVE_VALUE_BYTES + 1);
+        assert!(matches!(
+            set_directive(start, 1, "BaseType", &over_limit),
+            Err(Error::Rejected(_))
+        ));
+        assert!(
+            set_directive(start, 1, "BaseType", "== \"Test # exact name\"")
+                .unwrap()
+                .contains("Test # exact name")
+        );
+    }
+
     #[test]
     fn rule_condition_edits_are_validated_and_lossless() {
         let source = "\u{feff}# header\r\nShow # keep\r\n  BaseType == \"Clasped Sceptre\" # pinned\r\n  Rarity Normal\r\n  Continue\r\nHide\r\n  Rarity Rare";

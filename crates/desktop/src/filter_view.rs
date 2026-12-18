@@ -975,6 +975,14 @@ mod tests {
             .downcast::<gtk::DropDown>()
             .unwrap();
         ar_mode.set_selected(1); // Set — the spin's default 65 applies as-is
+        let quality = named(&all, "filter-rule-quality-mode")
+            .downcast::<gtk::DropDown>()
+            .unwrap();
+        quality.set_selected(1);
+        let identified = named(&all, "filter-rule-identified")
+            .downcast::<gtk::DropDown>()
+            .unwrap();
+        identified.set_selected(2);
         named(&all, "filter-rule-apply-conditions");
         button(&all, "Apply rule conditions").emit_clicked();
         let text = buffer_text(&source);
@@ -985,6 +993,10 @@ mod tests {
         assert!(text.contains("BaseType == \"Bone Wand\""));
         assert!(text.contains("Rarity Normal"));
         assert!(text.contains("AreaLevel >= 65"));
+        assert!(text.contains("Quality >= 20"));
+        assert!(text.contains("Identified False"));
+        assert_eq!(quality.selected(), 1);
+        assert_eq!(identified.selected(), 2);
         // The form now reflects the selected rule after the refresh.
         let vis = named(&all, "filter-rule-visibility")
             .downcast::<gtk::DropDown>()

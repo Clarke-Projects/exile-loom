@@ -612,6 +612,18 @@ pub fn panel(
     let ar_value = spin(1., 100., 65.);
     ar_value.set_widget_name("filter-rule-arealevel");
     ar_value.update_property(&[gtk::accessible::Property::Label("Area level value")]);
+    let quality_mode = choices(&cmodes, "Quality edit action");
+    quality_mode.set_widget_name("filter-rule-quality-mode");
+    let quality_op = choices(&[">=", "=", "<="], "Quality operator");
+    quality_op.set_widget_name("filter-rule-quality-op");
+    let quality = spin(0., 100., 20.);
+    quality.set_widget_name("filter-rule-quality");
+    quality.update_property(&[gtk::accessible::Property::Label("Quality value")]);
+    let identified = choices(
+        &["Keep existing", "True", "False", "Remove"],
+        "Identified condition",
+    );
+    identified.set_widget_name("filter-rule-identified");
     let rar_mode = choices(&cmodes, "Rarity edit action");
     rar_mode.set_widget_name("filter-rule-rarity-mode");
     let rar_box = gtk::Box::new(gtk::Orientation::Horizontal, 7);
@@ -667,6 +679,20 @@ pub fn panel(
         ),
         (6, "Corrupted", vec![cor.upcast_ref::<gtk::Widget>()]),
         (7, "Mirrored", vec![mir.upcast_ref::<gtk::Widget>()]),
+        (
+            8,
+            "Identified",
+            vec![identified.upcast_ref::<gtk::Widget>()],
+        ),
+        (
+            9,
+            "Quality",
+            vec![
+                quality_mode.upcast_ref::<gtk::Widget>(),
+                quality_op.upcast_ref::<gtk::Widget>(),
+                quality.upcast_ref(),
+            ],
+        ),
     ] {
         cgrid.attach(&label(title), 0, r, 1, 1);
         for (i, w) in widgets.into_iter().enumerate() {
@@ -708,6 +734,12 @@ pub fn panel(
             mir.clone(),
         );
         let (ar_mode, ar_op, ar_value) = (ar_mode.clone(), ar_op.clone(), ar_value.clone());
+        let (quality_mode, quality_op, quality, identified) = (
+            quality_mode.clone(),
+            quality_op.clone(),
+            quality.clone(),
+            identified.clone(),
+        );
         apply_conditions.connect_clicked(move |_| {
             let Some(l) = list.upgrade() else { return };
             if rules.borrow().is_empty() {
@@ -764,45 +796,31 @@ pub fn panel(
                     Edit::Keep => {}
                 }
             }
-            match explicit(&il_mode, ()) {
-                Edit::Apply(_) => {
-                    let op = [">=", "=", "<="]
-                        .get(il_op.selected() as usize)
-                        .copied()
-                        .unwrap_or(">=");
-                    let r = set_directive(
-                        &doc,
-                        line,
-                        "ItemLevel",
-                        &format!("{op} {}", il_value.value_as_int()),
-                    );
-                    attempt(&mut failed, &mut doc, r);
+            for (name, mode, condition, value) in [
+                ("ItemLevel", &il_mode, &il_op, &il_value),
+                ("AreaLevel", &ar_mode, &ar_op, &ar_value),
+                ("Quality", &quality_mode, &quality_op, &quality),
+            ] {
+                match explicit(mode, ()) {
+                    Edit::Apply(_) => {
+                        let op = [">=", "=", "<="]
+                            .get(condition.selected() as usize)
+                            .copied()
+                            .unwrap_or(">=");
+                        let r = set_directive(
+                            &doc,
+                            line,
+                            name,
+                            &format!("{op} {}", value.value_as_int()),
+                        );
+                        attempt(&mut failed, &mut doc, r);
+                    }
+                    Edit::Remove => {
+                        let r = remove_directive(&doc, line, name);
+                        attempt(&mut failed, &mut doc, r);
+                    }
+                    Edit::Keep => {}
                 }
-                Edit::Remove => {
-                    let r = remove_directive(&doc, line, "ItemLevel");
-                    attempt(&mut failed, &mut doc, r);
-                }
-                Edit::Keep => {}
-            }
-            match explicit(&ar_mode, ()) {
-                Edit::Apply(_) => {
-                    let op = [">=", "=", "<="]
-                        .get(ar_op.selected() as usize)
-                        .copied()
-                        .unwrap_or(">=");
-                    let r = set_directive(
-                        &doc,
-                        line,
-                        "AreaLevel",
-                        &format!("{op} {}", ar_value.value_as_int()),
-                    );
-                    attempt(&mut failed, &mut doc, r);
-                }
-                Edit::Remove => {
-                    let r = remove_directive(&doc, line, "AreaLevel");
-                    attempt(&mut failed, &mut doc, r);
-                }
-                Edit::Keep => {}
             }
             match explicit(&rar_mode, ()) {
                 Edit::Apply(_) => {
@@ -828,7 +846,11 @@ pub fn panel(
                 }
                 Edit::Keep => {}
             }
-            for (dd, name) in [(&cor, "Corrupted"), (&mir, "Mirrored")] {
+            for (dd, name) in [
+                (&cor, "Corrupted"),
+                (&mir, "Mirrored"),
+                (&identified, "Identified"),
+            ] {
                 match dd.selected() {
                     1 => {
                         let r = set_directive(&doc, line, name, "True");
@@ -836,6 +858,10 @@ pub fn panel(
                     }
                     2 => {
                         let r = set_directive(&doc, line, name, "False");
+                        attempt(&mut failed, &mut doc, r);
+                    }
+                    3 if name == "Identified" => {
+                        let r = remove_directive(&doc, line, name);
                         attempt(&mut failed, &mut doc, r);
                     }
                     _ => {}
@@ -872,6 +898,10 @@ pub fn panel(
             ar_mode.set_selected(0);
             ar_op.set_selected(0);
             ar_value.set_value(65.);
+            quality_mode.set_selected(0);
+            quality_op.set_selected(0);
+            quality.set_value(20.);
+            identified.set_selected(0);
             rar_mode.set_selected(0);
             for c in rarity_checks.iter() {
                 c.set_active(false);
@@ -912,9 +942,10 @@ pub fn panel(
                     entry.set_text(&vals[0]);
                 }
             }
-            for (name, mode, op_widget, value) in [
-                ("ItemLevel", &il_mode, &il_op, &il_value),
-                ("AreaLevel", &ar_mode, &ar_op, &ar_value),
+            for (name, mode, op_widget, value, minimum) in [
+                ("ItemLevel", &il_mode, &il_op, &il_value, 1),
+                ("AreaLevel", &ar_mode, &ar_op, &ar_value, 1),
+                ("Quality", &quality_mode, &quality_op, &quality, 0),
             ] {
                 let Some(d) = b.directives.iter().find(|x| x.name == name) else {
                     continue;
@@ -927,7 +958,7 @@ pub fn panel(
                 if let (Some(o), [v]) = (parsed, vals)
                     && matches!(o, ">=" | "=" | "<=")
                     && let Ok(n) = v.parse::<i32>()
-                    && (1..=100).contains(&n)
+                    && (minimum..=100).contains(&n)
                 {
                     mode.set_selected(1);
                     op_widget.set_selected(match o {
@@ -954,7 +985,11 @@ pub fn panel(
                     }
                 }
             }
-            for (d_name, dd) in [("Corrupted", &cor), ("Mirrored", &mir)] {
+            for (d_name, dd) in [
+                ("Corrupted", &cor),
+                ("Mirrored", &mir),
+                ("Identified", &identified),
+            ] {
                 let Some(d) = b.directives.iter().find(|x| x.name == d_name) else {
                     continue;
                 };
