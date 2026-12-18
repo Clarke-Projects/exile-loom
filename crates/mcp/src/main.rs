@@ -230,9 +230,12 @@ fn tools(lookup: bool, without_calculations: bool, builds: bool) -> Value {
             "Submit a complete loot-filter replacement proposal to the owner's inbox. The owner approves or rejects it in the app; nothing is applied without that approval. Filter auto-approval is deliberately not wired yet; applying keeps a .bak backup and swaps the text atomically.",
             json!({"target":{"type":"string","minLength":1},"text":{"type":"string"},"agent_note":{"type":"string","maxLength":500}}),
             json!(["target","text"]), false));
-        list.push(tool("get_filter_proposal",
+        list.push(tool(
+            "get_filter_proposal",
             "Read a filter proposal's status, target, recorded validation and the owner decision.",
-            json!({"proposal_id":{"type":"string","minLength":1,"maxLength":96}}), json!(["proposal_id"])));
+            json!({"proposal_id":{"type":"string","minLength":1,"maxLength":96}}),
+            json!(["proposal_id"]),
+        ));
     }
     json!({"tools":list})
 }
@@ -462,19 +465,40 @@ impl Server {
                     }
                     Some("validate_filter") if self.builds_ready() => {
                         if !only(&a, &["target", "text"]) {
-                            return Some(err(id, -32602, "validate_filter accepts only: target, text."));
+                            return Some(err(
+                                id,
+                                -32602,
+                                "validate_filter accepts only: target, text.",
+                            ));
                         }
                         let target = a["target"].as_str().unwrap_or_default();
-                        tool_result(json!({"validation": builds::filter_proposals::validate_filter_text(a["text"].as_str().unwrap_or_default()),
+                        tool_result(
+                            json!({"validation": builds::filter_proposals::validate_filter_text(a["text"].as_str().unwrap_or_default()),
                             "target_exists": std::fs::metadata(target).map(|m| m.is_file()).unwrap_or(false),
-                            "note": "Dry run: nothing was written. lint_errors > 0 will be shown to the owner as warnings on the proposal."}))
+                            "note": "Dry run: nothing was written. lint_errors > 0 will be shown to the owner as warnings on the proposal."}),
+                        )
                     }
                     Some("propose_filter") if self.builds_ready() => {
                         if !only(&a, &["target", "text", "agent_note"]) {
-                            return Some(err(id, -32602, "propose_filter accepts only: target, text, agent_note."));
+                            return Some(err(
+                                id,
+                                -32602,
+                                "propose_filter accepts only: target, text, agent_note.",
+                            ));
                         }
-                        let dir = builds::filter_proposals::inbox_dir(self.builds_db.as_ref().unwrap());
-                        match builds::filter_proposals::submit_filter(&dir, &Value::Object(a.clone()), &self.client) {
+                        let dir =
+                            builds::filter_proposals::inbox_dir(self.builds_db.as_ref().unwrap());
+                        // The tool stamps the protocol fields; clients send
+                        // target/text/agent_note only (matching the input
+                        // schema registered above).
+                        let mut spec = a.clone();
+                        spec.insert("schema".into(), json!(builds::filter_proposals::SCHEMA));
+                        spec.insert("kind".into(), json!("filter"));
+                        match builds::filter_proposals::submit_filter(
+                            &dir,
+                            &Value::Object(spec),
+                            &self.client,
+                        ) {
                             Ok(doc) => tool_result(json!({"proposal": doc,
                                 "next": "The owner sees this proposal under Builds · Proposals and approves or rejects it in the app. Applying swaps the filter text atomically and keeps a .bak."})),
                             Err(e) => tool_error(&e),
@@ -482,12 +506,23 @@ impl Server {
                     }
                     Some("get_filter_proposal") if self.builds_ready() => {
                         if !only(&a, &["proposal_id"]) {
-                            return Some(err(id, -32602, "get_filter_proposal accepts only: proposal_id."));
+                            return Some(err(
+                                id,
+                                -32602,
+                                "get_filter_proposal accepts only: proposal_id.",
+                            ));
                         }
-                        let dir = builds::filter_proposals::inbox_dir(self.builds_db.as_ref().unwrap());
-                        match builds::filter_proposals::get(&dir, a["proposal_id"].as_str().unwrap_or_default()) {
+                        let dir =
+                            builds::filter_proposals::inbox_dir(self.builds_db.as_ref().unwrap());
+                        match builds::filter_proposals::get(
+                            &dir,
+                            a["proposal_id"].as_str().unwrap_or_default(),
+                        ) {
                             Ok(Some(doc)) => tool_result(json!({"proposal": doc})),
-                            Ok(None) => tool_error(&format!("Proposal \"{}\" does not exist.", a["proposal_id"].as_str().unwrap_or(""))),
+                            Ok(None) => tool_error(&format!(
+                                "Proposal \"{}\" does not exist.",
+                                a["proposal_id"].as_str().unwrap_or("")
+                            )),
                             Err(e) => tool_error(&e),
                         }
                     }
