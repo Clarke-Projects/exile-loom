@@ -262,6 +262,27 @@ fn restored(db: &Connection, build: i64) -> Result<bool> {
         [build], |row| row.get(0),
     )?)
 }
+/// A field retains its provenance; inherited rows are never exact observations.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum CaptureField<T> {
+    Unrecorded,
+    Displayed(T),
+    Entered(T),
+}
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ScopedCaptureGroup {
+    pub original_id: String,
+    pub skill: CaptureField<String>,
+    pub level: CaptureField<u64>,
+    pub sockets: Vec<CaptureField<Option<String>>>,
+}
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ScopedGemCapture {
+    pub source_sha256: String,
+    pub set: WeaponSet,
+    pub groups: Vec<ScopedCaptureGroup>,
+}
+
 impl Store {
     /// Only the bundled plan and explicit copies/restores of its edited in-game record.
     pub fn captured_gem_groups(&self, build: i64, set: WeaponSet) -> Result<Vec<Value>> {
@@ -269,6 +290,82 @@ impl Store {
             return Err("This build has no in-game gem record.".into());
         }
         render(set, &stored(&self.db, build, set)?)
+    }
+    pub fn scoped_gem_capture(&self, build: i64, set: WeaponSet) -> Result<ScopedGemCapture> {
+        if (build == 0 && !self.example_visible()?) || (build != 0 && !restored(&self.db, build)?) {
+            return Err("This build has no in-game gem record.".into());
+        }
+        let edits = stored(&self.db, build, set)?;
+        let rows = render(set, &edits)?;
+        let groups = baseline(set)
+            .iter()
+            .zip(rows)
+            .enumerate()
+            .map(|(i, (source, row))| {
+                use CaptureField::{Displayed, Entered, Unrecorded};
+                let edit = &edits[i.to_string()];
+                let local = source["captureSet"] == set.label()
+                    && source["recordedOutsideSet"] != true
+                    && exact(source);
+                let changed = !edit["active"].is_null();
+                let skill = if changed {
+                    Entered(id(&row).to_owned())
+                } else if local {
+                    Displayed(id(source).to_owned())
+                } else {
+                    Unrecorded
+                };
+                let level = match row["lv"].as_u64() {
+                    Some(lv) if changed => Entered(lv),
+                    Some(lv) if local && row["levelKind"] == "displayed_effective" => Displayed(lv),
+                    _ => Unrecorded,
+                };
+                let local_sockets = id(&row) == id(source)
+                    && local
+                    && source["socketCaptureSet"] == set.label()
+                    && source["inheritedSockets"] != true;
+                let rows = row["links"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .enumerate()
+                    .map(|(j, link)| {
+                        let socket_edit = edit["sockets"].get(j.to_string());
+                        match socket_edit {
+                            Some(v) if v.is_null() => Entered(None),
+                            Some(_) if exact(link) => Entered(Some(id(link).to_owned())),
+                            _ if local_sockets && exact(link) => {
+                                Displayed(Some(id(link).to_owned()))
+                            }
+                            _ if local_sockets
+                                && link.is_null()
+                                && source["capacityKnown"] == true =>
+                            {
+                                Displayed(None)
+                            }
+                            _ => Unrecorded,
+                        }
+                    })
+                    .collect::<Vec<_>>();
+                let mut sockets = rows;
+                if source["capacityKnown"] == true
+                    && let Some(cap) = source["cap"].as_u64().filter(|n| *n <= 10)
+                {
+                    sockets.resize(sockets.len().max(cap as usize), Unrecorded);
+                }
+                ScopedCaptureGroup {
+                    original_id: id(source).to_owned(),
+                    skill,
+                    level,
+                    sockets,
+                }
+            })
+            .collect();
+        Ok(ScopedGemCapture {
+            source_sha256: SOURCE_SHA.clone(),
+            set,
+            groups,
+        })
     }
     pub fn edit_captured_gem(
         &self,
