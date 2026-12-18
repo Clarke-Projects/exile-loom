@@ -32,6 +32,15 @@ cd exile-loom
 
 Then launch **Exile Loom** from the application launcher.
 
+**AppImage — no build required.** A single file bundling the app, the MCP server, and the checksum-verified dataset. Download `ExileLoom-x86_64.AppImage` from the [releases page](https://github.com/Clarke-Projects/exile-loom/releases), then:
+
+```sh
+chmod +x ExileLoom-x86_64.AppImage
+./ExileLoom-x86_64.AppImage
+```
+
+Shelly users can install it via *AppImage → Lokale installieren* so it is managed and uninstalled like any other package. To build it yourself from a staged install: `./tools/make-appimage.sh` — it fetches linuxdeploy and appimagetool on first use and prints `dist/ExileLoom-x86_64.AppImage` with its SHA-256.
+
 **Development runs** (instead of an install):
 
 ```sh

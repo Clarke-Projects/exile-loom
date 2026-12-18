@@ -37,7 +37,10 @@ fi
 
 cp "$FLATPAK/io.github.demonmagus.Planner.desktop" "$FILES/"
 cp "$FLATPAK/io.github.demonmagus.Planner.metainfo.xml" "$FILES/"
-cp "$ROOT/assets/branding/planner.svg" "$FILES/icon.svg"
+# Official app icon (APP_ID-named file first; planner.svg is the fallback).
+FLATPAK_ICON="$ROOT/assets/branding/io.github.demonmagus.Planner.svg"
+[ -f "$FLATPAK_ICON" ] || FLATPAK_ICON="$ROOT/assets/branding/planner.svg"
+cp "$FLATPAK_ICON" "$FILES/icon.svg"
 
 echo "Staged flatpak/files/ from $PREFIX:"
 du -sh "$FILES" | cut -f1
