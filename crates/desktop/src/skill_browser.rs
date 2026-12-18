@@ -302,6 +302,12 @@ pub(super) fn damage_headline(r: &SkillReport) -> Option<String> {
         }
     } else if matches!(p.kind, Basis::BaseReference) {
         format!("{} base hit range", low_high(p.minimum, p.maximum))
+    } else if p.kind == Basis::DraftSubtotal {
+        // A sparse exact-rank curve can leave only an alternate hit. Keep the
+        // stat-set label on the chip so a conditional hit is never headlined
+        // as if it were the ordinary projectile.
+        let component = p.name.strip_suffix(" · weapon-base hit").unwrap_or(&p.name);
+        format!("{component}: {} / hit", low_high(p.minimum, p.maximum))
     } else {
         format!("{} damage / hit", low_high(p.minimum, p.maximum))
     })
@@ -2095,6 +2101,22 @@ mod socket_geometry_tests {
                 cases.push((b, compact, if compact { 22 } else { 24 }));
             }
         }
+        let conditional = "Vs Frozen: 1,429–2,858 / hit";
+        let conditional_art = empty_socket(true, "Conditional skill badge", 21);
+        let conditional_header = gem_header(
+            &conditional_art,
+            "Fragmentation Rounds",
+            "Base level 20",
+            Some(conditional),
+        );
+        let value_label = conditional_header
+            .last_child()
+            .unwrap()
+            .last_child()
+            .unwrap()
+            .downcast::<gtk::Label>()
+            .unwrap();
+        body.append(&conditional_header);
         let draft_button = gtk::Button::new();
         let badge = empty_socket(true, "Empty support socket", 21);
         install_socket_control(&draft_button, &badge, "Empty support\nsocket", false);
@@ -2126,6 +2148,11 @@ mod socket_geometry_tests {
                 assert!(b.height() > edge, "the label really forced a tall row");
             }
         }
+        assert_eq!(conditional_art.width(), conditional_art.height());
+        assert_eq!(value_label.text(), conditional);
+        let (text_width, text_height) = value_label.layout().pixel_size();
+        assert!(text_width <= value_label.width() && text_height <= value_label.height());
+        assert!(!value_label.layout().is_ellipsized());
         w.close();
     }
 }
@@ -2272,6 +2299,29 @@ mod shared_calculation_tests {
         assert!(line.contains("6.000 s base cooldown"), "{line}");
         assert!(line.contains("1 stored use"), "{line}");
         assert!(!line.contains("DPS") && !line.contains("hits/s"), "{line}");
+    }
+
+    #[test]
+    fn subtotal_headline_names_the_only_supported_alternate() {
+        let equipment = [json!({
+            "name": "Crossbow test", "slot": "main", "category": "Crossbows",
+            "catalog_base_units": true, "craft_exact": true,
+            "properties": {"physical_damage_min": 100, "physical_damage_max": 200},
+            "craft_stats": [["attack_skill_gem_level_+", 5]]
+        })];
+        let report = calc::damage::draft_from_equipment(
+            "Metadata/Items/Gem/SkillGemFragmentationRounds",
+            Some(20),
+            &[],
+            None,
+            &equipment,
+        )
+        .unwrap();
+        assert_eq!(report.effective_level, 25);
+        assert_eq!(report.parts.len(), 1);
+        let headline = damage_headline(&report).unwrap();
+        assert!(headline.starts_with("Vs Frozen: "), "{headline}");
+        assert!(headline.ends_with(" / hit") && !headline.contains("DPS"));
     }
 
     #[test]
