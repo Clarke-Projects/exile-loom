@@ -1452,6 +1452,65 @@ mod tests {
 
     #[test]
     #[ignore = "requires a local GTK display"]
+    fn native_unique_roll_starts_empty_saves_exact_value_and_clears_after_reopen() {
+        gtk::init().unwrap();
+        let db = Rc::new(Store::memory().unwrap());
+        let build = db
+            .create("Independent unique QA", "Monk", "Invoker", false)
+            .unwrap();
+        let path = catalog::default_release();
+        let open = || {
+            let ctrl = Controller::open(&build, &path, db.clone(), Rc::new(|_| {})).unwrap();
+            let p = page(build.clone(), ctrl, None, None);
+            let win = gtk::Window::builder()
+                .child(&p)
+                .default_width(1280)
+                .default_height(900)
+                .build();
+            crate::build_view::install_theme(&win);
+            win.present();
+            wait::<gtk::ToggleButton>(&p, "overview-slot-boots").emit_clicked();
+            (p, win)
+        };
+        let (p, win) = open();
+        let query = wait::<gtk::SearchEntry>(&p, "inline-item-search");
+        query.set_text("Bones of Ullr");
+        query.emit_by_name::<()>("activate", &[]);
+        let choose = wait::<gtk::Button>(&p, "inline-use-item");
+        assert!(choose.is_sensitive());
+        choose.emit_clicked();
+        let entry = wait::<gtk::Entry>(&p, "inline-unique-roll-value");
+        assert_eq!(entry.text(), "");
+        let save = wait::<gtk::Button>(&p, "inline-unique-roll-save");
+        assert!(!save.is_sensitive());
+        entry.set_text("31");
+        assert!(!save.is_sensitive());
+        entry.set_text("23");
+        assert!(save.is_sensitive());
+        save.emit_clicked();
+        let (_, workspace) = db.load_workspace(build.id, &path).unwrap().unwrap();
+        assert_eq!(workspace.to_json()["unique_rolls"][0]["value"], 23);
+        assert!(has_text(&p, "Exact roll recorded."));
+        capture(&win, "current-unique-roll");
+        win.close();
+
+        let (p, win) = open();
+        assert_eq!(
+            wait::<gtk::Entry>(&p, "inline-unique-roll-value").text(),
+            "23"
+        );
+        wait::<gtk::Button>(&p, "inline-unique-roll-clear").emit_clicked();
+        let (_, workspace) = db.load_workspace(build.id, &path).unwrap().unwrap();
+        assert!(workspace.to_json().get("unique_rolls").is_none());
+        assert_eq!(
+            wait::<gtk::Entry>(&p, "inline-unique-roll-value").text(),
+            ""
+        );
+        win.close();
+    }
+
+    #[test]
+    #[ignore = "requires a local GTK display"]
     fn native_runeforged_inline_equipment_matches_html_actions() {
         gtk::init().unwrap();
         let db = Rc::new(Store::memory().unwrap());

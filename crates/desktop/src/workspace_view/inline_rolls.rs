@@ -23,10 +23,11 @@ pub(super) fn pane(
     changed: Rc<dyn Fn()>,
 ) -> gtk::Box {
     let host = vertical(7);
+    if id.starts_with("unique:") {
+        return unique_pane(&host, ctrl, slot, id, changed);
+    }
     if !super::supported_ordinary(&ctrl, &id) {
-        host.append(&note(if id.starts_with("unique:") {
-            "Unique item · no ordinary prefixes or suffixes. The preview shows the verified template, not selected unique rolls."
-        }else{"No verified ordinary affix pool for this item."}));
+        host.append(&note("No verified ordinary affix pool for this item."));
         return host;
     }
     let set = ctrl.snapshot().weapon_view;
@@ -100,6 +101,135 @@ pub(super) fn pane(
         });
     }
     host
+}
+
+fn unique_pane(
+    host: &gtk::Box,
+    ctrl: Controller,
+    slot: Slot,
+    id: String,
+    changed: Rc<dyn Fn()>,
+) -> gtk::Box {
+    let source = super::Catalog::new(ctrl.release());
+    let workspace = ctrl.snapshot();
+    let set = workspace.weapon_view;
+    let fields = workspace.unique_roll_fields(slot, &source);
+    if fields.is_empty() {
+        host.append(&note(
+            "No verified editable rolls for this unique. The preview shows only its template.",
+        ));
+        return host.clone();
+    }
+    host.append(&styled("Current unique rolls", "panel-title"));
+    host.append(&note("Enter the exact roll shown on your current-version item. Leave legacy or unknown rolls unrecorded."));
+    for (field, selected) in fields {
+        let form = vertical(5);
+        form.append(&label(field.line));
+        let row = crate::skill_layout::Rows::wrap(false);
+        let value = gtk::Entry::new();
+        value.set_widget_name("inline-unique-roll-value");
+        value.set_width_chars(10);
+        value.set_input_purpose(gtk::InputPurpose::Digits);
+        let range = format!("{}–{}", field.min, field.max);
+        value.set_placeholder_text(Some(&range));
+        value.update_property(&[gtk::accessible::Property::Label(field.line)]);
+        if let Some(selected) = selected {
+            value.set_text(&selected.to_string());
+        }
+        let save = gtk::Button::with_label("Save current roll");
+        save.set_widget_name("inline-unique-roll-save");
+        let clear = gtk::Button::with_label("Clear recorded roll");
+        clear.set_widget_name("inline-unique-roll-clear");
+        clear.set_sensitive(selected.is_some());
+        let status = note(if selected.is_some() {
+            "Exact roll recorded."
+        } else {
+            "Roll not recorded."
+        });
+        let parse = move |e: &gtk::Entry| {
+            e.text()
+                .trim()
+                .parse::<i64>()
+                .ok()
+                .filter(|n| (field.min..=field.max).contains(n))
+        };
+        save.set_sensitive(parse(&value).is_some());
+        value.connect_changed({
+            let save = save.downgrade();
+            move |entry| {
+                if let Some(save) = save.upgrade() {
+                    save.set_sensitive(parse(entry).is_some());
+                }
+            }
+        });
+        let commit = {
+            let (ctrl, id, changed, status, value, clear) = (
+                ctrl.clone(),
+                id.clone(),
+                changed.clone(),
+                status.downgrade(),
+                value.downgrade(),
+                clear.downgrade(),
+            );
+            move |amount| {
+                if super::equipped_id(&ctrl, slot).as_deref() != Some(&id)
+                    || (matches!(slot, Slot::MainHand | Slot::OffHand)
+                        && ctrl.snapshot().weapon_view != set)
+                {
+                    if let Some(status) = status.upgrade() {
+                        status.set_text("The item or weapon set changed. Select the slot again.");
+                    }
+                    return;
+                }
+                match ctrl
+                    .edit(|w, r| w.set_unique_roll(slot, field.variant, field.modifier, amount, r))
+                {
+                    Ok(()) => {
+                        if let Some(status) = status.upgrade() {
+                            status.set_text(if amount.is_some() {
+                                "Exact roll recorded."
+                            } else {
+                                "Roll not recorded."
+                            });
+                        }
+                        if let Some(clear) = clear.upgrade() {
+                            clear.set_sensitive(amount.is_some());
+                        }
+                        if amount.is_none()
+                            && let Some(value) = value.upgrade()
+                        {
+                            value.set_text("");
+                        }
+                        changed();
+                    }
+                    Err(e) => {
+                        if let Some(status) = status.upgrade() {
+                            status.set_text(&e.to_string());
+                        }
+                    }
+                }
+            }
+        };
+        save.connect_clicked({
+            let commit = commit.clone();
+            let value = value.downgrade();
+            move |_| {
+                if let Some(value) = value.upgrade()
+                    && let Some(n) = parse(&value)
+                {
+                    commit(Some(n));
+                }
+            }
+        });
+        clear.connect_clicked(move |_| commit(None));
+        row.add(&value);
+        row.add(&save);
+        row.add(&clear);
+        form.append(&row);
+        form.append(&status);
+        host.append(&form);
+    }
+    host.clone()
 }
 
 struct Editor {
