@@ -294,6 +294,7 @@ struct Entry {
 }
 #[derive(Clone, Debug)]
 pub struct Pool {
+    corruption_sources: Result<Vec<CorruptionSource>, String>,
     pub base_id: String,
     pub base_name: String,
     pub category: String,
@@ -521,6 +522,7 @@ impl Pool {
             return Err("No ordinary native mod pool available".into());
         }
         Ok(Self {
+            corruption_sources: load_corruption_sources(release, &tags).map_err(|e| e.to_string()),
             base_id: base_id.into(),
             base_name,
             category,
@@ -926,6 +928,132 @@ pub fn hazard_evidence(pool: &Pool, hazard: Hazard) -> HazardEvidence {
         unverified,
     }
 }
+/// Version-pinned modifier record, not a confirmed currency outcome.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct CorruptionSource {
+    pub id: String,
+    pub text: String,
+    pub required_level: u16,
+    pub matching_tag: String,
+    pub stats: Vec<RollBound>,
+}
+
+fn load_corruption_sources(
+    release: &Path,
+    tags: &BTreeSet<&str>,
+) -> Result<Vec<CorruptionSource>, LoadError> {
+    let source = ro(&release.join("special-mods.sqlite"))?;
+    let mut statement = source.prepare(
+        "SELECT id,name,detail_json FROM entries WHERE category='Corrupted' ORDER BY id",
+    )?;
+    let mut out = Vec::new();
+    for row in statement.query_map([], |r| {
+        Ok((
+            r.get::<_, String>(0)?,
+            r.get::<_, String>(1)?,
+            r.get::<_, String>(2)?,
+        ))
+    })? {
+        let (id, text, json) = row?;
+        let detail: Value = serde_json::from_str(&json)?;
+        if detail["generation"] != "corrupted" {
+            return Err("Corrupted source category metadata changed".into());
+        }
+        if detail["domain"] != "item" || positive_tag(&detail, tags) != Eligibility::Positive {
+            continue;
+        }
+        let matching_tag = detail["weights"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|row| row["tag"].as_str())
+            .find(|tag| tags.contains(tag))
+            .ok_or("Missing positive tag match")?;
+        // A broad default row cannot establish even a class-specific reference
+        // (the pinned table includes Jewel rows with a positive default).
+        if matching_tag == "default" {
+            continue;
+        }
+        let required_level = detail["itemLevel"]
+            .as_u64()
+            .and_then(|n| u16::try_from(n).ok())
+            .ok_or("Missing corrupted source item level")?;
+        let stats = bounds(&detail)
+            .filter(|b| !b.is_empty())
+            .ok_or("Missing corrupted source native stat bounds")?;
+        out.push(CorruptionSource {
+            id,
+            text,
+            required_level,
+            matching_tag: matching_tag.into(),
+            stats,
+        });
+    }
+    Ok(out)
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum HazardScope<'a> {
+    Blocked(String),
+    Unverified(&'static str),
+    CorruptionReferences(Vec<&'a CorruptionSource>),
+}
+
+/// Known target restrictions and possibly relevant source rows, without
+/// inferring currency applicability, branch membership, probabilities or effects.
+pub fn inspect_hazard<'a>(pool: &'a Pool, item: &Item, hazard: Hazard) -> HazardScope<'a> {
+    if pool.base_id != item.base_id {
+        return HazardScope::Blocked(Block::BaseMismatch.to_string());
+    }
+    if !(1..=100).contains(&item.item_level) {
+        return HazardScope::Blocked(Block::InvalidItemLevel.to_string());
+    }
+    if item.mirrored {
+        return HazardScope::Blocked("Mirrored targets are not inspected or simulated.".into());
+    }
+    if item.special_or_unknown_state {
+        return HazardScope::Blocked(Block::SpecialOrUnknownState.to_string());
+    }
+    match hazard {
+        Hazard::Vaal | Hazard::Chance if item.corrupted => HazardScope::Blocked(
+            "Already corrupted: this ordinary-currency scenario is blocked.".into(),
+        ),
+        Hazard::Chance if item.rarity != Rarity::Normal => {
+            HazardScope::Blocked("Orb of Chance requires a Normal item.".into())
+        }
+        Hazard::Architect if !item.corrupted => HazardScope::Blocked(
+            "Architect's Orb requires a corrupted equipment item or jewel.".into(),
+        ),
+        Hazard::Chance => match occupation(pool, item) {
+            Ok(_) => HazardScope::Unverified(
+                "The base-specific Chance target list and restrictions are not pinned.",
+            ),
+            Err(block) => HazardScope::Blocked(block.to_string()),
+        },
+        Hazard::Architect => HazardScope::Unverified(
+            "The exact corrupted target state and permitted Architect branches are not pinned.",
+        ),
+        Hazard::Vaal if item.rarity == Rarity::Unique => HazardScope::Unverified(
+            "The exact Unique variant and its corruption restrictions are not represented.",
+        ),
+        Hazard::Vaal => {
+            if let Err(block) = occupation(pool, item) {
+                return HazardScope::Blocked(block.to_string());
+            }
+            match &pool.corruption_sources {
+                Ok(rows) => HazardScope::CorruptionReferences(
+                    rows.iter()
+                        .filter(|row| row.required_level <= item.item_level)
+                        .collect(),
+                ),
+                Err(_) => HazardScope::Unverified(
+                    "The local corruption modifier records could not be verified.",
+                ),
+            }
+        }
+    }
+}
+
 pub fn choose_branch(
     pool: &Pool,
     item: &Item,
@@ -1007,6 +1135,7 @@ mod tests {
             affix("s4", Side::Suffix, "family_10", "g10", 1, (20, 20)),
         ];
         Pool {
+            corruption_sources: Ok(Vec::new()),
             base_id: "test".into(),
             base_name: "Test".into(),
             category: "Wands".into(),
@@ -1034,6 +1163,76 @@ mod tests {
             rolls: vec![value],
         }
     }
+    #[test]
+    fn hazard_inspection_enforces_known_locks_without_sampling_or_mutation() {
+        let pool = Pool::load(
+            &catalog::default_release(),
+            "Metadata/Items/Weapons/OneHandWeapons/Wands/FourWand2",
+        )
+        .unwrap();
+        let normal = Item::ordinary(&pool.base_id, 84, Rarity::Normal, vec![]);
+        let before = normal.clone();
+        let HazardScope::CorruptionReferences(rows) = inspect_hazard(&pool, &normal, Hazard::Vaal)
+        else {
+            panic!("Missing pinned corruption references")
+        };
+        let row = rows
+            .iter()
+            .find(|r| r.id == "mod:CorruptionIncreasedCastSpeed1")
+            .unwrap();
+        assert_eq!((row.matching_tag.as_str(), row.required_level), ("wand", 1));
+        assert_eq!(
+            row.stats,
+            [RollBound {
+                stat_id: "base_cast_speed_+%".into(),
+                min: 10,
+                max: 15
+            }]
+        );
+        assert!(rows.iter().all(|r| !r.id.contains("Jewel")
+            && !r.id.contains("Monster")
+            && r.matching_tag != "default"));
+        assert!(!rows.iter().any(|r| r.id == "mod:CorruptionAllResistances1"));
+        assert_eq!(normal, before);
+        assert!(matches!(
+            inspect_hazard(&pool, &normal, Hazard::Chance),
+            HazardScope::Unverified(_)
+        ));
+        assert!(matches!(
+            inspect_hazard(&pool, &normal, Hazard::Architect),
+            HazardScope::Blocked(_)
+        ));
+        let mut locked = normal.clone();
+        locked.corrupted = true;
+        assert!(matches!(
+            inspect_hazard(&pool, &locked, Hazard::Vaal),
+            HazardScope::Blocked(_)
+        ));
+        assert!(matches!(
+            inspect_hazard(&pool, &locked, Hazard::Architect),
+            HazardScope::Unverified(_)
+        ));
+        let mut mirrored = normal.clone();
+        mirrored.mirrored = true;
+        for hazard in [Hazard::Vaal, Hazard::Chance, Hazard::Architect] {
+            assert!(matches!(
+                inspect_hazard(&pool, &mirrored, hazard),
+                HazardScope::Blocked(_)
+            ));
+        }
+        let mut rare = normal.clone();
+        rare.rarity = Rarity::Rare;
+        assert!(matches!(
+            inspect_hazard(&pool, &rare, Hazard::Chance),
+            HazardScope::Blocked(_)
+        ));
+        rare.rarity = Rarity::Unique;
+        assert!(matches!(
+            inspect_hazard(&pool, &rare, Hazard::Vaal),
+            HazardScope::Unverified(_)
+        ));
+    }
+
     #[test]
     fn regal_preserves_exact_existing_and_checks_tiers_conflicts_and_endpoints() {
         let pool = fixtures();

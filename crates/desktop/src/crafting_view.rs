@@ -829,10 +829,24 @@ impl View {
         let op = self.operation();
         if let Currency::Evidence(h) = op {
             let evidence = bench::hazard_evidence(pool, h);
+            let state = match bench::inspect_hazard(pool, item, h) {
+                bench::HazardScope::Blocked(reason) => format!("Blocked: {reason}"),
+                bench::HazardScope::Unverified(reason) => reason.into(),
+                bench::HazardScope::CorruptionReferences(rows) => format!(
+                    "{} matching corruption source records; these are not confirmed outcomes.",
+                    rows.len()
+                ),
+            };
             self.status.set_text(&format!(
                 "{} · {}
-{}",
+{}
+{state}",
                 evidence.currency.name, evidence.known, evidence.unverified
+            ));
+            self.status_detail.set_text(&format!(
+                "{} · {}",
+                crate::clean_game_text(&evidence.currency.description),
+                evidence.currency.native_id
             ));
             self.cached.take();
             self.rebuild_results();
@@ -910,6 +924,40 @@ impl View {
         clear(&self.candidates);
         self.shown_results.borrow_mut().clear();
         let q = self.result_query.text().trim().to_lowercase();
+        if let Currency::Evidence(h) = self.operation() {
+            if let (Some(pool), Some(item)) = (&*self.pool.borrow(), &*self.item.borrow())
+                && let bench::HazardScope::CorruptionReferences(rows) =
+                    bench::inspect_hazard(pool, item, h)
+            {
+                for r in rows.into_iter().filter(|r| {
+                    q.is_empty() || format!("{} {}", r.id, r.text).to_lowercase().contains(&q)
+                }) {
+                    let row = gtk::ListBoxRow::new();
+                    row.set_selectable(false);
+                    row.set_activatable(false);
+                    row.set_child(Some(&label(&format!(
+                        "{}
+{} · tag {} · ilvl {}",
+                        r.text, r.id, r.matching_tag, r.required_level
+                    ))));
+                    self.candidates.append(&row);
+                }
+            }
+            if self.candidates.row_at_index(0).is_none() {
+                let row = gtk::ListBoxRow::new();
+                row.set_selectable(false);
+                row.set_activatable(false);
+                row.set_child(Some(&label(
+                    "No matching source records shown. No outcome can be applied.",
+                )));
+                self.candidates.append(&row);
+            }
+            self.select_result();
+            self.detail.set_text(
+                "Reference only · no outcome, destructive branch, or odds are simulated.",
+            );
+            return;
+        }
         if let Some(p) = self.cached.borrow().as_ref() {
             let allowed = self.results_filter.selected() == 0;
             let items = if allowed {
@@ -1399,7 +1447,7 @@ fn new_view(release: &Path) -> (gtk::Box, Rc<View>) {
         "Orb of Augmentation",
         "Orb of Annulment",
         "Chaos Orb",
-        "Vaal Orb · rules only",
+        "Vaal Orb · source records",
         "Orb of Chance · rules only",
         "Architect's Orb · rules only",
     ]);
@@ -2370,6 +2418,49 @@ mod gtk_tests {
         assert!(view.redo.is_sensitive());
         view.redo.emit_clicked();
         assert_eq!(view.item.borrow().as_ref().unwrap(), &magic);
+        win.close();
+    }
+
+    #[test]
+    #[ignore = "requires a local GTK display"]
+    fn native_workbench_hazard_references_never_apply_or_change_scratch() {
+        gtk::init().unwrap();
+        let (root, view) = new_view(&catalog::default_release());
+        let win = gtk::Window::builder()
+            .child(&root)
+            .default_width(1280)
+            .default_height(900)
+            .build();
+        crate::build_view::install_theme(&win);
+        win.present();
+        view.item_level.set_value(84.);
+        view.rarity.set_selected(2);
+        view.load_button.emit_clicked();
+        wait_for(|| view.item.borrow().is_some());
+        let before = view.item.borrow().clone();
+        view.op.set_selected(6);
+        wait_for(|| view.status.text().contains("not confirmed outcomes"));
+        view.result_query.set_text("CorruptionIncreasedCastSpeed1");
+        wait_for(|| {
+            view.candidates.row_at_index(0).is_some_and(|r| {
+                r.child()
+                    .and_downcast::<gtk::Label>()
+                    .is_some_and(|l| l.text().contains("CorruptionIncreasedCastSpeed1"))
+            })
+        });
+        let record = view.candidates.row_at_index(0).unwrap();
+        assert!(!record.is_selectable());
+        assert!(!record.is_activatable());
+        assert!(!view.apply.is_sensitive());
+        assert_eq!(*view.item.borrow(), before);
+        assert!(view.history.borrow().is_empty());
+        view.op.set_selected(8);
+        assert!(view.status.text().contains("requires a corrupted"));
+        assert!(!view.apply.is_sensitive());
+        view.op.set_selected(7);
+        assert!(view.status.text().contains("base-specific Chance"));
+        assert!(!view.apply.is_sensitive());
+        assert_eq!(*view.item.borrow(), before);
         win.close();
     }
 

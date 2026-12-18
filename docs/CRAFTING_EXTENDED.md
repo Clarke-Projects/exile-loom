@@ -28,10 +28,29 @@ non-selectable. Corrupted, mirrored, special, locked/fractured or unknown state
 must fail closed; an active Omen or enhanced currency variant is not the
 standard operation described here.
 
-`hazard_evidence` reports pinned Vaal, Chance and Architect descriptions only:
-Vaal corrupts an eligible target, while Chance and Architect explicitly name
-possible destruction. Neither class-specific outcome pools nor odds nor an
-apply/destruction transition are claimed. No socket values are synthesized.
+Vaal, Chance and Architect remain inspect-only. Exact native currency item
+records are `CurrencyCorrupt`, `CurrencyUpgradeRandomly`, and
+`CurrencyIncursionDoubleCorrupt` under `Metadata/Items/Currency/` in the
+verified 1.0.0.4 native seed. Chance explicitly names destruction and requires
+Normal rarity; Architect explicitly names destruction and requires corrupted
+equipment or a jewel. Ordinary Vaal/Chance previews reject corrupted targets;
+mirrored and special/unverified states are withheld. No exact Chance unique
+acquisition source restrictions, Architect outcome-routing table, or
+server outcome weights are available. No branch is applied.
+
+**Vaal source records:** the verified seed's `special-mods.sqlite` stores 126
+`Corrupted` category rows (108 in `item` domain); the inspector shows only
+`generation=corrupted` item-domain rows with an ordered positive **non-default**
+base-tag match and sufficient explicit item level. This deliberately excludes
+e.g. Jewel defaults and monster/Sanctum records. Bone Wand:
+`mod:CorruptionIncreasedCastSpeed1`, tag `wand`, ilvl 1, native
+`base_cast_speed_+%` bounds 10–15. These are matching source records, **not**
+a verified Vaal outcome pool, probability distribution, or proof of eligibility.
+The raw numbers on native tag rows are never interpreted as server odds.
+Ordinary equipment only; Unique variant restrictions and jewel outcomes are
+not represented. Same-appearance, implicit replacement, socket/quality,
+Omen/alternate source and other branch rules still need source evidence. No
+socket, modifier, roll, destruction or recipe result is synthesized.
 
 Sources are the boot-verified underlying game records in the pinned native
 `base-items.sqlite` and the existing per-base prefix/suffix pools. Exact native
