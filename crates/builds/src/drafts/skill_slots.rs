@@ -260,6 +260,7 @@ mod tests {
         let proxy: serde_json::Value =
             serde_json::from_str(include_str!("../../../calc/src/proxy-hit-data.json")).unwrap();
         let mut proxy_rows = 0;
+        let mut scoped_trigger_only = 0;
         let mut totals = [0; 6];
         let mut projection_classes = [0u32; 4];
         let mut evaluated = 0u32;
@@ -278,6 +279,7 @@ mod tests {
             let mut evidence = false;
             let mut by_rank: [Vec<u64>; 4] = Default::default();
             let mut timing = std::collections::BTreeSet::new();
+            let mut observed_trigger_ranks = Vec::new();
             let mut action_coverage = std::collections::BTreeMap::<String, ActionEvidence>::new();
             for base in u64::from(min)..=20 {
                 use calc::skill_system::Coverage;
@@ -324,6 +326,20 @@ mod tests {
                 }
                 intrinsic |= !group.catalog.parts.is_empty();
                 resources |= !group.catalog.resources.actions.is_empty();
+                use calc::secondary_trigger::{TriggerObservation, observed_hit};
+                if let Some(triggered) = observed_hit(
+                    &row.id,
+                    &detail,
+                    base,
+                    TriggerObservation::SuccessfulFullyImbuedParry,
+                ) {
+                    assert!(
+                        observed_hit(&row.id, &detail, base, TriggerObservation::NotObserved)
+                            .is_none()
+                    );
+                    assert!(triggered.parts.iter().all(|part| part.dps.is_none()));
+                    observed_trigger_ranks.push(base);
+                }
                 let exact = calc::catalog_skill::evaluate(&detail, base).unwrap();
                 let mut seen_actions = BTreeSet::new();
                 for action in exact.actions {
@@ -361,6 +377,7 @@ mod tests {
             let attack = weapon["rows"][&row.id].is_object();
             let proxy_hit = proxy["rows"][&row.id].is_object();
             proxy_rows += usize::from(proxy_hit);
+            scoped_trigger_only += usize::from(!intrinsic && !observed_trigger_ranks.is_empty());
             let actions = action_coverage
                 .into_iter()
                 .map(|(id, action)| {
@@ -381,6 +398,7 @@ mod tests {
                     "resourceOnlyRanks": by_rank[2],
                     "recordedOnlyRanks": by_rank[3],
                     "timedActionIds": timing,
+                    "observedTriggerRanks": observed_trigger_ranks,
                     "sourceActions": actions,
                     "hasPinnedWeaponRow": attack,
                     "hasPinnedProxyWeaponRow": proxy_hit,
@@ -416,7 +434,13 @@ mod tests {
         );
         assert!(action_rank_rows >= evaluated as usize);
         assert!(ranked_action_rows > 0);
-        assert!(totals[1] >= 47, "intrinsic coverage regressed");
+        // An explicitly observed secondary effect must not satisfy the
+        // ordinary/always-active display count or vanish from the coverage audit.
+        assert_eq!(scoped_trigger_only, 1);
+        assert!(
+            totals[1] >= 46 && totals[1] + scoped_trigger_only >= 47,
+            "intrinsic coverage regressed"
+        );
         assert!(totals[2] >= 101, "weapon table coverage regressed");
         assert!(proxy_rows >= 3, "proxy weapon table coverage regressed");
         assert!(totals[4] >= 286, "resource projection coverage regressed");
