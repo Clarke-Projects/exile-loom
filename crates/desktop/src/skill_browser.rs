@@ -1211,7 +1211,7 @@ fn damage_calculator(model: &Value, reports: &Rc<Vec<SkillReport>>) -> gtk::Box 
                     render_minion_roster(&e, r);
                 }
                 if let Some(dps) = r.repeatable {
-                    render_repeatable(&e, dps, "repeatable-player-hit-dps");
+                    render_repeatable(&e, dps, "repeatable-player-hit-dps-calculator");
                 }
                 sources(&e, &r.sources, "Calculation sources");
             }
@@ -2390,7 +2390,7 @@ mod shared_calculation_tests {
         gtk::init().unwrap();
         let mut planned = calc::planned();
         let id = "Metadata/Items/Gems/SkillGemComet";
-        planned["gems"] = json!([{"id":id,"name":"Comet","lv":10,"links":[]}]);
+        planned["gems"] = json!([{"id":id,"name":"Comet","lv":20,"links":[]}]);
         let reports = app_core::skills::evaluate_snapshot_groups(
             &planned,
             &catalog::default_release(),

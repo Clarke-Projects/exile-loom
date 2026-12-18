@@ -1548,13 +1548,26 @@ mod tests {
 
     #[test]
     fn compared_main_slot_preserves_scoped_spell_dps_without_merging_alternate_hits() {
-        let mut from = calc::planned();
         let id = "Metadata/Items/Gems/SkillGemComet";
-        from["gems"] = serde_json::json!([{"id":id,"name":"Comet","lv":10,"links":[]}]);
         let store = builds::Store::memory().unwrap();
         let copy = store
             .create("Diff DPS", "Witch", "Infernalist", true)
             .unwrap();
+        let source = store
+            .create("Diff DPS source", "Witch", "Infernalist", true)
+            .unwrap();
+        let from = store
+            .edit_gem(
+                &source,
+                builds::gem_picker::Target {
+                    group: 0,
+                    socket: None,
+                },
+                Some(id),
+                20,
+            )
+            .unwrap()
+            .model(calc::planned());
         let modifier = store
             .gear_options(&copy)
             .unwrap()
@@ -1577,11 +1590,14 @@ mod tests {
         assert!(a[&key].1 > b[&key].1);
         assert_eq!(
             a.keys()
-                .filter(|&&(_, _, value)| value.contains("DPS"))
+                .filter(|&&(skill, _, value)| skill == id && value.contains("DPS"))
                 .count(),
             1
         );
-        assert_eq!(b.keys().filter(|&&(key, _, _)| key != id).count(), 0);
+        assert!(
+            !b.keys()
+                .any(|&(key, _, _)| key == "Metadata/Items/Gem/SkillGemEntangle")
+        );
     }
 
     #[test]

@@ -836,14 +836,14 @@ mod shared_calculation_tests {
         let id = "Metadata/Items/Gems/SkillGemComet";
         let detail = data.skill_detail(id).unwrap();
         let mut snapshot = calc::planned();
-        snapshot["gems"] = json!([{"id":id,"name":"Comet","lv":10,"links":[]}]);
+        snapshot["gems"] = json!([{"id":id,"name":"Comet","lv":20,"links":[]}]);
         snapshot["tree"] = json!([]);
         let gear = snapshot_skill_equipment(calc::checked_snapshot_equipment(&snapshot).unwrap());
         let draft_shaped = calc::skill_system::evaluate_group(
             id,
             calc::skill_system::Input {
                 detail: &detail,
-                base: 10,
+                base: 20,
                 equipment: calc::skill_system::GearContext::from_recorded(&gear),
                 links: Some(&[]),
                 passives: &Default::default(),
