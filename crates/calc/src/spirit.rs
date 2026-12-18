@@ -27,6 +27,7 @@ impl Efficiency {
         let target = match key {
             "base_spirit_reservation_efficiency_+%" => &mut self.all,
             "reservation_efficiency_+%_of_minion_skills" => &mut self.minion,
+            "reservation_efficiency_+%_of_undead_minion_skills" => &mut self.undead,
             _ => return false,
         };
         *target += value;

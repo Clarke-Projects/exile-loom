@@ -342,14 +342,44 @@ pub fn evaluate(i: Input<'_>) -> Result<Sheet, &'static str> {
         }
         if unique {
             let fixed = item["verified_template_lines"].as_array();
+            // The workspace adapter rechecks the item, variant, range and
+            // typed modifier ID on reopen. Only that exact resolved line
+            // discharges an unselected template effect.
+            let mut selected_lines = std::collections::BTreeSet::new();
+            for roll in item["checked_unique_rolls"]
+                .as_array()
+                .into_iter()
+                .flatten()
+            {
+                let (Some(key), Some(amount), Some(line), Some(source)) = (
+                    roll["key"].as_str(),
+                    roll["amount"].as_i64(),
+                    roll["line"].as_str(),
+                    roll["source"].as_str(),
+                ) else {
+                    continue;
+                };
+                if !fixed.is_some_and(|rows| rows.iter().filter(|row| *row == line).count() == 1)
+                    || selected_lines.contains(line)
+                {
+                    continue;
+                }
+                if typed(&mut mods, key, amount) {
+                    selected_lines.insert(line);
+                    sources.push(format!(
+                        "{name}: {amount} · selected unique roll {source} ({line})"
+                    ));
+                }
+            }
             for line in item["lines"]
                 .as_array()
                 .into_iter()
                 .flatten()
                 .filter_map(Value::as_str)
             {
-                if !fixed.is_some_and(|rows| rows.iter().any(|row| row == line))
-                    || (line.contains('(') && line.contains('-'))
+                if !selected_lines.contains(line)
+                    && (!fixed.is_some_and(|rows| rows.iter().any(|row| row == line))
+                        || (line.contains('(') && line.contains('-')))
                 {
                     let (pool, efficiency) = spirit_scope(line);
                     spirit_pool_verified &= !pool;
@@ -362,6 +392,9 @@ pub fn evaluate(i: Input<'_>) -> Result<Sheet, &'static str> {
                 .flatten()
                 .filter_map(Value::as_str)
             {
+                if selected_lines.contains(line) {
+                    continue;
+                }
                 for s in line.lines().map(str::trim) {
                     if passive(&mut mods, &s.to_ascii_lowercase()) {
                         sources.push(format!("{name}: {s} · fixed unique template modifier"));

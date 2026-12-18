@@ -420,6 +420,62 @@ mod tests {
     }
 
     #[test]
+    fn selected_current_unique_roll_controls_only_undead_reservation_after_reopen() {
+        let root =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/poe2-1.0.0.4-native-seed-v1");
+        let catalog = Catalog::new(&root);
+        let mut w = Workspace::default();
+        const BRUTE: &str = "Metadata/Items/Gems/SkillGemSkeletalBrute";
+        const FIELD: &str = "mod:UniqueUndeadMinionReservation1";
+        w.equip_base(Slot::MainHand, Some(SCEPTRE), &catalog)
+            .unwrap();
+        w.equip_base(Slot::Boots, Some("unique:110"), &catalog)
+            .unwrap();
+        w.place_skill(0, BRUTE, &catalog).unwrap();
+        w.set_planned_gem_level(0, Some(20), &catalog).unwrap();
+        w.record_reservation(1, BRUTE, Some(2), &catalog).unwrap();
+        w.record_reservation(2, BRUTE, Some(0), &catalog).unwrap();
+        w.place_skill(1, WIND, &catalog).unwrap();
+        w.record_reservation(1, WIND, Some(1), &catalog).unwrap();
+        w.record_reservation(2, WIND, Some(0), &catalog).unwrap();
+        let unknown = read(&w, &root);
+        assert!(unknown.available.is_none());
+        assert!(
+            unknown
+                .unresolved
+                .iter()
+                .any(|line| line.contains("reservation efficiency"))
+        );
+        for (exact, expected) in [(20, 110.), (23, 108.), (30, 104.)] {
+            w.set_unique_roll(Slot::Boots, 3, FIELD, Some(exact), &catalog)
+                .unwrap();
+            let reopened = Workspace::from_json(&w.to_json(), &root).unwrap();
+            let budget = read(&reopened, &root);
+            assert_eq!(
+                budget.known_reserved,
+                Some(expected),
+                "{exact}: {:?}",
+                budget.unresolved
+            );
+            assert_eq!(
+                budget.available,
+                Some(100. - expected),
+                "{exact}: {:?}",
+                budget.unresolved
+            );
+            assert!(
+                budget
+                    .lines
+                    .iter()
+                    .any(|row| row.contains("Wind Dancer: 1 × 30 Spirit"))
+            );
+        }
+        w.set_unique_roll(Slot::Boots, 3, FIELD, None, &catalog)
+            .unwrap();
+        assert!(read(&w, &root).available.is_none());
+    }
+
+    #[test]
     fn bound_spectre_and_recorded_count_are_both_required_for_reservation() {
         let root =
             Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/poe2-1.0.0.4-native-seed-v1");

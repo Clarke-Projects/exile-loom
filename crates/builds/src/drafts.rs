@@ -13,6 +13,7 @@ pub mod patched_skill;
 pub mod rules;
 pub mod skill_slots;
 pub mod spirit_plan;
+pub mod unique_rolls;
 
 const BASE_EXTENSIONS: &str = include_str!("../../../assets/preview/draft-base-extensions.json");
 fn verified_base_properties(base: &Entry, details: &Value) -> Value {
@@ -639,6 +640,7 @@ pub struct Workspace {
     pub(crate) item_sockets: Vec<item_sockets::Record>,
     pub(crate) bound_spectre: Option<String>,
     pub(crate) spirit_plan: spirit_plan::Plan,
+    pub(crate) unique_rolls: Vec<unique_rolls::Record>,
 }
 impl Default for Workspace {
     fn default() -> Self {
@@ -654,6 +656,7 @@ impl Default for Workspace {
             item_sockets: Vec::new(),
             bound_spectre: None,
             spirit_plan: Default::default(),
+            unique_rolls: Vec::new(),
         }
     }
 }
@@ -682,6 +685,7 @@ impl Workspace {
             || !self.item_sockets.is_empty()
             || self.bound_spectre.is_some()
             || !self.spirit_plan.is_empty()
+            || !self.unique_rolls.is_empty()
         {
             let mut doc = json!({"schema":4,"level":self.level,"loadout":self.loadout.to_json(),
             "scope_attributes":self.scope_attributes.as_ref().map(|attrs|attrs.iter().map(|(id,a)|(id,a.name())).collect::<BTreeMap<_,_>>()),
@@ -691,6 +695,7 @@ impl Workspace {
             if !self.item_sockets.is_empty()
                 || self.bound_spectre.is_some()
                 || !self.spirit_plan.is_empty()
+                || !self.unique_rolls.is_empty()
             {
                 doc["schema"] = json!(5);
                 doc["item_sockets"] = json!(
@@ -704,10 +709,19 @@ impl Workspace {
                 doc["schema"] = json!(6);
                 doc["bound_spectre"] = json!(id);
             }
-            if !self.spirit_plan.is_empty() {
+            if !self.spirit_plan.is_empty() || !self.unique_rolls.is_empty() {
                 doc["schema"] = json!(7);
                 doc["bound_spectre"] = json!(self.bound_spectre);
                 doc["spirit_plan"] = spirit_plan::encode(&self.spirit_plan);
+            }
+            if !self.unique_rolls.is_empty() {
+                doc["schema"] = json!(8);
+                doc["unique_rolls"] = json!(
+                    self.unique_rolls
+                        .iter()
+                        .map(unique_rolls::Record::json)
+                        .collect::<Vec<_>>()
+                );
             }
             return doc;
         }
@@ -732,6 +746,7 @@ impl Workspace {
             5 => 10,
             6 => 11,
             7 => 12,
+            8 => 13,
             _ => return Err("Invalid loadout schema.".into()),
         };
         let keys = [
@@ -747,6 +762,7 @@ impl Workspace {
             "item_sockets",
             "bound_spectre",
             "spirit_plan",
+            "unique_rolls",
         ];
         if v.as_object()
             .is_none_or(|o| o.len() != fields || keys[..fields].iter().any(|k| !o.contains_key(*k)))
@@ -924,6 +940,7 @@ impl Workspace {
             item_sockets: Vec::new(),
             bound_spectre: None,
             spirit_plan: Default::default(),
+            unique_rolls: Vec::new(),
         };
         if schema >= 5 {
             let rows = v["item_sockets"]
@@ -936,15 +953,23 @@ impl Workspace {
             workspace.validate_item_sockets(&rows, &Catalog::new(p))?;
             workspace.item_sockets = rows;
         }
-        if schema == 6 || (schema == 7 && !v["bound_spectre"].is_null()) {
+        if schema == 6 || (schema >= 7 && !v["bound_spectre"].is_null()) {
             let id = v["bound_spectre"]
                 .as_str()
                 .ok_or("Malformed bound Spectre ID.")?;
             workspace.set_bound_spectre(Some(id))?;
         }
-        if schema == 7 {
+        if schema >= 7
+            && (schema == 7
+                || v["spirit_plan"]
+                    .as_array()
+                    .is_none_or(|rows| !rows.is_empty()))
+        {
             workspace.spirit_plan =
                 spirit_plan::decode(&v["spirit_plan"], &workspace, &Catalog::new(p))?;
+        }
+        if schema >= 8 {
+            workspace.decode_unique_rolls(&v["unique_rolls"], &Catalog::new(p))?;
         }
         Ok(workspace)
     }
@@ -1016,6 +1041,7 @@ impl Workspace {
         }
         if changed {
             self.item_sockets.retain(|r| r.slot != slot || r.set != set);
+            self.unique_rolls.retain(|r| r.slot != slot || r.set != set);
         }
         self.ordinary_items
             .retain(|record| record.slot != slot || record.set != set);
@@ -1078,6 +1104,7 @@ impl Workspace {
                         view["craft_stats"]=json!(record.rolls.iter().flat_map(|r|r.stats.iter().map(move |(k,v)|json!([k,v,r.modifier]))).collect::<Vec<_>>());
                     }
                 }
+                self.project_unique_rolls(s, k, &r, &mut view);
                 self.project_sockets(s, set, &r, &mut view);
                 Some(view)
             })
