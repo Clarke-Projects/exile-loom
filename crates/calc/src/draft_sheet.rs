@@ -443,12 +443,21 @@ pub fn evaluate(i: Input<'_>) -> Result<Sheet, &'static str> {
                 let label = match key {
                     "base_fire_damage_resistance_%" => "Fire Resistance",
                     "base_cold_damage_resistance_%" => "Cold Resistance",
+                    "mana_regeneration_rate_+%" => "Mana Regeneration Rate (%)",
+                    "reservation_efficiency_+%_of_minion_skills" => {
+                        "Minion Skill Reservation Efficiency (%)"
+                    }
                     _ => key,
                 };
                 sources.push(format!("{name}: +{amount} {label} · {source}"));
             }
         }
-        for socket in item["socket_details"].as_array().into_iter().flatten() {
+        for (index, socket) in item["socket_details"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .enumerate()
+        {
             if socket["state"] == "unknown" {
                 spirit_pool_verified = false;
                 spirit_efficiency_verified = false;
@@ -462,8 +471,27 @@ pub fn evaluate(i: Input<'_>) -> Result<Sheet, &'static str> {
                 .filter_map(Value::as_str)
             {
                 let (pool, efficiency) = spirit_scope(line);
+                let effect = &socket["checked_resource_effect"];
+                let checked_efficiency = effect["key"]
+                    == "reservation_efficiency_+%_of_minion_skills"
+                    && effect["line"] == line
+                    && (1..=100).contains(&effect["amount"].as_i64().unwrap_or_default())
+                    && socket["name"].as_str().is_some_and(|name| {
+                        let source = format!("{name} · socket {}", index + 1);
+                        item["socket_stats"]
+                            .as_array()
+                            .into_iter()
+                            .flatten()
+                            .any(|stat| {
+                                stat[0] == effect["key"]
+                                    && stat[1] == effect["amount"]
+                                    && stat[2] == source
+                            })
+                    });
                 spirit_pool_verified &= !pool;
-                spirit_efficiency_verified &= !efficiency;
+                spirit_efficiency_verified &= !efficiency
+                    || checked_efficiency
+                    || socket["ineligible_resource_effect"] == line;
             }
         }
         omitted.extend(

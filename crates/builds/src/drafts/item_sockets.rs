@@ -1,6 +1,7 @@
 //! Saved, explicit ordinary socket plans. The checked fixture projection is
 //! not reused as a whole-build model; only individually verified typed rune
 //! effects are forwarded to the draft character sheet.
+mod resource_effects;
 use super::{Catalog, Workspace, equip_scope};
 use crate::Result;
 use loadout::{GearClass, Slot};
@@ -41,6 +42,7 @@ pub struct Choice {
     pub kind: Option<String>,
     pub existing_only: bool,
     limit: Option<String>,
+    resource_effect: Option<resource_effects::Effect>,
 }
 #[derive(Clone)]
 pub struct SocketPlan {
@@ -229,6 +231,7 @@ fn compatible(item: &Item, entry: &catalog::Entry) -> Option<Choice> {
         required_level: augment["required_level"].as_u64(),
         kind: augment["type_id"].as_str().map(str::to_owned),
         existing_only: record["state"] != "released",
+        resource_effect: resource_effects::checked(entry, &record, effect),
         limit,
     })
 }
@@ -419,6 +422,23 @@ impl Workspace {
                 let level = a.required_level;
                 let target = "Armour";
                 let effect = &rune["targets"][target];
+                if let Some(resource) = a.resource_effect
+                    && !item.runeforged
+                    && i < item.modeled_limit
+                    && let Some(level) = self.level
+                {
+                    if level >= resource.required_level {
+                        stats.push(json!([
+                            resource.key,
+                            resource.amount,
+                            format!("{} · socket {}", a.name, i + 1)
+                        ]));
+                        row["checked_resource_effect"] = json!({"key":resource.key,"line":resource.label,"amount":resource.amount});
+                        rows.push(row);
+                        continue;
+                    }
+                    row["ineligible_resource_effect"] = json!(resource.label);
+                }
                 match (effect["stat_id"].as_str(), effect["amount"].as_i64(), level) {
                     (
                         Some(
@@ -616,6 +636,113 @@ mod tests {
                 .unwrap()
                 .contains("Socket 3")
         );
+    }
+
+    #[test]
+    fn exact_resource_augments_scope_to_selected_gear_level_and_reservation_mode() {
+        let path = catalog::default_release();
+        let c = Catalog::new(&path);
+        let mut w = Workspace::default();
+        const HELMET: &str = "Metadata/Items/Armours/Helmets/FourHelmetInt8Endgame";
+        const SCEPTRE: &str = "Metadata/Items/Weapons/OneHandWeapons/Sceptres/FourSceptre8";
+        let filled = |id: &str| Socket::Filled(id.into());
+        let stats = |w: &Workspace, set: u8| {
+            let items = w.items_for_set(&path, set);
+            calc::draft_sheet::evaluate(calc::draft_sheet::Input {
+                class: [7, 7, 15],
+                level: w.level,
+                chosen: [0; 3],
+                unassigned: 0,
+                ordinary: &[],
+                campaign: Default::default(),
+                mana_from_one_sixth_of_life: false,
+                gear: calc::skill_system::GearContext::from_selected_set(
+                    calc::skill_system::ActiveWeaponSet::try_from(set).unwrap(),
+                    &items,
+                ),
+            })
+            .unwrap()
+        };
+        w.equip_base(Slot::Body, Some(ROBE), &c).unwrap();
+        w.equip_base(Slot::Helmet, Some(HELMET), &c).unwrap();
+        w.equip_base(Slot::MainHand, Some(BONE), &c).unwrap();
+        w.equip_base(Slot::OffHand, Some(SCEPTRE), &c).unwrap();
+        let regen = |sheet: &calc::draft_sheet::Sheet, factor: f64| {
+            Some(((sheet.known_mana.unwrap() as f64 * 0.04 * factor + 1e-8) * 10.).round() / 10.)
+        };
+        w.set_item_sockets(
+            Slot::Body,
+            Some(vec![
+                filled("RuneManaRecoveryGreater"),
+                filled("RuneManaRecoveryGreater"),
+                filled("RuneManaRecoveryGreater"),
+            ]),
+            &c,
+        )
+        .unwrap();
+        w.set_item_sockets(Slot::Helmet, Some(vec![filled("TalismanSpecial7")]), &c)
+            .unwrap();
+        assert!(
+            w.set_item_sockets(Slot::OffHand, Some(vec![filled("TalismanSpecial7")]), &c)
+                .is_err()
+        );
+        w.set_item_sockets(
+            Slot::MainHand,
+            Some(vec![filled("RuneManaRecoveryPerfect")]),
+            &c,
+        )
+        .unwrap();
+        w.weapon_view = 2;
+        w.equip_base(Slot::OffHand, Some(SCEPTRE), &c).unwrap();
+        assert!(
+            w.set_item_sockets(Slot::OffHand, Some(vec![filled("TalismanSpecial7")]), &c)
+                .is_err()
+        );
+        w.level = Some(29);
+        assert_eq!(stats(&w, 1).known_mana_regen, regen(&stats(&w, 1), 1.));
+        w.level = Some(49);
+        let below = stats(&w, 1);
+        assert!(below.spirit_efficiency_verified);
+        assert_eq!(below.spirit_efficiency.applied(true, true), 0.);
+        assert_eq!(below.known_mana_regen, regen(&below, 1.36));
+        w.level = Some(50);
+        let set_i = stats(&w, 1);
+        let set_ii = stats(&w, 2);
+        for sheet in [&set_i, &set_ii] {
+            assert!(sheet.spirit_efficiency_verified, "{:?}", sheet.omitted);
+            assert_eq!(sheet.spirit_efficiency.applied(false, false), 0.);
+            assert_eq!(sheet.spirit_efficiency.applied(true, false), 8.);
+            assert_eq!(sheet.spirit_efficiency.applied(true, true), 8.);
+            assert_eq!(sheet.spirit_pool, Some(100.));
+        }
+        assert_eq!(set_i.known_mana_regen, regen(&set_i, 1.71));
+        assert_eq!(set_ii.known_mana_regen, regen(&set_ii, 1.36));
+        assert!(set_i.sources.iter().any(|r| {
+            r.contains("+35 Mana Regeneration Rate (%) · Perfect Inspiration Rune · socket 1")
+        }));
+        assert!(
+            set_i
+                .omitted
+                .iter()
+                .any(|r| r.contains("Socket 3: Greater Inspiration Rune"))
+        );
+        let found = Workspace::from_json(&w.to_json(), &path).unwrap();
+        assert_eq!(found, w);
+        assert_eq!(stats(&found, 1).known_mana_regen, set_i.known_mana_regen);
+        let mut no_helm = w.clone();
+        no_helm
+            .set_item_sockets(Slot::Helmet, Some(vec![Socket::Empty]), &c)
+            .unwrap();
+        no_helm
+            .set_item_sockets(Slot::OffHand, Some(vec![filled("TalismanSpecial7")]), &c)
+            .unwrap();
+        let sceptre_effect = stats(&no_helm, 2);
+        assert!(sceptre_effect.spirit_efficiency_verified);
+        assert_eq!(sceptre_effect.spirit_efficiency.applied(true, true), 0.);
+        no_helm
+            .set_item_sockets(Slot::Helmet, Some(vec![Socket::Unknown]), &c)
+            .unwrap();
+        assert!(!stats(&no_helm, 2).spirit_efficiency_verified);
     }
 
     #[test]
