@@ -16,6 +16,7 @@ pub fn evaluate_snapshot_groups(
         data,
         calc::damage::evaluate_actor_groups(data, options),
         root,
+        options,
     )
 }
 
@@ -40,6 +41,7 @@ fn catalog_groups(
     data: &Value,
     mut reports: Vec<SkillReport>,
     root: &std::path::Path,
+    options: calc::minions::MinionOptions,
 ) -> Vec<SkillReport> {
     use calc::catalog_skill::IntrinsicDamage;
     use calc::damage::DpsKind;
@@ -121,7 +123,7 @@ fn catalog_groups(
                 detail: detail.as_ref(),
             })
             .collect::<Vec<_>>();
-        let result = calc::skill_system::evaluate_group(
+        let result = calc::skill_system::evaluate_group_with_options(
             id,
             calc::skill_system::Input {
                 detail: &detail,
@@ -130,6 +132,7 @@ fn catalog_groups(
                 links: verified_links.is_some().then_some(&links),
                 passives: &passives,
             },
+            options,
         );
         let coverage = result.coverage();
         let mut group_reports = if !result.prefers_catalog() {
@@ -288,7 +291,7 @@ mod shared_calculation_tests {
         )
         .damage
         .unwrap();
-        let result = catalog_groups(&snapshot, vec![], &root);
+        let result = catalog_groups(&snapshot, vec![], &root, Default::default());
         let lookup = &result;
         assert_eq!(lookup.len(), 1);
         assert_eq!(lookup[0].effective_level, 17); // Verified +4 wand and +3 amulet.
@@ -298,19 +301,19 @@ mod shared_calculation_tests {
         assert_eq!(lookup[0].group_id, id);
         let cold = "Metadata/Items/Gems/SupportGemColdInfusion";
         snapshot["gems"][0]["links"] = json!([{"id": cold}]);
-        let linked = catalog_groups(&snapshot, vec![], &root);
+        let linked = catalog_groups(&snapshot, vec![], &root, Default::default());
         assert!(linked[0].parts[0].dps.unwrap() > lookup[0].parts[0].dps.unwrap());
         snapshot["gems"][0]["links"] = json!([{"id":cold},{"id":cold}]);
-        let illegal = catalog_groups(&snapshot, vec![], &root);
+        let illegal = catalog_groups(&snapshot, vec![], &root, Default::default());
         assert_eq!(illegal[0].parts[0].minimum, lookup[0].parts[0].minimum);
         assert!(illegal[0].parts[0].dps.is_none());
         assert!(illegal[0].parts[0].rate.is_none());
         snapshot["gems"][0]["links"] = json!([]);
         snapshot["tree"] = json!([]);
-        let no_passive = catalog_groups(&snapshot, vec![], &root);
+        let no_passive = catalog_groups(&snapshot, vec![], &root, Default::default());
         assert!(no_passive[0].parts[0].dps.unwrap() < lookup[0].parts[0].dps.unwrap());
         snapshot["items"][0]["stats"][0][1] = json!(999);
-        assert!(catalog_groups(&snapshot, vec![], &root).is_empty());
+        assert!(catalog_groups(&snapshot, vec![], &root, Default::default()).is_empty());
     }
     #[test]
     fn exact_snapshot_replays_the_advanced_spell_through_the_shared_group() {
@@ -640,7 +643,7 @@ mod shared_calculation_tests {
         use calc::{
             skill_modifiers::HitModifiers,
             skill_resources::Support,
-            skill_system::{Input, evaluate_group},
+            skill_system::{Input, evaluate_group_with_options},
         };
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../../data/poe2-1.0.0.4-native-seed-v1");
@@ -664,8 +667,8 @@ mod shared_calculation_tests {
             name: "Feeding Frenzy I",
             detail: Some(&support_detail),
         }];
-        let compute = |equipment, links| {
-            evaluate_group(
+        let compute = |equipment, links, recent| {
+            evaluate_group_with_options(
                 id,
                 Input {
                     detail: &detail,
@@ -674,12 +677,16 @@ mod shared_calculation_tests {
                     links: Some(links),
                     passives: &passives,
                 },
+                calc::minions::MinionOptions {
+                    recent_player_hit: recent,
+                    minions_in_presence: false,
+                },
             )
             .damage
             .unwrap()
         };
-        let base = compute(&[], &[]);
-        let enhanced = compute(&gear, &links);
+        let base = compute(&[], &[], false);
+        let enhanced = compute(&gear, &links, false);
         assert_eq!(enhanced.actor, Actor::Minion);
         assert!(enhanced.count.is_none());
         assert_eq!(enhanced.effective_level, 23);
@@ -693,6 +700,21 @@ mod shared_calculation_tests {
         );
         assert!(!enhanced.sources.iter().any(|s| s.contains("spell_damage_")));
         assert_eq!(enhanced.parts.len(), 1);
+        let conditional = compute(&gear, &links, true);
+        assert!(conditional.parts[0].minimum > enhanced.parts[0].minimum);
+        assert!(conditional.parts[0].dps.unwrap() > enhanced.parts[0].dps.unwrap());
+        assert_eq!(conditional.parts[0].rate, enhanced.parts[0].rate);
+        assert_eq!(conditional.effective_level, enhanced.effective_level);
+        assert!(
+            !conditional
+                .sources
+                .iter()
+                .any(|s| s.contains("conditional, not active"))
+        );
+        assert_eq!(
+            enhanced.parts[0].minimum,
+            compute(&gear, &links, false).parts[0].minimum
+        );
     }
 
     #[test]
@@ -704,7 +726,7 @@ mod shared_calculation_tests {
             {"id":"Metadata/Items/Gems/SkillGemSpark","name":"Spark","lv":15,"links":[]},
             {"id":"Metadata/Items/Gem/SkillGemUniqueEarthboundTriggeredSpark","name":"Spark","lv":15,"links":[]}
         ]);
-        let scopes = catalog_groups(&snapshot, vec![], &root);
+        let scopes = catalog_groups(&snapshot, vec![], &root, Default::default());
         assert_eq!(scopes.len(), 2);
         let trigger = scopes
             .iter()

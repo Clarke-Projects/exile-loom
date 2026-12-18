@@ -227,6 +227,7 @@ pub(crate) fn checked_minion_basic(
     skill_id: &str,
     input: &crate::skill_system::Input<'_>,
     rank: &crate::skill_system::SkillRank,
+    options: minions::MinionOptions,
 ) -> Option<SkillReport> {
     if input.detail["state"] != "released"
         || !input.detail["tags"]
@@ -249,6 +250,7 @@ pub(crate) fn checked_minion_basic(
         attack,
         (!extra).then(|| raw["seconds"].as_f64()).flatten(),
         input,
+        options,
     )
     .ok()?;
     let p = report.parts.first_mut()?;
@@ -263,7 +265,7 @@ pub(crate) fn checked_minion_basic(
     p.dps_kind = p.dps.map(|_| DpsKind::PerMinionAction);
     p.kind = Basis::DraftSubtotal;
     p.note = Some(format!(
-        "Per minion basic action. Includes only verified modifiers, with no automatic presence or recent-hit conditions, commands, roster count or enemy uptime. {}",
+        "Per minion basic action. Includes only verified modifiers, with only the explicitly selected conditions. Commands, roster count and enemy uptime are not inferred. {}",
         raw["note"].as_str().unwrap_or("")
     ).trim().into());
     report.sources.extend(rank.sources.iter().cloned());

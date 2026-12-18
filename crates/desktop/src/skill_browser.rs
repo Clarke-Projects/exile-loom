@@ -303,6 +303,47 @@ pub(super) fn damage_headline(r: &SkillReport) -> Option<String> {
         format!("{} damage / hit", low_high(p.minimum, p.maximum))
     })
 }
+pub(crate) fn minion_condition_preview(
+    out: &gtk::Box,
+    render: impl Fn(&gtk::Box, MinionOptions) + 'static,
+) {
+    let recent = gtk::CheckButton::with_label("You hit recently");
+    recent.set_widget_name("skill-recent-hit");
+    let presence = gtk::CheckButton::with_label("Minions in your Presence");
+    presence.set_widget_name("skill-in-presence");
+    out.append(&crate::overview_layout::Layout::columns(
+        &recent, &presence, 390, 48,
+    ));
+    out.append(&minor(
+        "Conditions change this breakdown only. Gem cards keep their baseline values.",
+    ));
+    let results = vertical(6);
+    render(&results, MinionOptions::default());
+    let (r, p, h) = (
+        recent.downgrade(),
+        presence.downgrade(),
+        results.downgrade(),
+    );
+    let draw = Rc::new(move || {
+        if let (Some(r), Some(p), Some(h)) = (r.upgrade(), p.upgrade(), h.upgrade()) {
+            clear(&h);
+            render(
+                &h,
+                MinionOptions {
+                    recent_player_hit: r.is_active(),
+                    minions_in_presence: p.is_active(),
+                },
+            );
+        }
+    });
+    recent.connect_toggled({
+        let draw = draw.clone();
+        move |_| draw()
+    });
+    presence.connect_toggled(move |_| draw());
+    out.append(&results);
+}
+
 fn report_panel(out: &gtk::Box, reports: &[SkillReport], g: &Value) {
     let list = for_group(reports, g);
     if list.is_empty() {
@@ -457,47 +498,15 @@ fn chosen_inspector(
             if group_name(group) == "Demon Magus" {
                 calc.append(&minor("Per-hit and per-cast values only. Magus cadence and sustained DPS are not inferred."));
             }
-            let recent = gtk::CheckButton::with_label("You hit recently");
-            recent.set_widget_name("skill-recent-hit");
-            let presence = gtk::CheckButton::with_label("Minions in your Presence");
-            presence.set_widget_name("skill-in-presence");
-            let conditions = gtk::Box::new(gtk::Orientation::Horizontal, 10);
-            let condition_row =
-                crate::overview_layout::Layout::columns(&recent, &presence, 390, 48);
-            conditions.append(&condition_row);
-            calc.append(&conditions);
-            calc.append(&minor(
-                "Conditions change this breakdown only. Gem cards keep their baseline values.",
-            ));
-            let results = vertical(6);
-            report_panel(&results, reports, group);
-            let (r, p, h) = (
-                recent.downgrade(),
-                presence.downgrade(),
-                results.downgrade(),
-            );
             let (m, g) = (model.clone(), group.clone());
-            let draw: Rc<dyn Fn()> = Rc::new(move || {
-                if let (Some(r), Some(p), Some(h)) = (r.upgrade(), p.upgrade(), h.upgrade()) {
-                    let opts = MinionOptions {
-                        recent_player_hit: r.is_active(),
-                        minions_in_presence: p.is_active(),
-                    };
-                    clear(&h);
-                    let fresh = app_core::skills::evaluate_snapshot_groups(
-                        &m,
-                        &crate::build_view::overview_release(),
-                        opts,
-                    );
-                    report_panel(&h, &fresh, &g);
-                }
+            minion_condition_preview(&calc, move |out, options| {
+                let fresh = app_core::skills::evaluate_snapshot_groups(
+                    &m,
+                    &crate::build_view::overview_release(),
+                    options,
+                );
+                report_panel(out, &fresh, &g);
             });
-            recent.connect_toggled({
-                let f = draw.clone();
-                move |_| f()
-            });
-            presence.connect_toggled(move |_| draw());
-            calc.append(&results);
         } else {
             report_panel(&calc, reports, group);
         }
@@ -1916,6 +1925,49 @@ mod socket_geometry_tests {
 mod shared_calculation_tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    #[ignore = "requires a local GTK display"]
+    fn native_minion_condition_preview_recalculates_and_restores_verified_baseline() {
+        gtk::init().unwrap();
+        let data = calc::planned();
+        let root = catalog::default_release();
+        let box_ = vertical(4);
+        let results = Rc::new(std::cell::RefCell::new(Vec::<(bool, f64)>::new()));
+        let log = results.clone();
+        minion_condition_preview(&box_, move |out, options| {
+            let reports = app_core::skills::evaluate_snapshot_groups(&data, &root, options);
+            let dps = reports
+                .iter()
+                .find(|r| r.name == "Skeletal Brute")
+                .unwrap()
+                .parts[0]
+                .dps
+                .unwrap();
+            log.borrow_mut().push((options.recent_player_hit, dps));
+            out.append(&minor(&format!("{dps:.2}")));
+        });
+        fn search(w: &gtk::Widget) -> Option<gtk::CheckButton> {
+            if w.widget_name() == "skill-recent-hit" {
+                return w.clone().downcast().ok();
+            }
+            let mut child = w.first_child();
+            while let Some(node) = child {
+                if let Some(check) = search(&node) {
+                    return Some(check);
+                }
+                child = node.next_sibling();
+            }
+            None
+        }
+        let check = search(box_.upcast_ref()).unwrap();
+        check.set_active(true);
+        check.set_active(false);
+        let results = results.borrow();
+        assert_eq!(results.len(), 3);
+        assert!(results[1].0 && results[1].1 > results[0].1);
+        assert_eq!(results[2], results[0]);
+    }
 
     #[test]
     fn same_display_name_never_matches_another_exact_gem() {

@@ -262,6 +262,16 @@ impl GroupReport {
 }
 
 pub fn evaluate_group(skill_id: &str, input: Input<'_>) -> GroupReport {
+    evaluate_group_with_options(skill_id, input, crate::minions::MinionOptions::default())
+}
+
+/// Preview an explicit minion scenario. Player damage and reservation remain
+/// unchanged; no circumstances are inferred from the class or selected gem.
+pub fn evaluate_group_with_options(
+    skill_id: &str,
+    input: Input<'_>,
+    minion_options: crate::minions::MinionOptions,
+) -> GroupReport {
     let catalog = evaluate(Input { ..input });
     let support_ids = input
         .links
@@ -270,7 +280,7 @@ pub fn evaluate_group(skill_id: &str, input: Input<'_>) -> GroupReport {
         .map(|link| link.id.to_owned())
         .collect::<Vec<_>>();
     let mut damage = if let Some(minion) =
-        crate::damage::checked_minion_basic(skill_id, &input, &catalog.rank)
+        crate::damage::checked_minion_basic(skill_id, &input, &catalog.rank, minion_options)
     {
         Ok(minion)
     } else {

@@ -561,8 +561,8 @@ pub(crate) fn basic_hit_with_inputs(
     attack: bool,
     seconds: Option<f64>,
     input: &crate::skill_system::Input<'_>,
+    options: MinionOptions,
 ) -> Result<BasicHitProjection, &'static str> {
-    let options = MinionOptions::default();
     let mut mods = Mods::default();
     let mut slots = BTreeSet::new();
     for item in input

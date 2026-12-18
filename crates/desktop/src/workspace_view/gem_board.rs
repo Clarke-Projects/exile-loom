@@ -280,30 +280,35 @@ fn summary(
                 .iter()
                 .map(|id| {
                     (
-                        id,
+                        id.clone(),
                         catalog.gem_label(id, true).unwrap_or_else(|| id.clone()),
                         catalog.support_detail(id),
                     )
                 })
                 .collect::<Vec<_>>();
-            let links = exact
-                .iter()
-                .map(|(id, name, detail)| calc::skill_resources::Support {
-                    id,
-                    name,
-                    detail: detail.as_ref(),
-                })
-                .collect::<Vec<_>>();
-            let result = calc::skill_system::evaluate_group(
-                group.gem(),
-                calc::skill_system::Input {
-                    detail: &detail,
-                    base: u64::from(level),
-                    equipment: &items,
-                    links: links_verified.then_some(links.as_slice()),
-                    passives,
-                },
-            );
+            let skill = group.gem().to_owned();
+            let project = |options| {
+                let links = exact
+                    .iter()
+                    .map(|(id, name, detail)| calc::skill_resources::Support {
+                        id,
+                        name,
+                        detail: detail.as_ref(),
+                    })
+                    .collect::<Vec<_>>();
+                calc::skill_system::evaluate_group_with_options(
+                    &skill,
+                    calc::skill_system::Input {
+                        detail: &detail,
+                        base: u64::from(level),
+                        equipment: &items,
+                        links: links_verified.then_some(links.as_slice()),
+                        passives,
+                    },
+                    options,
+                )
+            };
+            let result = project(calc::minions::MinionOptions::default());
             let prefers_catalog = result.prefers_catalog();
             let coverage = result.coverage();
             let projected = result.catalog;
@@ -313,10 +318,12 @@ fn summary(
                 let report = result.damage;
                 let calc = ui::card("skill-browser-calc");
                 calc.append(&ui::title(
-                    if report
-                        .as_ref()
-                        .is_ok_and(|r| r.actor != calc::damage::Actor::Player)
-                    {
+                    if report.as_ref().is_ok_and(|r| {
+                        matches!(
+                            r.actor,
+                            calc::damage::Actor::Minion | calc::damage::Actor::DemonMagus
+                        )
+                    }) {
                         "Calculated minion damage"
                     } else {
                         "Skill damage"
@@ -331,14 +338,52 @@ fn summary(
                         "Unverified support links are excluded from this calculation.",
                     ));
                 }
-                calc.append(&skill_result(
-                    i,
-                    &detail,
-                    level,
-                    report,
-                    &projected,
-                    prefers_catalog,
-                ));
+                if report
+                    .as_ref()
+                    .is_ok_and(|r| r.actor == calc::damage::Actor::Minion)
+                {
+                    let passives = passives.clone();
+                    let items = items.clone();
+                    ui::minion_condition_preview(&calc, move |out, options| {
+                        let links = exact
+                            .iter()
+                            .map(|(id, name, detail)| calc::skill_resources::Support {
+                                id,
+                                name,
+                                detail: detail.as_ref(),
+                            })
+                            .collect::<Vec<_>>();
+                        let fresh = calc::skill_system::evaluate_group_with_options(
+                            &skill,
+                            calc::skill_system::Input {
+                                detail: &detail,
+                                base: u64::from(level),
+                                equipment: &items,
+                                links: links_verified.then_some(links.as_slice()),
+                                passives: &passives,
+                            },
+                            options,
+                        );
+                        let prefer = fresh.prefers_catalog();
+                        out.append(&skill_result(
+                            i,
+                            &detail,
+                            level,
+                            fresh.damage,
+                            &fresh.catalog,
+                            prefer,
+                        ));
+                    });
+                } else {
+                    calc.append(&skill_result(
+                        i,
+                        &detail,
+                        level,
+                        report,
+                        &projected,
+                        prefers_catalog,
+                    ));
+                }
                 panel.append(&calc);
             }
         } else if !is_bind {
