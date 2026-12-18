@@ -125,7 +125,10 @@ mod tests {
         use super::*;
         gtk::init().unwrap();
         let tabs = gtk::Notebook::new();
-        tabs.append_page(&gtk::Label::new(Some("Editor")), None);
+        tabs.append_page(
+            &gtk::Label::new(Some("Editor")),
+            Some(&gtk::Label::new(Some("Edit"))),
+        );
         let open = gtk::Button::with_label("Compare with baseline");
         let baseline = Rc::new(RefCell::new("Show\r\n# original\r\n".to_owned()));
         let draft = Rc::new(RefCell::new("Show\r\n# edited\r\n".to_owned()));
