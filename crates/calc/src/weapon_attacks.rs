@@ -326,6 +326,9 @@ pub(super) fn evaluate_with_rank(
     let weapon_hint = row["weapon_hint"]
         .as_str()
         .ok_or("Missing attack weapon requirements.")?;
+    if row["requires_dual_wield"] == true && offhand.is_none() {
+        return Err(weapon_hint);
+    }
     let eligible = row["weapon_categories"]
         .as_array()
         .ok_or("Missing attack weapon categories.")?;
@@ -562,6 +565,77 @@ mod tests {
     use super::*;
     use serde_json::json;
     const RAKE: &str = "Metadata/Items/Gem/SkillGemRake";
+    #[test]
+    fn verified_dual_only_strike_requires_eligible_pair_in_selected_set() {
+        use crate::skill_system::{ActiveWeaponSet, GearContext, Input, evaluate_group};
+        const ID: &str = "Metadata/Items/Gems/SkillGemGladiatorsProwess";
+        let row = curve(ID).unwrap();
+        let detail = json!({
+            "state": "released",
+            "tags": ["attack", "melee", "physical", "sword"],
+            "effects": [{"id": row["effect_id"], "types": row["skill_types"]}],
+        });
+        let passive = crate::skill_modifiers::HitModifiers::default();
+        let skill = |set, items: &[Value]| {
+            evaluate_group(
+                ID,
+                Input {
+                    detail: &detail,
+                    base: 20,
+                    equipment: GearContext::from_selected_set(set, items),
+                    links: Some(&[]),
+                    passives: &passive,
+                },
+            )
+            .damage
+        };
+        assert_eq!(row["requires_dual_wield"], true);
+        assert_eq!(row["parts"].as_array().unwrap().len(), 1);
+        assert_eq!(row["parts"][0]["levels_bps"][0], 5000);
+        assert_eq!(row["parts"][0]["levels_bps"][19], 15600);
+        assert_eq!(row["parts"][0]["levels_bps"][39], 41400);
+        assert_eq!(row["parts"][0]["dual_each_hand_bps"], 10000);
+        assert_eq!(row["omitted_parts"], json!(["Explosion", "Sand Disks"]));
+
+        let main = json!({"slot":"main","name":"Main Sword","catalog_base_units":true,
+            "category":"One Hand Swords","properties":{"physical_damage_min":20,"physical_damage_max":40}});
+        let off = json!({"slot":"off","name":"Off Sword","catalog_base_units":true,
+            "category":"One Hand Swords","properties":{"physical_damage_min":10,"physical_damage_max":15},
+            "craft_exact":true,"craft_stats":[["local_physical_damage_+%", 100]]});
+        let shield = json!({"slot":"off", "catalog_base_units":true,"category":"Shields"});
+        let set_i = [main.clone(), off.clone()];
+        let set_ii = [main.clone(), shield];
+        let report = skill(ActiveWeaponSet::I, &set_i).unwrap();
+        assert_eq!(report.parts.len(), 2);
+        for (part, (hand, range)) in report
+            .parts
+            .iter()
+            .zip([("Main hand", [31.0, 62.0]), ("Off hand", [31.0, 47.0])])
+        {
+            assert!(part.name.contains("Strike") && part.name.contains(hand));
+            assert_eq!([part.minimum, part.maximum], range);
+            assert!(part.rate.is_none() && part.dps.is_none());
+            assert!(
+                part.note
+                    .as_deref()
+                    .unwrap()
+                    .contains("not a combined total")
+            );
+        }
+        assert!(
+            skill(ActiveWeaponSet::II, &set_ii)
+                .unwrap_err()
+                .contains("active set")
+        );
+        assert!(skill(ActiveWeaponSet::II, &[main.clone()]).is_err());
+        let mut wrong_off = off.clone();
+        wrong_off["category"] = json!("One Hand Maces");
+        assert!(skill(ActiveWeaponSet::II, &[main.clone(), wrong_off]).is_err());
+        let mut unknown_off = off;
+        unknown_off["catalog_base_units"] = json!(false);
+        assert!(skill(ActiveWeaponSet::II, &[main, unknown_off]).is_err());
+    }
+
     #[test]
     fn exact_dual_weapon_components_keep_local_rolls_and_hands_separate() {
         let id = "Metadata/Items/Gems/SkillGemSunder";

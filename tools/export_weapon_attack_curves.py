@@ -331,6 +331,37 @@ def reviewed_loaded_parts(body, raw_sets):
     return verified, omitted
 
 
+def verified_dual_only_parts(effect, body, raw_action, parts):
+    """Match the exact dual-only tag and each retained part's ranked hit and hand rule."""
+    native = raw_action.get("active_skill") or {}
+    types = set(effect.get("types", []))
+    if not {"DualWieldOnly", "Attack", "Melee", "Hit"} <= types:
+        return []
+    if types != set(native.get("types", [])) or native.get("is_manually_casted") is not True:
+        return []
+    rules = direct_table(body, 1, "skillTypes")
+    # PoB emits skillTypes as an inline table, so match the exact enum token.
+    if rules is None or not re.search(r"\[SkillType\.DualWieldOnly\] = true\b", rules):
+        return []
+    raw_sets = raw_action.get("stat_sets") or []
+    verified = []
+    for part in parts:
+        if "dual_each_hand_bps" not in part:
+            continue
+        matching = [row for row in raw_sets if row.get("label") and row["label"][1] == part["label"]]
+        if len(matching) != 1:
+            continue
+        rows = matching[0]["per_level"]
+        if not all(
+            isinstance(native_percent := rows.get(str(rank), {}).get("damage_multiplier"), int)
+            and native_percent * 100 == bps
+            for rank, bps in enumerate(part["levels_bps"], start=1)
+        ):
+            continue
+        verified.append(part)
+    return verified
+
+
 def export(catalog, archive, repoe_archive):
     actions, hashes = po_actions(archive)
     with tarfile.open(repoe_archive, "r:gz") as src:
@@ -353,11 +384,15 @@ def export(catalog, archive, repoe_archive):
             if kind[0] != "released" or not kind[1].startswith("SkillGem"):
                 continue
             # One unambiguous active action. Inbuilt triggers, proxy, minion,
-            # dual-only and shapeshift contexts are not silently reclassified.
+            # shapeshift and unverified dual-only contexts are not reclassified.
             effects = []
             for effect in detail.get("effects", []):
                 types = set(effect.get("types", []))
-                if {"Attack", "Hit"} <= types and not types & UNMODELED_ACTION:
+                blocked = types & UNMODELED_ACTION
+                if {"Attack", "Hit"} <= types and (
+                    not blocked
+                    or (blocked == {"DualWieldOnly"} and detail.get("tier") and detail.get("cutting"))
+                ):
                     effects.append(effect)
             pair = ranked_crossbow_pair(detail, raw_gems.get(gem_id), actions, raw_actions)
             if pair is None and (len(effects) != 1 or any("CrossbowAmmoSkill" in e.get("types", []) for e in effects)):
@@ -367,11 +402,15 @@ def export(catalog, archive, repoe_archive):
             if key not in actions:
                 continue
             file, body = actions[key]
+            dual_only = "DualWieldOnly" in effect.get("types", [])
             raw_weapons = direct_table(body, 1, "weaponTypes")
             if raw_weapons is None:
                 continue
             weapons = {w for w, flag in WEAPON_TYPE.findall(raw_weapons) if flag == "true"}
             supported = sorted({SUPPORTED_TYPES[w] for w in weapons & SUPPORTED_TYPES.keys()})
+            if dual_only:
+                # Model ordinary one-handed pairs, not special equip rules.
+                supported = [category for category in supported if category.startswith("One Hand ")]
             if not supported:
                 continue
             raw_sets = raw_actions.get(key, {}).get("stat_sets") or []
@@ -379,6 +418,10 @@ def export(catalog, archive, repoe_archive):
                 parts, omitted = reviewed_loaded_parts(body, raw_sets)
             else:
                 parts, omitted = reviewed_parts(body, raw_sets)
+            if dual_only:
+                verified = verified_dual_only_parts(effect, body, raw_actions.get(key, {}), parts)
+                omitted.extend(part["label"] for part in parts if part not in verified)
+                parts = verified
             if not parts or len({p["label"] for p in parts}) != len(parts):
                 continue
             out[gem_id] = {
@@ -386,6 +429,12 @@ def export(catalog, archive, repoe_archive):
                 "skill_types": sorted(set(effect["types"])), "parts": parts, "omitted_parts": omitted,
                 "weapon_hint": "Select a verified main-hand weapon in the active set: " + ", ".join(supported) + ".",
             }
+            if dual_only:
+                out[gem_id]["requires_dual_wield"] = True
+                out[gem_id]["weapon_hint"] = (
+                    "Equip two verified one-handed melee weapons of the same eligible class "
+                    "in the active set: " + ", ".join(supported) + "."
+                )
             if loader is not None:
                 out[gem_id]["ammunition_load_effect_id"] = loader["id"]
     return {
