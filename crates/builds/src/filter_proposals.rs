@@ -383,19 +383,9 @@ pub fn decide_filter(
     Ok(doc)
 }
 
-/// Apply an approved filter proposal: re-check everything, keep the current
-/// bytes as `<target>.bak`, swap the text atomically. Returns a summary.
-pub fn apply_filter(dir: &Path, id: &str) -> Result<Value, String> {
-    let doc = get(dir, id)?.ok_or_else(|| format!("Proposal \"{id}\" does not exist."))?;
-    if doc["kind"].as_str() != Some("filter") {
-        return Err(format!("Proposal \"{id}\" is not a filter proposal."));
-    }
-    if doc["status"].as_str() != Some("approved") {
-        return Err(format!(
-            "Proposal \"{id}\" must be approved before applying (status: {}).",
-            doc["status"].as_str().unwrap_or("unknown")
-        ));
-    }
+/// The post-approval work of `apply_filter`, isolated so every failure can
+/// be recorded on the proposal document.
+fn apply_approved_filter(doc: &Value) -> Result<Value, String> {
     let target = doc["target"]
         .as_str()
         .ok_or("The proposal lost its target.")?
@@ -422,13 +412,45 @@ pub fn apply_filter(dir: &Path, id: &str) -> Result<Value, String> {
     std::fs::write(&backup, &current).map_err(|e| format!("Cannot keep the .bak backup: {e}"))?;
     write_atomic(&path, text.as_bytes())
         .map_err(|e| format!("Cannot swap the filter text: {e}"))?;
-    let summary = json!({
+    Ok(json!({
         "target": target,
         "bytes": text.len(),
         "previous_bytes": current.len(),
         "backup": backup.to_string_lossy(),
-    });
-    let mut decided = doc;
+    }))
+}
+
+/// Apply an approved filter proposal: re-check everything, keep the current
+/// bytes as `<target>.bak`, swap the text atomically. Returns a summary.
+pub fn apply_filter(dir: &Path, id: &str) -> Result<Value, String> {
+    let doc = get(dir, id)?.ok_or_else(|| format!("Proposal \"{id}\" does not exist."))?;
+    if doc["kind"].as_str() != Some("filter") {
+        return Err(format!("Proposal \"{id}\" is not a filter proposal."));
+    }
+    if doc["status"].as_str() != Some("approved") {
+        return Err(format!(
+            "Proposal \"{id}\" must be approved before applying (status: {}).",
+            doc["status"].as_str().unwrap_or("unknown")
+        ));
+    }
+    let summary = match apply_approved_filter(&doc) {
+        Ok(s) => s,
+        Err(reason) => {
+            // Record the failure on the proposal itself: the queue must
+            // never show an "approved" proposal that silently did not apply.
+            let mut failed = doc.clone();
+            failed["status"] = json!("failed");
+            failed["decided_at"] = json!(now_iso());
+            failed["decision_note"] = json!(reason.clone());
+            let _ = write_atomic(
+                &dir.join(format!("{id}.json")),
+                serde_json::to_vec_pretty(&failed)
+                    .map_err(|e| e.to_string())?
+                    .as_slice(),
+            );
+            return Err(reason);
+        }
+    };
     decided["status"] = json!("applied");
     decided["decided_at"] = json!(now_iso());
     decided["applied"] = summary.clone();

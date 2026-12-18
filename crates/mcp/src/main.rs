@@ -227,7 +227,7 @@ fn tools(lookup: bool, without_calculations: bool, builds: bool) -> Value {
             "Dry-run loot-filter text (optionally with rule operations replayed over it) against the filters parser and linter. Writes nothing.",
             json!({"target":{"type":"string","minLength":1},"text":{"type":"string"},"ops":{"type":"array","maxItems":64,"items":{"type":"object"}}}), json!(["target","text"])));
         list.push(tool_annotated("propose_filter",
-            "Submit a complete loot-filter replacement proposal to the owner's inbox. The owner approves or rejects it in the app; nothing is applied without that approval. Filter auto-approval is deliberately not wired yet; applying keeps a .bak backup and swaps the text atomically.",
+            "Submit a complete loot-filter replacement proposal to the owner's inbox. The owner approves or rejects it in the app; nothing is applied without that approval — unless the owner enabled auto-approval in the MCP settings, which applies validated proposals immediately. Applying keeps the previous filter bytes as <target>.bak and swaps the text atomically.",
             json!({"target":{"type":"string","minLength":1},"text":{"type":"string"},
                 "agent_note":{"type":"string","maxLength":500},
                 "ops":{"type":"array","maxItems":64,"items":{"type":"object"}}}),
@@ -511,8 +511,45 @@ impl Server {
                             &Value::Object(spec),
                             &self.client,
                         ) {
-                            Ok(doc) => tool_result(json!({"proposal": doc,
-                                "next": "The owner sees this proposal under Builds · Proposals and approves or rejects it in the app. Applying swaps the filter text atomically and keeps a .bak."})),
+                            Ok(doc) => {
+                                if !self.auto_approve {
+                                    tool_result(json!({"proposal": doc,
+                                        "next": "The owner sees this proposal under Builds · Proposals and approves or rejects it in the app. Applying swaps the filter text atomically and keeps a .bak."}))
+                                } else {
+                                    // Trusted-agent mode: the owner enabled
+                                    // auto-approval in the MCP settings. The
+                                    // same validation ran at submit and runs
+                                    // again at apply; the decision is recorded
+                                    // verbatim and the previous bytes are kept.
+                                    let fid = doc["id"].as_str().unwrap_or_default().to_owned();
+                                    let decided = match builds::filter_proposals::decide_filter(
+                                        &dir,
+                                        &fid,
+                                        true,
+                                        Some(
+                                            "Auto-approved: the owner enabled trusted-agent mode in the MCP settings.",
+                                        ),
+                                    ) {
+                                        Ok(d) => d,
+                                        Err(e) => return Some(tool_error(&e)),
+                                    };
+                                    match builds::filter_proposals::apply_filter(&dir, &fid) {
+                                        Ok(summary) => {
+                                            let stored = builds::filter_proposals::get(&dir, &fid)
+                                                .ok()
+                                                .flatten()
+                                                .unwrap_or(decided);
+                                            tool_result(
+                                                json!({"proposal": stored, "applied": summary,
+                                                "next": "Applied immediately: the owner enabled auto-approval for MCP agents. The previous filter bytes are kept as <target>.bak."}),
+                                            )
+                                        }
+                                        Err(e) => Some(tool_error(&format!(
+                                            "Auto-approval is enabled but the filter proposal failed to apply: {e}. The proposal is recorded as failed."
+                                        ))),
+                                    }
+                                }
+                            }
                             Err(e) => tool_error(&e),
                         }
                     }
