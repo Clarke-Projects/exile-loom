@@ -195,7 +195,7 @@ fn catalog_groups(
             calc::skill_system::Input {
                 detail: &detail,
                 base: level,
-                equipment: &equipment,
+                equipment: calc::skill_system::GearContext::from_recorded(&equipment),
                 links: verified_links.is_some().then_some(&links),
                 passives: &passives,
             },
@@ -398,7 +398,7 @@ mod shared_calculation_tests {
             calc::skill_system::Input {
                 detail: &detail,
                 base: 10,
-                equipment: &gear,
+                equipment: calc::skill_system::GearContext::from_recorded(&gear),
                 links: Some(&[]),
                 passives: &passive,
             },
@@ -598,7 +598,7 @@ mod shared_calculation_tests {
                 Input {
                     detail: &detail,
                     base: 20,
-                    equipment: &[],
+                    equipment: calc::skill_system::GearContext::from_recorded(&[]),
                     links: Some(&links),
                     passives: &passives,
                 },
@@ -667,7 +667,7 @@ mod shared_calculation_tests {
                 calc::skill_system::Input {
                     detail: &detail,
                     base: 15,
-                    equipment: &items,
+                    equipment: calc::skill_system::GearContext::from_recorded(&items),
                     links: Some(&[]),
                     passives: &Default::default(),
                 },
@@ -715,7 +715,7 @@ mod shared_calculation_tests {
                 Input {
                     detail: &detail,
                     base: 20,
-                    equipment: &[],
+                    equipment: calc::skill_system::GearContext::from_recorded(&[]),
                     links,
                     passives: &passives,
                 },
@@ -787,7 +787,7 @@ mod shared_calculation_tests {
                 Input {
                     detail: &detail,
                     base: 20,
-                    equipment,
+                    equipment: calc::skill_system::GearContext::from_recorded(equipment),
                     links: Some(links),
                     passives: &passives,
                 },
@@ -836,6 +836,61 @@ mod shared_calculation_tests {
             enhanced.parts[0].minimum,
             compute(&gear, &links, false).parts[0].minimum
         );
+    }
+
+    #[test]
+    fn selected_gear_scope_changes_only_the_matching_actor_projection() {
+        use calc::skill_system::{ActiveWeaponSet, GearContext, GearScope, Input, evaluate_group};
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../data/poe2-1.0.0.4-native-seed-v1");
+        let catalog = builds::drafts::Catalog::new(&root);
+        let set_i = [
+            json!({"slot":"main","name":"Set I caster","catalog_base_units":true,
+            "craft_exact":true, "craft_stats":[["spell_damage_+%",100,"caster damage"]]}),
+        ];
+        let set_ii = [
+            json!({"slot":"main","name":"Set II minions","catalog_base_units":true,
+            "craft_exact":true, "craft_stats":[["minion_damage_+%",100,"minion damage"]]}),
+        ];
+        let equipment_i = GearContext::from_selected_set(ActiveWeaponSet::I, &set_i);
+        let equipment_ii = GearContext::from_selected_set(ActiveWeaponSet::II, &set_ii);
+        let baseline = GearContext::from_recorded(&[]);
+        assert_eq!(equipment_i.scope(), GearScope::SetI);
+        assert_eq!(equipment_ii.scope(), GearScope::SetII);
+        assert_eq!(baseline.scope(), GearScope::Recorded);
+        for wrong in [0, 3, 255] {
+            let error = ActiveWeaponSet::try_from(wrong)
+                .map(|set| GearContext::from_selected_set(set, &set_i))
+                .err();
+            assert_eq!(
+                error,
+                Some("Invalid active weapon set; skill calculations unavailable.")
+            );
+        }
+        let compare = |id, gear| {
+            let detail = catalog.skill_detail(id).unwrap();
+            evaluate_group(
+                id,
+                Input {
+                    detail: &detail,
+                    base: 20,
+                    equipment: gear,
+                    links: Some(&[]),
+                    passives: &Default::default(),
+                },
+            )
+            .damage
+            .unwrap()
+            .parts[0]
+                .minimum
+        };
+        let player = "Metadata/Items/Gem/SkillGemEntangle";
+        let minion = "Metadata/Items/Gems/SkillGemSkeletalBrute";
+        assert!(compare(player, equipment_i) > compare(player, baseline));
+        assert_eq!(compare(player, equipment_ii), compare(player, baseline));
+        assert!(compare(minion, equipment_ii) > compare(minion, baseline));
+        assert_eq!(compare(minion, equipment_i), compare(minion, baseline));
+        assert!(compare(player, equipment_i) > compare(player, equipment_ii));
     }
 
     #[test]
@@ -894,7 +949,7 @@ mod shared_calculation_tests {
                 calc::skill_system::Input {
                     detail: &detail,
                     base: 20,
-                    equipment: &[],
+                    equipment: calc::skill_system::GearContext::from_recorded(&[]),
                     links: Some(&[]),
                     passives: &Default::default(),
                 },
@@ -935,7 +990,7 @@ mod shared_calculation_tests {
                 Input {
                     detail: &detail,
                     base: 20,
-                    equipment: &[],
+                    equipment: calc::skill_system::GearContext::from_recorded(&[]),
                     links: Some(links),
                     passives: &passives,
                 },
@@ -1009,10 +1064,14 @@ mod spectre_tests {
         let reports = [&ranger, &witch].map(|b| {
             let (_, draft) = db.load_workspace(b.id, &root).unwrap().unwrap();
             let detail = repo.skill_detail(BIND_SPECTRE).unwrap();
+            let items = draft.calculation_items(&root);
             let input = calc::skill_system::Input {
                 detail: &detail,
                 base: u64::from(draft.loadout.groups()[0].level().unwrap()),
-                equipment: &draft.calculation_items(&root),
+                equipment: calc::skill_system::GearContext::from_selected_set(
+                    calc::skill_system::ActiveWeaponSet::try_from(draft.weapon_view).unwrap(),
+                    &items,
+                ),
                 links: Some(&[]),
                 passives: &Default::default(),
             };

@@ -245,7 +245,10 @@ fn active_cost(input: ActiveInput<'_>) -> Result<(f64, f64), &'static str> {
         let checked = skill_system::evaluate(skill_system::Input {
             detail: &detail,
             base: u64::from(base_level),
-            equipment: items,
+            equipment: skill_system::GearContext::from_selected_set(
+                skill_system::ActiveWeaponSet::try_from(draft.weapon_view)?,
+                items,
+            ),
             links: Some(&links),
             passives,
         });

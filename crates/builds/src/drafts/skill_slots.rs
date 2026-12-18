@@ -270,7 +270,7 @@ mod tests {
                     calc::skill_system::Input {
                         detail: &detail,
                         base,
-                        equipment: &[],
+                        equipment: calc::skill_system::GearContext::from_recorded(&[]),
                         links: Some(&[]),
                         passives: &passives,
                     },
@@ -393,7 +393,7 @@ mod tests {
                 let input = |equipment| calc::skill_system::Input {
                     detail: &detail,
                     base,
-                    equipment,
+                    equipment: calc::skill_system::GearContext::from_recorded(equipment),
                     links: Some(&[]),
                     passives: &passives,
                 };
@@ -484,7 +484,10 @@ mod tests {
                 calc::skill_system::Input {
                     detail: &detail,
                     base: 20,
-                    equipment: &w.calculation_items(&path),
+                    equipment: calc::skill_system::GearContext::from_selected_set(
+                        calc::skill_system::ActiveWeaponSet::try_from(w.weapon_view).unwrap(),
+                        &w.calculation_items(&path),
+                    ),
                     links: Some(&[]),
                     passives: &passives,
                 },

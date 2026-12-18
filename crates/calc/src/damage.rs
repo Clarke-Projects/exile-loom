@@ -834,7 +834,7 @@ impl IntrinsicSpellScale {
             link.id == COLD_ATTUNEMENT && crate::skill_resources::support_effect(link).is_some()
         });
         Self {
-            gear: SpellGear::from_equipment(input.equipment),
+            gear: SpellGear::from_equipment(input.equipment.wearer_rows()),
             mods: crate::spell_supports::Modifiers::from_verified_links(
                 input.links,
                 &[COLD_ATTUNEMENT],
@@ -1372,7 +1372,7 @@ pub(crate) fn apply_checked_action_costs(
                 1.
             },
             input.passives.mana_efficiency()
-                + SpellGear::from_equipment(input.equipment).mana_efficiency,
+                + SpellGear::from_equipment(input.equipment.wearer_rows()).mana_efficiency,
         )
     };
     part.mana_per_use = checked.as_ref().map(|(cost, _)| *cost);

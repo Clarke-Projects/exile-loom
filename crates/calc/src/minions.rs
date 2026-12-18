@@ -567,6 +567,7 @@ pub(crate) fn basic_hit_with_inputs(
     let mut slots = BTreeSet::new();
     for item in input
         .equipment
+        .wearer_grant_sources()
         .iter()
         .filter(|item| item["catalog_base_units"] == true)
     {

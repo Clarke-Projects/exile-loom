@@ -52,11 +52,17 @@ fn summary(
     ));
     cap.set_widget_name("draft-gem-capacity");
     card_deck.append(&cap);
+    let active_set = match calc::skill_system::ActiveWeaponSet::try_from(draft.weapon_view) {
+        Ok(set) => set,
+        Err(message) => {
+            card_deck.append(&note(message));
+            return card_deck;
+        }
+    };
     if slots.used > 0 {
-        card_deck.append(&note(if draft.weapon_view == 2 {
-            "Skill calculations · Weapon Set II"
-        } else {
-            "Skill calculations · Weapon Set I"
+        card_deck.append(&note(match active_set {
+            calc::skill_system::ActiveWeaponSet::I => "Skill calculations · Weapon Set I",
+            calc::skill_system::ActiveWeaponSet::II => "Skill calculations · Weapon Set II",
         }));
     }
     if slots.used == 0 {
@@ -314,7 +320,9 @@ fn summary(
                     calc::skill_system::Input {
                         detail: &detail,
                         base: u64::from(level),
-                        equipment: &items,
+                        equipment: calc::skill_system::GearContext::from_selected_set(
+                            active_set, &items,
+                        ),
                         links: links_verified.then_some(links.as_slice()),
                         passives,
                     },
@@ -349,7 +357,9 @@ fn summary(
                         &calc::skill_system::Input {
                             detail: &detail,
                             base: u64::from(level),
-                            equipment: &items,
+                            equipment: calc::skill_system::GearContext::from_selected_set(
+                                active_set, &items,
+                            ),
                             links: links_verified.then_some(links.as_slice()),
                             passives: &passives,
                         },
@@ -428,7 +438,9 @@ fn summary(
                             calc::skill_system::Input {
                                 detail: &detail,
                                 base: u64::from(level),
-                                equipment: &items,
+                                equipment: calc::skill_system::GearContext::from_selected_set(
+                                    active_set, &items,
+                                ),
                                 links: links_verified.then_some(links.as_slice()),
                                 passives: &passives,
                             },

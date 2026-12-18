@@ -7,10 +7,78 @@ use crate::{
 };
 use serde_json::Value;
 
+/// Origin of the equipment projection. A recorded snapshot need not encode
+/// an actual weapon-set index; it must not be relabelled as Set I.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum GearScope {
+    SetI,
+    SetII,
+    Recorded,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ActiveWeaponSet {
+    I,
+    II,
+}
+
+impl TryFrom<u8> for ActiveWeaponSet {
+    type Error = &'static str;
+
+    fn try_from(index: u8) -> Result<Self, Self::Error> {
+        match index {
+            1 => Ok(Self::I),
+            2 => Ok(Self::II),
+            _ => Err("Invalid active weapon set; skill calculations unavailable."),
+        }
+    }
+}
+
+/// A single equipment projection, already selected and verified by the
+/// workspace or snapshot adapter. All ordinary item modifiers are still
+/// owned by the wearer. A minion may receive a benefit from a wearer mod
+/// only when its typed stat specifically allows that; it never owns these rows.
+#[derive(Clone, Copy)]
+pub struct GearContext<'a> {
+    rows: &'a [Value],
+    scope: GearScope,
+}
+
+impl<'a> GearContext<'a> {
+    pub fn from_selected_set(set: ActiveWeaponSet, rows: &'a [Value]) -> Self {
+        let scope = match set {
+            ActiveWeaponSet::I => GearScope::SetI,
+            ActiveWeaponSet::II => GearScope::SetII,
+        };
+        Self { rows, scope }
+    }
+
+    pub fn from_recorded(rows: &'a [Value]) -> Self {
+        Self {
+            rows,
+            scope: GearScope::Recorded,
+        }
+    }
+
+    pub fn scope(self) -> GearScope {
+        self.scope
+    }
+
+    pub(crate) fn wearer_rows(self) -> &'a [Value] {
+        self.rows
+    }
+
+    pub(crate) fn wearer_grant_sources(self) -> &'a [Value] {
+        // The current minion evaluator interprets only exact typed benefits
+        // from these sources (not generic player-only spell/attack modifiers).
+        self.rows
+    }
+}
+
 pub struct Input<'a> {
     pub detail: &'a Value,
     pub base: u64,
-    pub equipment: &'a [Value],
+    pub equipment: GearContext<'a>,
     /// None means the editor could not verify the full link group.
     pub links: Option<&'a [Support<'a>]>,
     pub passives: &'a HitModifiers,
@@ -107,7 +175,7 @@ pub fn rank(input: &Input<'_>) -> SkillRank {
     let mut ext = 0u64;
     let mut sources = Vec::new();
     let mut visited = std::collections::BTreeSet::new();
-    for item in input.equipment {
+    for item in input.equipment.wearer_rows() {
         let Some(slot) = item["slot"].as_str() else {
             continue;
         };
@@ -291,7 +359,7 @@ pub fn evaluate_group_with_options(
             Some(input.base),
             &support_ids,
             Some(input.detail),
-            input.equipment,
+            input.equipment.wearer_rows(),
             crate::damage::DraftEffects {
                 passive_hits: input.passives,
                 rank: Some(&catalog.rank),
@@ -514,7 +582,7 @@ mod tests {
         let report = evaluate(Input {
             detail: &detail,
             base: 10,
-            equipment: &gear,
+            equipment: GearContext::from_recorded(&gear),
             links: Some(&[]),
             passives: &passives,
         });
@@ -545,7 +613,7 @@ mod tests {
         let report = evaluate(Input {
             detail: &detail,
             base: 20,
-            equipment: &gear,
+            equipment: GearContext::from_recorded(&gear),
             links: Some(&[]),
             passives: &passives,
         });

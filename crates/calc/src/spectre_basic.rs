@@ -76,7 +76,7 @@ mod tests {
         let base = skill_system::Input {
             detail: &detail,
             base: 17,
-            equipment: &[],
+            equipment: skill_system::GearContext::from_recorded(&[]),
             links: Some(&[]),
             passives: &p,
         };
@@ -99,7 +99,7 @@ mod tests {
             HARVESTER,
             action,
             &skill_system::Input {
-                equipment: &player,
+                equipment: skill_system::GearContext::from_recorded(&player),
                 ..base
             },
             Default::default(),
@@ -117,7 +117,7 @@ mod tests {
             HARVESTER,
             action,
             &skill_system::Input {
-                equipment: &minion,
+                equipment: skill_system::GearContext::from_recorded(&minion),
                 ..base
             },
             Default::default(),
