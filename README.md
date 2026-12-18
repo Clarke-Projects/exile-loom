@@ -24,14 +24,15 @@
 
 **Source development:** Use Rust 1.99 or later, GTK 4.10 or later, SQLite and libwebp development libraries, and Python 3 for the packaging and audit tools. GTK runs natively on Wayland or X11; no Electron or browser runtime is required.
 
-The development checkout currently needs a separately obtained, hash-pinned seed catalog and related game inputs. A clean clone alone does **not** contain all prerequisites. Once the approved inputs are staged as described in the [data contracts](docs/DATA_CONTRACTS.md):
+The runtime dataset (the hash-pinned catalog modules and passive layouts the calculator reads) is a build product, so it ships as a checksum-verified release asset instead of living in git. From a clean clone, the full path to a working app is:
 
 ```sh
-cargo xtask build-data
-cargo xtask verify
+./tools/fetch-data.sh https://github.com/Clarke-Projects/exile-loom/releases/latest/download/exile-loom-data.tar.zst
 cargo build --locked -p desktop
 cargo run --locked -p desktop
 ```
+
+`fetch-data.sh` verifies the SHA-256 before extracting into `data/`, refuses a checksum mismatch, and never deletes an existing dataset (`--force` moves it aside). Advanced: rebuild the dataset from source with `cargo xtask build-data` + `cargo xtask verify` against the hash-pinned inputs in the [data contracts](docs/DATA_CONTRACTS.md).
 
 See [local Linux packaging](docs/LINUX_PACKAGING.md) for private bundles and [developer checks](docs/PROJECT_AUDIT.md) before contributing.
 
