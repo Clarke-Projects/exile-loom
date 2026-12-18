@@ -784,6 +784,10 @@ pub fn apply(store: &Store, db: &Path, release: &Path, id: &str) -> Result<Value
             doc["expected"]["workspace_rev"].as_i64().unwrap_or(0),
         )
     };
+    // Both saves happen in ONE transaction (save_build_edit_transactional):
+    // a stale expectation rolls the whole proposal back, never half of it.
+    let mut ws_pending: Option<(drafts::Workspace, i64)> = None;
+    let mut route_pending: Option<(Value, i64)> = None;
     let mut summary = json!({"build_id": build.id, "build_name": build.name});
     if !ws_ops.is_empty() {
         let mut ws = store
@@ -819,17 +823,7 @@ pub fn apply(store: &Store, db: &Path, release: &Path, id: &str) -> Result<Value
                 _ => {}
             }
         }
-        match store.save_workspace(build.id, expected_ws, &ws, release) {
-            Ok(rev) => {
-                summary["workspace_rev"] = json!(rev);
-            }
-            Err(e) => {
-                return fail(
-                    &mut doc,
-                    format!("The loadout save failed; nothing was applied: {e}."),
-                );
-            }
-        }
+        ws_pending = Some((ws, expected_ws));
     }
     if !route_ops.is_empty() {
         let expected_route = if kind == "new_build" {
@@ -868,16 +862,29 @@ pub fn apply(store: &Store, db: &Path, release: &Path, id: &str) -> Result<Value
                 _ => {}
             }
         }
-        match store.save_route_at(build.id, expected_route, &state.to_json(), release) {
-            Ok(rev) => {
-                summary["route_rev"] = json!(rev);
+        route_pending = Some((state.to_json(), expected_route));
+    }
+    if ws_pending.is_some() || route_pending.is_some() {
+        // One transaction for both saves: a stale or conflicting expectation
+        // rolls the whole proposal back. No half-applied build, ever.
+        match store.save_build_edit_transactional(
+            build.id,
+            ws_pending.as_ref().map(|(w, r)| (w, *r)),
+            route_pending.as_ref().map(|(d, r)| (d, *r)),
+            release,
+        ) {
+            Ok((ws_rev, route_rev)) => {
+                if let Some(rev) = ws_rev {
+                    summary["workspace_rev"] = json!(rev);
+                }
+                if let Some(rev) = route_rev {
+                    summary["route_rev"] = json!(rev);
+                }
             }
             Err(e) => {
                 return fail(
                     &mut doc,
-                    format!(
-                        "The loadout was saved but the route was not: {e}. Re-propose the passive operations; the build keeps the equipment change."
-                    ),
+                    format!("The save failed; nothing was applied (all-or-nothing): {e}."),
                 );
             }
         }
@@ -1124,6 +1131,36 @@ mod tests {
         let err = apply(&store, &db, &rel, &id).unwrap_err().to_string();
         assert!(err.contains("is applied"), "{err}");
         let _ = fs::remove_dir_all(db.parent().unwrap());
+    }
+
+    #[test]
+    fn mixed_proposal_is_all_or_nothing_when_the_route_goes_stale() {
+        let (store, db) = temp_store("mixed-atomic");
+        let rel = release();
+        let build = store
+            .create("Mixed", "Witch", "Infernalist", false)
+            .unwrap();
+        let spec = json!({"schema": SCHEMA, "kind": "edit_build", "build_id": build.id,
+            "expected": {"workspace_rev": 0, "route_rev": 0},
+            "ops": [{"op": "set_level", "level": 10}, {"op": "set_budget", "points": 50}]});
+        let doc = submit(&store, &db, &rel, &spec, "codex-test").unwrap();
+        let id = doc["id"].as_str().unwrap().to_owned();
+        // Simulate a concurrent editor landing after submit: the route moves
+        // to rev 1 while the pinned proposal still expects rev 0.
+        let draft = RouteState::default().to_json();
+        store.save_route_at(build.id, 0, &draft, &rel).unwrap();
+        let err = apply(&store, &db, &rel, &id).unwrap_err().to_string();
+        assert!(
+            store.load_workspace(build.id, &rel).unwrap().is_none(),
+            "the workspace write must roll back when the route save fails: {err}"
+        );
+        let route = store
+            .load_route(build.id)
+            .unwrap()
+            .map(|(r, _)| r)
+            .unwrap_or(0);
+        assert_eq!(route, 1, "the concurrent route edit must survive");
+        let _ = std::fs::remove_dir_all(db.parent().unwrap());
     }
 
     #[test]
