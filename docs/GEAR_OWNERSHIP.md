@@ -18,7 +18,7 @@ The official tree pin `73854d1d3484e99dac5a4f82f3b6e0ab9ee45c18` supplies keysto
 | Both sets; shared body slots | **Open**: persisted route-set selection must drive redirect eligibility while the same amulet remains visible in Equipment. |
 | Reservation, granted and instilled effects, conditional effects | **Open**: resolve independent provenance, characterize behavior from source and in-game/PoB evidence, and reject unsupported recipients instead of inventing results. |
 
-The redirect remains **disabled**. The report explicitly identifies it as unmodeled, not as a verified partial transfer.
+Full general transfer remains unmodeled. The limited native saved-workspace opt-in is documented below.
 
 ## Checked recipient-effect projection
 
@@ -86,4 +86,32 @@ spell readouts. Its test-only header remains on the wearer side; it does not
 become an inferred global Spirit roll or disappear with the moved modifiers.
 The real planned amulet numeric rows still block on global Spirit, maximum
 Mana, and spell gem rank. Live equipment/player/minion and Spirit panes
-continue to report the mechanic as unmodeled, not a verified transfer.
+still report outside-scope effects as unavailable; see the native opt-in below.
+
+### Native saved workspace opt-in
+
+The native saved Character Stats/Spirit and shared Overview/Skill Gems
+calculation paths now use the same selected-set item projection. This is
+not the archived reference or captured character engine. It does not change
+inventory, crafting, persisted workspaces or item display. The authoritative
+route must allocate the exact shared keystone. The position must be known
+empty or the whole item evidence must be verified before an ownership
+change can become calculable.
+
+First live coverage: released ordinary amulets with empty base actor
+properties and no item-granted skills or socket/augment evidence; exact
+local prefix/suffix cap evidence stays with the item and is not an actor
+modifier. Unconditional spell damage is the only transferred numerical
+stat in this scope. Catalog IDs and exact typed values are checked; unlock
+logic does not branch on a particular item display name or base ID.
+Any other effect prevents both the old wearer calculation and a partial
+minion transfer from being displayed, with the original effect ID reported.
+
+Positive regression: Dusk Amulet `FourAmuletLake1` in the pinned base DB
+(`AmuletImplicitPrefixSuffixAllowed1`, +1 prefix and −1 suffix capacity)
+and real Magic craft `mod:SpellDamage1` in pool 620, exact 14 within 9–14.
+The persisted fixture exercises both weapon sets, an independent no-amulet
+player control, ordinary wearer versus checked Frost Mage action output, and
+unchanged raw equipment/backup. Lunar Amulet's unresolved native Energy Shield
+implicit explicitly blocks the native calculation. The archival planned
+Lunar Amulet does not opt in or gain any new assumptions.

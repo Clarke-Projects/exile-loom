@@ -15,6 +15,7 @@ dependencies = [
  "builds",
  "calc",
  "catalog",
+ "crafting",
  "loadout",
  "passives",
  "serde_json",

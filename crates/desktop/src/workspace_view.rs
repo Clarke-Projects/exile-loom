@@ -182,6 +182,22 @@ impl Controller {
         app_core::saved_calculation::active_passives(draft, saved, graph.as_deref())
     }
 
+    pub(crate) fn calculation_equipment(
+        &self,
+        draft: &Workspace,
+    ) -> Result<app_core::workspace_equipment::WorkspaceEquipment> {
+        let saved = self.ordinary()?;
+        self.route_graph()?
+            .validate(&saved)
+            .map_err(|error| error.note())?;
+        let active = self.active_passives(draft, &saved)?;
+        Ok(app_core::workspace_equipment::project(
+            draft,
+            self.release(),
+            self.tree_data()?.as_ref(),
+            &active,
+        )?)
+    }
     pub(crate) fn skill_modifiers(
         &self,
         draft: &Workspace,

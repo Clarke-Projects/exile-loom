@@ -14,4 +14,5 @@ loadout = { path = "../loadout" }
 serde_json.workspace = true
 
 [dev-dependencies]
+crafting = { path = "../crafting" }
 loadout = { path = "../loadout" }

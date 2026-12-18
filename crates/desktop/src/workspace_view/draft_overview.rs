@@ -736,6 +736,161 @@ mod stats_layout_tests {
 
     #[test]
     #[ignore = "requires a local GTK display"]
+    fn native_saved_t8_routes_checked_gear_in_both_editors_and_retains_original_item_card() {
+        use builds::drafts::{Catalog, Workspace};
+        use calc::passive_coverage::NECROMANTIC_TALISMAN;
+        use crafting::workbench::{self as bench, Item, Pool, Rarity, RecordedAffix};
+        use loadout::Slot;
+        const DUSK: &str = "Metadata/Items/Amulets/FourAmuletLake1";
+        const LUNAR: &str = "Metadata/Items/Amulets/FourAmulet6";
+        const MAGE: &str = "Metadata/Items/Gems/SkillGemSkeletalFrostMage";
+        gtk::init().unwrap();
+        let db = Rc::new(builds::Store::memory().unwrap());
+        let release = catalog::default_release();
+        let repo = Catalog::new(&release);
+        let build = db
+            .create("T8 native disposition QA", "Witch", "Infernalist", false)
+            .unwrap();
+        let pool = Pool::load(&release, DUSK).unwrap();
+        let craft = Item::ordinary(
+            DUSK,
+            60,
+            Rarity::Magic,
+            vec![RecordedAffix {
+                id: "mod:SpellDamage1".into(),
+                rolls: vec![14],
+            }],
+        );
+        let doc = bench::portable::encode(&craft, &pool).unwrap();
+        let mut workspace = Workspace::default();
+        workspace.level = Some(95);
+        workspace.equip_craft(Slot::Amulet, &doc, &repo).unwrap();
+        workspace
+            .equip_base(
+                Slot::MainHand,
+                Some("Metadata/Items/Weapons/OneHandWeapons/Sceptres/FourSceptre8"),
+                &repo,
+            )
+            .unwrap();
+        workspace.place_skill(0, MAGE, &repo).unwrap();
+        workspace.set_planned_gem_level(0, Some(20), &repo).unwrap();
+        db.save_workspace(build.id, 0, &workspace, &release)
+            .unwrap();
+        let ctrl = Controller::open(&build, &release, db.clone(), Rc::new(|_| {})).unwrap();
+        fn labels(w: &gtk::Widget, result: &mut Vec<String>) {
+            if let Some(label) = w.downcast_ref::<gtk::Label>() {
+                result.push(label.text().to_string());
+            }
+            if let Some(expander) = w.downcast_ref::<gtk::Expander>()
+                && let Some(child) = expander.child()
+            {
+                labels(&child, result);
+            }
+            let mut cursor = w.first_child();
+            while let Some(child) = cursor {
+                labels(&child, result);
+                cursor = child.next_sibling();
+            }
+        }
+        let text = |widget: &gtk::Box| {
+            let mut rows = Vec::new();
+            labels(widget.upcast_ref(), &mut rows);
+            rows
+        };
+        fn find_named(w: &gtk::Widget, name: &str) -> Option<gtk::Widget> {
+            if w.widget_name() == name {
+                return Some(w.clone());
+            }
+            let mut cursor = w.first_child();
+            while let Some(child) = cursor {
+                if let Some(target) = find_named(&child, name) {
+                    return Some(target);
+                }
+                cursor = child.next_sibling();
+            }
+            None
+        }
+        let spirit = |sheet: &gtk::Box, expected: &str| {
+            let row = find_named(sheet.upcast_ref(), "overview-stat-spirit").unwrap();
+            let mut values = Vec::new();
+            labels(&row, &mut values);
+            assert!(values.iter().any(|value| value == expected), "{values:?}");
+        };
+        let damage = |widget: &gtk::Box| {
+            text(widget)
+                .into_iter()
+                .find(|row| row.contains("modeled DPS / minion"))
+                .expect("exact Frost Mage action output")
+        };
+        let item = || {
+            crate::armory::selected_item_card(
+                &crate::armory::planned(&target_items(&ctrl.snapshot(), &release)),
+                "amulet",
+                None,
+                true,
+            )
+        };
+        let raw_card = text(&item());
+        assert!(raw_card.iter().any(|row| row.contains("exact roll 14")));
+        let before = damage(&super::super::gem_board(ctrl.clone()));
+        let graph = ctrl.route_graph().unwrap();
+        let start = passives::RouteState {
+            budget: Some(123),
+            ..Default::default()
+        };
+        let path = graph
+            .shortest_route(&start, NECROMANTIC_TALISMAN)
+            .unwrap()
+            .unwrap();
+        let allocated = graph.apply_route(&start, &path).unwrap();
+        db.save_route_at(build.id, 0, &allocated.to_json(), &release)
+            .unwrap();
+        let on = super::super::gem_board(ctrl.clone());
+        let owned_hit = damage(&on);
+        assert_ne!(before, owned_hit);
+        assert!(
+            text(&on)
+                .iter()
+                .any(|row| row.contains("1 exact equipped amulet modifier"))
+        );
+        let sheet = known_sheet(&build, &ctrl);
+        assert!(
+            text(&sheet)
+                .iter()
+                .any(|row| row.contains("1 exact equipped amulet modifier"))
+        );
+        spirit(&sheet, "100");
+        assert_eq!(text(&item()), raw_card);
+        ctrl.edit(|w, _| {
+            w.weapon_view = 2;
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(damage(&super::super::gem_board(ctrl.clone())), owned_hit);
+        spirit(&known_sheet(&build, &ctrl), "0");
+        assert_eq!(text(&item()), raw_card);
+        ctrl.edit(|w, repo| w.equip_base(Slot::Amulet, Some(LUNAR), repo))
+            .unwrap();
+        let skills = text(&super::super::gem_board(ctrl.clone()));
+        let sheet = text(&known_sheet(&build, &ctrl));
+        for labels in [&skills, &sheet] {
+            assert!(
+                labels
+                    .iter()
+                    .any(|row| row.contains("Necromantic Talisman unavailable")
+                        && row.contains("AmuletImplicitEnergyShield1"))
+            );
+        }
+        assert!(
+            !skills
+                .iter()
+                .any(|row| row.contains("modeled DPS / minion"))
+        );
+        assert!(text(&item()).iter().any(|row| row.contains("Lunar Amulet")));
+    }
+
+    #[test]
+    #[ignore = "requires a local GTK display"]
     fn native_character_stats_names_unmodeled_allocated_necromantic_talisman() {
         use calc::passive_coverage::NECROMANTIC_TALISMAN;
         gtk::init().unwrap();
@@ -743,6 +898,17 @@ mod stats_layout_tests {
         let release = catalog::default_release();
         let build = db
             .create("Coverage QA", "Witch", "Infernalist", false)
+            .unwrap();
+        let mut workspace = builds::drafts::Workspace::default();
+        workspace.level = Some(60);
+        workspace
+            .equip_base(
+                loadout::Slot::Amulet,
+                Some("Metadata/Items/Amulets/FourAmulet6"),
+                &builds::drafts::Catalog::new(&release),
+            )
+            .unwrap();
+        db.save_workspace(build.id, 0, &workspace, &release)
             .unwrap();
         let ctrl = Controller::open(&build, &release, db.clone(), Rc::new(|_| {})).unwrap();
         let graph = ctrl.route_graph().unwrap();
@@ -790,7 +956,29 @@ mod stats_layout_tests {
             }
             None
         }
-        for panel in [draft_panel, snapshot_panel] {
+        fn has_notice(w: &gtk::Widget) -> bool {
+            if let Some(label) = w.downcast_ref::<gtk::Label>() {
+                let text = label.text();
+                return text.contains("Necromantic Talisman unavailable")
+                    && text.contains("AmuletImplicitEnergyShield1");
+            }
+            if let Some(expander) = w.downcast_ref::<gtk::Expander>()
+                && expander.child().is_some_and(|child| has_notice(&child))
+            {
+                return true;
+            }
+            let mut cursor = w.first_child();
+            while let Some(child) = cursor {
+                if has_notice(&child) {
+                    return true;
+                }
+                cursor = child.next_sibling();
+            }
+            false
+        }
+        assert!(has_notice(draft_panel.upcast_ref()));
+        {
+            let panel = snapshot_panel;
             let warning = find(panel.upcast_ref(), "unmodeled-necromantic-talisman")
                 .unwrap()
                 .downcast::<gtk::Label>()

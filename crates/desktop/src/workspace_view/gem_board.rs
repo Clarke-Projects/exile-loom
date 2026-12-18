@@ -120,11 +120,23 @@ fn summary(
         .and_then(|id| groups.iter().position(|g| g.gem() == id))
         .unwrap_or(0);
     let diagnostics = draft.loadout.validate(&catalog);
-    let items = if groups.is_empty() {
-        Vec::new()
-    } else {
-        draft.calculation_items(ctrl.release())
-    };
+    let items = (!groups.is_empty()).then(|| ctrl.calculation_equipment(&draft));
+    if let Some(result) = &items {
+        match result {
+            Ok(equipment) => {
+                if let Some(line) = equipment.ownership_note() {
+                    let label = note(line);
+                    label.set_widget_name("skill-ownership-note");
+                    card_deck.append(&label);
+                }
+            }
+            Err(error) => {
+                let label = note(&format!("Skill calculations unavailable: {error}"));
+                label.set_widget_name("skill-ownership-unavailable");
+                card_deck.append(&label);
+            }
+        }
+    }
     let active_modifiers = if slots.used == 0 {
         Ok(Default::default())
     } else {
@@ -290,6 +302,7 @@ fn summary(
         }
         if slots.rows[i] == SlotState::Equipped
             && let Ok(passives) = &active_modifiers
+            && let Some(Ok(items)) = &items
             && let Some(level) = legal_level.or(minimum.filter(|_| shown_level.is_none()))
             && let Some(detail) = catalog.skill_detail(group.gem())
         {
@@ -322,9 +335,7 @@ fn summary(
                     calc::skill_system::Input {
                         detail: &detail,
                         base: u64::from(level),
-                        equipment: calc::skill_system::GearContext::from_selected_set(
-                            active_set, &items,
-                        ),
+                        equipment: items.context(),
                         links: links_verified.then_some(links.as_slice()),
                         passives,
                     },
@@ -363,9 +374,7 @@ fn summary(
                         &calc::skill_system::Input {
                             detail: &detail,
                             base: u64::from(level),
-                            equipment: calc::skill_system::GearContext::from_selected_set(
-                                active_set, &items,
-                            ),
+                            equipment: items.context(),
                             links: links_verified.then_some(links.as_slice()),
                             passives: &passives,
                         },
@@ -444,9 +453,7 @@ fn summary(
                             calc::skill_system::Input {
                                 detail: &detail,
                                 base: u64::from(level),
-                                equipment: calc::skill_system::GearContext::from_selected_set(
-                                    active_set, &items,
-                                ),
+                                equipment: items.context(),
                                 links: links_verified.then_some(links.as_slice()),
                                 passives: &passives,
                             },

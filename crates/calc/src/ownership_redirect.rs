@@ -29,6 +29,9 @@ pub enum Evidence<'a> {
     SpiritHeader {
         exact_value: u32,
     },
+    LocalCraftingLimit {
+        exact_value: i32,
+    },
     Instill {
         node_id: &'a str,
     },
@@ -85,6 +88,22 @@ pub enum Block<'a> {
     Effect { id: &'a str, reason: EffectBlock },
 }
 
+/// Projection from a successfully validated ownership plan. Scope and
+/// routes cannot be relabelled through this read-only value.
+#[derive(Clone, Debug)]
+pub struct RecipientMods {
+    scope: GearScope,
+    rows: Vec<(String, i32, Route)>,
+}
+impl RecipientMods {
+    pub fn scope(&self) -> GearScope {
+        self.scope
+    }
+
+    pub(crate) fn rows(&self) -> &[(String, i32, Route)] {
+        &self.rows
+    }
+}
 #[derive(Debug)]
 pub struct Plan<'a> {
     scope: GearScope,
@@ -105,6 +124,23 @@ impl<'a> Plan<'a> {
 
     pub fn transferred_minion_effects(&self) -> &[(&'a Effect<'a>, Route)] {
         &self.transferred
+    }
+
+    pub fn recipient_mods(&self) -> RecipientMods {
+        let rows = self
+            .transferred
+            .iter()
+            .filter_map(|(effect, route)| {
+                let Evidence::Global { value, .. } = effect.evidence else {
+                    return None;
+                };
+                Some((effect.id.to_owned(), value, *route))
+            })
+            .collect();
+        RecipientMods {
+            scope: self.scope,
+            rows,
+        }
     }
 }
 
@@ -187,7 +223,7 @@ pub fn resolve<'a>(
             EffectBlock::InvalidOrRepeatedId
         } else {
             match effect.evidence {
-                Evidence::SpiritHeader { .. } => {
+                Evidence::SpiritHeader { .. } | Evidence::LocalCraftingLimit { .. } => {
                     retained.push(effect);
                     continue;
                 }

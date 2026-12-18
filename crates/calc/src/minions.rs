@@ -590,6 +590,16 @@ pub(crate) fn basic_hit_with_inputs(
             }
         }
     }
+    for (id, value, route) in input.equipment.recipient_rows() {
+        apply_routed(
+            &mut mods,
+            *route,
+            f64::from(*value),
+            id,
+            "Transferred equipped modifier",
+            options,
+        );
+    }
     for (name, line) in input.passives.minion_lines() {
         passive(&mut mods, line, name, options);
     }

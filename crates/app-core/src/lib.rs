@@ -7,3 +7,5 @@ pub mod saved_calculation;
 pub mod skills;
 pub mod spirit_budget;
 pub mod stat_explanation;
+
+pub mod workspace_equipment;

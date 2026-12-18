@@ -133,8 +133,7 @@ pub fn evaluate_workspace(
             })
         })
         .collect::<Result<Vec<_>>>()?;
-    let active_set = calc::skill_system::ActiveWeaponSet::try_from(w.weapon_view)?;
-    let items = w.calculation_items(release);
+    let items = crate::workspace_equipment::project(w, release, data, &active)?;
     let mut result = calc::draft_sheet::evaluate(calc::draft_sheet::Input {
         class: base,
         level: w.level,
@@ -143,8 +142,14 @@ pub fn evaluate_workspace(
         ordinary: &ordinary,
         campaign,
         mana_from_one_sixth_of_life: active.contains(calc::BEIDATS_GAZE_PASSIVE),
-        gear: calc::skill_system::GearContext::from_selected_set(active_set, &items),
+        gear: items.context(),
     })?;
+    if let Some(note) = items.ownership_note() {
+        result.sources.push(note.to_owned());
+        result
+            .omitted_passives
+            .retain(|line| !line.is_necromantic_talisman_ownership());
+    }
     if let Some(scope) = route_label {
         result.sources.push(format!(
             "Active shared + {scope} route. Nodes from the other set are not counted."
@@ -160,8 +165,14 @@ pub fn evaluate_workspace(
             .map(|row| (row.name.clone(), row.stats.clone()))
             .collect::<Vec<_>>(),
     );
-    let budget =
-        crate::spirit_budget::draft_budget(w, release, &items, &passives, &result, unknown_grant);
+    let budget = crate::spirit_budget::draft_budget(
+        w,
+        release,
+        items.wearer_rows(),
+        &passives,
+        &result,
+        unknown_grant,
+    );
     Ok((result, budget))
 }
 

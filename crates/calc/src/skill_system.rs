@@ -42,6 +42,7 @@ impl TryFrom<u8> for ActiveWeaponSet {
 pub struct GearContext<'a> {
     rows: &'a [Value],
     scope: GearScope,
+    recipient: Option<&'a crate::ownership_redirect::RecipientMods>,
 }
 
 impl<'a> GearContext<'a> {
@@ -50,7 +51,11 @@ impl<'a> GearContext<'a> {
             ActiveWeaponSet::I => GearScope::SetI,
             ActiveWeaponSet::II => GearScope::SetII,
         };
-        Self { rows, scope }
+        Self {
+            rows,
+            scope,
+            recipient: None,
+        }
     }
 
     /// Legacy recorded builds have no active-set selector, but still must
@@ -91,7 +96,26 @@ impl<'a> GearContext<'a> {
         Self {
             rows,
             scope: GearScope::Recorded,
+            recipient: None,
         }
+    }
+
+    pub fn with_recipient(
+        mut self,
+        approval: &'a crate::ownership_redirect::RecipientMods,
+    ) -> Result<Self, &'static str> {
+        if self.scope != approval.scope() {
+            return Err(
+                "Transferred equipment modifier scope does not match the active weapon set.",
+            );
+        }
+        self.recipient = Some(approval);
+        Ok(self)
+    }
+
+    pub(crate) fn recipient_rows(self) -> &'a [(String, i32, crate::equipment_effects::Route)] {
+        self.recipient
+            .map_or(&[], crate::ownership_redirect::RecipientMods::rows)
     }
 
     pub fn scope(self) -> GearScope {
