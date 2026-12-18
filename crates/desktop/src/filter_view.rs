@@ -832,6 +832,10 @@ mod tests {
             .downcast::<gtk::Entry>()
             .unwrap();
         bt_entry.set_text("Bone Wand");
+        let ar_mode = named(&all, "filter-rule-arealevel-mode")
+            .downcast::<gtk::DropDown>()
+            .unwrap();
+        ar_mode.set_selected(1); // Set — the spin's default 65 applies as-is
         named(&all, "filter-rule-apply-conditions");
         button(&all, "Apply rule conditions").emit_clicked();
         let text = buffer_text(&source);
@@ -841,6 +845,7 @@ mod tests {
         assert!(text.starts_with("Hide\n"));
         assert!(text.contains("BaseType == \"Bone Wand\""));
         assert!(text.contains("Rarity Normal"));
+        assert!(text.contains("AreaLevel >= 65"));
         // The form now reflects the selected rule after the refresh.
         let vis = named(&all, "filter-rule-visibility")
             .downcast::<gtk::DropDown>()
@@ -866,6 +871,10 @@ mod tests {
             .downcast::<gtk::DropDown>()
             .unwrap();
         assert_eq!(il_mode.selected(), 0);
+        let ar_mode = named(&all, "filter-rule-arealevel-mode")
+            .downcast::<gtk::DropDown>()
+            .unwrap();
+        assert_eq!(ar_mode.selected(), 1);
         // An empty BaseType in Set mode is refused with a reason, atomically.
         let bt_mode = named(&all, "filter-rule-basetype-mode")
             .downcast::<gtk::DropDown>()

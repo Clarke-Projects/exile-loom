@@ -588,6 +588,13 @@ pub fn panel(
     let il_value = spin(1., 100., 60.);
     il_value.set_widget_name("filter-rule-itemlevel");
     il_value.update_property(&[gtk::accessible::Property::Label("Item level value")]);
+    let ar_mode = choices(&cmodes, "Area level edit action");
+    ar_mode.set_widget_name("filter-rule-arealevel-mode");
+    let ar_op = choices(&[">=", "=", "<="], "Area level operator");
+    ar_op.set_widget_name("filter-rule-arealevel-op");
+    let ar_value = spin(1., 100., 65.);
+    ar_value.set_widget_name("filter-rule-arealevel");
+    ar_value.update_property(&[gtk::accessible::Property::Label("Area level value")]);
     let rar_mode = choices(&cmodes, "Rarity edit action");
     rar_mode.set_widget_name("filter-rule-rarity-mode");
     let rar_box = gtk::Box::new(gtk::Orientation::Horizontal, 7);
@@ -629,11 +636,20 @@ pub fn panel(
         ),
         (
             4,
+            "Area level",
+            vec![
+                ar_mode.upcast_ref::<gtk::Widget>(),
+                ar_op.upcast_ref::<gtk::Widget>(),
+                ar_value.upcast_ref(),
+            ],
+        ),
+        (
+            5,
             "Rarity",
             vec![rar_mode.upcast_ref::<gtk::Widget>(), rar_box.upcast_ref()],
         ),
-        (5, "Corrupted", vec![cor.upcast_ref::<gtk::Widget>()]),
-        (6, "Mirrored", vec![mir.upcast_ref::<gtk::Widget>()]),
+        (6, "Corrupted", vec![cor.upcast_ref::<gtk::Widget>()]),
+        (7, "Mirrored", vec![mir.upcast_ref::<gtk::Widget>()]),
     ] {
         cgrid.attach(&label(title), 0, r, 1, 1);
         for (i, w) in widgets.into_iter().enumerate() {
@@ -674,6 +690,7 @@ pub fn panel(
             cor.clone(),
             mir.clone(),
         );
+        let (ar_mode, ar_op, ar_value) = (ar_mode.clone(), ar_op.clone(), ar_value.clone());
         apply_conditions.connect_clicked(move |_| {
             let Some(line) = rules.borrow().get(picker.selected() as usize).copied() else {
                 status.set_text("Open a filter containing a rule first.");
@@ -745,6 +762,26 @@ pub fn panel(
                 }
                 Edit::Keep => {}
             }
+            match explicit(&ar_mode, ()) {
+                Edit::Apply(_) => {
+                    let op = [">=", "=", "<="]
+                        .get(ar_op.selected() as usize)
+                        .copied()
+                        .unwrap_or(">=");
+                    let r = set_directive(
+                        &doc,
+                        line,
+                        "AreaLevel",
+                        &format!("{op} {}", ar_value.value_as_int()),
+                    );
+                    attempt(&mut failed, &mut doc, r);
+                }
+                Edit::Remove => {
+                    let r = remove_directive(&doc, line, "AreaLevel");
+                    attempt(&mut failed, &mut doc, r);
+                }
+                Edit::Keep => {}
+            }
             match explicit(&rar_mode, ()) {
                 Edit::Apply(_) => {
                     let picked: Vec<&str> = ["Normal", "Magic", "Rare", "Unique"]
@@ -810,6 +847,9 @@ pub fn panel(
             il_mode.set_selected(0);
             il_op.set_selected(0);
             il_value.set_value(60.);
+            ar_mode.set_selected(0);
+            ar_op.set_selected(0);
+            ar_value.set_value(65.);
             rar_mode.set_selected(0);
             for c in rarity_checks.iter() {
                 c.set_active(false);
@@ -847,24 +887,30 @@ pub fn panel(
                     entry.set_text(&vals[0]);
                 }
             }
-            if let Some(d) = b.directives.iter().find(|x| x.name == "ItemLevel") {
+            for (name, mode, op_widget, value) in [
+                ("ItemLevel", &il_mode, &il_op, &il_value),
+                ("AreaLevel", &ar_mode, &ar_op, &ar_value),
+            ] {
+                let Some(d) = b.directives.iter().find(|x| x.name == name) else {
+                    continue;
+                };
                 let args = args_of(d);
-                let (op, vals) = match args.first() {
+                let (parsed, vals) = match args.first() {
                     Some(first) if is_op(first) => (Some(first.as_str()), &args[1..]),
                     _ => (None, args.as_slice()),
                 };
-                if let (Some(o), [v]) = (op, vals)
+                if let (Some(o), [v]) = (parsed, vals)
                     && matches!(o, ">=" | "=" | "<=")
                     && let Ok(n) = v.parse::<i32>()
                     && (1..=100).contains(&n)
                 {
-                    il_mode.set_selected(1);
-                    il_op.set_selected(match o {
+                    mode.set_selected(1);
+                    op_widget.set_selected(match o {
                         ">=" => 0,
                         "=" => 1,
                         _ => 2,
                     });
-                    il_value.set_value(n as f64);
+                    value.set_value(n as f64);
                 }
             }
             if let Some(d) = b.directives.iter().find(|x| x.name == "Rarity") {
