@@ -2,7 +2,9 @@
 //!
 //! Every action keeps its own costs and reservation. A resource subtotal does
 //! not assume activation, minion count, triggering frequency or build buffs.
+use serde::Deserialize;
 use serde_json::Value;
+use std::{collections::BTreeMap, sync::LazyLock};
 
 #[derive(Clone, Debug)]
 pub struct Cost {
@@ -19,6 +21,7 @@ pub struct Action {
     pub name: String,
     pub costs: Vec<Cost>,
     pub spirit: Option<f64>,
+    /// Unrounded linked base before character reservation efficiency.
     pub spirit_with_supports: Option<f64>,
     pub per_entity: bool,
 }
@@ -44,7 +47,30 @@ struct Mods {
     less: Option<f64>,
     mana_efficiency: f64,
     spirit: f64,
+    spirit_multiplier: f64,
+    spirit_sources: Vec<String>,
 }
+
+#[derive(Deserialize)]
+struct ReservationPin {
+    schema: u8,
+    version: String,
+    rows: BTreeMap<String, ReservationRow>,
+}
+
+#[derive(Deserialize)]
+struct ReservationRow {
+    action: String,
+    file: String,
+    percent: i16,
+}
+
+static RESERVATION_PIN: LazyLock<ReservationPin> = LazyLock::new(|| {
+    let source: ReservationPin = serde_json::from_str(include_str!("support-reservation.json"))
+        .expect("validated PoB2 support reservations");
+    assert_eq!((source.schema, source.version.as_str()), (1, "0.26.0"));
+    source
+});
 
 fn number(value: &Value, max: f64) -> Option<f64> {
     value.as_f64().filter(|x| (0. ..=max).contains(x))
@@ -65,6 +91,7 @@ fn support_mods(report: &mut Report, links: Option<&[Support<'_>]>) -> Mods {
     let mut mods = Mods {
         multiplier: Some(1.0),
         less: Some(1.0),
+        spirit_multiplier: 1.0,
         ..Default::default()
     };
     let Some(links) = links else {
@@ -83,6 +110,25 @@ fn support_mods(report: &mut Report, links: Option<&[Support<'_>]>) -> Mods {
             report.unavailable_reservation.push(link.name.into());
             continue;
         };
+        if let Some(row) = RESERVATION_PIN.rows.get(link.id) {
+            if effect["id"] == row.action && (-99..=100).contains(&row.percent) {
+                mods.spirit_multiplier *= 1. + f64::from(row.percent) / 100.;
+                mods.spirit_sources.push(format!(
+                    "{}: {:+}% Spirit reservation multiplier (PoB2 v{} {}, {}).",
+                    link.name, row.percent, RESERVATION_PIN.version, row.file, row.action
+                ));
+            } else {
+                report.unavailable_reservation.push(link.name.into());
+            }
+        } else if RESERVATION_PIN
+            .rows
+            .values()
+            .any(|row| effect["id"] == row.action)
+        {
+            // A linked action from the overlay may not be relabelled as a
+            // different support or silently counted as neutral.
+            report.unavailable_reservation.push(link.name.into());
+        }
         let member = &effect["static"];
         if let Some(value) = number(&member["cost_multiplier"], 1_000.) {
             mods.multiplier = mods.multiplier.map(|old| old * value / 100.);
@@ -97,8 +143,7 @@ fn support_mods(report: &mut Report, links: Option<&[Support<'_>]>) -> Mods {
         if let Some(value) = number(&member["reservations"]["spirit"], 1_000.) {
             mods.spirit += value;
             if value != 0. {
-                report
-                    .sources
+                mods.spirit_sources
                     .push(format!("{}: {value} additional base Spirit.", link.name));
             }
         } else if !member["reservations"].is_null() {
@@ -294,14 +339,23 @@ pub fn evaluate(detail: &Value, level: Option<u64>, links: Option<&[Support<'_>]
             per_entity,
         });
     }
-    // A flat support reservation can attach only to a single, identified
-    // reserve action in this scope. Do not copy it to every sub-action.
-    if report.unavailable_reservation.is_empty()
-        && mods.spirit > 0.
-        && report.actions.iter().filter(|a| a.spirit.is_some()).count() == 1
-        && let Some(action) = report.actions.iter_mut().find(|a| a.spirit.is_some())
-    {
-        action.spirit_with_supports = action.spirit.map(|value| value + mods.spirit);
+    // PoB2 CalcDefence: (base + linked flat) × product of linked
+    // multipliers (floored to four decimals), then apply character efficiency.
+    // Carry the unrounded linked base so the final reserve rounds once.
+    if report.unavailable_reservation.is_empty() && !mods.spirit_sources.is_empty() {
+        let n = report.actions.iter().filter(|a| a.spirit.is_some()).count();
+        if n == 1
+            && let Some(action) = report.actions.iter_mut().find(|a| a.spirit.is_some())
+        {
+            let factor = (mods.spirit_multiplier * 10_000. + 1e-8).floor() / 10_000.;
+            action.spirit_with_supports = action.spirit.map(|value| (value + mods.spirit) * factor);
+            report.sources.extend(mods.spirit_sources);
+        } else if n > 1 || mods.spirit > 0. {
+            report.unavailable_reservation.push(
+                "Linked Spirit modifiers could not be assigned to one exact reservation action."
+                    .into(),
+            );
+        }
     }
     if report
         .actions
@@ -388,6 +442,113 @@ mod tests {
         let unrelated = evaluate(&detail, None, Some(&[]));
         assert_eq!(unrelated.actions.len(), 1);
         assert_eq!(unrelated.actions[0].spirit, Some(30.));
+    }
+
+    #[test]
+    fn exact_spirit_multipliers_blend_with_flat_then_efficiency_rounds_once() {
+        let detail = json!({"effects":[
+            {"id":"summon","name":"Summon","static":{"reservations":{"spirit":45}},
+             "types":["MultipleReservation"]},
+            {"id":"command","name":"Command","static":{"costs":{"Mana":37}}}
+        ]});
+        let support = |id| {
+            json!({"state":"released","effects":[
+                {"id":id,"supportRules":{},"static":{"cost_multiplier":100}}]})
+        };
+        let essence = support("SupportEssenceHarvestPlayer");
+        let hulking = support("SupportHulkingMinionsPlayer");
+        let add = json!({"state":"released","effects":[{"supportRules":{},
+            "static":{"cost_multiplier":100,"reservations":{"spirit":5}}}]});
+        let links = [
+            Support {
+                id: "Metadata/Items/Gems/SupportGemEssenceHarvest",
+                name: "Essence Harvest",
+                detail: Some(&essence),
+            },
+            Support {
+                id: "Metadata/Items/Gem/SupportGemEnormity",
+                name: "Hulking Minions",
+                detail: Some(&hulking),
+            },
+            Support {
+                id: "flat",
+                name: "Flat Spirit",
+                detail: Some(&add),
+            },
+        ];
+        let report = evaluate(&detail, Some(30), Some(&links));
+        assert!(report.unavailable_reservation.is_empty());
+        assert_eq!(report.actions[0].spirit, Some(45.));
+        assert!(report.actions[0].per_entity);
+        let linked = report.actions[0].spirit_with_supports.unwrap();
+        assert!((linked - 71.5).abs() < 1e-8);
+        // No intermediate rounding: 71.5 / 1.25 pays 57; prematurely
+        // rounding 71.5 to 72 would pay 58 per entity.
+        assert_eq!(crate::spirit::reserved_each(linked, 25.), Some(57.));
+        assert_eq!(report.actions[1].spirit_with_supports, None);
+        assert_eq!(report.actions[1].costs[0].mana_with_supports, None);
+        assert_eq!(report.actions[1].costs[0].base, 37.);
+        assert!(
+            report
+                .sources
+                .iter()
+                .any(|line| line.contains("+10% Spirit"))
+        );
+        assert!(
+            report
+                .sources
+                .iter()
+                .any(|line| line.contains("+30% Spirit"))
+        );
+        let unlinked = evaluate(&detail, Some(30), Some(&[]));
+        assert_eq!(unlinked.actions[0].spirit_with_supports, None);
+
+        let old = evaluate(&detail, Some(30), Some(&links[..1]));
+        let bumped = old.actions[0].spirit_with_supports.unwrap();
+        assert!((bumped - 49.5).abs() < 1e-8);
+        assert_eq!(crate::spirit::reserved_each(bumped, 30.), Some(38.));
+        let dialla = support("SupportDiallasDesirePlayer");
+        let discount = Support {
+            id: "Metadata/Items/Gem/SupportGemDiallasDesire",
+            name: "Dialla's Desire",
+            detail: Some(&dialla),
+        };
+        let lower = evaluate(&detail, Some(30), Some(&[discount]));
+        assert_eq!(lower.actions[0].spirit_with_supports, Some(40.5));
+    }
+
+    #[test]
+    fn false_identity_and_multiple_reservation_ownership_fail_closed() {
+        let detail = json!({"effects":[
+            {"name":"Buff","static":{"reservations":{"spirit":20}}},
+            {"name":"Buff2","static":{"reservations":{"spirit":30}}}
+        ]});
+        let known = json!({"state":"released","effects":[{"id":"SupportEssenceHarvestPlayer",
+            "supportRules":{},"static":{"cost_multiplier":100}}]});
+        let mut link = Support {
+            id: "Metadata/Items/Gems/SupportGemEssenceHarvest",
+            name: "Essence Harvest",
+            detail: Some(&known),
+        };
+        let report = evaluate(&detail, Some(20), Some(&[link.clone()]));
+        assert!(!report.unavailable_reservation.is_empty());
+        assert!(
+            report
+                .actions
+                .iter()
+                .all(|a| a.spirit_with_supports.is_none())
+        );
+        let mut changed = known.clone();
+        changed["effects"][0]["id"] = "SupportFiction".into();
+        link.detail = Some(&changed);
+        let report = evaluate(&detail, Some(20), Some(&[link]));
+        assert_eq!(report.unavailable_reservation, ["Essence Harvest"]);
+        assert!(
+            report
+                .actions
+                .iter()
+                .all(|a| a.spirit_with_supports.is_none())
+        );
     }
 
     #[test]

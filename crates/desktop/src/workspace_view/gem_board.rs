@@ -654,7 +654,7 @@ fn skill_numbers(
             list.append(&note(&text));
             if let Some(value) = action.spirit_with_supports {
                 list.append(&note(&format!(
-                    "Including known support reservation: {value} Spirit{scope}"
+                    "With checked supports: {value:.4} Spirit{scope} · before reservation efficiency and final rounding"
                 )));
             }
             list.append(&note("Not counted as active automatically."));
@@ -3284,6 +3284,71 @@ mod tests {
             "Skill gem slots: 1 / 10 used"
         );
         assert!(find(board.upcast_ref(), "draft-empty-main-8").is_some());
+        win.close();
+    }
+    #[test]
+    #[ignore = "requires a local GTK display"]
+    fn native_spirit_support_resources_keep_command_cost_and_raw_reservation_separate() {
+        gtk::init().unwrap();
+        let release = catalog::default_release();
+        let catalogue = builds::drafts::Catalog::new(&release);
+        let id = "Metadata/Items/Gems/SkillGemSkeletalBrute";
+        let support = "Metadata/Items/Gems/SupportGemEssenceHarvest";
+        let detail = catalogue.skill_detail(id).unwrap();
+        let essence = catalogue.support_detail(support).unwrap();
+        let checked = calc::skill_resources::evaluate(
+            &detail,
+            Some(20),
+            Some(&[calc::skill_resources::Support {
+                id: support,
+                name: "Essence Harvest",
+                detail: Some(&essence),
+            }]),
+        );
+        let panel = skill_numbers(0, &detail, 20, &checked);
+        let win = gtk::Window::builder().child(&panel).build();
+        crate::build_view::install_theme(&win);
+        win.present();
+        let mut data = panel.last_child();
+        while let Some(w) = data {
+            if let Some(expander) = w.downcast_ref::<gtk::Expander>() {
+                expander.set_expanded(true);
+            }
+            data = w.prev_sibling();
+        }
+        fn texts(w: &gtk::Widget, rows: &mut Vec<String>) {
+            if let Some(label) = w.downcast_ref::<gtk::Label>() {
+                rows.push(label.text().to_string());
+            }
+            let mut child = w.first_child();
+            while let Some(c) = child {
+                texts(&c, rows);
+                child = c.next_sibling();
+            }
+        }
+        let mut rows = Vec::new();
+        texts(panel.upcast_ref(), &mut rows);
+        assert!(
+            rows.iter()
+                .any(|text| text == "Base Spirit reservation: 48 per summon"),
+            "{rows:?}"
+        );
+        assert!(
+            rows.iter()
+                .any(|text| text.contains("52.8000 Spirit per summon")
+                    && text.contains("before reservation efficiency")),
+            "{rows:?}"
+        );
+        assert!(
+            rows.iter().any(|text| text == "Base cost: 83 Mana"),
+            "{rows:?}"
+        );
+        assert!(
+            rows.iter()
+                .any(|text| text.contains("+10% Spirit reservation multiplier")
+                    && text.contains("SupportEssenceHarvestPlayer")),
+            "{rows:?}"
+        );
         win.close();
     }
 }

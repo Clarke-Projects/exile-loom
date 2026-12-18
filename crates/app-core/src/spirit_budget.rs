@@ -142,10 +142,14 @@ pub fn draft_budget(
                 .is_ok_and(|rows| !rows.iter().any(|row| row.group == i)),
         });
         match result {
-            Ok((base, each)) => {
+            Ok((base, linked_base, each)) => {
                 let spent = each * f64::from(count);
+                let base_description = linked_base.map_or_else(
+                    || format!("{base:.0} base each"),
+                    |linked| format!("{base:.0} base → {linked:.4} with links, before efficiency"),
+                );
                 budget.lines.push(format!(
-                    "{name}: {count} × {each:.0} Spirit ({base:.0} base each) = {spent:.0}."
+                    "{name}: {count} × {each:.0} Spirit ({base_description}) = {spent:.0}."
                 ));
                 total += spent;
                 counted = true;
@@ -224,7 +228,7 @@ struct ActiveInput<'a> {
     links_verified: bool,
 }
 
-fn active_cost(input: ActiveInput<'_>) -> Result<(f64, f64), &'static str> {
+fn active_cost(input: ActiveInput<'_>) -> Result<(f64, Option<f64>, f64), &'static str> {
     let ActiveInput {
         draft,
         catalog,
@@ -337,13 +341,13 @@ fn active_cost(input: ActiveInput<'_>) -> Result<(f64, f64), &'static str> {
     if actions.next().is_some() || action.per_entity != (mode == Mode::PerEntity) {
         return Err("The exact action or copy scope is ambiguous.");
     }
-    let base = action
-        .spirit_with_supports
-        .or(action.spirit)
-        .ok_or("Missing base reservation.")?;
-    let each = spirit::reserved_each(base, sheet.spirit_efficiency.applied(minion, undead))
-        .ok_or("Invalid reservation amount.")?;
-    Ok((base, each))
+    let base = action.spirit.ok_or("Missing base reservation.")?;
+    let each = spirit::reserved_each(
+        action.spirit_with_supports.unwrap_or(base),
+        sheet.spirit_efficiency.applied(minion, undead),
+    )
+    .ok_or("Invalid reservation amount.")?;
+    Ok((base, action.spirit_with_supports, each))
 }
 
 #[cfg(test)]
@@ -439,5 +443,44 @@ mod tests {
         w.set_bound_spectre(None).unwrap();
         assert_eq!(w.reservation_count(1, id), None);
         assert_eq!(read(&w, &root).available, None);
+    }
+    #[test]
+    fn saved_brute_support_reservations_compose_and_do_not_spend_inactive_set() {
+        let root =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/poe2-1.0.0.4-native-seed-v1");
+        let catalog = Catalog::new(&root);
+        let mut w = Workspace::default();
+        const BRUTE: &str = "Metadata/Items/Gems/SkillGemSkeletalBrute";
+        const ESSENCE: &str = "Metadata/Items/Gems/SupportGemEssenceHarvest";
+        const HULKING: &str = "Metadata/Items/Gem/SupportGemEnormity";
+        w.equip_base(Slot::MainHand, Some(SCEPTRE), &catalog)
+            .unwrap();
+        w.place_skill(0, BRUTE, &catalog).unwrap();
+        w.set_planned_gem_level(0, Some(20), &catalog).unwrap();
+        w.record_reservation(1, BRUTE, Some(2), &catalog).unwrap();
+        w.record_reservation(2, BRUTE, Some(0), &catalog).unwrap();
+        assert_eq!(read(&w, &root).known_reserved, Some(96.));
+        w.loadout = w.loadout.add_support(0, ESSENCE, &catalog).unwrap();
+        assert_eq!(read(&w, &root).known_reserved, Some(106.));
+        w.loadout = w.loadout.add_support(0, HULKING, &catalog).unwrap();
+        let mut reopened = Workspace::from_json(&w.to_json(), &root).unwrap();
+        let out = read(&reopened, &root);
+        assert_eq!(
+            (out.known_reserved, out.available),
+            (Some(138.), Some(-38.))
+        );
+        assert!(
+            out.lines
+                .iter()
+                .any(|line| line.contains("48 base → 68.6400 with links"))
+        );
+        reopened.weapon_view = 2;
+        assert_eq!(read(&reopened, &root).known_reserved, Some(0.));
+        reopened.weapon_view = 1;
+        reopened.loadout = reopened
+            .loadout
+            .remove_support(0, ESSENCE, &catalog)
+            .unwrap();
+        assert_eq!(read(&reopened, &root).known_reserved, Some(124.));
     }
 }
