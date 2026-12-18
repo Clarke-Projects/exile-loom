@@ -120,3 +120,16 @@ The built-in recipe uses the pinned catalog and reviewed launch facts for its ma
 Unit tests exercise reverse arrival order, missing/altered evidence, stale
 before-values, explicit removal/restoration, and the final rows in a copied
 SQLite catalog. Unknown mechanics and later hotfixes are not silently applied.
+
+For the optional Linux patch publish ENOSPC acceptance gate, run
+`tools/qa/native_patch_enospc.sh COMPILED_DESKTOP_TEST_BINARY NEW_EVIDENCE_DIRECTORY`.
+It runs the existing native patch update fixture under private Wayland and
+injects an ENOSPC result only at the exact isolated v3 publication rename.
+It does not fill a filesystem, ship a runtime fault hook, or alter existing
+saves. After the fault it verifies no published successor or abandoned staging
+directory and retries without injection. The scratch activated catalog in the
+evidence directory is QA material, not a distributable game data pack.
+
+Per-build historical rule pinning is a [separate proposed migration](PATCH_RULE_PINS.md).
+Portable schemas 1–7 do not record a unique exact patch snapshot; retaining
+their records across a process restart does not preserve old formulas.
