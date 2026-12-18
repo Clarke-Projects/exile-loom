@@ -65,6 +65,9 @@ fn summary(
             calc::skill_system::ActiveWeaponSet::II => "Skill calculations · Weapon Set II",
         }));
     }
+    if let Some(action) = super::default_weapon_view::card_for(&draft, ctrl.release()) {
+        card_deck.append(&action);
+    }
     if slots.used == 0 {
         card_deck.append(&note("No skill groups selected."));
     }
@@ -2929,6 +2932,82 @@ mod tests {
             .unwrap();
         assert_eq!(value(&reopened), "—");
         assert_eq!(reopened.snapshot().reservation_count(1, id), Some(1));
+    }
+
+    #[test]
+    #[ignore = "requires a local GTK display"]
+    fn native_default_weapon_action_follows_shared_editor_and_selected_set() {
+        gtk::init().unwrap();
+        let db = Rc::new(Store::memory().unwrap());
+        let release = catalog::default_release();
+        let build = db.create("Default weapon UI", "Ranger", "", false).unwrap();
+        let ctrl = Controller::open(&build, &release, db.clone(), Rc::new(|_| {})).unwrap();
+        ctrl.edit(|draft, catalog| {
+            draft.level = Some(90);
+            draft.equip_base(
+                Slot::MainHand,
+                Some("Metadata/Items/Weapons/TwoHandWeapons/Bows/FourBow1"),
+                catalog,
+            )
+        })
+        .unwrap();
+        let overview = super::super::overview(
+            &build,
+            ctrl.clone(),
+            std::array::from_fn(|_| gtk::Button::new()),
+            Rc::new(|_| {}),
+            crate::passive_view::HubAccess {
+                store: db.clone(),
+                build: build.clone(),
+                changed: Rc::new(|_| {}),
+            },
+            &std::cell::OnceCell::new(),
+        );
+        let spells = super::super::skills(ctrl.clone());
+        let views: [gtk::Widget; 2] = [overview.upcast(), spells.upcast()];
+        let text = |view: &gtk::Widget, name| {
+            find(view, name)
+                .unwrap()
+                .downcast::<gtk::Label>()
+                .unwrap()
+                .text()
+        };
+        for view in &views {
+            assert!(
+                text(view, "default-weapon-action-title")
+                    .contains("Bow Shot · Rank 20 · Weapon Set I")
+            );
+            assert!(text(view, "default-weapon-action-hit").contains("18.72–28.08 base Physical"));
+            assert!(text(view, "draft-gem-capacity").contains("0 /"));
+        }
+
+        let settle = || while gtk::glib::MainContext::default().iteration(false) {};
+        ctrl.edit(|draft, _| {
+            draft.weapon_view = 2;
+            Ok(())
+        })
+        .unwrap();
+        settle();
+        for view in &views {
+            assert!(find(view, "default-weapon-action").is_none());
+        }
+        ctrl.edit(|draft, catalog| {
+            draft.equip_base(
+                Slot::MainHand,
+                Some("Metadata/Items/Weapons/OneHandWeapons/OneHandMaces/FourOneHandMace1"),
+                catalog,
+            )
+        })
+        .unwrap();
+        settle();
+        for view in &views {
+            assert!(
+                text(view, "default-weapon-action-title")
+                    .contains("Mace Strike · Rank 20 · Weapon Set II")
+            );
+            assert!(text(view, "default-weapon-action-hit").contains("18.72–31.20 base Physical"));
+            assert!(text(view, "draft-gem-capacity").contains("0 /"));
+        }
     }
 
     fn find(w: &gtk::Widget, name: &str) -> Option<gtk::Widget> {

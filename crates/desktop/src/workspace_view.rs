@@ -14,6 +14,7 @@ use std::{
     path::{Path, PathBuf},
     rc::{Rc, Weak},
 };
+mod default_weapon_view;
 mod gem_board;
 pub mod socket_editor;
 pub use gem_board::gem_board;
