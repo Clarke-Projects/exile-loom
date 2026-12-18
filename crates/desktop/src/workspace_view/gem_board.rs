@@ -133,8 +133,6 @@ fn summary(
     if let Err(error) = &active_modifiers {
         card_deck.append(&note(&format!("Passive modifiers unavailable: {error}")));
     }
-    let empty_modifiers = calc::skill_modifiers::HitModifiers::default();
-    let passives = active_modifiers.as_ref().unwrap_or(&empty_modifiers);
     for (i, group) in groups.iter().enumerate() {
         let card = ui::card("skill-browser-tile");
         let panel = ui::card("skill-browser-inspector");
@@ -289,6 +287,7 @@ fn summary(
             panel.append(&reservation_controls(ctrl, &draft, group.gem(), mode));
         }
         if slots.rows[i] == SlotState::Equipped
+            && let Ok(passives) = &active_modifiers
             && let Some(level) = legal_level.or(minimum.filter(|_| shown_level.is_none()))
             && let Some(detail) = catalog.skill_detail(group.gem())
         {
@@ -473,6 +472,14 @@ fn summary(
                 }
                 panel.append(&calc);
             }
+        } else if slots.rows[i] == SlotState::Equipped && active_modifiers.is_err() {
+            let card = ui::card("skill-browser-calc");
+            let status = note(
+                "Skill calculation unavailable until the active passive route can be verified.",
+            );
+            status.set_widget_name(&format!("draft-gem-calculation-unavailable-{i}"));
+            card.append(&status);
+            panel.append(&card);
         } else if !is_bind {
             let calc = ui::card("skill-browser-calc");
             calc.append(&ui::title("Skill damage"));
@@ -2538,6 +2545,33 @@ mod tests {
         assert!(txt(&b, "draft-gem-calculation-0").contains("Lightning"));
         let (_, saved_spell) = db.load_workspace(spell.id, &release).unwrap().unwrap();
         assert_eq!(saved_spell.loadout.groups().len(), 2);
+    }
+
+    #[test]
+    #[ignore = "requires a local GTK display"]
+    fn native_invalid_active_route_never_calculates_without_passives() {
+        gtk::init().unwrap();
+        let db = Rc::new(Store::memory().unwrap());
+        let build = db.create("Route verification", "Witch", "", false).unwrap();
+        let release = catalog::default_release();
+        let ctrl = Controller::open(&build, &release, db, Rc::new(|_| {})).unwrap();
+        let catalog = Catalog::new(&release);
+        let mut valid = Workspace::default();
+        valid
+            .place_skill(0, "Metadata/Items/Gem/SkillGemEntangle", &catalog)
+            .unwrap();
+        valid.set_planned_gem_level(0, Some(20), &catalog).unwrap();
+        let slots = valid.skill_slots(&catalog);
+        let original = summary(&ctrl, valid.clone(), slots.clone());
+        assert!(find(original.upcast_ref(), "draft-gem-calculation-0").is_some());
+
+        let mut invalid = valid;
+        invalid.weapon_scope = Some(serde_json::json!({"schema": 999}));
+        assert!(ctrl.skill_modifiers(&invalid).is_err());
+        let blocked = summary(&ctrl, invalid, slots);
+        assert!(find(blocked.upcast_ref(), "draft-gem-calculation-0").is_none());
+        assert!(find(blocked.upcast_ref(), "draft-gem-calculation-unavailable-0").is_some());
+        assert!(find(blocked.upcast_ref(), "draft-main-gem-0").is_some());
     }
 
     #[test]

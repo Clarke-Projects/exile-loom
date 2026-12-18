@@ -186,7 +186,11 @@ impl Controller {
         &self,
         draft: &Workspace,
     ) -> Result<calc::skill_modifiers::HitModifiers> {
-        let active = self.active_passives(draft, &self.ordinary()?)?;
+        let route = self.ordinary()?;
+        self.route_graph()?
+            .validate(&route)
+            .map_err(|error| error.note())?;
+        let active = self.active_passives(draft, &route)?;
         if active.is_empty() {
             return Ok(Default::default());
         }
