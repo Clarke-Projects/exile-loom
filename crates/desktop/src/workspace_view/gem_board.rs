@@ -274,15 +274,14 @@ fn summary(
         decks.borrow_mut().push(socket_deck.downgrade());
         card.append(&socket_deck);
         if let Some(role) = catalog.linked_skill_host(group.gem()) {
+            let editable = slots.rows[i] == SlotState::Equipped;
+            let gear = items
+                .as_ref()
+                .filter(|_| editable && active_modifiers.is_ok())
+                .and_then(|equipment| equipment.as_ref().ok())
+                .map(app_core::workspace_equipment::WorkspaceEquipment::context);
             panel.append(&linked_skill_panel(
-                ctrl,
-                i,
-                group,
-                &catalog,
-                role,
-                (slots.rows[i] == SlotState::Equipped).then(|| {
-                    calc::skill_system::GearContext::from_selected_set(active_set, &items)
-                }),
+                ctrl, i, group, &catalog, role, editable, gear,
             ));
         }
         let mut remnant_rank = None;
@@ -1116,9 +1115,9 @@ fn linked_skill_panel(
     group: &loadout::SkillGroup,
     catalog: &Catalog<'_>,
     role: loadout::LinkedRole,
+    editable: bool,
     gear: Option<calc::skill_system::GearContext<'_>>,
 ) -> gtk::Box {
-    let editable = gear.is_some();
     let panel = ui::card("skill-browser-calc");
     panel.set_widget_name("linked-skill-panel");
     let actor = match role {
