@@ -4,7 +4,7 @@
 
 **Plan, compare, and refine Path of Exile 2 builds on Linux.** Exile Loom is an unofficial desktop workbench built in Rust and GTK4. It keeps your workspaces local and shows which data and assumptions sit behind a result.
 
-[Features](#features) · [Getting started](#getting-started) · [Project status](#project-status) · [License](#license)
+[Features](#features) · [Screenshots](#screenshots) · [Getting started](#getting-started) · [Project status](#project-status) · [License](#license)
 
 ## Features
 
@@ -17,6 +17,32 @@
 | **Crafting workbench** | Try supported item operations on scratch copies, inspect sourced modifiers, and replay supported recipes without editing the saved item. |
 | **Loot filters** | Edit a local filter, check rules, review build-based changes, and export a copy without overwriting the original. |
 | **Imports & local MCP** | Open native backups, GGG-compatible exports, and supported Path of Building 2 exports. Optionally connect a local MCP client for supported reads and reviewable proposals. |
+
+## Screenshots
+
+**Equipment** — the planned loadout beside live character stats; attributes, resistances, and life/ES/mana/spirit update as gear changes.
+
+![Equipment page: planned gear grid beside character stats](docs/screenshots/equipment.png)
+
+**Skill gems** — gem groups with their linked supports; select a gem to inspect effective level, hit range, cast rate, and mana cost.
+
+![Skill gems page: gem groups with linked supports and the selected gem's details](docs/screenshots/skill-gems.png)
+
+**Overview — damage** — modeled damage per gem and hit ranges, with the calculation sources one click away.
+
+![Overview: modeled damage per gem and hit ranges](docs/screenshots/overview-damage.png)
+
+**Passive tree** — draft routes on the official pinned graph: allocate, mark, search, and export or import routes.
+
+![Passive tree: allocated route on the official pinned graph](docs/screenshots/passive-tree.png)
+
+**Loot filters** — rule tools work as a tab, not dialogs: edit show/hide rules and appearance (light beam, minimap, font size), then reorder, duplicate, or delete.
+
+![Loot filters: rule tools tab with the rules list and appearance editor](docs/screenshots/loot-filters.png)
+
+**Overview — recovery** — recovery rates and the spirit budget alongside the gem loadout.
+
+![Overview: recovery rates and spirit budget](docs/screenshots/overview-recovery.png)
 
 ## Getting started
 
