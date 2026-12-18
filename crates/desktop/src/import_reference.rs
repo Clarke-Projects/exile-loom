@@ -167,23 +167,29 @@ pub fn import_pob(
         .filter_map(|n| n["id"].as_u64())
         .collect::<BTreeSet<_>>();
     let names = lookup.gems.borrow();
-    for set in ["skill_sets", "legacy_skill_groups"] {
-        if let Some(rows) = raw["skills"][set].as_array_mut() {
-            for row in rows {
-                fn attach(group: &mut Value, names: &BTreeMap<String, String>) {
-                    if let Some(gems) = group["gems"].as_array_mut() {
-                        for g in gems {
-                            if let Some(name) =
-                                g["catalog_id"].as_str().and_then(|id| names.get(id))
-                            {
-                                g["verified_name"] = json!(name);
-                            }
-                        }
+    // Do not turn a missing Skills section (null) into an object merely by
+    // indexing it. Only decorate exact IDs already present in the input.
+    if let Some(skills) = raw.get_mut("skills").and_then(Value::as_object_mut) {
+        fn attach(group: &mut Value, names: &BTreeMap<String, String>) {
+            if let Some(gems) = group.get_mut("gems").and_then(Value::as_array_mut) {
+                for g in gems {
+                    if let Some(name) = g["catalog_id"].as_str().and_then(|id| names.get(id)) {
+                        g["verified_name"] = json!(name);
                     }
                 }
-                if set == "legacy_skill_groups" {
-                    attach(row, &names);
-                } else if let Some(groups) = row["skill_groups"].as_array_mut() {
+            }
+        }
+        if let Some(groups) = skills
+            .get_mut("legacy_skill_groups")
+            .and_then(Value::as_array_mut)
+        {
+            for group in groups {
+                attach(group, &names);
+            }
+        }
+        if let Some(sets) = skills.get_mut("skill_sets").and_then(Value::as_array_mut) {
+            for row in sets {
+                if let Some(groups) = row.get_mut("skill_groups").and_then(Value::as_array_mut) {
                     for group in groups {
                         attach(group, &names);
                     }
@@ -579,5 +585,168 @@ mod tests {
             m["source_sha256"]
         );
         assert_eq!(m["source_sha256"].as_str().unwrap().len(), 64);
+    }
+
+    #[test]
+    fn ggg_and_pob_reference_matrix_leaves_editable_build_and_ownership_untouched() {
+        let release = catalog::default_release();
+        let store = builds::Store::memory().unwrap();
+        let owner = store
+            .create("Synthetic editable owner", "Witch", "", false)
+            .unwrap();
+        store.select(owner.id).unwrap();
+        let owner_before = store.export_backup(owner.id).unwrap();
+        let scratch = std::env::temp_dir().join(format!(
+            "exile-reference-matrix-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir(&scratch).unwrap();
+        struct Remove(std::path::PathBuf);
+        impl Drop for Remove {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+        let _guard = Remove(scratch.clone());
+        let file = scratch.join("input.build");
+        let ggg = [
+            (
+                include_bytes!("../../imports/tests/fixtures/raxx-cheap-excerpt.json").as_slice(),
+                "Druid",
+                "Oracle",
+                true,
+            ),
+            (
+                include_bytes!("../../imports/tests/fixtures/poe-vault-endgame-excerpt.json")
+                    .as_slice(),
+                "Witch",
+                "Infernalist",
+                true,
+            ),
+            (
+                br#"{"name":"Partial local Witch","ascendancy":"Witch97","skills":[]}"#.as_slice(),
+                "Witch",
+                "",
+                false,
+            ),
+        ];
+        for (input, class, asc, full) in ggg {
+            std::fs::write(&file, input).unwrap();
+            let builds::ReferenceImport::Created(b) = import(&release, &file, &store).unwrap()
+            else {
+                panic!("different valid file must create exactly one inert reference")
+            };
+            assert_eq!((b.class.as_str(), b.ascendancy.as_str()), (class, asc));
+            assert!(b.snapshot);
+            let v = b.model(calc::planned());
+            assert_eq!(v["source_format"], "ggg-json");
+            assert!(v["level"].is_null());
+            assert_eq!(v["items"], json!([]));
+            assert_eq!(v["gems"], json!([]));
+            assert!(calc::evaluate(&v).is_err());
+            if full {
+                assert_eq!(v["reference"]["equipment"].as_array().unwrap().len(), 2);
+                assert_eq!(v["reference"]["skills"].as_array().unwrap().len(), 2);
+            } else {
+                assert!(v["reference"]["equipment"].is_null());
+                assert_eq!(v["reference"]["skills"], json!([]));
+                assert!(v["reference"]["passives"].is_null());
+                assert_eq!(v["import_record"]["ascendancy_id"], "Witch97");
+            }
+            assert!(store.load_workspace(b.id, &release).unwrap().is_none());
+            assert!(matches!(
+                import(&release, &file, &store).unwrap(),
+                builds::ReferenceImport::AlreadyImported { .. }
+            ));
+        }
+        let after_ggg = store.list().unwrap().len();
+        for bad in [
+            br#"{"name":"Unknown identity","ascendancy":"Unknown1"}"#.as_slice(),
+            br#"{"name":"No identity"}"#.as_slice(),
+            br#"{"name":"Malformed","ascendancy":"Witch1","skills":42}"#.as_slice(),
+            br#"{"name":"Duplicate","ascendancy":"Witch1","ascendancy":"Druid1"}"#.as_slice(),
+        ] {
+            std::fs::write(&file, bad).unwrap();
+            assert!(import(&release, &file, &store).is_err());
+            assert_eq!(store.list().unwrap().len(), after_ggg);
+        }
+        assert!(import(&release, &scratch.join("missing.build"), &store).is_err());
+
+        let pob = [
+            (br#"<PathOfBuilding2><Build className="Witch" ascendClassName="Lich" level="92"/><Items><Item id="1">source note</Item><ItemSet id="1"><Slot name="Weapon 1" itemId="1"/></ItemSet></Items><Skills><SkillSet id="1"><Skill><Gem gemId="Metadata/Items/Gems/SkillGemSkeletalBrute" level="20" count="12"/></Skill></SkillSet></Skills><Tree><Spec nodes="49363,90001"/></Tree></PathOfBuilding2>"#.as_slice(), "Witch", "Lich", true),
+            (br#"<PathOfBuilding2><Build className="Sorceress"/><Tree><Spec treeVersion="0_4"><URL>https://invalid.example/not-an-ownership-record</URL></Spec></Tree></PathOfBuilding2>"#.as_slice(), "Sorceress", "", false),
+        ];
+        for (input, class, asc, full) in pob {
+            let builds::ReferenceImport::Created(b) =
+                import_pob(&release, input, "Native matrix PoB", &store).unwrap()
+            else {
+                panic!("different valid export must create exactly one inert reference")
+            };
+            assert_eq!((b.class.as_str(), b.ascendancy.as_str()), (class, asc));
+            let v = b.model(calc::planned());
+            assert_eq!(v["source_format"], "pob2");
+            assert!(v["level"].is_null());
+            assert_eq!(v["items"], json!([]));
+            assert_eq!(v["gems"], json!([]));
+            assert!(calc::evaluate(&v).is_err());
+            assert!(store.load_workspace(b.id, &release).unwrap().is_none());
+            if full {
+                let g =
+                    &v["import_record"]["skills"]["skill_sets"][0]["skill_groups"][0]["gems"][0];
+                assert_eq!(g["catalog_id"], "Metadata/Items/Gems/SkillGemSkeletalBrute");
+                assert_eq!(g["count"], 12);
+                assert_eq!(v["tree"], json!([{"id":"49363"}]));
+                assert_eq!(v["import_record"]["unresolved_nodes"], 1);
+            } else {
+                assert!(v["import_record"]["equipment"].is_null());
+                assert!(v["import_record"]["skills"].is_null());
+                assert!(v["reference"]["planning_level"].is_null());
+                assert_eq!(v["tree"], json!([]));
+                assert_eq!(
+                    v["import_record"]["passives"]["specs"][0]["has_legacy_url"],
+                    true
+                );
+                assert!(!v.to_string().contains("invalid.example"));
+            }
+            let next = store
+                .import_backup(&store.export_backup(b.id).unwrap())
+                .unwrap();
+            assert_eq!(
+                next.model(calc::planned())["import_record"],
+                v["import_record"]
+            );
+        }
+        let builds::ReferenceImport::Created(empty) = import_pob(
+            &release,
+            br#"<PathOfBuilding2><Build className="Witch"/><Skills/></PathOfBuilding2>"#,
+            "Explicitly empty PoB",
+            &store,
+        )
+        .unwrap() else {
+            panic!("explicit empty section is a valid new import")
+        };
+        let empty = empty.model(calc::planned());
+        assert_eq!(
+            empty["import_record"]["skills"]["legacy_skill_groups"],
+            json!([])
+        );
+        assert_eq!(empty["import_record"]["skills"]["skill_sets"], json!([]));
+        let count = store.list().unwrap().len();
+        for bad in [
+            br#"<PathOfBuilding2><Build/></PathOfBuilding2>"#.as_slice(),
+            br#"<PathOfBuilding2><Build className="Unmapped"/></PathOfBuilding2>"#.as_slice(),
+            br#"<PathOfBuilding2><Build className="Witch" ascendClassName="Oracle"/></PathOfBuilding2>"#.as_slice(),
+            br#"<PathOfBuilding2><Build className="Witch"/>"#.as_slice(),
+            b"https://maxroll.gg/poe2/pob/unknown".as_slice(),
+        ] {
+            assert!(import_pob(&release, bad, "invalid", &store).is_err());
+            assert_eq!(store.list().unwrap().len(), count);
+        }
+        assert_eq!(store.active().unwrap(), owner.id);
+        assert_eq!(store.export_backup(owner.id).unwrap(), owner_before);
     }
 }

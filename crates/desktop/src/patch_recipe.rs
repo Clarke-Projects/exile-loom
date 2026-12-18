@@ -1085,6 +1085,86 @@ pub(crate) mod tests {
         assert!(catalog::verify_base(&base).is_ok());
     }
     #[test]
+    fn interrupted_patch_stage_and_failed_exact_retry_never_replace_verified_previous() {
+        let run = MigrationTestDir::create();
+        let base = catalog::default_release();
+        let packaged = std::fs::read(base.join("manifest.json")).unwrap();
+        let mut previous = prepare_official(&pulled_fixture()).unwrap();
+        previous.rows.retain(|row| {
+            !matches!(
+                row,
+                PatchRow::CurrentUniqueTemplateLine { .. } | PatchRow::SkillEvidence { .. }
+            )
+        });
+        let previous = install_at(previous, &base, &run.0).unwrap().path;
+        let old_manifest = std::fs::read(previous.join("manifest.json")).unwrap();
+        let old_receipt = applied_receipt(&base, &previous).unwrap();
+        let final_path = run.0.join(catalog::PATCH_100C_V3_SNAPSHOT);
+        let orphan = run
+            .0
+            .join(".poe2-reviewed-patch-preview-fixture-12.staging");
+        std::fs::create_dir(&orphan).unwrap();
+        std::fs::write(
+            orphan.join("manifest.json"),
+            b"truncated before atomic rename",
+        )
+        .unwrap();
+        assert_eq!(active_at(&base, &run.0).unwrap(), Some(previous.clone()));
+
+        // Fail after creating the stage and copying database files, while
+        // applying the exact predecessor check. No incomplete row may publish.
+        let mut bad = prepare_official(&pulled_fixture()).unwrap();
+        let Some(PatchRow::BaseName { before, .. }) = bad
+            .rows
+            .iter_mut()
+            .find(|r| matches!(r, PatchRow::BaseName { .. }))
+        else {
+            panic!("fixture must include an exact previous currency name")
+        };
+        *before = "not the pinned predecessor".into();
+        assert!(install_at(bad, &base, &run.0).is_err());
+        assert!(!final_path.exists());
+        assert_eq!(active_at(&base, &run.0).unwrap(), Some(previous.clone()));
+        let mut staged = std::fs::read_dir(&run.0)
+            .unwrap()
+            .map(|r| r.unwrap().path())
+            .filter(|p| p.extension().is_some_and(|s| s == "staging"))
+            .collect::<Vec<_>>();
+        staged.sort();
+        assert_eq!(staged, [orphan.clone()]);
+
+        // Reject corrupt data even at the exact final name. Deliberate
+        // removal of this invalid path is simulated only in the test store.
+        copy_fixture(&previous, &final_path);
+        assert_eq!(active_at(&base, &run.0).unwrap(), Some(previous.clone()));
+        assert!(install_at(prepare_official(&pulled_fixture()).unwrap(), &base, &run.0).is_err());
+        std::fs::remove_dir_all(&final_path).unwrap();
+
+        let prepared = prepare_official(&pulled_fixture()).unwrap();
+        let wanted = prepared.receipt();
+        let result = install_at(prepared, &base, &run.0).unwrap();
+        assert!(result.changed);
+        assert_eq!(result.path, final_path);
+        assert_eq!(active_at(&base, &run.0).unwrap(), Some(final_path.clone()));
+        assert_eq!(applied_receipt(&base, &final_path).unwrap(), wanted);
+        assert_eq!(applied_receipt(&base, &previous).unwrap(), old_receipt);
+        assert_eq!(
+            std::fs::read(previous.join("manifest.json")).unwrap(),
+            old_manifest
+        );
+        assert_eq!(std::fs::read(base.join("manifest.json")).unwrap(), packaged);
+        assert_eq!(
+            std::fs::read(orphan.join("manifest.json")).unwrap(),
+            b"truncated before atomic rename"
+        );
+        assert!(
+            !install_at(prepare_official(&pulled_fixture()).unwrap(), &base, &run.0)
+                .unwrap()
+                .changed
+        );
+    }
+
+    #[test]
     #[ignore = "requires an actual prior installed v1 snapshot in a disposable fixture path"]
     fn verified_legacy_snapshot_migrates_without_repulled_notes_and_preserves_rollback() {
         let run = MigrationTestDir::create();
