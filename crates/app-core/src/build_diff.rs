@@ -153,6 +153,20 @@ fn gear(rows: &[Value], second: bool) -> Rows {
         ] {
             record.saved(field, &row[key]);
         }
+        if let Some(stats) = row["stats"].as_array() {
+            // Keep the original typed stat ID and signed value independent of
+            // the display modifier wording. One modifier may contain multiple
+            // typed rows (including repeated IDs), so preserve their order.
+            let exact = stats
+                .iter()
+                .map(|stat| match (stat[0].as_str(), stat[1].as_i64()) {
+                    (Some(id), Some(value)) => format!("{id}: {value}"),
+                    _ => stat.to_string(),
+                })
+                .collect::<Vec<_>>()
+                .join("\n");
+            record.set("Exact recorded stat values", exact);
+        }
         if row["lines"].is_array()
             && row["stats"].is_null()
             && row["craft_stats"].is_null()
@@ -504,6 +518,32 @@ mod tests {
         );
         assert!(result[3].changes.is_empty());
         assert!(!result[2].unavailable.is_empty());
+    }
+
+    #[test]
+    fn authoritative_snapshot_numbers_diff_even_when_modifier_prose_is_identical() {
+        let fixtures = [55, 60].map(|value| {
+            serde_json::json!({"slot":"main","id":"fixture",
+                "lines":["Gain extra Cold Damage"],
+                "stats":[["physical_damage_to_gain_as_cold",value,"Gain extra Cold Damage"],
+                         ["physical_damage_to_gain_as_cold",10,"A second independent modifier"]]})
+        });
+        let result = delta(
+            "Equipment",
+            Ok(gear(&fixtures[..1], false)),
+            Ok(gear(&fixtures[1..], false)),
+        );
+        assert_eq!(
+            result.changes,
+            [Change {
+                row: "Main hand".into(),
+                field: "Exact recorded stat values".into(),
+                before: "physical_damage_to_gain_as_cold: 55\nphysical_damage_to_gain_as_cold: 10"
+                    .into(),
+                after: "physical_damage_to_gain_as_cold: 60\nphysical_damage_to_gain_as_cold: 10"
+                    .into(),
+            }]
+        );
     }
 
     #[test]
