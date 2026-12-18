@@ -442,13 +442,18 @@ fn skill_numbers(
     for action in &resources.actions {
         displayed = true;
         list.append(&label(&action.name));
+        let display_cost_summary = !caption_used;
         for cost in &action.costs {
             let text = resource_cost_label(cost);
-            if !caption_used {
+            if display_cost_summary {
+                // Both upfront Mana and Mana/min belong to one channelled
+                // action. Neither unit should be hidden in the expander.
                 let caption = note(&text);
-                caption.set_widget_name(&format!("draft-gem-base-cost-{index}"));
+                if !caption_used {
+                    caption.set_widget_name(&format!("draft-gem-base-cost-{index}"));
+                    caption_used = true;
+                }
                 source.append(&caption);
-                caption_used = true;
             }
             list.append(&note(&text));
             if let Some(value) = cost.mana_with_supports {
@@ -1927,7 +1932,11 @@ mod tests {
                     .iter()
                     .any(|line| line.starts_with("Projectiles · "))
             );
-            assert!(advanced[4].iter().any(|line| line.contains("Mana/min")));
+            assert!(
+                advanced[4].iter().any(|line| line.contains("Mana/min")),
+                "{:?}",
+                advanced[4]
+            );
             assert!(!advanced[4].iter().any(|line| line.starts_with("Hidden · ")));
             if expected_advanced.is_empty() {
                 expected_advanced.extend(advanced);
