@@ -36,25 +36,15 @@ fn active_equip_part(slot: &Value) -> bool {
 }
 
 fn equipped_weapon_category(category: &str) -> bool {
+    use loadout::GearClass;
     matches!(
-        category,
-        "Bows"
-            | "Crossbows"
-            | "Claws"
-            | "Daggers"
-            | "Flails"
-            | "One Hand Axes"
-            | "One Hand Maces"
-            | "One Hand Swords"
-            | "Quarterstaves"
-            | "Sceptres"
-            | "Spears"
-            | "Staves"
-            | "Talismans"
-            | "Two Hand Axes"
-            | "Two Hand Maces"
-            | "Two Hand Swords"
-            | "Wands"
+        GearClass::from_base_category(category),
+        Some(
+            GearClass::OneHandWeapon
+                | GearClass::PairedMelee(_)
+                | GearClass::TwoHandWeapon
+                | GearClass::Bow
+        )
     )
 }
 
@@ -231,13 +221,15 @@ pub(super) fn evaluate_with_rank(
     {
         return Err("Invalid scoped attack multiplier.");
     }
-    if equipment.iter().any(|item| {
+    let mut offhands = equipment.iter().filter(|item| {
         item["slot"] == "off"
             && item["category"]
                 .as_str()
                 .is_some_and(equipped_weapon_category)
-    }) {
-        return Err("Dual-wield attack contributions are not modeled for this skill.");
+    });
+    let offhand = offhands.next();
+    if offhands.next().is_some() {
+        return Err("Duplicate off-hand weapon in the active set.");
     }
     let weapon_hint = row["weapon_hint"]
         .as_str()
@@ -279,6 +271,36 @@ pub(super) fn evaluate_with_rank(
         sources.push(format!("{weapon_name}: {weapon_min}–{weapon_max} Physical weapon subtotal after checked local rolls (quality not modeled)."));
         sources.push("Local roll ordering: pinned PoB2 v0.26.0, src/Classes/Item.lua, weaponData Physical calculation.".into());
     }
+    let offhand_range = if let Some(off) = offhand {
+        let category = |row: &Value| {
+            row["category"]
+                .as_str()
+                .and_then(loadout::GearClass::from_base_category)
+        };
+        let off_class = category(off);
+        if off["catalog_base_units"] != true
+            || !matches!(off_class, Some(loadout::GearClass::PairedMelee(_)))
+            || off_class != category(weapon)
+            || !eligible.contains(&off["category"])
+        {
+            return Err(
+                "Dual-wield attack requires two verified eligible weapons of the same one-handed melee class.",
+            );
+        }
+        let base = base_physical_range(off)
+            .ok_or("The off hand has no verified base Physical hit range.")?;
+        let (range, notes) = local_physical_range(off, base)?;
+        sources.push(format!(
+            "Off hand · {}: {}–{} Physical weapon subtotal.",
+            off["name"].as_str().unwrap_or("Equipped weapon"),
+            range[0],
+            range[1]
+        ));
+        sources.extend(notes);
+        Some(range)
+    } else {
+        None
+    };
     if attack_wide_multiplier != 1.0 || physical_attack_multiplier != 1.0 {
         sources.push(format!(
             "Reviewed additive modifiers before rounding: converted weapon-base references ×{attack_wide_multiplier:.2}; non-converting Physical components ×{physical_attack_multiplier:.2}."
@@ -309,31 +331,63 @@ pub(super) fn evaluate_with_rank(
         } else {
             physical_attack_multiplier
         };
-        let from_base = |base: f64| {
-            let value = base * bps as f64 / 10000. * multiplier;
+        let penalty_bps = if offhand_range.is_some() {
+            let Some(bps) = source["dual_each_hand_bps"]
+                .as_u64()
+                .filter(|bps| *bps <= 20_000)
+            else {
+                omitted.push(label);
+                continue;
+            };
+            bps
+        } else {
+            10_000
+        };
+        let direction = |base: f64| {
+            let value = base * bps as f64 / 10000. * multiplier * penalty_bps as f64 / 10000.;
             (value + 8.0 * f64::EPSILON * value.abs().max(1.0)).round()
         };
-        let (low, high) = (from_base(weapon_min), from_base(weapon_max));
-        let mut part = hit(
-            format!("{label} · weapon-base hit"),
-            low,
-            high,
-            Some((low + high) / 2.),
-        );
-        part.kind = Basis::DraftSubtotal;
-        part.note = Some(format!(
-            "{} × verified Physical weapon subtotal{}; unverified rolls, quality, crit and mitigation omitted. This component is separate; its activation or overlap is not assumed.",
-            percentage(bps),
-            if conversion {
-                " before its intrinsic conversion (no Physical-only bonus applied)"
+        let mut add_part = |hand, [lo, hi]: [f64; 2]| {
+            let (low, high) = (direction(lo), direction(hi));
+            let mut part = hit(
+                format!("{label}{hand} · weapon-base hit"),
+                low,
+                high,
+                Some((low + high) / 2.),
+            );
+            part.kind = Basis::DraftSubtotal;
+            let behaviour = if offhand_range.is_some() {
+                format!(
+                    " Both-hand stat set: {} of each weapon's contribution; shown per hand, not a combined total.",
+                    percentage(penalty_bps)
+                )
             } else {
-                ""
-            },
-        ));
-        parts.push(part);
+                String::new()
+            };
+            part.note = Some(format!(
+                "{} × verified Physical weapon subtotal{}; unverified rolls, quality, crit and mitigation omitted. This component is separate; its activation or overlap is not assumed.{behaviour}",
+                percentage(bps),
+                if conversion {
+                    " before its intrinsic conversion (no Physical-only bonus applied)"
+                } else {
+                    ""
+                },
+            ));
+            parts.push(part);
+        };
+        if let Some(off) = offhand_range {
+            add_part(" · Main hand", [weapon_min, weapon_max]);
+            add_part(" · Off hand", off);
+        } else {
+            add_part("", [weapon_min, weapon_max]);
+        }
     }
     if parts.is_empty() {
-        return Err("No checked weapon-hit component is available at this effective attack level.");
+        return Err(if offhand_range.is_some() {
+            "Dual-wield attack contributions are not modeled for this skill and level."
+        } else {
+            "No checked weapon-hit component is available at this effective attack level."
+        });
     }
     if !omitted.is_empty() {
         sources.push(format!(
@@ -359,6 +413,45 @@ mod tests {
     use super::*;
     use serde_json::json;
     const RAKE: &str = "Metadata/Items/Gem/SkillGemRake";
+    #[test]
+    fn exact_dual_weapon_components_keep_local_rolls_and_hands_separate() {
+        let id = "Metadata/Items/Gems/SkillGemSunder";
+        let row = DATA["rows"]
+            .as_object()
+            .unwrap()
+            .values()
+            .find(|r| r["effect_id"] == "SunderPlayer")
+            .unwrap();
+        let main = json!({"slot":"main","name":"Main Mace","catalog_base_units":true,
+            "category":"One Hand Maces","properties":{"physical_damage_min":20,"physical_damage_max":40}});
+        let off = json!({"slot":"off","name":"Off Mace","catalog_base_units":true,
+            "category":"One Hand Maces","properties":{"physical_damage_min":10,"physical_damage_max":15},
+            "craft_exact":true,"craft_stats":[["local_physical_damage_+%", 100]]});
+        let gear = [main.clone(), off.clone()];
+        let skill = evaluate(row, 20, &[], Some(&main), &gear).unwrap();
+        let component = &row["parts"][0];
+        let coef = component["levels_bps"][19].as_f64().unwrap() / 10000.;
+        assert_eq!(component["dual_each_hand_bps"], 7000);
+        let matching: Vec<_> = skill
+            .parts
+            .iter()
+            .filter(|p| p.name.starts_with("Wave"))
+            .collect();
+        assert_eq!(matching.len(), 2, "{id}");
+        assert!(matching[0].name.contains("Main hand"));
+        assert_eq!(matching[0].maximum, (40. * coef * 0.7).round());
+        assert!(matching[1].name.contains("Off hand"));
+        assert_eq!(matching[1].maximum, (30. * coef * 0.7).round());
+        assert!(matching.iter().all(|p| p.dps.is_none() && p.rate.is_none()));
+        let sceptre = json!({"slot":"off","category":"Sceptres","catalog_base_units":true});
+        let single = evaluate(row, 20, &[], Some(&main), &[main.clone(), sceptre]).unwrap();
+        assert_eq!(single.parts[0].maximum, (40. * coef).round());
+        assert!(!single.parts.iter().any(|p| p.name.contains("Off hand")));
+        let mut wrong = off;
+        wrong["category"] = json!("One Hand Swords");
+        assert!(evaluate(row, 20, &[], Some(&main), &[main.clone(), wrong]).is_err());
+    }
+
     #[test]
     fn exact_local_flat_and_percent_rolls_are_ordered_and_slot_scoped() {
         let weapon = json!({"name":"Test spear","craft_exact":true,

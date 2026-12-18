@@ -416,6 +416,95 @@ mod tests {
     }
 
     #[test]
+    fn dual_weapon_setup_roundtrips_and_only_applies_in_the_selected_set() {
+        let path = catalog::default_release();
+        let data = Catalog::new(&path);
+        let mut build = Workspace::default();
+        let base = |category| {
+            catalog::codex_search_items(
+                &path,
+                catalog::ItemScope::Bases,
+                "",
+                Some(category),
+                catalog::ItemOrder::Name,
+            )
+            .unwrap()
+            .into_iter()
+            .find(|row| {
+                data.gear_record(Slot::MainHand, &row.id)
+                    .is_some_and(|item| {
+                        item["properties"]["physical_damage_max"]
+                            .as_u64()
+                            .unwrap_or(0)
+                            > 0
+                    })
+            })
+            .unwrap()
+            .id
+        };
+        let mace = base("One Hand Maces");
+        let sword = base("One Hand Swords");
+        let sunder = catalog::search_gems(&path, catalog::Module::Skills, "Sunder")
+            .unwrap()
+            .into_iter()
+            .find(|row| row.name == "Sunder" && data.planned_gem_minimum(&row.id).is_some())
+            .unwrap()
+            .id;
+        let detail = data.skill_detail(&sunder).unwrap();
+        build
+            .equip_base(Slot::MainHand, Some(&mace), &data)
+            .unwrap();
+        assert!(
+            build
+                .equip_base(Slot::OffHand, Some(&sword), &data)
+                .is_err()
+        );
+        build.equip_base(Slot::OffHand, Some(&mace), &data).unwrap();
+        build.place_skill(0, &sunder, &data).unwrap();
+        build.weapon_view = 2;
+        build
+            .equip_base(Slot::MainHand, Some(&mace), &data)
+            .unwrap();
+        let mut loaded = Workspace::from_json(&build.to_json(), &path).unwrap();
+        let passives = calc::skill_modifiers::HitModifiers::default();
+        let inspect = |w: &Workspace| {
+            calc::skill_system::evaluate_group(
+                &sunder,
+                calc::skill_system::Input {
+                    detail: &detail,
+                    base: 20,
+                    equipment: &w.calculation_items(&path),
+                    links: Some(&[]),
+                    passives: &passives,
+                },
+            )
+            .damage
+            .unwrap()
+        };
+        let single = inspect(&loaded);
+        assert!(
+            single
+                .parts
+                .iter()
+                .any(|p| p.name.starts_with("Wave") && !p.name.contains("Off hand"))
+        );
+        assert!(!single.parts.iter().any(|p| p.name.contains("Off hand")));
+        loaded.weapon_view = 1;
+        let dual = inspect(&loaded);
+        assert!(
+            dual.parts
+                .iter()
+                .any(|p| p.name.contains("Wave · Main hand"))
+        );
+        assert!(
+            dual.parts
+                .iter()
+                .any(|p| p.name.contains("Wave · Off hand"))
+        );
+        assert!(dual.parts.iter().all(|p| p.dps.is_none()));
+    }
+
+    #[test]
     fn exact_ring_capacity_and_legacy_rows_survive_reload() {
         let root = catalog::default_release();
         let c = Catalog::new(&root);

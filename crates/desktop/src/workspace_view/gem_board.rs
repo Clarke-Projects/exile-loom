@@ -1792,6 +1792,16 @@ mod tests {
             "Base Spirit reservation: 30"
         );
         warrior
+            .edit(|w, r| w.equip_base(Slot::OffHand, Some(&mace), r))
+            .unwrap();
+        while gtk::glib::MainContext::default().iteration(false) {}
+        let dual = txt(&a, "draft-gem-calculation-0");
+        assert!(
+            dual.contains("Wave · Main hand") && dual.contains("Wave · Off hand"),
+            "{dual}"
+        );
+        assert!(!dual.contains("tooltip DPS"), "{dual}");
+        warrior
             .edit(|w, r| w.equip_base(Slot::MainHand, None, r))
             .unwrap();
         while gtk::glib::MainContext::default().iteration(false) {}

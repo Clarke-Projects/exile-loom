@@ -122,7 +122,36 @@ def po_actions(archive):
     return actions, hashes
 
 
-def reviewed_parts(body):
+DUAL_HIT_FLAG = "display_skill_hits_with_both_weapons_when_dual_wielding"
+DUAL_DAMAGE_STAT = "active_skill_damage_+%_final_while_dual_wielding"
+
+
+def verified_dual_damage(raw_sets, pos, label, part):
+    """Match component labels and data across sources; no inferred hand rule."""
+    if pos > len(raw_sets) or f'"{DUAL_HIT_FLAG}"' not in part:
+        return None
+    raw = raw_sets[pos - 1]
+    if raw.get("label") and raw["label"][1] != label:
+        return None
+    def relevant(row):
+        return {
+            s["id"]: s.get("value", 1)
+            for s in row.get("stats", [])
+            if s is not None and s.get("id") in {DUAL_HIT_FLAG, DUAL_DAMAGE_STAT}
+        }
+    flags = relevant(raw.get("static", {}))
+    if flags.get(DUAL_HIT_FLAG) != 1 or any(relevant(r) for r in raw["per_level"].values()):
+        return None
+    lua = re.findall(r'\{ "' + re.escape(DUAL_DAMAGE_STAT) + r'", (-?\d+) \}', part)
+    if len(lua) > 1:
+        return None
+    penalty = flags.get(DUAL_DAMAGE_STAT, 0)
+    if penalty != (int(lua[0]) if lua else 0) or not -100 <= penalty <= 100:
+        return None
+    return (100 + penalty) * 100
+
+
+def reviewed_parts(body, raw_sets):
     statsets = direct_table(body, 1, "statSets")
     if statsets is None:
         return [], []
@@ -149,15 +178,23 @@ def reviewed_parts(body):
         if not levels:
             omitted.append(label)
             continue
-        parts.append({
+        row = {
             "label": label, "levels_bps": levels,
             "converts_damage": shared_conversion or bool(CONVERSION.search(part)),
-        })
+        }
+        dual = verified_dual_damage(raw_sets, pos, label, part)
+        if dual is not None:
+            row["dual_each_hand_bps"] = dual
+        parts.append(row)
     return parts, omitted
 
 
 def export(catalog, archive):
     actions, hashes = po_actions(archive)
+    with tarfile.open(ROOT.parent / "My build/poe2-data/source_snapshot.tar.gz", "r:gz") as src:
+        raw = read_member(src, "rep-skills.min.json")
+    assert hashlib.sha256(raw).hexdigest() == "39ca1cded54ea2d097faceb079451169d8ddfdbcd13c4f19d9a7c81806ad267b"
+    raw_actions = json.loads(raw)
     db_file = catalog / "skill-gems.sqlite"
     manifest = json.loads((catalog / "manifest.json").read_text())
     source_hash = hashlib.sha256(db_file.read_bytes()).hexdigest()
@@ -191,7 +228,7 @@ def export(catalog, archive):
             supported = sorted({SUPPORTED_TYPES[w] for w in weapons & SUPPORTED_TYPES.keys()})
             if not supported:
                 continue
-            parts, omitted = reviewed_parts(body)
+            parts, omitted = reviewed_parts(body, raw_actions.get(key, {}).get("stat_sets") or [])
             if not parts or len({p["label"] for p in parts}) != len(parts):
                 continue
             out[gem_id] = {
@@ -220,3 +257,5 @@ if __name__ == "__main__":
     else:
         dest.write_text(raw)
     print(f"{len(result['rows'])} exact gems · {sum(len(v['parts']) for v in result['rows'].values())} verified hit components")
+
+    print(sum("dual_each_hand_bps" in p for v in result["rows"].values() for p in v["parts"]), "independently verified both-hand components")

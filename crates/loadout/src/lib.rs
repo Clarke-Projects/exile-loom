@@ -72,8 +72,19 @@ impl FromStr for Slot {
     }
 }
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum PairedMelee {
+    Axe,
+    Mace,
+    Sword,
+    Claw,
+    Dagger,
+    Flail,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum GearClass {
     OneHandWeapon,
+    PairedMelee(PairedMelee),
     TwoHandWeapon,
     Bow,
     Sceptre,
@@ -96,8 +107,13 @@ impl GearClass {
     /// inference from display substring, localized label or unique category.
     pub fn from_base_category(s: &str) -> Option<Self> {
         Some(match s {
-            "One Hand Axes" | "One Hand Maces" | "One Hand Swords" | "Claws" | "Daggers"
-            | "Flails" | "Spears" | "Wands" => Self::OneHandWeapon,
+            "One Hand Axes" => Self::PairedMelee(PairedMelee::Axe),
+            "One Hand Maces" => Self::PairedMelee(PairedMelee::Mace),
+            "One Hand Swords" => Self::PairedMelee(PairedMelee::Sword),
+            "Claws" => Self::PairedMelee(PairedMelee::Claw),
+            "Daggers" => Self::PairedMelee(PairedMelee::Dagger),
+            "Flails" => Self::PairedMelee(PairedMelee::Flail),
+            "Spears" | "Wands" => Self::OneHandWeapon,
             "Bows" => Self::Bow,
             "Crossbows" | "Quarterstaves" | "Staves" | "Two Hand Axes" | "Two Hand Maces"
             | "Two Hand Swords" | "Talismans" => Self::TwoHandWeapon,
@@ -122,11 +138,15 @@ impl GearClass {
         match s {
             Slot::MainHand => matches!(
                 self,
-                Self::OneHandWeapon | Self::TwoHandWeapon | Self::Bow | Self::Sceptre
+                Self::OneHandWeapon
+                    | Self::PairedMelee(_)
+                    | Self::TwoHandWeapon
+                    | Self::Bow
+                    | Self::Sceptre
             ),
             Slot::OffHand => matches!(
                 self,
-                Self::Shield | Self::Focus | Self::Sceptre | Self::Quiver
+                Self::PairedMelee(_) | Self::Shield | Self::Focus | Self::Sceptre | Self::Quiver
             ),
             Slot::Helmet => self == Self::Helmet,
             Slot::Body => self == Self::Body,
@@ -233,6 +253,7 @@ pub enum Error {
     UnsupportedOffhand(String),
     TwoHandOffhand,
     DoubleSceptre,
+    MismatchedDualWeapons,
     WrongGemKind(String),
     BadGroup,
     TooManyGroups,
@@ -260,6 +281,7 @@ impl fmt::Display for Error {
                 f,
                 "Remove the offhand before equipping a two-handed weapon."
             ),
+            MismatchedDualWeapons => write!(f, "Dual wielding requires matching weapon classes."),
             DoubleSceptre => write!(
                 f,
                 "Two-sceptre combinations are not supported in this editor."
@@ -444,6 +466,9 @@ impl Draft {
                 (_, GearClass::Quiver) => {}
                 (Some(GearClass::Bow | GearClass::TwoHandWeapon), _) => {
                     return Err(Error::TwoHandOffhand);
+                }
+                (Some(main), off @ GearClass::PairedMelee(_)) if main != off => {
+                    return Err(Error::MismatchedDualWeapons);
                 }
                 _ => {}
             }
