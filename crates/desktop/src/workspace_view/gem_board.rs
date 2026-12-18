@@ -496,6 +496,14 @@ fn summary(
             ));
             panel.append(&calc);
         }
+        ui::herald_evidence(
+            &panel,
+            group.gem(),
+            legal_level
+                .filter(|_| slots.rows[i] == SlotState::Equipped)
+                .map(u64::from),
+            ctrl.release(),
+        );
         ui::secondary_trigger_evidence(
             &panel,
             group.gem(),

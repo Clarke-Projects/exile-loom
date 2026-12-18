@@ -9,6 +9,7 @@ pub mod damage;
 pub mod defences;
 mod gear_projection;
 pub mod gem_requirements;
+pub mod heralds;
 mod hit_rules;
 pub mod life_recoup;
 mod mana_recovery;
