@@ -29,6 +29,7 @@ pub mod skill_resources;
 pub mod skill_system;
 pub mod socket_effects;
 pub mod spectre_basic;
+pub mod spectre_projectile;
 pub mod spell_parts;
 mod spell_supports;
 pub mod spirit;

@@ -362,6 +362,11 @@ fn summary(
                 ui::timing_evidence(&panel, &projected.action_timing);
                 panel.append(&skill_numbers(i, &detail, level, &projected.resources));
                 let bound = bound.map(str::to_owned);
+                let summon = catalog.skill_detail(calc::spectre_projectile::SUMMON);
+                let is_projectile = bound
+                    .as_deref()
+                    .and_then(calc::spectre_projectile::action_id)
+                    .is_some();
                 let items = items.clone();
                 let passives = passives.clone();
                 let spectral = move |options| {
@@ -376,9 +381,10 @@ fn summary(
                             detail: detail.as_ref(),
                         })
                         .collect::<Vec<_>>();
-                    let mut report = app_core::skills::bound_spectre_basic(
+                    let mut report = app_core::skills::bound_spectre_action(
                         &skill,
                         bound.as_deref(),
+                        summon.as_ref(),
                         &calc::skill_system::Input {
                             detail: &detail,
                             base: u64::from(level),
@@ -388,13 +394,17 @@ fn summary(
                         },
                         options,
                     )?;
-                    if let Some(roster) = &roster {
+                    if !is_projectile && let Some(roster) = &roster {
                         roster.attach(&mut report);
                     }
                     Ok(report)
                 };
                 let card = ui::card("skill-browser-calc");
-                card.append(&ui::title("Bound Spectre · Basic Attack"));
+                card.append(&ui::title(if is_projectile {
+                    "Bound Spectre · Basic Projectile Spell"
+                } else {
+                    "Bound Spectre · Basic Attack"
+                }));
                 match spectral(calc::minions::MinionOptions::default()) {
                     Ok(report) => {
                         damage = ui::damage_headline(&report);
@@ -3136,6 +3146,60 @@ mod tests {
                     .contains("36.19 base Physical DPS · 1.45 attacks/s")
             );
             assert!(text(view, "draft-gem-capacity").contains("0 /"));
+        }
+    }
+
+    #[test]
+    #[ignore = "requires a local GTK display"]
+    fn native_same_named_spectres_keep_projectile_hit_owner_separate() {
+        fn text(w: &gtk::Widget) -> String {
+            let mut s = w
+                .downcast_ref::<gtk::Label>()
+                .map(|v| v.text().to_string())
+                .unwrap_or_default();
+            let mut first = w.first_child();
+            while let Some(child) = first {
+                s.push_str(&text(&child));
+                s.push(' ');
+                first = child.next_sibling();
+            }
+            s
+        }
+        gtk::init().unwrap();
+        let db = Rc::new(Store::memory().unwrap());
+        for (suffix, expected, other) in [("01", "Lightning", "Fire"), ("02", "Fire", "Lightning")]
+        {
+            let release = catalog::default_release();
+            let build = db
+                .create(&format!("Lost Men Zealot {suffix}"), "Witch", "", false)
+                .unwrap();
+            let ctrl = Controller::open(&build, &release, db.clone(), Rc::new(|_| {})).unwrap();
+            ctrl.edit(|w, c| {
+                w.level = Some(90);
+                w.place_skill(0, builds::drafts::BIND_SPECTRE, c)?;
+                w.set_planned_gem_level(0, Some(20), c)?;
+                w.set_bound_spectre(Some(&format!(
+                    "Metadata/Monsters/BoneCultists/BoneCultist_Zealots/BoneCultistZealot{suffix}"
+                )))
+            })
+            .unwrap();
+            let board = gem_board(ctrl);
+            let result = find(board.upcast_ref(), "draft-gem-calculation-0").unwrap();
+            let content = text(&result);
+            assert!(
+                content.contains("Lost Men Zealot · Effective gem level 20"),
+                "{content}"
+            );
+            assert!(
+                content.contains(&format!("{expected} · primary projectile")),
+                "{content}"
+            );
+            assert!(
+                !content.contains(&format!("{other} · primary projectile")),
+                "{content}"
+            );
+            assert!(content.contains("1.333 s"), "{content}");
+            assert!(content.contains("or DPS inferred"), "{content}");
         }
     }
 

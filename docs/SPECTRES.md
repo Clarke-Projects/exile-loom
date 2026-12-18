@@ -63,3 +63,45 @@ weapon rolls and its multiplicative hidden scaling follows
 [CalcActiveSkill.lua](https://github.com/PathOfBuildingCommunity/PathOfBuilding-PoE2/blob/v0.26.0/src/Modules/CalcActiveSkill.lua#L1012-L1042)
 and [CalcPerform.lua](https://github.com/PathOfBuildingCommunity/PathOfBuilding-PoE2/blob/v0.26.0/src/Modules/CalcPerform.lua#L1251-L1269).
 The game/server combat cadence and the user's current equipped Spectre were not verified.
+
+### Bound Lost Men Zealot projectile reference
+
+Two different native actors share the displayed name **Lost Men Zealot**.
+The suffix `BoneCultistZealot01` owns `MPSBoneCultistZealotLightning`;
+`BoneCultistZealot02` owns `MPSBoneCultistZealotFire`. Exact IDs are joined
+across the pinned actor catalog, PoB's actor skill list and the underlying
+RePoE stat sets. Native `BindSpectrePlayer` is the capture action; it
+transforms into the exact separate `SummonSpectrePlayer` owner. The editor
+uses the configured base rank of the bound group and verified minion
+gem-level adjustment; it never substitutes zone or character level.
+
+PoB's mode-3 interpolation reads the actor level computed from this
+effective rank; RePoE's static projectile value is the actor-level-one
+verification point, not the raw rank curve. At effective gem ranks 1, 17,
+20 the actor levels are 2, 34, 40. An isolated headless reference reproduced
+all six noncritical hit ranges before target mitigation:
+
+| Effective rank | Lightning projectile | Fire projectile |
+| --- | ---: | ---: |
+| 1 | 4–11 | 6–9 |
+| 17 | 108–327 | 187–280 |
+| 20 | 158–478 | 272–408 |
+
+The synthetic rank-20 control confirmed the wearer had +100% Spell Damage
+and the minion had +0%; neither range moved. Giving the minion +100%
+increased damage instead yielded **317–957** Lightning and **543–815**
+Fire. The single rounding step comes after both the actor's hidden Spectre
+scale and the applicable minion modifier. Monster weapon damage and attack
+speed are not inputs to these primary spells.
+
+Listed base cast time is **1.333 s**, with no listed cooldown/animation
+override; this is action metadata, not AI cadence or a DPS denominator.
+One reference hit from one Spectre is shown. Storms, crit-weighted
+frequency, extra projectiles, and actual roster counts are not inferred.
+The conservative screen across 1,565 native action IDs found five basic
+spells of this shape. These two are verified; the other candidates
+(`MPSExpeditionBoneCultistProjectiles`, `MPSHellscapePaleHammerhead` and
+`MPSRedSkeletonCaster`) still need their own exact transformation/scale
+and modifier evidence. The offline source replay is part of
+`tools/project_audit.sh`; it checks 40 effective ranks for each of the two
+owners and the synthetic caster/recipient controls without running Lua.

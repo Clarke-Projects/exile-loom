@@ -1790,10 +1790,104 @@ pub fn bound_spectre_basic(
     calc::spectre_basic::evaluate(id, action, input, options)
 }
 
+/// Choose only an exact action belonging to the configured native bound actor.
+pub fn bound_spectre_action(
+    parent_id: &str,
+    bound: Option<&str>,
+    summon: Option<&Value>,
+    input: &calc::skill_system::Input<'_>,
+    options: calc::minions::MinionOptions,
+) -> Result<SkillReport, &'static str> {
+    if parent_id != builds::drafts::BIND_SPECTRE {
+        return Err("Only Bind Spectre can own the bound Spectre action.");
+    }
+    if let Some((id, action)) =
+        bound.and_then(|id| calc::spectre_projectile::action_id(id).map(|a| (id, a)))
+    {
+        return calc::spectre_projectile::evaluate(
+            id,
+            action,
+            summon.ok_or("Missing exact summoned Spectre action.")?,
+            input,
+            options,
+        );
+    }
+    bound_spectre_basic(parent_id, bound, input, options)
+}
+
 #[cfg(test)]
 mod spectre_tests {
     use super::*;
     use builds::drafts::{BIND_SPECTRE, Catalog, Workspace};
+    #[test]
+    fn same_named_saved_spectres_keep_distinct_element_and_exact_effective_rank() {
+        let root = catalog::default_release();
+        let repo = Catalog::new(&root);
+        let db = builds::Store::memory().unwrap();
+        let bind = repo.skill_detail(BIND_SPECTRE).unwrap();
+        let summon = repo.skill_detail(calc::spectre_projectile::SUMMON).unwrap();
+        let mut builds = Vec::new();
+        for suffix in ["01", "02"] {
+            let b = db
+                .create(&format!("Zealot {suffix}"), "Witch", "", false)
+                .unwrap();
+            let id = format!(
+                "Metadata/Monsters/BoneCultists/BoneCultist_Zealots/BoneCultistZealot{suffix}"
+            );
+            let mut work = Workspace::default();
+            work.place_skill(0, BIND_SPECTRE, &repo).unwrap();
+            work.set_planned_gem_level(0, Some(17), &repo).unwrap();
+            work.set_bound_spectre(Some(&id)).unwrap();
+            db.save_workspace(b.id, 0, &work, &root).unwrap();
+            builds.push(b);
+        }
+        let shared = calc::skill_modifiers::HitModifiers::default();
+        for (build, name, range) in [
+            (&builds[0], "Lightning", [158., 478.]),
+            (&builds[1], "Fire", [272., 408.]),
+        ] {
+            let (_, saved) = db.load_workspace(build.id, &root).unwrap().unwrap();
+            let gear = [
+                serde_json::json!({"slot":"off","catalog_base_units":true,"craft_exact":true,
+                "craft_stats":[["minion_skill_gem_level_+",3,"checked minion gem level"]]}),
+            ];
+            let input = calc::skill_system::Input {
+                detail: &bind,
+                base: u64::from(saved.loadout.groups()[0].level().unwrap()),
+                equipment: calc::skill_system::GearContext::from_recorded(&gear),
+                links: Some(&[]),
+                passives: &shared,
+            };
+            let report = bound_spectre_action(
+                BIND_SPECTRE,
+                saved.bound_spectre(),
+                Some(&summon),
+                &input,
+                Default::default(),
+            )
+            .unwrap();
+            assert_eq!(report.name, "Lost Men Zealot");
+            assert_eq!(report.effective_level, 20);
+            assert!(report.parts[0].name.contains(name));
+            assert_eq!([report.parts[0].minimum, report.parts[0].maximum], range);
+            assert!(
+                report.count.is_none()
+                    && report.parts[0].rate.is_none()
+                    && report.parts[0].dps.is_none()
+            );
+            assert!(
+                bound_spectre_action(
+                    BIND_SPECTRE,
+                    saved.bound_spectre(),
+                    None,
+                    &input,
+                    Default::default()
+                )
+                .is_err()
+            );
+        }
+    }
+
     #[test]
     fn exact_bound_basic_is_unchanged_across_distinct_native_builds() {
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))

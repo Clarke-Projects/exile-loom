@@ -593,6 +593,29 @@ pub(crate) fn basic_hit_with_inputs(
     input: &crate::skill_system::Input<'_>,
     options: MinionOptions,
 ) -> Result<BasicHitProjection, &'static str> {
+    typed_basic_hit_with_inputs(
+        curve,
+        crit,
+        attack,
+        seconds,
+        if attack { "physical" } else { "cold" },
+        input,
+        options,
+    )
+}
+
+pub(crate) fn typed_basic_hit_with_inputs(
+    curve: &Value,
+    crit: Option<f64>,
+    attack: bool,
+    seconds: Option<f64>,
+    element: &str,
+    input: &crate::skill_system::Input<'_>,
+    options: MinionOptions,
+) -> Result<BasicHitProjection, &'static str> {
+    if !TYPES.contains(&element) {
+        return Err("Missing exact damage element for the minion action.");
+    }
     let mut mods = Mods::default();
     let mut slots = BTreeSet::new();
     for item in input
@@ -663,14 +686,7 @@ pub(crate) fn basic_hit_with_inputs(
             ));
         }
     }
-    let h = hit(
-        curve,
-        &mods,
-        options,
-        if attack { "physical" } else { "cold" },
-        crit,
-        attack,
-    )?;
+    let h = hit(curve, &mods, options, element, crit, attack)?;
     let rate = seconds.filter(|v| *v > 0.).map(|seconds| {
         let increase = if attack { mods.attack } else { mods.cast };
         decimal((1. + increase / 100.).max(0.) / seconds, 2)
