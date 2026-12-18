@@ -491,6 +491,8 @@ pub fn move_rule(document: &str, from: usize, to: usize) -> Result<String, Error
     } else {
         target.line - 1
     };
+    // Block order guarantees at <= lines.len() after the drain; the upper
+    // clamp stays as a defensive bound against splice panics.
     at = at.min(lines.len());
     lines.splice(at..at, moved);
     let mut out = bom;
