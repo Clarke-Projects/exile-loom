@@ -2476,6 +2476,52 @@ mod shared_calculation_tests {
     }
 
     #[test]
+    #[ignore = "requires a local GTK display"]
+    fn native_brute_command_card_keeps_frozen_explosion_and_timings_separate() {
+        gtk::init().unwrap();
+        let mut planned = calc::planned();
+        let id = "Metadata/Items/Gems/SkillGemSkeletalBrute";
+        planned["gems"] = json!([{"id":id,"name":"Skeletal Brute","lv":20,"links":[]}]);
+        let view = page(&planned, None, None, None);
+        fn inspect(widget: &gtk::Widget, lines: &mut Vec<String>) {
+            if let Some(label) = widget.downcast_ref::<gtk::Label>() {
+                lines.push(label.text().into());
+            }
+            let mut next = widget.first_child();
+            while let Some(node) = next {
+                inspect(&node, lines);
+                next = node.next_sibling();
+            }
+        }
+        let mut lines = Vec::new();
+        inspect(view.upcast_ref(), &mut lines);
+        assert!(
+            lines
+                .iter()
+                .any(|s| s == "Minion command · Shattering Roar")
+        );
+        assert!(lines.iter().any(|s| s.starts_with("7983.0–11974.0 base Cold damage per explosion from consuming Freeze on one frozen target")));
+        assert!(
+            lines.iter().any(
+                |s| s == "Player command: 83 base Mana before links · 1.00 s listed cast time."
+            )
+        );
+        assert!(lines.iter().any(|s| s
+            == "Minion action: 1.00 s listed action time · 3.00 s base cooldown · 1 stored use."));
+        assert!(
+            !lines
+                .iter()
+                .any(|s| s.contains("Shattering Roar") && s.contains("DPS"))
+        );
+        let unrecorded = vertical(4);
+        minion_command_evidence(&unrecorded, id, None, &catalog::default_release());
+        lines.clear();
+        inspect(unrecorded.upcast_ref(), &mut lines);
+        assert!(lines.iter().any(|s| s.contains("Record a legal rank")));
+        assert!(!lines.iter().any(|s| s.contains("7983")));
+    }
+
+    #[test]
     fn subtotal_headline_names_the_only_supported_alternate() {
         let equipment = [json!({
             "name": "Crossbow test", "slot": "main", "category": "Crossbows",

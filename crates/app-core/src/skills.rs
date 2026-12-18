@@ -595,6 +595,59 @@ fn sniper_command_uses_the_minions_exact_rank_not_the_players_wrapper_damage() {
 
 #[cfg(test)]
 #[test]
+fn brute_command_uses_exact_frozen_explosion_separate_from_wrappers_and_basic_attacks() {
+    use calc::{
+        damage::{Actor, Basis},
+        minion_commands::base_impact,
+        skill_modifiers::DamageType,
+    };
+    let root = catalog::default_release();
+    let catalog = builds::drafts::Catalog::new(&root);
+    let id = "Metadata/Items/Gems/SkillGemSkeletalBrute";
+    let detail = catalog.skill_detail(id).unwrap();
+    let projected = base_impact(id, &detail, 20).unwrap();
+    assert_eq!(projected.minion_id, "RaisedSkeletonBrute");
+    assert_eq!(projected.command_id, "CommandSkeletalBrutesPlayer");
+    assert_eq!(projected.action_id, "ShatteringRoarSkeletalBruteMinion");
+    assert_eq!(projected.command_base_mana, 83.);
+    assert_eq!(projected.command_action_ms, 1000.);
+    assert_eq!(projected.child_action_ms, Some(1000.));
+    assert_eq!(projected.child_cooldown_ms, Some(3000.));
+    assert_eq!(projected.child_stored_uses, Some(1));
+    assert_eq!(projected.hit.actor, Actor::Minion);
+    assert_eq!(projected.hit.count, None);
+    assert_eq!(projected.hit.repeatable, None);
+    let [hit] = projected.hit.parts.as_slice() else {
+        panic!("one frozen explosion")
+    };
+    assert_eq!(hit.kind, Basis::BaseReference);
+    assert_eq!(hit.typed_damage[0].kind, DamageType::Cold);
+    assert_eq!([hit.minimum, hit.maximum], [7983., 11974.]);
+    assert!(hit.dps.is_none() && hit.rate.is_none() && hit.mana_per_use.is_none());
+    assert!(
+        projected
+            .condition
+            .contains("consuming Freeze on one frozen target")
+    );
+    for rank in [1, 20, 40] {
+        assert!(base_impact(id, &detail, rank).is_some());
+    }
+    assert!(base_impact(id, &detail, 0).is_none());
+    assert!(base_impact(id, &detail, 41).is_none());
+    let mut invalid = detail.clone();
+    invalid["effects"][1]["id"] = serde_json::json!("CommandSkeletalSniperPlayer");
+    assert!(base_impact(id, &invalid, 20).is_none());
+    let basic = calc::damage::base_reference(id, 20).unwrap();
+    assert!(
+        basic
+            .parts
+            .iter()
+            .all(|p| !p.name.contains("Shattering Roar"))
+    );
+}
+
+#[cfg(test)]
+#[test]
 fn arcane_wave_is_an_observed_secondary_not_a_buff_or_passive_hit() {
     use calc::secondary_trigger::{ARCANE_PARRY, TriggerObservation as Event, observed_hit};
     let root = catalog::default_release();

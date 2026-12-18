@@ -10,12 +10,12 @@ pub(crate) fn append(
     rank: Option<u64>,
     catalog_root: &std::path::Path,
 ) {
-    if !minion_commands::known(gem) {
+    let Some(name) = minion_commands::display_name(gem) else {
         return;
-    }
+    };
     let body = card("skill-browser-calc");
     body.set_widget_name("minion-command-base");
-    body.append(&title("Minion command · Gas Arrow"));
+    body.append(&title(&format!("Minion command · {name}")));
     let projected = rank.and_then(|rank| {
         let detail = builds::drafts::Catalog::new(catalog_root).skill_detail(gem)?;
         minion_commands::base_impact(gem, &detail, rank)
@@ -28,14 +28,29 @@ pub(crate) fn append(
         return;
     };
     let part = &report.hit.parts[0];
+    let damage = part.typed_damage[0].kind.label();
     body.append(&minor(&format!(
-        "{:.1}–{:.1} base Physical damage if one arrow lands · recorded rank {}",
-        part.minimum, part.maximum, report.hit.effective_level
+        "{:.1}–{:.1} base {damage} damage {} · recorded base rank {}",
+        part.minimum, part.maximum, report.condition, report.hit.effective_level
     )));
     body.append(&minor(&format!(
-        "Player command: {:.0} base Mana before links. Separate from the Sniper’s basic attack; no cloud damage, crit, repeats, or DPS assumed.",
-        report.command_base_mana
+        "Player command: {:.0} base Mana before links · {:.2} s listed cast time.",
+        report.command_base_mana,
+        report.command_action_ms / 1000.
     )));
+    if let (Some(ms), Some(cooldown), Some(uses)) = (
+        report.child_action_ms,
+        report.child_cooldown_ms,
+        report.child_stored_uses,
+    ) {
+        body.append(&minor(&format!(
+            "Minion action: {:.2} s listed action time · {:.2} s base cooldown · {uses} stored use.",
+            ms / 1000., cooldown / 1000.
+        )));
+    }
+    if let Some(note) = &part.note {
+        body.append(&minor(note));
+    }
     let sources = gtk::Expander::new(Some("Command calculation sources"));
     let rows = gtk::Box::new(gtk::Orientation::Vertical, 4);
     for source in report.hit.sources {

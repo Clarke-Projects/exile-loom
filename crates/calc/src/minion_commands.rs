@@ -8,7 +8,7 @@ use std::sync::LazyLock;
 static DATA: LazyLock<Value> = LazyLock::new(|| {
     let v: Value = serde_json::from_str(include_str!("minion-command-data.json"))
         .expect("pinned minion command evidence");
-    assert_eq!(v["schema"], 1);
+    assert_eq!(v["schema"], 2);
     v
 });
 
@@ -24,6 +24,10 @@ pub fn known(gem: &str) -> bool {
     checked_row(gem).is_some()
 }
 
+pub fn display_name(gem: &str) -> Option<&'static str> {
+    checked_row(gem)?["display"].as_str()
+}
+
 pub struct CommandProjection {
     /// Actor IDs are independent of the gem's localized display name.
     pub minion_id: String,
@@ -32,6 +36,12 @@ pub struct CommandProjection {
     /// Cost of the player's command at this recorded rank, before support
     /// cost multipliers. It is not a cost per minion hit.
     pub command_base_mana: f64,
+    /// Separate listed timings, never an effective damage or use rate.
+    pub command_action_ms: f64,
+    pub child_action_ms: Option<f64>,
+    pub child_cooldown_ms: Option<f64>,
+    pub child_stored_uses: Option<u16>,
+    pub condition: &'static str,
     pub hit: SkillReport,
 }
 
@@ -59,29 +69,61 @@ pub fn base_impact(gem: &str, detail: &Value, rank: u64) -> Option<CommandProjec
     let mana = command.costs.get("Mana").copied()?;
     let name = row["display"].as_str()?;
     let label = row["part"].as_str()?;
-    let percent = row["coefficient_percent"].as_u64()?;
-    if row["element"] != "Physical" || !(1..=1000).contains(&percent) {
-        return None;
-    }
-    // Read the underlying minion weapon-base range without copying its basic
-    // action level factor, rate, count, crit, or player modifiers.
     let minion = row["actor"].as_str()?;
-    let [lo, hi] = damage::pinned_command_weapon_range(gem, minion, rank)?;
-    let [minimum, maximum] = [lo, hi].map(|n| n * percent as f64 / 100.);
+    let (kind, [minimum, maximum], scope) = match row["element"].as_str()? {
+        "Physical" => {
+            let percent = row["coefficient_percent"].as_u64()?;
+            if !(1..=1000).contains(&percent) {
+                return None;
+            }
+            // Read the weapon base, without copying the basic action's
+            // level multiplier, hit rate or modifiers.
+            let range = damage::pinned_command_weapon_range(gem, minion, rank)?;
+            (
+                DamageType::Physical,
+                range.map(|n| n * percent as f64 / 100.),
+                format!("Impact {percent}% of minion Physical weapon base"),
+            )
+        }
+        "Cold" => {
+            let [minimum, maximum] = row["exact_range"][rank.to_string()].as_array()?.as_slice()
+            else {
+                return None;
+            };
+            let minimum = minimum.as_f64()?;
+            let maximum = maximum.as_f64()?;
+            if !(0. < minimum && minimum <= maximum && maximum.is_finite()) {
+                return None;
+            }
+            (
+                DamageType::Cold,
+                [minimum, maximum],
+                "exact secondary Cold range for this minion rank".into(),
+            )
+        }
+        _ => return None,
+    };
     let mut part = damage::hit(format!("{name} · {label}"), minimum, maximum, None);
     part.kind = Basis::BaseReference;
     part.typed_damage = vec![TypedDamage {
-        kind: DamageType::Physical,
+        kind,
         bounds: [minimum, maximum],
-        share_bps: Some(10_000),
+        share_bps: (kind == DamageType::Physical).then_some(10_000),
     }];
-    part.note = Some("The command has no hit of its own. This is one landed arrow impact only; gas poison, cloud detonation, crit, supports and encounter rate are not modeled.".into());
+    part.note = Some(row["note"].as_str()?.into());
     let action = row["child"].as_str()?;
     Some(CommandProjection {
         minion_id: minion.into(),
         command_id: command.id.clone(),
         action_id: action.into(),
         command_base_mana: mana,
+        command_action_ms: command.timing()?.listed_action_ms?,
+        child_action_ms: row["listed_ms"].as_f64(),
+        child_cooldown_ms: row["cooldown_ms"].as_f64(),
+        child_stored_uses: row["stored_uses"]
+            .as_u64()
+            .and_then(|n| u16::try_from(n).ok()),
+        condition: row["condition"].as_str()?,
         hit: SkillReport {
             group_id: gem.into(),
             name: name.into(),
@@ -92,7 +134,7 @@ pub fn base_impact(gem: &str, detail: &Value, rank: u64) -> Option<CommandProjec
             parts: vec![part],
             sources: vec![
                 format!(
-                    "Pinned RePoE and PoB2: {} → {minion} → {action}, Impact {percent}% of minion Physical weapon base.",
+                    "Pinned RePoE and PoB2: {} → {minion} → {action} · {scope}.",
                     summon.id
                 ),
                 format!(

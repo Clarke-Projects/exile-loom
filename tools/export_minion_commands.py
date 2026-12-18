@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Replay the exact Sniper command chain and independently matching impact coefficient."""
+"""Replay exact summon/command actor chains and independently matching damage."""
 import argparse
 import hashlib
 import json
@@ -63,11 +63,65 @@ def export(pob_dir: Path, repoe: Path) -> dict:
     coeff = re.search(r"baseMultiplier = (\d+\.\d+),", pob_child.split("statSets", 1)[0])
     if not coeff or float(coeff[1]) * 100 != statset["static"]["damage_multiplier"]:
         raise ValueError("PoB and RePoE Impact coefficients disagree")
-    return {"schema": 1, "rows": [{
+    brute_summon = "SummonSkeletalBrutesPlayer"
+    brute_wrapper = "CommandSkeletalBrutesPlayer"
+    brute_actor = "RaisedSkeletonBrute"
+    brute_child = "ShatteringRoarSkeletalBruteMinion"
+    brute_gem = "Metadata/Items/Gems/SkillGemSkeletalBrute"
+    if (gems[brute_gem]["grants_skills"] != [brute_summon, brute_wrapper]
+        or gems[brute_gem]["base_item"]["release_state"] != "released"
+        or not {"base_deal_no_damage", "skill_is_command"} <= {
+            x["id"] for x in skills[brute_wrapper]["stat_sets"][0]["static"]["stats"]
+        }):
+        raise ValueError("Unexpected Brute command wrapper")
+    summon = block(src["act_int.lua"], "skills", brute_summon)
+    brute = skills[brute_child]
+    [brute_set] = brute["stat_sets"]
+    pob_brute = block(src["minion.lua"], "skills", brute_child)
+    actual_stats = [x["id"] for x in brute_set["static"]["stats"]]
+    if (names(summon, "minionList") != [brute_actor]
+        or brute_child not in names(block(src["Minions.lua"], "minions", brute_actor), "skillList")
+        or not {"Warcry", "Hit", "Cold", "Cooldown", "SkillConsumesFreeze"} <= set(brute["active_skill"]["types"])
+        or actual_stats[:2] != ["secondary_minimum_base_cold_damage", "secondary_maximum_base_cold_damage"]
+        or "is_commandable_skill" not in actual_stats
+        or brute_set["id"] != brute_child
+        or "castTime = 1," not in pob_brute
+        or "cooldown = 3," not in pob_brute
+        or "storedUses = 1," not in pob_brute
+        or brute["cast_time"] != 1000
+        or brute["static"]["cooldown"] != 3000
+        or brute["static"]["stored_uses"] != 1):
+        raise ValueError("Unexpected Brute actor, frozen target condition, or action timing")
+    actor_levels = dict(re.findall(r"\[(\d+)\] = \{ actorLevel = ([\d.]+), \}", summon))
+    brute_levels = {rank: (int(low), int(high), actor_level) for rank, low, high, actor_level in
+        re.findall(r"\[(\d+)\] = \{ (\d+), (\d+), statInterpolation = \{ 1, 1, \}, actorLevel = ([\d.]+), \}", pob_brute)}
+    expected_ranks = {str(n) for n in range(1, 41)}
+    if not expected_ranks <= actor_levels.keys() or not expected_ranks <= brute_levels.keys():
+        raise ValueError("Missing PoB exact actor rank")
+    curve = {}
+    for n in range(1, 41):
+        rank = str(n)
+        lo, hi, actor_level = brute_levels[rank]
+        raw_lo, raw_hi = (v["value"] for v in brute_set["per_level"][rank]["stats"][:2])
+        if (lo, hi) != (raw_lo, raw_hi) or actor_level != actor_levels[rank] or not 0 < lo <= hi:
+            raise ValueError(f"Brute damage or actor rank disagreement at {rank}")
+        curve[rank] = [lo, hi]
+    return {"schema": 2, "rows": [{
         "ids": IDS, "summon": SUMMON, "command": WRAPPER, "actor": ACTOR, "child": IMPACT,
         "display": "Gas Arrow", "part": "Impact", "element": "Physical",
         "coefficient_percent": statset["static"]["damage_multiplier"],
+        "condition": "if one arrow lands",
+        "note": "The command has no hit of its own. This is one landed arrow impact only; gas poison, cloud detonation, crit, supports and encounter rate are not modeled.",
+    }, {
+        "ids": [brute_gem], "summon": brute_summon, "command": brute_wrapper,
+        "actor": brute_actor, "child": brute_child, "display": "Shattering Roar",
+        "part": "Frozen explosion", "element": "Cold", "exact_range": curve,
+        "condition": "per explosion from consuming Freeze on one frozen target",
+        "listed_ms": brute["cast_time"], "cooldown_ms": brute["static"]["cooldown"],
+        "stored_uses": brute["static"]["stored_uses"],
+        "note": "The player wrapper and Warcry have no unconditional damage here. One explosion requires consuming Freeze on a frozen enemy or ally; target count, overlap, encounter frequency, crit and modifiers are not inferred.",
     }], "pob_sha256": {file: PINS[file] for file in src}, "repoe_sha256": REPOE_PINS}
+
 
 
 def main() -> None:
@@ -82,7 +136,7 @@ def main() -> None:
             raise SystemExit("Pinned minion command evidence differs")
     else:
         OUT.write_text(text, encoding="utf-8")
-    print("Skeletal Sniper: exact summon, wrapper, actor, Gas Arrow Impact (80% Physical base).")
+    print("Sniper Gas Arrow 80% impact; Brute Shattering Roar 40 exact Cold ranks and child timing.")
 
 
 if __name__ == "__main__":
