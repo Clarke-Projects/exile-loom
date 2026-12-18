@@ -361,13 +361,13 @@ pub fn validate(store: &Store, release: &Path, spec: &Value) -> (Vec<String>, Ve
         errors.push(format!("Unknown proposal schema; expected {SCHEMA}."));
         return (errors, warnings);
     }
-    if let Some(dataset) = spec.get("dataset").and_then(Value::as_str) {
-        if dataset != catalog::DATASET {
-            errors.push(format!(
-                "This proposal was written for dataset \"{dataset}\"; the installed pinned dataset is \"{}\".",
-                catalog::DATASET
-            ));
-        }
+    if let Some(dataset) = spec.get("dataset").and_then(Value::as_str)
+        && dataset != catalog::DATASET
+    {
+        errors.push(format!(
+            "This proposal was written for dataset \"{dataset}\"; the installed pinned dataset is \"{}\".",
+            catalog::DATASET
+        ));
     }
     if let Some(release_name) = spec.get("release").and_then(Value::as_str) {
         let current = release
@@ -964,12 +964,10 @@ mod tests {
     fn frontier_node() -> String {
         let tree = catalog::tree(&release()).unwrap();
         let g = RouteGraph::with_ascendancy(&tree, "Witch", "Infernalist").unwrap();
-        let next = g
-            .allocatable_frontier(&RouteState::default())
+        g.allocatable_frontier(&RouteState::default())
             .first()
             .cloned()
-            .expect("the tree has an allocatable frontier");
-        next
+            .expect("the tree has an allocatable frontier")
     }
 
     fn spec_new(ops: Value) -> Value {
