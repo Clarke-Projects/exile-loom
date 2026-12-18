@@ -169,6 +169,7 @@ pub struct Report {
     pub resources: skill_resources::Report,
     pub subtotal_sources: Vec<String>,
     pub action_timing: Vec<catalog_skill::ActionTiming>,
+    pub repeatable: Option<crate::repeatable_player::Output>,
 }
 
 fn stat_applies(key: &str, has: impl Fn(&str) -> bool) -> bool {
@@ -407,7 +408,7 @@ pub fn evaluate_group_with_options(
     input: Input<'_>,
     minion_options: crate::minions::MinionOptions,
 ) -> GroupReport {
-    let catalog = evaluate(Input { ..input });
+    let mut catalog = evaluate(Input { ..input });
     let support_ids = input
         .links
         .into_iter()
@@ -436,6 +437,8 @@ pub fn evaluate_group_with_options(
     if let Ok(report) = &mut damage {
         crate::damage::apply_checked_action_costs(report, &input);
     }
+    catalog.repeatable =
+        crate::repeatable_player::evaluate(skill_id, &input, &catalog, damage.as_ref().ok());
     GroupReport { catalog, damage }
 }
 
@@ -616,6 +619,7 @@ pub fn evaluate(input: Input<'_>) -> Report {
         resources,
         subtotal_sources,
         action_timing,
+        repeatable: None,
     }
 }
 

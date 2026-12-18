@@ -18,6 +18,7 @@ pub mod minions;
 pub mod passive_coverage;
 pub mod recovery;
 pub mod remnant_evidence;
+pub mod repeatable_player;
 pub mod requirements;
 pub mod secondary_trigger;
 pub mod skill_modifiers;

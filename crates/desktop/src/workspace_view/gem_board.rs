@@ -433,7 +433,10 @@ fn summary(
                         "Skill damage"
                     },
                 ));
-                damage = report.as_ref().ok().and_then(ui::damage_headline);
+                damage = projected
+                    .repeatable
+                    .map(|r| format!("{:.2} hit DPS subtotal", r.dps))
+                    .or_else(|| report.as_ref().ok().and_then(ui::damage_headline));
                 let scope = note(coverage.caption());
                 scope.set_widget_name("skill-calculation-coverage");
                 calc.append(&scope);
@@ -910,6 +913,18 @@ fn skill_result(
                 out.append(&status);
             }
         }
+    }
+    if let Some(result) = projected.repeatable {
+        let block = note(&format!(
+            "{:.2} hit DPS subtotal · {:.2} mean hit × {:.4} {} per second. Before mitigation; one landed hit per use. {} No overlap, secondary hits, damage over time or encounter uptime.
+{}",
+            result.dps, result.average, result.per_second,
+            if result.attack { "attacks" } else { "casts" },
+            if result.attack { "Noncritical weapon-hit contribution." } else { "Normal direct hit with modeled critical strikes; unsupported area/conditional effects excluded." },
+            result.source
+        ));
+        block.set_widget_name(&format!("repeatable-player-hit-dps-{index}"));
+        out.append(&block);
     }
     ui::timing_evidence(&out, &projected.action_timing);
     out.append(&skill_numbers(index, detail, level, &projected.resources));
@@ -3071,6 +3086,71 @@ mod tests {
         assert!(txt(&b, "draft-gem-calculation-0").contains("Lightning"));
         let (_, saved_spell) = db.load_workspace(spell.id, &release).unwrap().unwrap();
         assert_eq!(saved_spell.loadout.groups().len(), 2);
+    }
+
+    #[test]
+    #[ignore = "requires a local GTK display"]
+    fn native_repeatable_player_hit_dps_uses_real_attack_spell_and_active_weapon() {
+        gtk::init().unwrap();
+        let db = Rc::new(Store::memory().unwrap());
+        let release = catalog::default_release();
+        let warrior = db
+            .create("Attack DPS QA", "Warrior", "Titan", false)
+            .unwrap();
+        let sorceress = db
+            .create("Spell DPS QA", "Sorceress", "Stormweaver", false)
+            .unwrap();
+        let a = Controller::open(&warrior, &release, db.clone(), Rc::new(|_| {})).unwrap();
+        let b = Controller::open(&sorceress, &release, db, Rc::new(|_| {})).unwrap();
+        a.edit(|w, r| {
+            w.place_skill(0, "Metadata/Items/Gems/SkillGemArmourBreaker", r)?;
+            w.set_planned_gem_level(0, Some(20), r)?;
+            w.equip_base(
+                Slot::MainHand,
+                Some("Metadata/Items/Weapons/TwoHandWeapons/TwoHandMaces/FourTwoHandMace2"),
+                r,
+            )
+        })
+        .unwrap();
+        b.edit(|w, r| {
+            w.place_skill(0, "Metadata/Items/Gems/SkillGemComet", r)?;
+            w.set_planned_gem_level(0, Some(20), r)?;
+            w.place_skill(1, "Metadata/Items/Gems/SkillGemEssenceDrain", r)?;
+            w.set_planned_gem_level(1, Some(20), r)
+        })
+        .unwrap();
+        let attack = gem_board(a.clone());
+        let spell = gem_board(b.clone());
+        let dps_label = |board: &gtk::Box, name: &str| {
+            find(board.upcast_ref(), name)
+                .unwrap()
+                .downcast::<gtk::Label>()
+                .unwrap()
+                .text()
+                .to_string()
+        };
+        let row_0 = "repeatable-player-hit-dps-0";
+        let row_1 = "repeatable-player-hit-dps-1";
+        let armour = dps_label(&attack, row_0);
+        assert!(
+            armour.contains("attacks per second") && armour.contains("Noncritical"),
+            "{armour}"
+        );
+        let comet = dps_label(&spell, row_0);
+        assert!(
+            comet.contains("463.30 hit DPS subtotal") && comet.contains("0.4167 casts"),
+            "{comet}"
+        );
+        let drain = dps_label(&spell, row_1);
+        assert!(
+            drain.contains("264.16 hit DPS subtotal") && drain.contains("1.2500 casts"),
+            "{drain}"
+        );
+        a.edit(|w, r| w.equip_base(Slot::MainHand, None, r))
+            .unwrap();
+        while gtk::glib::MainContext::default().iteration(false) {}
+        assert!(find(attack.upcast_ref(), row_0).is_none());
+        assert_eq!(dps_label(&spell, row_0), comet);
     }
 
     #[test]

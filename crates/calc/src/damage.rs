@@ -940,6 +940,27 @@ impl IntrinsicSpellScale {
         }
     }
 
+    pub(crate) fn repeatable_inputs(
+        &self,
+        base_crit: f64,
+        passives: &HitModifiers,
+    ) -> Option<(f64, f64)> {
+        if !self.mods.verified_cast_rate {
+            return None;
+        }
+        let speed = (1.
+            + (self.gear.cast_speed + passives.cast_speed() + self.mods.cast_increased) / 100.)
+            * self.mods.cast_more;
+        let crit = if self.mods.can_crit {
+            (base_crit * (1. + (self.gear.critical_chance + passives.critical_chance()) / 100.))
+                .clamp(0., 100.)
+        } else {
+            0.
+        };
+        let crit_bonus = (100. + self.gear.critical_bonus + passives.critical_bonus()).max(0.);
+        Some((speed, 1. + crit * crit_bonus / 10000.))
+    }
+
     pub fn dot(
         &self,
         per_second: f64,

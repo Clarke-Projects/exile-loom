@@ -1,0 +1,334 @@
+//! Single-event, pre-mitigation player hit DPS. Exact source-reviewed action
+//! contracts; a catalog timing field alone does not establish repeatability.
+use crate::{
+    catalog_skill::{self, Activity, IntrinsicDamage},
+    damage::{Actor, Basis, IntrinsicSpellScale, SkillReport, total_typed},
+    skill_resources::support_effect,
+    skill_system::{Input, Report},
+};
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Output {
+    pub average: f64,
+    pub per_second: f64,
+    pub dps: f64,
+    pub source: &'static str,
+    pub attack: bool,
+}
+
+enum Timing {
+    Spell {
+        component: &'static str,
+        ms: f64,
+        crit: f64,
+    },
+    Attack {
+        speed: f64,
+        extra_seconds: f64,
+    },
+}
+
+// RePoE 1.0.0.4 selected effect/stat-set; PoB2 v0.26.0 matching
+// castTime/critical chances and ranked skillAttackSpeedMultiplier/additionalAttackTime.
+const RULES: &[(&str, &str, Timing)] = &[
+    (
+        "SkillGemComet",
+        "CometPlayer",
+        Timing::Spell {
+            component: "CometPlayer",
+            ms: 2400.,
+            crit: 13.,
+        },
+    ),
+    (
+        "SkillGemEssenceDrain",
+        "EssenceDrainPlayer",
+        Timing::Spell {
+            component: "Projectile",
+            ms: 800.,
+            crit: 7.,
+        },
+    ),
+    (
+        "SkillGemArmourBreaker",
+        "ArmourBreakerPlayer",
+        Timing::Attack {
+            speed: 1.,
+            extra_seconds: 0.15,
+        },
+    ),
+    (
+        "SkillGemWindBlast",
+        "GaleStrikePlayer",
+        Timing::Attack {
+            speed: 0.75,
+            extra_seconds: 0.,
+        },
+    ),
+    (
+        "SkillGemStormWave",
+        "StormWavePlayer",
+        Timing::Attack {
+            speed: 0.75,
+            extra_seconds: 0.,
+        },
+    ),
+];
+
+fn hit_only_or_ordinary_cast_link(name: &str) -> bool {
+    matches!(
+        name,
+        "SupportGemArcaneTempo"
+            | "SupportGemArcaneTempoTwo"
+            | "SupportGemInspiration"
+            | "SupportGemInspirationTwo"
+            | "SupportGemColdInfusion"
+            | "SupportGemColdMastery"
+            | "SupportGemZenithTwo"
+            | "SupportGemPhysicalMastery"
+            | "SupportGemGlaciation"
+            | "SupportGemHeft"
+            | "SupportGemConsideredCasting"
+    )
+}
+
+pub(crate) fn evaluate(
+    gem_id: &str,
+    input: &Input<'_>,
+    report: &Report,
+    damage: Option<&SkillReport>,
+) -> Option<Output> {
+    let (prefix, name) = gem_id.rsplit_once('/')?;
+    if !matches!(prefix, "Metadata/Items/Gems" | "Metadata/Items/Gem")
+        || input.detail["state"] != "released"
+    {
+        return None;
+    }
+    let (_, action_id, timing) = RULES.iter().find(|(gem, _, _)| *gem == name)?;
+    let catalog = catalog_skill::evaluate(input.detail, report.rank.effective).ok()?;
+    let action = catalog.actions.iter().find(|a| a.id == *action_id)?;
+    if !action.has_exact_level || action.cooldown_ms.is_some() || action.stored_uses.is_some() {
+        return None;
+    }
+    let links = input.links?;
+    let mut seen = std::collections::BTreeSet::new();
+    let mut attack_support_speed = 0.;
+    let is_attack = matches!(timing, Timing::Attack { .. });
+    for link in links {
+        let (prefix, slug) = link.id.rsplit_once('/')?;
+        if !matches!(prefix, "Metadata/Items/Gems" | "Metadata/Items/Gem") {
+            return None;
+        }
+        if support_effect(link).is_none() || !seen.insert(slug) {
+            return None;
+        }
+        if is_attack {
+            attack_support_speed += match slug {
+                "SupportGemMartialTempo" => 15.,
+                "SupportGemMartialTempoTwo" => 20.,
+                "SupportGemPhysicalMastery"
+                | "SupportGemColdInfusion"
+                | "SupportGemGlaciation"
+                | "SupportGemHeft" => 0.,
+                _ => return None,
+            };
+        } else if !hit_only_or_ordinary_cast_link(slug) {
+            return None;
+        }
+    }
+    let (average, per_second, source) = match timing {
+        Timing::Spell {
+            component,
+            ms,
+            crit,
+        } => {
+            if !action.is_direct_player_spell() || action.listed_cast_ms != Some(*ms) {
+                return None;
+            }
+            let mut matching = report.parts.iter().filter(|part| {
+                part.action == action.name
+                    && part.component == *component
+                    && part.scope == Actor::Player
+                    && matches!(part.amount, IntrinsicDamage::Hit { .. })
+            });
+            let part = matching
+                .next()
+                .filter(|part| !part.typed_damage.is_empty())?;
+            if matching.next().is_some() {
+                return None;
+            }
+            let [low, high] = total_typed(&part.typed_damage);
+            let scale = IntrinsicSpellScale::from_inputs(input);
+            let (speed, crit_weight) = scale.repeatable_inputs(*crit, input.passives)?;
+            (
+                (low + high) / 2. * crit_weight,
+                1000. / ms * speed,
+                "RePoE 1.0.0.4 / PoB2 v0.26.0: verified cast time and normal direct-hit stat set.",
+            )
+        }
+        Timing::Attack {
+            speed,
+            extra_seconds,
+        } => {
+            let damage = damage?;
+            let [part] = damage.parts.as_slice() else {
+                return None;
+            };
+            if action.activity != Activity::Attack
+                || damage.actor != Actor::Player
+                || damage.effective_level != report.rank.effective
+                || part.kind != Basis::DraftSubtotal
+            {
+                return None;
+            }
+            let gear = input.equipment.wearer_rows();
+            let weapon = gear.iter().find(|item| item["slot"] == "main")?;
+            if weapon["catalog_base_units"] != true
+                || gear.iter().any(|item| {
+                    item["slot"] == "off"
+                        && !matches!(
+                            item["category"].as_str(),
+                            Some("Shields" | "Foci" | "Sceptres")
+                        )
+                })
+            {
+                return None;
+            }
+            let ms = weapon["properties"]["attack_time"]
+                .as_f64()
+                .filter(|n| (100. ..=5000.).contains(n))?;
+            let base_aps = (100_000. / ms).round() / 100.;
+            let mut local = 0.;
+            let mut global = attack_support_speed + input.passives.attack_speed();
+            for item in gear {
+                if item["catalog_base_units"] != true {
+                    continue;
+                }
+                for field in ["fixed_implicit_stats", "craft_stats", "socket_stats"] {
+                    if field == "craft_stats" && item["craft_exact"] != true {
+                        continue;
+                    }
+                    for row in item[field].as_array().into_iter().flatten() {
+                        match row[0].as_str() {
+                            Some("local_attack_speed_+%") if item["slot"] == "main" => {
+                                local += row[1].as_f64()?
+                            }
+                            Some("attack_speed_+%" | "attack_and_cast_speed_+%") => {
+                                global += row[1].as_f64()?
+                            }
+                            _ => (),
+                        }
+                    }
+                }
+            }
+            let weapon_aps = (base_aps * (1. + local / 100.) * 100.).round() / 100.;
+            if weapon_aps <= 0. {
+                return None;
+            }
+            let per_second = speed * (1. + global / 100.) / (1. / weapon_aps + extra_seconds);
+            (
+                (part.minimum + part.maximum) / 2.,
+                per_second,
+                "RePoE 1.0.0.4 / PoB2 v0.26.0: single weapon time, local and global attack speed, ranked action timing.",
+            )
+        }
+    };
+    (average.is_finite()
+        && average > 0.
+        && per_second.is_finite()
+        && per_second > 0.
+        && (average * per_second).is_finite())
+    .then_some(Output {
+        average,
+        per_second,
+        dps: average * per_second,
+        source,
+        attack: is_attack,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::{
+        skill_modifiers::HitModifiers,
+        skill_system::{GearContext, Input, evaluate_group},
+    };
+    use serde_json::json;
+
+    #[test]
+    fn exact_repeatable_spell_uses_crit_and_rate_without_secondary_hits() {
+        let detail = json!({"state":"released","tags":["spell","cold"],"effects":[{
+            "id":"CometPlayer","name":"Comet","types":["Spell","Hit","Area","Cold"],
+            "castMs":2400, "levels":{"20":{"effects":[
+                {"set":"CometPlayer","lines":["Deals 787 to 1181 Cold Damage"]},
+                {"set":"FireInfused","lines":["Deals 787 to 1181 Cold Damage","Deals 787 to 1181 Fire Damage"]}
+            ]}}
+        }]});
+        let gear = [json!({"slot":"main","catalog_base_units":true,
+            "craft_exact":true, "craft_stats":[["base_cast_speed_+%",20]]})];
+        let passives = HitModifiers::from_passives(&[(
+            "Passive".into(),
+            vec!["10% increased Cast Speed".into()],
+        )]);
+        let run = |gear, links| {
+            evaluate_group(
+                "Metadata/Items/Gems/SkillGemComet",
+                Input {
+                    detail: &detail,
+                    base: 20,
+                    equipment: GearContext::from_recorded(gear),
+                    links,
+                    passives: &passives,
+                },
+            )
+        };
+        let result = run(&gear, Some(&[])).catalog.repeatable.unwrap();
+        assert!((result.average - 1111.92).abs() < 1e-8);
+        assert!((result.dps - 602.29).abs() < 1e-8);
+        assert!((run(&[], Some(&[])).catalog.repeatable.unwrap().dps - 509.63).abs() < 1e-8);
+        assert!(run(&gear, None).catalog.repeatable.is_none());
+    }
+
+    #[test]
+    fn exact_repeatable_attack_respects_weapon_and_requires_listed_base_rate() {
+        let detail = json!({"state":"released","tags":["attack","melee","physical"],"effects":[{
+            "id":"ArmourBreakerPlayer","name":"Armour Breaker","types":["Attack","Hit","Strike","Melee","Area","Physical"],
+            "castMs":1000, "levels":{"20":{"effects":[
+                {"set":"ArmourBreakerPlayer","lines":["Hits Break 4918 Armour"]}
+            ]}}
+        }]});
+        let passives = HitModifiers::from_passives(&[(
+            "Passive".into(),
+            vec!["10% increased Attack Speed".into()],
+        )]);
+        let gear = [
+            json!({"name":"Oak Greathammer","slot":"main","category":"Two Hand Maces",
+            "catalog_base_units":true,"craft_exact":true,"craft_stats":[["local_attack_speed_+%",20]],
+            "properties":{"physical_damage_min":14,"physical_damage_max":25,"attack_time":952}}),
+        ];
+        let run = |gear| {
+            evaluate_group(
+                "Metadata/Items/Gems/SkillGemArmourBreaker",
+                Input {
+                    detail: &detail,
+                    base: 20,
+                    equipment: GearContext::from_recorded(gear),
+                    links: Some(&[]),
+                    passives: &passives,
+                },
+            )
+        };
+        let result = run(&gear).catalog.repeatable.unwrap();
+        assert!(result.attack);
+        assert!((result.per_second - 1.1 / (1. / 1.26 + 0.15)).abs() < 1e-8);
+        let hit = run(&gear).damage.unwrap().parts.remove(0);
+        assert!((result.dps - (hit.minimum + hit.maximum) / 2. * result.per_second).abs() < 1e-8);
+        let mut no_time = gear.clone();
+        no_time[0]["properties"]["attack_time"] = json!(null);
+        assert!(run(&no_time).catalog.repeatable.is_none());
+        assert!(run(&no_time).damage.is_ok());
+        let mut incompatible = gear.clone();
+        incompatible[0]["category"] = json!("Wands");
+        assert!(run(&incompatible).catalog.repeatable.is_none());
+    }
+}

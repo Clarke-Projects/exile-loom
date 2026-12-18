@@ -10,6 +10,7 @@ pub struct HitModifiers {
     typed: [f64; 5],
     elemental: f64,
     cast_speed: f64,
+    attack_speed: f64,
     plant: f64,
     area: f64,
     critical_chance: f64,
@@ -119,6 +120,11 @@ impl HitModifiers {
                     }
                     "Mana Cost Efficiency" => &mut out.mana_efficiency,
                     "Cast Speed" => &mut out.cast_speed,
+                    "Attack Speed" => &mut out.attack_speed,
+                    "Attack and Cast Speed" => {
+                        out.attack_speed += n;
+                        &mut out.cast_speed
+                    }
                     "Attack Damage" => &mut out.attack,
                     "Elemental Damage" => &mut out.elemental,
                     "Physical Damage" => &mut out.typed[DamageType::Physical as usize],
@@ -163,6 +169,10 @@ impl HitModifiers {
 
     pub(crate) fn critical_bonus(&self) -> f64 {
         self.critical_bonus
+    }
+
+    pub(crate) fn attack_speed(&self) -> f64 {
+        self.attack_speed
     }
 
     pub(crate) fn cast_speed(&self) -> f64 {
