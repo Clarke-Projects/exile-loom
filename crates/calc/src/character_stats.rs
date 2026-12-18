@@ -214,7 +214,7 @@ mod tests {
             campaign_attributes: [5, 0, 0],
             campaign_resistances: [10, 0, 0, 0],
         };
-        let alloc = [(
+        let alloc: [(String, Vec<String>); 1] = [(
             "Practice".into(),
             vec![
                 "20% increased Attributes".into(),
@@ -245,12 +245,17 @@ mod tests {
         snapshot["items"] = json!([{
             "id":"Metadata/Items/Amulets/FourAmulet6","slot":"amulet","stats":stats
         }]);
+        let draft_passives = [draft_sheet::PassiveInput {
+            id: "practice".into(),
+            name: alloc[0].0.clone(),
+            stats: alloc[0].1.clone(),
+        }];
         let draft = draft_sheet::evaluate(draft_sheet::Input {
             class: [7, 7, 15],
             level: Some(60),
             chosen: [5, 0, 0],
             unassigned: 0,
-            ordinary: &alloc,
+            ordinary: &draft_passives,
             campaign: Totals {
                 attributes: options.campaign_attributes,
                 resistances: options.campaign_resistances,
@@ -325,12 +330,17 @@ mod tests {
                            snapshot: &mut serde_json::Value,
                            expected: f64| {
             snapshot["tree"] = json!([{"id":"test-node","name":"Training", "stats":passive[0].1}]);
+            let draft_passives = [draft_sheet::PassiveInput {
+                id: "test-node".into(),
+                name: passive[0].0.clone(),
+                stats: passive[0].1.clone(),
+            }];
             let draft = draft_sheet::evaluate(draft_sheet::Input {
                 class: [7, 7, 15],
                 level: Some(60),
                 chosen: [0; 3],
                 unassigned: 0,
-                ordinary: passive,
+                ordinary: &draft_passives,
                 campaign,
                 mana_from_one_sixth_of_life: false,
                 gear: &gear,

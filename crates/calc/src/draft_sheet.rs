@@ -72,13 +72,19 @@ pub struct Sheet {
     pub item_bases: [[i64; 2]; 4],
     pub sources: Vec<String>,
     pub omitted: Vec<String>,
+    pub omitted_passives: Vec<crate::passive_coverage::OmittedLine>,
+}
+pub struct PassiveInput {
+    pub id: String,
+    pub name: String,
+    pub stats: Vec<String>,
 }
 pub struct Input<'a> {
     pub class: [i64; 3],
     pub level: Option<u8>,
     pub chosen: [u64; 3],
     pub unassigned: usize,
-    pub ordinary: &'a [(String, Vec<String>)],
+    pub ordinary: &'a [PassiveInput],
     pub campaign: super::campaign::Totals,
     pub mana_from_one_sixth_of_life: bool,
     pub gear: &'a [Value],
@@ -249,36 +255,27 @@ pub fn evaluate(i: Input<'_>) -> Result<Sheet, &'static str> {
         let [a, b, c, d] = i.campaign.resistances;
         sources.push(format!("Recorded campaign resistances: {a:+}% Fire / {b:+}% Cold / {c:+}% Lightning / {d:+}% Chaos"));
     }
-    for (name, stats) in i.ordinary {
-        for line in stats.iter().flat_map(|x| x.lines()).map(str::trim) {
-            let lower = line.to_ascii_lowercase();
-            if passive(&mut mods, &lower) {
-                sources.push(format!("{name}: {line}"));
-            } else if [
-                "attribute",
-                "strength",
-                "dexterity",
-                "intelligence",
-                "maximum life",
-                "maximum mana",
-                "spirit",
-                "resistance",
-            ]
+    let mut omitted_passives = Vec::new();
+    for node in i.ordinary {
+        for line in node
+            .stats
             .iter()
-            .any(|k| lower.contains(k))
-                && ![
-                    "minions ",
-                    "companions ",
-                    "offerings ",
-                    "shades ",
-                    "totems ",
-                    "damage penetrates ",
-                    "enemies ",
-                ]
-                .iter()
-                .any(|prefix| lower.starts_with(prefix))
+            .flat_map(|x| x.lines())
+            .map(str::trim)
+            .filter(|line| !line.is_empty())
+        {
+            let lower = line.to_ascii_lowercase();
+            if passive(&mut mods, &lower)
+                || (i.mana_from_one_sixth_of_life
+                    && crate::passive_coverage::mana_from_life_line(&node.id, line))
             {
-                omitted.push(format!("Not applied from {name}: {line}"));
+                sources.push(format!("{} #{}: {line}", node.name, node.id));
+            } else {
+                omitted_passives.push(crate::passive_coverage::OmittedLine {
+                    id: node.id.clone(),
+                    name: node.name.clone(),
+                    text: line.into(),
+                });
             }
         }
     }
@@ -464,6 +461,7 @@ pub fn evaluate(i: Input<'_>) -> Result<Sheet, &'static str> {
         item_bases: bases,
         sources,
         omitted,
+        omitted_passives,
     })
 }
 
@@ -494,8 +492,12 @@ mod tests {
 
     #[test]
     fn campaign_flat_rewards_scale_before_additive_increases() {
-        let passive = [("Growth".into(), vec!["10% increased maximum Life".into()])];
         let calculate = |campaign, level| {
+            let passive = [super::PassiveInput {
+                id: "test-node".into(),
+                name: "Growth".into(),
+                stats: vec!["10% increased maximum Life".into()],
+            }];
             super::evaluate(super::Input {
                 class: [7, 7, 15],
                 level,
@@ -576,9 +578,10 @@ mod tests {
     #[test]
     fn exact_passives_and_active_gear_keep_conditions_separate() {
         let n = vec![
-            (
-                "Known stats".into(),
-                [
+            super::PassiveInput {
+                id: "known".into(),
+                name: "Known stats".into(),
+                stats: [
                     "+5 to Intelligence",
                     "+15 to maximum Life",
                     "3% increased maximum Life",
@@ -589,17 +592,18 @@ mod tests {
                 ]
                 .map(str::to_owned)
                 .to_vec(),
-            ),
-            (
-                "Other actor or condition".into(),
-                [
+            },
+            super::PassiveInput {
+                id: "other".into(),
+                name: "Other actor or condition".into(),
+                stats: [
                     "Attributes from all passives are doubled",
                     "Minions have +20% to Cold Resistance",
                     "+50 to Spirit when you have killed Recently",
                 ]
                 .map(str::to_owned)
                 .to_vec(),
-            ),
+            },
         ];
         let gear = [
             serde_json::json!({"name":"Clasped Sceptre","category":"Sceptres","slot":"off","rarity":"Base target","properties":{"spirit":100}}),
@@ -628,6 +632,7 @@ mod tests {
         assert_eq!(r.resistance_contributions, [0, 13, 0, 0]);
         assert_eq!(r.max_resistance_contributions, [2, 2, 2, 0]);
         assert_eq!(r.item_bases, [[0, 0], [0, 0], [180, 180], [0, 0]]);
-        assert_eq!(r.omitted.len(), 5);
+        assert_eq!(r.omitted.len(), 3);
+        assert_eq!(r.omitted_passives.len(), 3);
     }
 }

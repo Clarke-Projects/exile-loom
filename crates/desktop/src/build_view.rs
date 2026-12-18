@@ -364,6 +364,71 @@ pub(super) fn stats_detail_card() -> gtk::Box {
     card()
 }
 
+/// Shared diagnostics for omitted effects in the current Character Stats
+/// projection. A line may be understood by a separate skill/companion model.
+pub(super) fn passive_coverage_panel(omitted: &[calc::passive_coverage::OmittedLine]) -> gtk::Box {
+    let outer = vertical(5);
+    let list = vertical(4);
+    let expander = gtk::Expander::new(Some("Passive effects not included"));
+    expander.set_widget_name("character-stats-passive-coverage");
+    if omitted.is_empty() {
+        list.append(&note_line(
+            "No unapplied allocated passive lines were identified by this calculation.",
+        ));
+    } else {
+        list.append(&note_line(&format!(
+            "{} allocated passive effect line(s) do not contribute to this Character Stats sheet. Some affect only skills, enemies, or minions.",
+            omitted.len()
+        )));
+        for row in omitted {
+            let entry = note_line(&format!(
+                "{} · #{}: {}",
+                row.name,
+                row.id,
+                crate::clean_game_text(&row.text)
+            ));
+            entry.set_widget_name(&format!("omitted-passive-{}", row.id));
+            list.append(&entry);
+        }
+    }
+    let scroll = gtk::ScrolledWindow::builder()
+        .hscrollbar_policy(gtk::PolicyType::Never)
+        .max_content_height(280)
+        .propagate_natural_height(true)
+        .child(&list)
+        .build();
+    expander.set_child(Some(&scroll));
+    if omitted
+        .iter()
+        .any(|row| row.id == calc::passive_coverage::NECROMANTIC_TALISMAN)
+    {
+        let warning = note_line(
+            "Necromantic Talisman is not modeled here. The sheet still counts the equipped amulet on the player; it does not transfer those bonuses to minions.",
+        );
+        warning.set_widget_name("unmodeled-necromantic-talisman");
+        outer.append(&warning);
+    }
+    outer.append(&expander);
+    outer
+}
+
+fn snapshot_passive_panel(
+    data: &Value,
+    requirements: Option<&calc::requirements::Report>,
+    resources: Option<&calc::recovery::ResourceReport>,
+    defences: Option<&calc::defences::Report>,
+) -> gtk::Box {
+    let sources = [
+        requirements.map(|r| &r.applied_passives),
+        resources.map(|r| &r.applied_passives),
+        defences.map(|r| &r.applied_passives),
+    ]
+    .into_iter()
+    .flatten()
+    .collect::<Vec<_>>();
+    passive_coverage_panel(&calc::passive_coverage::snapshot_omissions(data, &sources))
+}
+
 fn verified_resources(
     resources: &calc::recovery::ResourceReport,
     defences: Option<&calc::defences::Report>,
@@ -1427,17 +1492,25 @@ pub(super) fn planned_reference_sheet(data: &Value) -> gtk::Box {
         text(data, "ascendancy") == "Infernalist",
     );
     let defences = calc::defences::evaluate(data, calc::defences::Options::default()).ok();
-    if let Ok(verified) = calc::requirements::evaluate(data, calc::requirements::Options::default())
-    {
-        c.append(&character_sheet(&verified, defences.as_ref(), false));
-    }
-    if let Ok(res) = calc::recovery::evaluate_with_campaign(
+    let verified = calc::requirements::evaluate(data, calc::requirements::Options::default()).ok();
+    let resources = calc::recovery::evaluate_with_campaign(
         data,
         calc::recovery::RecoveryOptions::default(),
         Default::default(),
-    ) {
-        c.append(&verified_resources(&res, defences.as_ref(), None));
+    )
+    .ok();
+    if let Some(verified) = &verified {
+        c.append(&character_sheet(verified, defences.as_ref(), false));
     }
+    if let Some(res) = &resources {
+        c.append(&verified_resources(res, defences.as_ref(), None));
+    }
+    c.append(&snapshot_passive_panel(
+        data,
+        verified.as_ref(),
+        resources.as_ref(),
+        defences.as_ref(),
+    ));
     append_periodic_life_recovery(&c, data);
     c.append(&note_line("Reference values only. My loadout uses its own equipment; campaign bonuses are not assumed."));
     c
@@ -1722,6 +1795,12 @@ pub fn overview_campaign(
             "Reservation and recovery unavailable: {e}"
         ))),
     }
+    sheet.append(&snapshot_passive_panel(
+        data,
+        verified.as_ref().ok(),
+        resources.as_ref().ok(),
+        defences.as_ref(),
+    ));
     append_periodic_life_recovery(&sheet, data);
     if is_magus && data["workspace_id"].as_i64() == Some(0) {
         if let Ok(v) = &verified

@@ -10,6 +10,7 @@ mod gear_projection;
 pub mod gem_requirements;
 mod mana_recovery;
 pub mod minions;
+pub mod passive_coverage;
 pub mod recovery;
 pub mod requirements;
 pub mod skill_modifiers;

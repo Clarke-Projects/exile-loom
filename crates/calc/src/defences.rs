@@ -50,6 +50,7 @@ pub struct Report {
     pub partial: bool,
     pub sources: Vec<Trace>,
     pub notes: Vec<String>,
+    pub applied_passives: crate::passive_coverage::Applied,
 }
 #[derive(Default)]
 struct Model {
@@ -59,6 +60,7 @@ struct Model {
     observed_ward: Option<i64>,
     sources: Vec<Trace>,
     notes: Vec<String>,
+    applied_passives: crate::passive_coverage::Applied,
     partial: bool,
 }
 fn range(v: &Value) -> R<Range> {
@@ -269,6 +271,7 @@ impl Model {
             partial: self.partial,
             sources: self.sources,
             notes: self.notes,
+            applied_passives: self.applied_passives,
         }
     }
 }
@@ -306,7 +309,9 @@ pub fn evaluate(b: &Value, o: Options) -> R<Report> {
             .filter_map(Value::as_str)
             .flat_map(str::lines)
         {
-            if !m.line(name, line)? && relevant(line) {
+            if m.line(name, line)? {
+                crate::passive_coverage::record(&mut m.applied_passives, id, line);
+            } else if relevant(line) {
                 return Err("An active passive defence modifier is outside checked scope.");
             }
         }

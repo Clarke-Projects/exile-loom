@@ -40,6 +40,7 @@ pub struct ResourceReport {
     pub es_recharge_delay: Option<[f64; 2]>,
     pub es_regen: [f64; 2],
     pub reservations: Vec<Reservation>,
+    pub applied_passives: crate::passive_coverage::Applied,
     pub sources: Vec<String>,
 }
 #[derive(Default)]
@@ -101,6 +102,7 @@ struct Rates {
     undead_eff: f64,
     all_eff: f64,
     sources: Vec<String>,
+    applied_passives: crate::passive_coverage::Applied,
 }
 fn text<'a>(v: &'a Value, k: &str) -> &'a str {
     v[k].as_str().unwrap_or("")
@@ -365,6 +367,7 @@ fn rates(
             campaign.spirit, campaign.attributes[0], campaign.attributes[2]
         ));
     }
+    let mut applied_passives = crate::passive_coverage::Applied::new();
     let mut seen = BTreeSet::new();
     let attr_source = "passive-tree/Demon-Magus-Endgame-Plant-Magus.json";
     let confirmed_attribute_source = b["passive_route_edited"] != true
@@ -414,7 +417,15 @@ fn rates(
             .filter_map(Value::as_str)
             .flat_map(str::lines)
         {
-            if passive(&mut m, l) {
+            let derived = crate::passive_coverage::mana_from_life_line(id, l)
+                || (id == "24039"
+                    && l.trim()
+                        .eq_ignore_ascii_case("+1 to Maximum Energy Shield per 8 Maximum Life"))
+                || (id == "46644"
+                    && l.trim()
+                        .eq_ignore_ascii_case("+1 to Maximum Spirit per 25 Maximum Life"));
+            if derived || passive(&mut m, l) {
+                crate::passive_coverage::record(&mut applied_passives, id, l);
                 sources.push(format!("{}: {l}", text(n, "name")));
             }
         }
@@ -578,6 +589,7 @@ fn rates(
         undead_eff: m.undead_eff,
         all_eff: m.all_eff,
         sources,
+        applied_passives,
     })
 }
 use std::collections::BTreeSet;
@@ -727,6 +739,7 @@ pub fn evaluate_with_campaign(
         es_regen: ordered(lo.es_regen, hi.es_regen),
         reservations,
         sources: lo.sources,
+        applied_passives: lo.applied_passives,
     })
 }
 

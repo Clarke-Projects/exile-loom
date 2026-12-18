@@ -327,10 +327,19 @@ fn draft_report(
         let (totals, unknown) = graph.attributes(&saved).map_err(|e| e.note())?;
         (totals, unknown, None)
     };
+    let attribute_choices = if w.weapon_scope.is_some() {
+        w.scope_attributes.as_ref().unwrap_or(&saved.attributes)
+    } else {
+        &saved.attributes
+    };
     let ordinary = data
         .nodes
         .iter()
-        .filter(|n| active.contains(&n.id) && graph.attribute_point_value(&n.id).is_none())
+        .filter(|n| {
+            active.contains(&n.id)
+                && (graph.attribute_point_value(&n.id).is_none()
+                    || !attribute_choices.contains_key(&n.id))
+        })
         .filter_map(|n| {
             let raw: Value = serde_json::from_str(&n.raw).ok()?;
             let rows = raw["stats"]
@@ -340,7 +349,11 @@ fn draft_report(
                 .filter_map(Value::as_str)
                 .map(crate::clean_game_text)
                 .collect::<Vec<_>>();
-            Some((n.name.clone(), rows))
+            Some(calc::draft_sheet::PassiveInput {
+                id: n.id.clone(),
+                name: n.name.clone(),
+                stats: rows,
+            })
         })
         .collect::<Vec<_>>();
     let campaign = ctrl

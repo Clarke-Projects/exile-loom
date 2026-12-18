@@ -44,6 +44,7 @@ pub struct Report {
     pub gems: Vec<GemCheck>,
     pub support_capacity: Capacity,
     pub notes: Vec<String>,
+    pub applied_passives: crate::passive_coverage::Applied,
     pub sources: Vec<String>,
 }
 fn relevant(s: &str) -> bool {
@@ -182,6 +183,7 @@ pub fn evaluate(b: &Value, options: Options) -> Result<Report, &'static str> {
             "No elemental penalty entered; do not infer campaign progress from level.".into(),
         );
     }
+    let mut applied_passives = crate::passive_coverage::Applied::new();
     let mut unknown_attr = false;
     let mut seen = std::collections::BTreeSet::new();
     for n in tree
@@ -211,6 +213,9 @@ pub fn evaluate(b: &Value, options: Options) -> Result<Report, &'static str> {
                 for side in &mut m {
                     side.flat[k] += q;
                 }
+                if let Some(line) = n["stats"][0].as_str() {
+                    crate::passive_coverage::record(&mut applied_passives, id, line);
+                }
                 sources.push(format!("{name} #{id}: +{q} {}", ATTRS[k]));
             } else {
                 unknown_attr = true;
@@ -228,6 +233,7 @@ pub fn evaluate(b: &Value, options: Options) -> Result<Report, &'static str> {
             let [lo, hi] = &mut m;
             if lo.passive(line) {
                 hi.passive(line);
+                crate::passive_coverage::record(&mut applied_passives, id, line);
                 sources.push(format!("{name}: {line}"));
             } else if relevant(line) {
                 unknown_attr |= affects_attr(line);
@@ -399,6 +405,7 @@ pub fn evaluate(b: &Value, options: Options) -> Result<Report, &'static str> {
             state,
         },
         notes,
+        applied_passives,
         sources,
     })
 }

@@ -237,6 +237,9 @@ pub(super) fn known_sheet(build: &Build, ctrl: &Controller) -> gtk::Box {
         spirit_budget,
         &details,
     ));
+    b.append(&crate::build_view::passive_coverage_panel(
+        r.map_or(&[], |report| report.omitted_passives.as_slice()),
+    ));
     b
 }
 
@@ -619,6 +622,82 @@ mod stats_layout_tests {
 
     #[test]
     #[ignore = "requires a local GTK display"]
+    fn native_character_stats_names_unmodeled_allocated_necromantic_talisman() {
+        use calc::passive_coverage::NECROMANTIC_TALISMAN;
+        gtk::init().unwrap();
+        let db = Rc::new(builds::Store::memory().unwrap());
+        let release = catalog::default_release();
+        let build = db
+            .create("Coverage QA", "Witch", "Infernalist", false)
+            .unwrap();
+        let ctrl = Controller::open(&build, &release, db.clone(), Rc::new(|_| {})).unwrap();
+        let graph = ctrl.route_graph().unwrap();
+        let before = passives::RouteState {
+            budget: Some(123),
+            ..Default::default()
+        };
+        let route = graph
+            .shortest_route(&before, NECROMANTIC_TALISMAN)
+            .unwrap()
+            .unwrap();
+        let after = graph.apply_route(&before, &route).unwrap();
+        assert!(after.allocated.contains(NECROMANTIC_TALISMAN));
+        db.save_route_at(build.id, 0, &after.to_json(), &release)
+            .unwrap();
+        let draft_panel = known_sheet(&build, &ctrl);
+        let mut original = calc::planned();
+        let tree = ctrl.tree_data().unwrap();
+        let pinned = tree
+            .nodes
+            .iter()
+            .find(|node| node.id == NECROMANTIC_TALISMAN)
+            .unwrap();
+        let raw: Value = serde_json::from_str(&pinned.raw).unwrap();
+        original["tree"].as_array_mut().unwrap().push(json!({
+            "id": pinned.id, "name": pinned.name, "stats": raw["stats"]
+        }));
+        let snapshot_panel = crate::build_view::planned_reference_sheet(&original);
+        fn find(w: &gtk::Widget, name: &str) -> Option<gtk::Widget> {
+            if w.widget_name() == name {
+                return Some(w.clone());
+            }
+            if let Some(expander) = w.downcast_ref::<gtk::Expander>()
+                && let Some(child) = expander.child()
+                && let Some(found) = find(&child, name)
+            {
+                return Some(found);
+            }
+            let mut cursor = w.first_child();
+            while let Some(child) = cursor {
+                cursor = child.next_sibling();
+                if let Some(found) = find(&child, name) {
+                    return Some(found);
+                }
+            }
+            None
+        }
+        for panel in [draft_panel, snapshot_panel] {
+            let warning = find(panel.upcast_ref(), "unmodeled-necromantic-talisman")
+                .unwrap()
+                .downcast::<gtk::Label>()
+                .unwrap();
+            assert!(warning.text().contains("does not transfer"));
+            let row = find(panel.upcast_ref(), "omitted-passive-39935")
+                .unwrap()
+                .downcast::<gtk::Label>()
+                .unwrap();
+            assert!(row.text().contains("Necromantic Talisman · #39935"));
+            assert!(
+                row.text().contains(
+                    "All bonuses from Equipped Amulet apply to your Minions instead of you"
+                )
+            );
+        }
+        assert_eq!(db.load_route(build.id).unwrap().unwrap().0, 1);
+    }
+
+    #[test]
+    #[ignore = "requires a local GTK display"]
     fn native_custom_character_stats_match_plant_magus_layout() {
         gtk::init().unwrap();
         let db = Rc::new(builds::Store::memory().unwrap());
@@ -689,6 +768,7 @@ mod stats_layout_tests {
             "Modeled reservation",
             "Available Spirit",
             "Reservation and recovery sources",
+            "Passive effects not included",
         ];
         assert_eq!(structure(&reference), expected);
         assert_eq!(structure(&custom), expected);
