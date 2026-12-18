@@ -194,7 +194,23 @@ pub(super) fn sources(out: &gtk::Box, rows: &[String], caption: &str) {
     ex.set_child(Some(&list));
     out.append(&ex);
 }
+pub(super) fn render_timed_dot(out: &gtk::Box, v: calc::timed_dot::Output) {
+    let line = minor(&format!(
+        "{}: {:.2} Chaos damage/s while applied · {:.2} s ({:.2} s base) · {:.2} total per full application, before mitigation. No unrecorded quality, stacking, spread, Decay bonuses, or uptime assumed.",
+        v.application.label(),
+        v.damage_per_second,
+        v.modeled_seconds,
+        v.base_seconds,
+        v.damage_per_application,
+    ));
+    line.set_widget_name("skill-timed-dot-application");
+    out.append(&line);
+}
 pub(super) fn render_part(out: &gtk::Box, p: &PartReport) {
+    if let Some(v) = p.timed_dot {
+        render_timed_dot(out, v);
+        return;
+    }
     let b = card("skill-browser-part");
     if matches!(
         p.dps_kind,
@@ -308,9 +324,15 @@ pub(super) fn render_repeatable(
     block.set_widget_name(name);
     out.append(&block);
 }
+pub(super) fn timed_dot_headline(v: calc::timed_dot::Output) -> String {
+    format!("{:.2} DoT/s while applied", v.damage_per_second)
+}
 pub(super) fn damage_headline(r: &SkillReport) -> Option<String> {
     if let Some(result) = r.repeatable {
         return Some(repeatable_headline(result));
+    }
+    if let Some(result) = r.parts.iter().find_map(|p| p.timed_dot) {
+        return Some(timed_dot_headline(result));
     }
     if let Some(total) = r.minion_roster_dps() {
         return Some(format!(

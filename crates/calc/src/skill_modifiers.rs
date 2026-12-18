@@ -10,6 +10,7 @@ pub struct HitModifiers {
     typed: [f64; 5],
     elemental: f64,
     cast_speed: f64,
+    effect_duration: f64,
     attack_speed: f64,
     plant: f64,
     area: f64,
@@ -120,6 +121,7 @@ impl HitModifiers {
                     }
                     "Mana Cost Efficiency" => &mut out.mana_efficiency,
                     "Cast Speed" => &mut out.cast_speed,
+                    "Skill Effect Duration" => &mut out.effect_duration,
                     "Attack Speed" => &mut out.attack_speed,
                     "Attack and Cast Speed" => {
                         out.attack_speed += n;
@@ -173,6 +175,10 @@ impl HitModifiers {
 
     pub(crate) fn attack_speed(&self) -> f64 {
         self.attack_speed
+    }
+
+    pub(crate) fn effect_duration(&self) -> f64 {
+        self.effect_duration
     }
 
     pub(crate) fn cast_speed(&self) -> f64 {

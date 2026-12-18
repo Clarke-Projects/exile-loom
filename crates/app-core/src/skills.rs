@@ -433,7 +433,7 @@ fn catalog_groups(
                         per_second,
                     } => {
                         let amount = row.dot_subtotal.unwrap_or(per_second);
-                        let modeled = row.dot_subtotal.is_some();
+                        let modeled = row.dot_subtotal.is_some() || row.timed_dot.is_some();
                         (
                             amount,
                             amount,
@@ -481,6 +481,7 @@ fn catalog_groups(
                     average: None,
                     dps,
                     dps_kind,
+                    timed_dot: row.timed_dot,
                     rate: None,
                     rate_kind: None,
                     mana_per_use: None,
@@ -829,6 +830,88 @@ mod shared_calculation_tests {
         snapshot["items"][0]["stats"][0][1] = json!(999);
         assert!(catalog_groups(&snapshot, vec![], &root, Default::default()).is_empty());
     }
+    #[test]
+    fn timed_direct_effects_use_actual_pinned_rank_and_scope_in_both_adapters() {
+        let root = catalog::default_release();
+        let data = builds::drafts::Catalog::new(&root);
+        let mut snapshot = calc::planned();
+        snapshot["tree"] = json!([]);
+        let gear = snapshot_skill_equipment(calc::checked_snapshot_equipment(&snapshot).unwrap());
+        for (id, name, effect, dps, secs) in [
+            (
+                "Metadata/Items/Gems/SkillGemEssenceDrain",
+                "Essence Drain",
+                "EssenceDrainPlayer",
+                454.8,
+                4.,
+            ),
+            (
+                "Metadata/Items/Gems/SkillGemContagion",
+                "Contagion",
+                "ContagionPlayer",
+                93.9,
+                5.,
+            ),
+            (
+                "Metadata/Items/Gems/SkillGemSoulrend",
+                "Soulrend",
+                "SoulrendPlayer",
+                101.1,
+                0.8,
+            ),
+            (
+                "Metadata/Items/Gem/SkillGemProfaneRitual",
+                "Profane Ritual",
+                "ProfaneRitualPlayer",
+                652.2,
+                2.,
+            ),
+        ] {
+            let detail = data.skill_detail(id).unwrap();
+            let passives = Default::default();
+            let check = |items| {
+                calc::skill_system::evaluate_group(
+                    id,
+                    calc::skill_system::Input {
+                        detail: &detail,
+                        base: 20,
+                        equipment: calc::skill_system::GearContext::from_recorded(items),
+                        links: Some(&[]),
+                        passives: &passives,
+                    },
+                )
+            };
+            let baseline = check(&[])
+                .catalog
+                .parts
+                .into_iter()
+                .filter_map(|p| p.timed_dot)
+                .collect::<Vec<_>>();
+            let [baseline] = baseline.as_slice() else {
+                panic!("{name}: {baseline:?}");
+            };
+            assert_eq!(baseline.action_id, effect);
+            assert!((baseline.damage_per_second - dps).abs() < 1e-8);
+            assert!((baseline.modeled_seconds - secs).abs() < 1e-8);
+            assert!((baseline.damage_per_application - dps * secs).abs() < 1e-8);
+            let draft = check(&gear)
+                .catalog
+                .parts
+                .into_iter()
+                .find_map(|p| p.timed_dot)
+                .unwrap();
+            snapshot["gems"] = json!([{"id":id,"name":name,"lv":20,"links":[]}]);
+            let reports = evaluate_snapshot_groups(&snapshot, &root, Default::default());
+            let saved = reports
+                .iter()
+                .filter(|r| r.group_id == id)
+                .flat_map(|r| &r.parts)
+                .filter_map(|p| p.timed_dot)
+                .collect::<Vec<_>>();
+            assert_eq!(saved, [draft], "{name}");
+        }
+    }
+
     #[test]
     fn repeatable_projection_survives_snapshot_adapter_and_keeps_alternate_hit_inert() {
         let root = catalog::default_release();

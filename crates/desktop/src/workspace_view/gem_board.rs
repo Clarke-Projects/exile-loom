@@ -436,6 +436,13 @@ fn summary(
                 damage = projected
                     .repeatable
                     .map(ui::repeatable_headline)
+                    .or_else(|| {
+                        projected
+                            .parts
+                            .iter()
+                            .find_map(|p| p.timed_dot)
+                            .map(ui::timed_dot_headline)
+                    })
                     .or_else(|| report.as_ref().ok().and_then(ui::damage_headline));
                 let scope = note(coverage.caption());
                 scope.set_widget_name("skill-calculation-coverage");
@@ -983,7 +990,9 @@ fn catalog_results(index: usize, base: u8, report: &calc::skill_system::Report) 
                 parts: row.typed_damage.clone(),
             });
         }
-        if i < 2 {
+        if let Some(v) = row.timed_dot {
+            ui::render_timed_dot(if i < 2 { &head } else { &rest }, v);
+        } else if i < 2 {
             head.append(&note(&text));
         } else {
             rest.append(&note(&text));
@@ -3217,6 +3226,53 @@ mod tests {
         assert!(txt(&b, "draft-gem-calculation-0").contains("Lightning"));
         let (_, saved_spell) = db.load_workspace(spell.id, &release).unwrap().unwrap();
         assert_eq!(saved_spell.loadout.groups().len(), 2);
+    }
+
+    #[test]
+    #[ignore = "requires a local GTK display"]
+    fn native_timed_dot_support_changes_total_and_duration_not_damage_per_second() {
+        gtk::init().unwrap();
+        let db = Rc::new(Store::memory().unwrap());
+        let release = catalog::default_release();
+        let witch = db.create("Timed DoT QA", "Witch", "Lich", false).unwrap();
+        let ctrl = Controller::open(&witch, &release, db, Rc::new(|_| {})).unwrap();
+        let id = "Metadata/Items/Gems/SkillGemContagion";
+        let support = "Metadata/Items/Gems/SupportGemPersistenceTwo";
+        ctrl.edit(|w, r| {
+            w.place_skill(0, id, r)?;
+            w.set_planned_gem_level(0, Some(20), r)?;
+            Ok(())
+        })
+        .unwrap();
+        let board = gem_board(ctrl.clone());
+        let text = || {
+            find(board.upcast_ref(), "skill-timed-dot-application")
+                .unwrap()
+                .downcast::<gtk::Label>()
+                .unwrap()
+                .text()
+                .to_string()
+        };
+        let before = text();
+        assert!(
+            before.contains("93.90 Chaos damage/s")
+                && before.contains("5.00 s")
+                && before.contains("469.50 total"),
+            "{before}"
+        );
+        ctrl.edit(|w, r| {
+            w.loadout = w.loadout.add_support(0, support, r)?;
+            Ok(())
+        })
+        .unwrap();
+        while gtk::glib::MainContext::default().iteration(false) {}
+        let after = text();
+        assert!(
+            after.contains("93.90 Chaos damage/s")
+                && after.contains("6.75 s")
+                && after.contains("633.83 total"),
+            "{after}"
+        );
     }
 
     #[test]

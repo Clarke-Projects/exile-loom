@@ -29,6 +29,7 @@ pub mod spectre_basic;
 pub mod spell_parts;
 mod spell_supports;
 pub mod spirit;
+pub mod timed_dot;
 
 /// Verified passive granting maximum Mana based on maximum Life.
 pub const BEIDATS_GAZE_PASSIVE: &str = "36564";

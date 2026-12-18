@@ -161,6 +161,7 @@ pub struct IntrinsicPart {
     pub hit_subtotal: Option<[f64; 2]>,
     pub typed_damage: Vec<crate::damage::TypedDamage>,
     pub dot_subtotal: Option<f64>,
+    pub timed_dot: Option<crate::timed_dot::Output>,
 }
 
 pub struct Report {
@@ -358,7 +359,13 @@ impl Coverage {
 impl GroupReport {
     pub fn coverage(&self) -> Coverage {
         use crate::damage::Basis;
-        if self.catalog.repeatable.is_some() {
+        if self.catalog.repeatable.is_some()
+            || self
+                .catalog
+                .parts
+                .iter()
+                .any(|part| part.timed_dot.is_some())
+        {
             return Coverage::ScopedCalculation;
         }
         if !self.prefers_catalog()
@@ -411,7 +418,7 @@ pub fn evaluate_group_with_options(
     input: Input<'_>,
     minion_options: crate::minions::MinionOptions,
 ) -> GroupReport {
-    let mut catalog = evaluate(Input { ..input });
+    let mut catalog = evaluate_for_id(Some(skill_id), Input { ..input });
     let support_ids = input
         .links
         .into_iter()
@@ -460,6 +467,9 @@ fn spell_modifiers_apply_to_dot(action: &str, component: &str) -> bool {
 }
 
 pub fn evaluate(input: Input<'_>) -> Report {
+    evaluate_for_id(None, input)
+}
+fn evaluate_for_id(id: Option<&str>, input: Input<'_>) -> Report {
     let rank = rank(&input);
     let mut parts = Vec::new();
     let mut action_timing = Vec::new();
@@ -576,6 +586,20 @@ pub fn evaluate(input: Input<'_>) -> Report {
                         }
                         _ => None,
                     };
+                    let timed_dot =
+                        if let (Some(id), IntrinsicDamage::DamageOverTime { per_second, .. }) =
+                            (id, amount)
+                        {
+                            crate::timed_dot::evaluate(
+                                id,
+                                &input,
+                                &action,
+                                component,
+                                dot_subtotal.unwrap_or(per_second),
+                            )
+                        } else {
+                            None
+                        };
                     parts.push(IntrinsicPart {
                         action: action.name.clone(),
                         component: component.label.clone(),
@@ -585,6 +609,7 @@ pub fn evaluate(input: Input<'_>) -> Report {
                         hit_subtotal,
                         typed_damage,
                         dot_subtotal,
+                        timed_dot,
                     });
                 }
             }
