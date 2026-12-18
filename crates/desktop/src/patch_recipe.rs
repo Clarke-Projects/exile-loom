@@ -1131,7 +1131,7 @@ pub(crate) mod tests {
             .filter(|p| p.extension().is_some_and(|s| s == "staging"))
             .collect::<Vec<_>>();
         staged.sort();
-        assert_eq!(staged, [orphan.clone()]);
+        assert_eq!(staged.as_slice(), std::slice::from_ref(&orphan));
 
         // Reject corrupt data even at the exact final name. Deliberate
         // removal of this invalid path is simulated only in the test store.
