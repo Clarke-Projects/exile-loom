@@ -134,6 +134,21 @@ fn render(
     {
         b.append(&note("This build has no selected minions."));
     }
+    if let Some(total) = calc::minions::known_basic_roster_dps(&result.basic_actions) {
+        let groups = total.unresolved_groups + result.unmodeled_minions.len();
+        let summary = section(&format!(
+            "{} known basic-action DPS · {} minions",
+            crate::build_view::number(total.dps),
+            total.known_minions,
+        ));
+        summary.set_widget_name("minions-known-roster-dps");
+        b.append(&summary);
+        if groups > 0 {
+            b.append(&note(&format!(
+                "{groups} groups not included because damage or count is unknown."
+            )));
+        }
+    }
     for a in &result.basic_actions {
         let c = card();
         c.append(&section(&a.name));
@@ -226,7 +241,7 @@ pub fn page(model: &Value) -> gtk::Notebook {
     use std::rc::Rc;
     let b = content();
     b.append(&heading("Minions"));
-    b.append(&note("Only verified effects contribute. These are modeled actions, not whole-roster or boss DPS. Temporary effects are off unless explicitly enabled below."));
+    b.append(&note("Minion totals use known counts and repeatable basic actions before enemy mitigation. Temporary effects are off unless explicitly enabled below."));
     let choices = vertical(3);
     let recent = gtk::CheckButton::with_label("Player has hit recently");
     let presence = gtk::CheckButton::with_label("Minions are in your Presence");

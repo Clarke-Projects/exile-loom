@@ -129,6 +129,43 @@ pub struct BasicAction {
     pub recorded_count: Option<u64>,
     pub sources: Vec<String>,
 }
+/// Sum only independently repeatable, known groups. This subtotal is not
+/// a claim of per-target uptime or a number for unresolved groups.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct KnownBasicRosterDps {
+    pub known_groups: usize,
+    pub unresolved_groups: usize,
+    pub known_minions: u64,
+    pub dps: f64,
+}
+
+pub fn known_basic_roster_dps(actions: &[BasicAction]) -> Option<KnownBasicRosterDps> {
+    let mut ids = std::collections::BTreeMap::new();
+    for a in actions {
+        *ids.entry(a.gem_id.as_str()).or_insert(0usize) += 1;
+    }
+    let mut out = KnownBasicRosterDps::default();
+    for (id, occurrences) in ids {
+        let contribution = (occurrences == 1)
+            .then(|| actions.iter().find(|action| action.gem_id == id))
+            .flatten()
+            .and_then(|action| {
+                crate::damage::MinionRosterDps::from_known(
+                    action.recorded_count?,
+                    action.dps_per_minion,
+                )
+            });
+        if let Some(group) = contribution {
+            out.known_groups += 1;
+            out.known_minions = out.known_minions.checked_add(group.count)?;
+            out.dps += group.total;
+        } else {
+            out.unresolved_groups += 1;
+        }
+    }
+    (out.known_groups > 0 && out.dps.is_finite()).then_some(out)
+}
+
 #[derive(Debug)]
 pub struct MagusPart {
     pub name: String,
@@ -959,6 +996,40 @@ fn evaluate_scoped(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn known_basic_roster_sums_distinct_groups_with_explicit_counts_only() {
+        let mut model = crate::planned();
+        let roster = |model: &serde_json::Value| {
+            super::inspect(model, super::MinionOptions::default())
+                .unwrap()
+                .basic_actions
+        };
+        let empty = roster(&model);
+        assert!(super::known_basic_roster_dps(&empty).is_none());
+        let gems = model["gems"].as_array_mut().unwrap();
+        gems[6]["count"] = serde_json::json!(3);
+        gems[7]["count"] = serde_json::json!(12);
+        let actions = roster(&model);
+        let result = super::known_basic_roster_dps(&actions).unwrap();
+        assert_eq!((result.known_groups, result.known_minions), (2, 15));
+        let expected = actions
+            .iter()
+            .filter_map(|row| row.recorded_count.map(|n| row.dps_per_minion * n as f64))
+            .sum::<f64>();
+        assert!((result.dps - expected).abs() < 1e-8);
+        model["gems"][6]["count"] = serde_json::Value::Null;
+        model["gems"][7]["count"] = serde_json::json!(0);
+        let partial = super::known_basic_roster_dps(&roster(&model)).unwrap();
+        assert_eq!(
+            (
+                partial.known_groups,
+                partial.unresolved_groups,
+                partial.known_minions,
+                partial.dps
+            ),
+            (1, 1, 0, 0.)
+        );
+    }
     use super::*;
     fn assert_hit(h: &Hit, lo: f64, hi: f64, average: Option<f64>) {
         assert_eq!([h.minimum, h.maximum], [lo, hi]);
