@@ -344,6 +344,129 @@ pub(crate) fn minion_condition_preview(
     out.append(&results);
 }
 
+pub(crate) struct TargetPreviewHit {
+    pub name: String,
+    pub before: [f64; 2],
+    pub parts: Vec<calc::damage::TypedDamage>,
+}
+
+pub(crate) fn target_preview(out: &gtk::Box, hits: impl IntoIterator<Item = TargetPreviewHit>) {
+    use calc::{skill_modifiers::DamageType, target_hit};
+    let hits: Vec<_> = hits.into_iter().filter(|h| !h.parts.is_empty()).collect();
+    if hits.is_empty() {
+        return;
+    }
+    let body = vertical(4);
+    let expander = gtk::Expander::new(Some("Target defences preview"));
+    expander.set_child(Some(&body));
+    expander.set_widget_name("skill-target-defences");
+    body.append(&minor("Enter the target's Armour and effective resistances. Blank is unknown; enter 0 for none. This previews one pre-critical hit, not DPS. No penetration, armour break or other effects are assumed."));
+    let grid = gtk::Grid::builder()
+        .column_spacing(8)
+        .row_spacing(4)
+        .build();
+    let mut fields = Vec::new();
+    for kind in DamageType::ALL {
+        if !hits
+            .iter()
+            .any(|h| h.parts.iter().any(|p| p.kind == kind && p.bounds[1] > 0.))
+        {
+            continue;
+        }
+        let title = if kind == DamageType::Physical {
+            "Armour".into()
+        } else {
+            format!("{} resistance (%)", kind.label())
+        };
+        let row = fields.len() as i32;
+        grid.attach(&label(&title), 0, row, 1, 1);
+        let entry = gtk::Entry::new();
+        entry.set_widget_name(&format!(
+            "skill-target-{}",
+            kind.label().to_ascii_lowercase()
+        ));
+        entry.set_placeholder_text(Some("Unknown"));
+        entry.update_property(&[gtk::accessible::Property::Label(&title)]);
+        grid.attach(&entry, 1, row, 1, 1);
+        fields.push((kind, entry));
+    }
+    if fields.is_empty() {
+        return;
+    }
+    body.append(&grid);
+    let result = vertical(3);
+    result.set_widget_name("skill-target-result");
+    result.append(&minor("Enter target defences to preview a hit."));
+    let inputs: Vec<_> = fields.iter().map(|(k, e)| (*k, e.downgrade())).collect();
+    let weak = result.downgrade();
+    let redraw = Rc::new(move || {
+        let Some(result) = weak.upgrade() else { return };
+        clear(&result);
+        let mut target = target_hit::Defences::default();
+        for &(kind, ref input) in &inputs {
+            let Some(input) = input.upgrade() else {
+                continue;
+            };
+            let text = input.text();
+            if text.trim().is_empty() {
+                continue;
+            }
+            if kind == DamageType::Physical {
+                let Ok(armour) = text.trim().parse() else {
+                    result.append(&minor("Enter Armour as a non-negative whole number."));
+                    return;
+                };
+                target.armour = Some(armour);
+            } else {
+                let Ok(resist) = text.trim().parse() else {
+                    result.append(&minor(
+                        "Enter effective resistance as a signed whole percent.",
+                    ));
+                    return;
+                };
+                match kind {
+                    DamageType::Fire => target.fire = Some(resist),
+                    DamageType::Cold => target.cold = Some(resist),
+                    DamageType::Lightning => target.lightning = Some(resist),
+                    DamageType::Chaos => target.chaos = Some(resist),
+                    _ => continue,
+                }
+            }
+        }
+        if let Err(e) = target.validate() {
+            result.append(&minor(e));
+            return;
+        }
+        for h in &hits {
+            let text = match target_hit::preview(&h.parts, h.before, target) {
+                Ok(p) => format!(
+                    "{}: {:.2}–{:.2} damage after entered defences",
+                    h.name, p.bounds[0], p.bounds[1]
+                ),
+                Err(e) => format!("{}: {e}", h.name),
+            };
+            result.append(&minor(&text));
+        }
+    });
+    for (_, entry) in fields {
+        let redraw = redraw.clone();
+        entry.connect_changed(move |_| redraw());
+    }
+    body.append(&result);
+    out.append(&expander);
+}
+
+pub(crate) fn target_reports(out: &gtk::Box, parts: &[PartReport]) {
+    target_preview(
+        out,
+        parts.iter().map(|p| TargetPreviewHit {
+            name: p.name.clone(),
+            before: [p.minimum, p.maximum],
+            parts: p.typed_damage.clone(),
+        }),
+    );
+}
+
 fn report_panel(out: &gtk::Box, reports: &[SkillReport], g: &Value) {
     let list = for_group(reports, g);
     if list.is_empty() {
@@ -366,6 +489,7 @@ fn report_panel(out: &gtk::Box, reports: &[SkillReport], g: &Value) {
         for p in &r.parts {
             render_part(out, p);
         }
+        target_reports(out, &r.parts);
         sources(out, &r.sources, "Calculation sources");
     }
 }
@@ -1967,6 +2091,74 @@ mod shared_calculation_tests {
         assert_eq!(results.len(), 3);
         assert!(results[1].0 && results[1].1 > results[0].1);
         assert_eq!(results[2], results[0]);
+    }
+
+    #[test]
+    #[ignore = "requires a local GTK display"]
+    fn native_target_preview_requires_each_relevant_defence() {
+        use calc::{damage::TypedDamage, skill_modifiers::DamageType};
+        gtk::init().unwrap();
+        let body = vertical(4);
+        target_preview(
+            &body,
+            [TargetPreviewHit {
+                name: "Verified mixed hit".into(),
+                before: [150., 300.],
+                parts: vec![
+                    TypedDamage {
+                        kind: DamageType::Physical,
+                        share_bps: None,
+                        bounds: [100., 200.],
+                    },
+                    TypedDamage {
+                        kind: DamageType::Cold,
+                        share_bps: None,
+                        bounds: [50., 100.],
+                    },
+                ],
+            }],
+        );
+        fn find(w: &gtk::Widget, name: &str) -> Option<gtk::Widget> {
+            if w.widget_name() == name {
+                return Some(w.clone());
+            }
+            let mut child = w.first_child();
+            while let Some(node) = child {
+                if let Some(found) = find(&node, name) {
+                    return Some(found);
+                }
+                child = node.next_sibling();
+            }
+            None
+        }
+        find(body.upcast_ref(), "skill-target-defences")
+            .unwrap()
+            .downcast::<gtk::Expander>()
+            .unwrap()
+            .set_expanded(true);
+        let armour = find(body.upcast_ref(), "skill-target-physical")
+            .unwrap()
+            .downcast::<gtk::Entry>()
+            .unwrap();
+        let cold = find(body.upcast_ref(), "skill-target-cold")
+            .unwrap()
+            .downcast::<gtk::Entry>()
+            .unwrap();
+        let output = find(body.upcast_ref(), "skill-target-result").unwrap();
+        let result = || {
+            output
+                .first_child()
+                .unwrap()
+                .downcast::<gtk::Label>()
+                .unwrap()
+                .text()
+        };
+        armour.set_text("1000");
+        assert!(result().contains("Enter effective resistance"));
+        cold.set_text("50");
+        assert!(result().contains("75.00–183.33"));
+        cold.set_text("");
+        assert!(result().contains("Enter effective resistance"));
     }
 
     #[test]

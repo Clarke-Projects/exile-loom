@@ -76,12 +76,14 @@ env GDK_DISABLE=vulkan cargo test --locked --offline -p desktop native_overview_
 grep -q "1 passed" "$1/bind-spectre.log" || exit 10
 env GDK_DISABLE=vulkan cargo test --locked --offline -p desktop native_minion_condition_preview_recalculates_and_restores_verified_baseline -- --ignored > "$1/minion-conditions.log" 2>&1 || exit 12
 grep -q "1 passed" "$1/minion-conditions.log" || exit 12
+env GDK_DISABLE=vulkan cargo test --locked --offline -p desktop native_target_preview_requires_each_relevant_defence -- --ignored > "$1/target-preview.log" 2>&1 || exit 13
+grep -q "1 passed" "$1/target-preview.log" || exit 13
 for scale in 1 2; do
     env GDK_DISABLE=vulkan GDK_SCALE="$scale" cargo test --locked --offline -p desktop native_skill_socket_badges_stay_round -- --ignored > "$1/socket-geometry-$scale.log" 2>&1 || exit 11
     grep -q "1 passed" "$1/socket-geometry-$scale.log" || exit 11
 done
 ' _ "$out" > "$out/wayland.log" 2>&1; then
-    cat "$out/default.log" "$out/controller-opt-in.log" "$out/titlebar.log" "$out/passive-viewport.log" "$out/skill-gems.log" "$out/shared-skills.log" "$out/skill-parity.log" "$out/bind-spectre.log" "$out/minion-conditions.log" "$out/socket-geometry-1.log" "$out/socket-geometry-2.log" "$out/wayland.log" 2>/dev/null || true
+    cat "$out/default.log" "$out/controller-opt-in.log" "$out/titlebar.log" "$out/passive-viewport.log" "$out/skill-gems.log" "$out/shared-skills.log" "$out/skill-parity.log" "$out/bind-spectre.log" "$out/minion-conditions.log" "$out/target-preview.log" "$out/socket-geometry-1.log" "$out/socket-geometry-2.log" "$out/wayland.log" 2>/dev/null || true
     exit 1
 fi
 echo 'Wayland: all ten pages launched on default settings; optional controller startup and native window actions passed.'

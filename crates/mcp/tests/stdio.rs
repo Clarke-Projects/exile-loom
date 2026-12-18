@@ -277,6 +277,55 @@ fn catalog_backed_mcp_uses_the_native_skill_projection() {
 }
 #[test]
 #[ignore = "uses the local project-built catalog release"]
+fn explicit_target_defences_leave_skill_baseline_untouched() {
+    let mut c = Client::launch(true);
+    assert!(c.initialize("2025-11-25")["result"].is_object());
+    c.ready();
+    let read = |response: Value| {
+        let v = response["result"]["structuredContent"]["values"]["skills"]
+            .as_array()
+            .unwrap();
+        v.iter()
+            .find(|r| r["skill"] == "Entangle" && r["actor"] == "player")
+            .unwrap()["parts"][0]
+            .clone()
+    };
+    let baseline = read(c.call(2, "planned_calculations", json!({"section":"skill_damage"})));
+    let partial = read(c.call(
+        3,
+        "planned_calculations",
+        json!({"section":"skill_damage","target":{}}),
+    ));
+    assert!(partial["targetPreview"]["hitRange"].is_null(), "{partial}");
+    let explicit = read(c.call(
+        4,
+        "planned_calculations",
+        json!({"section":"skill_damage","target":{"armour":20000,"fire":0,"cold":50,"lightning":0,"chaos":0}}),
+    ));
+    assert_eq!(explicit["hitRange"], baseline["hitRange"]);
+    assert_eq!(explicit["dps"], baseline["dps"]);
+    let after = explicit["targetPreview"]["hitRange"].as_array().unwrap();
+    assert!(after[0].as_f64().unwrap() < baseline["hitRange"][0].as_f64().unwrap());
+    assert!(
+        c.call(
+            5,
+            "planned_calculations",
+            json!({"section":"defences","target":{"armour":0}})
+        )["error"]
+            .is_object()
+    );
+    assert!(
+        c.call(
+            6,
+            "planned_calculations",
+            json!({"section":"skill_damage","target":{"cold":101}})
+        )["error"]
+            .is_object()
+    );
+}
+
+#[test]
+#[ignore = "uses the local project-built catalog release"]
 fn verified_catalog_exact_and_prefix() {
     let mut c = Client::launch(true);
     assert!(c.initialize("2025-11-25")["result"].is_object());

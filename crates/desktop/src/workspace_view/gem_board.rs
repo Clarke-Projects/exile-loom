@@ -744,6 +744,7 @@ fn skill_result(
                     ui::render_part(&headline, part);
                 }
                 out.append(&headline);
+                ui::target_reports(&out, &report.parts);
                 if report.group_id == "Metadata/Items/Gems/SkillGemBladePlunge"
                     && report.parts.len() == 1
                     && report.parts[0].dps_kind == Some(DpsKind::BaseDamageOverTime)
@@ -777,6 +778,7 @@ fn catalog_results(index: usize, base: u8, report: &calc::skill_system::Report) 
         )));
     }
     let rest = vertical(4);
+    let mut target_hits = Vec::new();
     for (i, row) in report.parts.iter().enumerate() {
         let activity = match row.activity {
             Activity::MinionCommand => "minion command",
@@ -814,6 +816,17 @@ fn catalog_results(index: usize, base: u8, report: &calc::skill_system::Report) 
         } else {
             format!("{} ({activity}): {value}", row.action)
         };
+        if let IntrinsicDamage::Hit { low, high, .. } = row.amount {
+            target_hits.push(ui::TargetPreviewHit {
+                name: if effect.is_empty() || effect == row.action {
+                    row.action.clone()
+                } else {
+                    format!("{} · {effect}", row.action)
+                },
+                before: row.hit_subtotal.unwrap_or([low, high]),
+                parts: row.typed_damage.clone(),
+            });
+        }
         if i < 2 {
             head.append(&note(&text));
         } else {
@@ -822,6 +835,7 @@ fn catalog_results(index: usize, base: u8, report: &calc::skill_system::Report) 
     }
     head.append(&note("Alternates shown separately. Verified direct modifiers only; no assumed Area scope, overlap, crit or full build DPS."));
     out.append(&head);
+    ui::target_preview(&out, target_hits);
     for line in &report.rank.sources {
         rest.append(&note(line));
     }

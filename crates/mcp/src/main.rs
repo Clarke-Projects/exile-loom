@@ -150,7 +150,15 @@ fn tools(lookup: bool, without_calculations: bool) -> Value {
         tool(
             "planned_calculations",
             "Read a native calculation section for the bundled planned profile.",
-            json!({"section":{"type":"string","enum":reports::SECTIONS}}),
+            json!({"section":{"type":"string","enum":reports::SECTIONS},
+            "target":{"type":"object","description":"Optional explicit target Armour and effective resistances for skill_damage hits only; missing defences are unknown.",
+                "additionalProperties":false,"properties":{
+                "armour":{"type":"integer","minimum":0,"maximum":10000000},
+                "fire":{"type":"integer","minimum":-200,"maximum":100},
+                "cold":{"type":"integer","minimum":-200,"maximum":100},
+                "lightning":{"type":"integer","minimum":-200,"maximum":100},
+                "chaos":{"type":"integer","minimum":-200,"maximum":100}
+            }}}),
             json!(["section"]),
         ),
     ];
@@ -247,20 +255,49 @@ impl Server {
                 match name {
                     Some("planned_profile") if a.is_empty() => tool_result(reports::profile()),
                     Some("planned_calculations")
-                        if !self.without_calculations && only(&a, &["section"]) =>
+                        if !self.without_calculations && only(&a, &["section", "target"]) =>
                     {
                         match a
                             .get("section")
                             .and_then(|s| bounded(s, 32))
                             .filter(|n| reports::SECTIONS.contains(n))
                         {
-                            Some(n) => match reports::calculations(
-                                n,
-                                self.catalog.as_ref().map(|catalog| catalog.1.as_path()),
-                            ) {
-                                Ok(v) => tool_result(v),
-                                Err(e) => tool_error(e),
-                            },
+                            Some(n) => {
+                                let target = match a.get("target") {
+                                    None => None,
+                                    Some(v) if n == "skill_damage" => {
+                                        let Some(target) =
+                                            serde_json::from_value::<calc::target_hit::Defences>(
+                                                v.clone(),
+                                            )
+                                            .ok()
+                                            .and_then(|d| d.validate().ok())
+                                        else {
+                                            return Some(err(
+                                                id,
+                                                -32602,
+                                                "Invalid target defences.",
+                                            ));
+                                        };
+                                        Some(target)
+                                    }
+                                    Some(_) => {
+                                        return Some(err(
+                                            id,
+                                            -32602,
+                                            "Target defences apply only to skill_damage.",
+                                        ));
+                                    }
+                                };
+                                match reports::calculations(
+                                    n,
+                                    self.catalog.as_ref().map(|catalog| catalog.1.as_path()),
+                                    target,
+                                ) {
+                                    Ok(v) => tool_result(v),
+                                    Err(e) => tool_error(e),
+                                }
+                            }
                             None => return Some(err(id, -32602, "Unknown calculation section.")),
                         }
                     }

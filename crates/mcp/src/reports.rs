@@ -30,10 +30,14 @@ fn hit(h: &calc::minions::Hit) -> Value {
         "critChance":h.crit_chance,"criticalDamageBonus":h.crit_bonus,
         "damageTypes":h.damage_types})
 }
-pub fn calculations(section: &str, native_catalog: Option<&std::path::Path>) -> R {
+pub fn calculations(
+    section: &str,
+    native_catalog: Option<&std::path::Path>,
+    target: Option<calc::target_hit::Defences>,
+) -> R {
     let v = bundled_plan();
     let result = match section {
-        "skill_damage" => skill_damage(&v, native_catalog),
+        "skill_damage" => skill_damage(&v, native_catalog, target),
         "entangle" => {
             let r = calc::evaluate(&v)?;
             json!({"effectiveLevel":r.effective,"fissureTooltipDps":r.dps,
@@ -134,7 +138,11 @@ fn state(s: calc::requirements::State) -> &'static str {
     }
 }
 
-fn skill_damage(v: &Value, native_catalog: Option<&std::path::Path>) -> Value {
+fn skill_damage(
+    v: &Value,
+    native_catalog: Option<&std::path::Path>,
+    target: Option<calc::target_hit::Defences>,
+) -> Value {
     use calc::damage::{Actor, DpsKind, RateKind};
     let reports = match native_catalog {
         Some(root) => app_core::skills::evaluate_snapshot_groups(v, root, Default::default()),
@@ -171,7 +179,15 @@ fn skill_damage(v: &Value, native_catalog: Option<&std::path::Path>) -> Value {
             let typed: Vec<_> = p.typed_damage.iter().map(|d|
                 json!({"type":d.kind.label(),"shareBasisPoints":d.share_bps,"hitRange":d.bounds})
             ).collect();
-            json!({"part":p.name,"hitRange":(!matches!(p.dps_kind, Some(DpsKind::BaseDamageOverTime | DpsKind::ScopedDamageOverTime))).then_some([p.minimum,p.maximum]),"averageHit":p.average,"averageHitWithCriticals":p.average.filter(|_| p.crit_chance.is_some()),
+            let target = target.map(|target| match calc::target_hit::preview(&p.typed_damage, [p.minimum, p.maximum], target) {
+                Ok(preview) => {
+                    let types: Vec<_> = preview.components.iter().map(|(kind, range)|
+                        json!({"type":kind.label(),"hitRange":range})).collect();
+                    json!({"hitRange":preview.bounds,"typedDamage":types,"scope":"Before critical hits; entered defences only; not DPS."})
+                },
+                Err(reason) => json!({"hitRange":null, "reason":reason}),
+            });
+            json!({"part":p.name,"targetPreview":target,"hitRange":(!matches!(p.dps_kind, Some(DpsKind::BaseDamageOverTime | DpsKind::ScopedDamageOverTime))).then_some([p.minimum,p.maximum]),"averageHit":p.average,"averageHitWithCriticals":p.average.filter(|_| p.crit_chance.is_some()),
                 "dps":p.dps,"dpsKind":dps_kind,"rate":p.rate,"rateKind":rate_kind,
                 "manaPerUse":p.mana_per_use,"criticalChancePercent":p.crit_chance,
                 "criticalDamageBonusPercent":p.crit_bonus,"typedDamage":(!typed.is_empty()).then_some(typed),"note":p.note})
