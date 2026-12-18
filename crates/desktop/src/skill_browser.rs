@@ -838,7 +838,33 @@ fn chosen_inspector(
                 .filter_map(|support| support["id"].as_str()),
         );
     }
-    if source.kind == Source::Planned {
+    if source.kind == Source::Planned && group["id"] == calc::item_grant::HEART_OF_ICE {
+        let aura = card("skill-browser-calc");
+        aura.set_widget_name("item-granted-presence-reference");
+        aura.append(&title("Heart of Ice · item-granted aura"));
+        if let Some(reference) = app_core::skills::checked_item_skill_reference(
+            model,
+            calc::item_grant::HEART_OF_ICE,
+            &crate::build_view::overview_release(),
+        ) {
+            aura.append(&minor(&format!(
+                "Clasped Sceptre · recorded planned rank {}",
+                reference.recorded_rank
+            )));
+            aura.append(&minor(&format!(
+                "Enemies in your Presence have {}% less Freeze Threshold.",
+                reference.freeze_threshold_less_percent
+            )));
+            aura.append(&minor(&format!(
+                "Chills enemies in your Presence as though dealing {}–{} Cold damage. This does not hit.",
+                reference.chill_reference_cold[0], reference.chill_reference_cold[1]
+            )));
+            aura.append(&minor("Base aura reference only. Active status, effective rank bonuses, target chill magnitude and DPS are not inferred."));
+        } else {
+            aura.append(&minor("An exact equipped Clasped Sceptre and a recorded rank are required for this aura reference."));
+        }
+        panel.append(&aura);
+    } else if source.kind == Source::Planned {
         let calc = card("skill-browser-calc");
         let matches = for_group(reports, group);
         let nonplayer = matches
@@ -2558,6 +2584,57 @@ mod shared_calculation_tests {
         inspect(unrecorded.upcast_ref(), &mut lines);
         assert!(lines.iter().any(|s| s.contains("Record a legal rank")));
         assert!(!lines.iter().any(|s| s.contains("7983")));
+    }
+
+    #[test]
+    #[ignore = "requires a local GTK display"]
+    fn native_clasped_sceptre_aura_never_displays_its_chill_basis_as_hit_damage() {
+        gtk::init().unwrap();
+        let mut planned = calc::planned();
+        planned["gems"]
+            .as_array_mut()
+            .unwrap()
+            .retain(|g| g["id"] == calc::item_grant::HEART_OF_ICE);
+        fn inspect(widget: &gtk::Widget, lines: &mut Vec<String>) {
+            if let Some(label) = widget.downcast_ref::<gtk::Label>() {
+                lines.push(label.text().into());
+            }
+            let mut next = widget.first_child();
+            while let Some(node) = next {
+                inspect(&node, lines);
+                next = node.next_sibling();
+            }
+        }
+        let mut lines = Vec::new();
+        inspect(page(&planned, None, None, None).upcast_ref(), &mut lines);
+        assert!(
+            lines
+                .iter()
+                .any(|s| s == "Clasped Sceptre · recorded planned rank 13")
+        );
+        assert!(
+            lines
+                .iter()
+                .any(|s| s == "Enemies in your Presence have 16% less Freeze Threshold.")
+        );
+        assert!(lines.iter().any(|s| s == "Chills enemies in your Presence as though dealing 1247–1871 Cold damage. This does not hit."));
+        assert!(
+            !lines
+                .iter()
+                .any(|s| s == "Skill damage" || s.contains("tooltip DPS"))
+        );
+        planned["items"]
+            .as_array_mut()
+            .unwrap()
+            .retain(|i| i["id"] != calc::item_grant::CLASPED_SCEPTRE);
+        lines.clear();
+        inspect(page(&planned, None, None, None).upcast_ref(), &mut lines);
+        assert!(
+            lines
+                .iter()
+                .any(|s| s.contains("An exact equipped Clasped Sceptre"))
+        );
+        assert!(!lines.iter().any(|s| s.contains("1247–1871")));
     }
 
     #[test]

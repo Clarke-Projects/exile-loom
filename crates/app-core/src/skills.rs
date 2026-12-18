@@ -1686,3 +1686,91 @@ mod spectre_tests {
         assert_eq!(reports[0], reports[1]);
     }
 }
+
+/// Resolve a reviewed planned item grant, not a cuttable gem or an observed
+/// equipment set. The exact active item and recorded compatible skill row must
+/// coexist. Neither a catalog grant by itself nor an item name supplies a rank.
+pub fn checked_item_skill_reference(
+    model: &Value,
+    exact_gem: &str,
+    root: &std::path::Path,
+) -> Option<calc::item_grant::PresenceChill> {
+    use calc::item_grant::{CLASPED_SCEPTRE, HEART_OF_ICE, heart_of_ice};
+    if exact_gem != HEART_OF_ICE {
+        return None;
+    }
+    let equipment = calc::checked_snapshot_equipment(model).ok()?;
+    let mut matching = equipment.iter().filter(|row| {
+        row["id"] == CLASPED_SCEPTRE && matches!(row["slot"].as_str(), Some("main" | "off"))
+    });
+    let _owner = matching.next()?;
+    if matching.next().is_some() {
+        return None;
+    }
+    let source = catalog::exact(root, catalog::Module::Bases, CLASPED_SCEPTRE).ok()??;
+    let data: Value = serde_json::from_str(&source.detail).ok()?;
+    let [granted] = data["grants"].as_array()?.as_slice() else {
+        return None;
+    };
+    if source.category != "Sceptres" || data["state"] != "released" || granted != exact_gem {
+        return None;
+    }
+    let mut rows = array(&model["gems"])
+        .iter()
+        .filter(|row| row["id"] == exact_gem);
+    let skill = rows.next()?;
+    if rows.next().is_some() || !skill["links"].is_array() {
+        return None;
+    }
+    // A counterfactual or unrecorded effective rank must not masquerade
+    // as game state. Restate this exact planned rank only.
+    let rank = skill["lv"]
+        .as_u64()
+        .filter(|level| (1..=20).contains(level))?;
+    let detail = builds::drafts::Catalog::new(root).skill_detail(exact_gem)?;
+    heart_of_ice(&detail, rank)
+}
+
+#[cfg(test)]
+#[test]
+fn exact_item_grant_has_presence_chill_and_no_hit_with_verified_owner() {
+    use calc::item_grant::{CLASPED_SCEPTRE, HEART_OF_ICE};
+    let root = catalog::default_release();
+    let mut model = calc::planned();
+    let result = checked_item_skill_reference(&model, HEART_OF_ICE, &root).unwrap();
+    assert_eq!(result.recorded_rank, 13);
+    assert_eq!(result.freeze_threshold_less_percent, 16);
+    assert_eq!(result.chill_reference_cold, [1247, 1871]);
+    let catalog = builds::drafts::Catalog::new(&root);
+    let detail = catalog.skill_detail(HEART_OF_ICE).unwrap();
+    for rank in [1, 13, 20, 40] {
+        assert!(calc::item_grant::heart_of_ice(&detail, rank).is_some());
+    }
+    let mut retyped = detail.clone();
+    retyped["effects"][0]["types"]
+        .as_array_mut()
+        .unwrap()
+        .push(serde_json::json!("Hit"));
+    assert!(calc::item_grant::heart_of_ice(&retyped, 13).is_none());
+    let groups = model["gems"].as_array_mut().unwrap();
+    let item_group = groups
+        .iter()
+        .find(|r| r["id"] == HEART_OF_ICE)
+        .unwrap()
+        .clone();
+    groups.push(item_group.clone());
+    assert!(checked_item_skill_reference(&model, HEART_OF_ICE, &root).is_none());
+    model["gems"].as_array_mut().unwrap().pop();
+    model["gems"] = serde_json::json!([item_group]);
+    assert!(checked_item_skill_reference(&model, HEART_OF_ICE, &root).is_some());
+    model["items"]
+        .as_array_mut()
+        .unwrap()
+        .retain(|i| i["id"] != CLASPED_SCEPTRE);
+    assert!(checked_item_skill_reference(&model, HEART_OF_ICE, &root).is_none());
+    assert!(
+        evaluate_snapshot_groups(&model, &root, Default::default())
+            .iter()
+            .all(|report| report.group_id != HEART_OF_ICE)
+    );
+}
