@@ -2,10 +2,16 @@
 use serde_json::Value;
 pub mod campaign;
 pub mod catalog_skill;
+mod character_level;
+mod character_stats;
 pub mod damage;
 pub mod defences;
+mod gear_projection;
 pub mod gem_requirements;
+mod hit_rules;
+mod mana_recovery;
 pub mod minions;
+pub mod passive_coverage;
 pub mod recovery;
 pub mod requirements;
 pub mod skill_modifiers;
@@ -13,10 +19,20 @@ pub mod skill_resources;
 pub mod skill_system;
 pub mod socket_effects;
 pub mod spell_parts;
+pub mod spirit;
+
+/// Verified passive granting maximum Mana based on maximum Life.
+pub const BEIDATS_GAZE_PASSIVE: &str = "36564";
 
 pub fn planned() -> Value {
     serde_json::from_str(include_str!("../../../assets/preview/planned-input.json"))
         .expect("bundled input fixture")
+}
+
+/// Equivalent reviewed gear for the legacy snapshot input format. The full
+/// row/roll/socket evidence is rebuilt before the adapter consumes any stats.
+pub fn checked_snapshot_equipment(snapshot: &Value) -> Result<Vec<Value>, &'static str> {
+    gear_projection::verify(snapshot, &planned()).map(|g| g.items)
 }
 
 #[derive(Debug)]
@@ -262,20 +278,26 @@ pub(crate) fn evaluate_entangle(b: &Value, fissure: bool) -> Result<Report, &'st
         })
         .flatten();
     let range = &part["levels"][&key];
-    let endpoint = |i| {
-        let n = if fissure {
-            range[i].as_f64()
-        } else {
-            pinned_vine.map(|values| values[i])
-        }
-        .ok_or("Missing skill damage level")?;
-        let round = |x: f64| (x + 8. * f64::EPSILON * x.abs().max(1.)).round();
-        let physical = round(n * (1. + phys_gain / 100.) * (1. + (inc + phys) / 100.) * more);
-        let cold = round(n * (cold / 100.) * (1. + (inc + cold_inc) / 100.) * more);
-        Ok::<_, &str>(physical + cold)
+    let base = if fissure {
+        [
+            range[0].as_f64().ok_or("Missing skill damage level")?,
+            range[1].as_f64().ok_or("Missing skill damage level")?,
+        ]
+    } else {
+        pinned_vine.ok_or("Missing skill damage level")?
     };
-    let low = endpoint(0_usize)?;
-    let high = endpoint(1_usize)?;
+    let component = |share, increased| {
+        hit_rules::Component {
+            share,
+            increased_multiplier: 1. + increased / 100.,
+            more,
+            maximum_only: 1.,
+        }
+        .hit(base)
+    };
+    let [a, physical_high] = component(1. + phys_gain / 100., inc + phys);
+    let [c, d] = component(cold / 100., inc + cold_inc);
+    let (low, high) = (a + c, physical_high + d);
     let rate = (1000.
         / part["tooltip"]["castMs"]
             .as_f64()
@@ -291,8 +313,7 @@ pub(crate) fn evaluate_entangle(b: &Value, fissure: bool) -> Result<Report, &'st
     let base_cost = b["entangle_mana"][&key]
         .as_f64()
         .ok_or("Missing mana by level")?;
-    let paid = (base_cost * ((support_cost * 10000. + 1e-8).floor() / 10000.) + 1e-10).floor();
-    let mana_per_cast = ((paid * mana_less - 1e-10).ceil() / (1. + mana_eff / 100.)).round();
+    let mana_per_cast = hit_rules::flat_mana(base_cost, support_cost, mana_less, mana_eff);
     Ok(Report {
         effective,
         dps,
@@ -347,3 +368,4 @@ mod tests {
 pub mod ailments;
 
 pub mod draft_sheet;
+pub mod energy_shield;

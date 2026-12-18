@@ -9,6 +9,11 @@ pub struct HitModifiers {
     typed: [f64; 5],
     elemental: f64,
     cast_speed: f64,
+    plant: f64,
+    area: f64,
+    mana_efficiency: f64,
+    extra_physical: f64,
+    wildsurge: bool,
     sources: Vec<String>,
 }
 
@@ -23,9 +28,37 @@ pub enum DamageType {
 
 impl HitModifiers {
     pub fn from_passives(rows: &[(String, Vec<String>)]) -> Self {
+        Self::from_allocated(
+            rows.iter()
+                .map(|(name, lines)| ("", name.as_str(), lines.as_slice())),
+        )
+    }
+
+    pub fn from_allocated<'a>(
+        rows: impl IntoIterator<Item = (&'a str, &'a str, &'a [String])>,
+    ) -> Self {
         let mut out = Self::default();
-        for (name, lines) in rows {
+        for (id, name, lines) in rows {
             for line in lines {
+                if id == "49363"
+                    && line.split_whitespace().collect::<Vec<_>>().join(" ")
+                        == "Storm and Plant Spells: • deal 50% more damage • cost 50% less • have 75% less duration"
+                {
+                    out.wildsurge = true;
+                    out.sources
+                        .push(format!("{name}: {}", line.replace('\n', " ")));
+                    continue;
+                }
+                if let Some(n) = line
+                    .strip_prefix("Gain ")
+                    .and_then(|s| s.strip_suffix("% of Damage as Extra Physical Damage"))
+                    .and_then(|s| s.parse::<f64>().ok())
+                    .filter(|n| (0. ..=100.).contains(n))
+                {
+                    out.extra_physical += n;
+                    out.sources.push(format!("{name}: {line}"));
+                    continue;
+                }
                 let Some((number, effect)) = line.trim().split_once("% ") else {
                     continue;
                 };
@@ -46,6 +79,9 @@ impl HitModifiers {
                 let destination = match effect {
                     "Damage" => &mut out.global,
                     "Spell Damage" => &mut out.spell,
+                    "Damage with Plant Skills" => &mut out.plant,
+                    "Area Damage" => &mut out.area,
+                    "Mana Cost Efficiency" => &mut out.mana_efficiency,
                     "Cast Speed" => &mut out.cast_speed,
                     "Attack Damage" => &mut out.attack,
                     "Elemental Damage" => &mut out.elemental,
@@ -72,7 +108,30 @@ impl HitModifiers {
     }
 
     pub fn spell_multiplier(&self, damage: DamageType) -> f64 {
-        self.multiplier(self.spell, damage)
+        self.scoped_spell_multiplier(damage, false, false)
+    }
+
+    pub(crate) fn scoped_spell_multiplier(
+        &self,
+        damage: DamageType,
+        plant: bool,
+        area: bool,
+    ) -> f64 {
+        let inc =
+            self.spell + if plant { self.plant } else { 0. } + if area { self.area } else { 0. };
+        self.multiplier(inc, damage)
+    }
+
+    pub(crate) fn wildsurge(&self, plant_or_storm: bool) -> bool {
+        self.wildsurge && plant_or_storm
+    }
+
+    pub(crate) fn mana_efficiency(&self) -> f64 {
+        self.mana_efficiency
+    }
+
+    pub(crate) fn extra_physical(&self) -> f64 {
+        self.extra_physical
     }
 
     pub fn attack_wide_multiplier(&self) -> f64 {

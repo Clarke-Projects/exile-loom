@@ -1,5 +1,6 @@
 //! Checked resource calculation for the pinned native Witch/Infernalist input format.
 //! Rolls, allocation and reservation curves are inputs. Browser readings live only in tests.
+use crate::energy_shield::{self, ItemShield};
 use serde_json::Value;
 
 #[derive(Clone, Copy, Debug)]
@@ -40,55 +41,35 @@ pub struct ResourceReport {
     pub es_recharge_delay: Option<[f64; 2]>,
     pub es_regen: [f64; 2],
     pub reservations: Vec<Reservation>,
+    pub applied_passives: crate::passive_coverage::Applied,
     pub sources: Vec<String>,
 }
 #[derive(Default)]
 struct Mods {
-    str_: f64,
-    int: f64,
-    str_inc: f64,
-    int_inc: f64,
+    primary: crate::character_stats::Modifiers,
     mana: f64,
     mana_inc: f64,
     life: f64,
     life_inc: f64,
-    es: f64,
-    es_inc: f64,
+    energy_shield: energy_shield::Modifiers,
     spirit: f64,
     spirit_inc: f64,
-    mana_regen_inc: f64,
-    mana_regen_pct: f64,
-    mana_regen_flat: f64,
+    mana_recovery: crate::mana_recovery::ManaRecovery,
     mana_from_life: f64,
-    mana_recovery: f64,
-    es_recharge: f64,
-    es_recovery: f64,
-    es_regen_inc: f64,
-    es_regen_pct: f64,
-    es_regen_flat: f64,
-    es_delay: f64,
-    es_delay_flat: f64,
     flask_amount: f64,
     flask_rate: f64,
     flask_mana_rate: f64,
     flask_effect: f64,
     regen_from_minions: Option<(f64, f64)>,
     minion_levels: f64,
-    minion_eff: f64,
-    undead_eff: f64,
-    all_eff: f64,
-    no_mana_base: bool,
-    no_mana_regen: bool,
-    no_es_recharge: bool,
-    no_es_regen: bool,
+    spirit_efficiency: crate::spirit::Efficiency,
     no_spirit: bool,
     no_int: bool,
     beidat: [bool; 3],
 }
 #[derive(Default)]
 struct Local {
-    es: f64,
-    es_inc: f64,
+    energy_shield: ItemShield,
     spirit: f64,
     spirit_inc: f64,
 }
@@ -105,10 +86,9 @@ struct Rates {
     es_regen: f64,
     flask: Option<f64>,
     minion_levels: f64,
-    minion_eff: f64,
-    undead_eff: f64,
-    all_eff: f64,
+    spirit_efficiency: crate::spirit::Efficiency,
     sources: Vec<String>,
+    applied_passives: crate::passive_coverage::Applied,
 }
 fn text<'a>(v: &'a Value, k: &str) -> &'a str {
     v[k].as_str().unwrap_or("")
@@ -164,74 +144,43 @@ fn add(line: &str, suffix: &str, out: &mut f64) -> bool {
     }
 }
 fn stat(m: &mut Mods, local: &mut Local, k: &str, v: f64) -> bool {
+    if m.mana_recovery.typed(k, v) || m.energy_shield.typed(k, v) || m.spirit_efficiency.typed(k, v)
+    {
+        return true;
+    }
+    if (-1_000_000.0..=1_000_000.0).contains(&v)
+        && v.fract() == 0.0
+        && m.primary.typed_attribute(k, v as i64)
+    {
+        return true;
+    }
     let out = match k {
-        "additional_strength" => &mut m.str_,
-        "additional_intelligence" => &mut m.int,
-        "additional_all_attributes" => {
-            m.str_ += v;
-            m.int += v;
-            return true;
-        }
         "base_maximum_mana" => &mut m.mana,
         "base_maximum_life" => &mut m.life,
-        "base_maximum_energy_shield" => &mut m.es,
         "maximum_mana_+%" => &mut m.mana_inc,
         "maximum_life_+%" => &mut m.life_inc,
-        "maximum_energy_shield_+%" => &mut m.es_inc,
         "base_spirit_from_equipment" | "base_maximum_spirit" | "base_spirit" => &mut m.spirit,
         "spirit_+%" => &mut m.spirit_inc,
-        "local_energy_shield" => &mut local.es,
-        "local_energy_shield_+%"
-        | "local_armour_and_energy_shield_+%"
-        | "local_evasion_and_energy_shield_+%"
-        | "local_armour_and_evasion_and_energy_shield_+%" => &mut local.es_inc,
         "local_spirit_+%" => &mut local.spirit_inc,
-        "global_armour_evasion_energy_shield_+%" => &mut m.es_inc,
-        "mana_regeneration_rate_+%"
-        | "life_and_mana_regeneration_rate_+%"
-        | "player_and_minion_mana_regeneration_rate_+%" => &mut m.mana_regen_inc,
-        "base_mana_regeneration_rate_per_minute" => {
-            m.mana_regen_flat += v / 60.;
-            return true;
-        }
-        "base_mana_regeneration_rate_per_minute_%" => {
-            m.mana_regen_pct += v / 60.;
-            return true;
-        }
-        "base_energy_shield_regeneration_rate_per_minute" => {
-            m.es_regen_flat += v / 60.;
-            return true;
-        }
-        "base_energy_shield_regeneration_rate_per_minute_%" => {
-            m.es_regen_pct += v / 60.;
-            return true;
-        }
-        "mana_recovery_rate_+%" => &mut m.mana_recovery,
-        "energy_shield_recharge_rate_+%" => &mut m.es_recharge,
-        "energy_shield_recovery_rate_+%" => &mut m.es_recovery,
-        "energy_shield_regeneration_rate_+%" => &mut m.es_regen_inc,
-        "energy_shield_delay_-%" => &mut m.es_delay,
         "minion_skill_gem_level_+" => &mut m.minion_levels,
         "flask_mana_to_recover_+%" | "flask_life_and_mana_to_recover_+%" => &mut m.flask_amount,
         "flask_mana_recovery_rate_+%" => &mut m.flask_mana_rate,
         "flask_recovery_rate_+%" => &mut m.flask_rate,
         "flask_effect_+%" | "flask_effect_on_you_+%" => &mut m.flask_effect,
-        "reservation_efficiency_+%_of_minion_skills" => &mut m.minion_eff,
-        "base_spirit_reservation_efficiency_+%" => &mut m.all_eff,
         _ => return false,
     };
     *out += v;
     true
 }
 fn passive(m: &mut Mods, line: &str) -> bool {
+    if m.mana_recovery.passive(line)
+        || m.primary.passive_attributes(line)
+        || m.energy_shield.passive(line)
+        || m.spirit_efficiency.passive(line)
+    {
+        return true;
+    }
     let flags = match line {
-        "No inherent Mana Regeneration" => Some(&mut m.no_mana_base),
-        "You cannot Regenerate Mana" | "Cannot Regenerate Mana" => Some(&mut m.no_mana_regen),
-        "Energy Shield does not Recharge"
-        | "Life Recharges instead of Energy Shield"
-        | "You cannot gain Energy Shield" => Some(&mut m.no_es_recharge),
-        "You cannot Recover Energy Shield from Regeneration"
-        | "You cannot Regenerate Energy Shield" => Some(&mut m.no_es_regen),
         "You have no Spirit" => Some(&mut m.no_spirit),
         "Gain no inherent bonus from Intelligence" => Some(&mut m.no_int),
         _ => None,
@@ -244,51 +193,11 @@ fn passive(m: &mut Mods, line: &str) -> bool {
        let (Ok(a),Some(b))=(a.parse::<f64>(),b.strip_suffix('%').and_then(|b|b.parse::<f64>().ok())){
         m.regen_from_minions=Some((a,b));return true;
     }
-    if inc(line, "Mana Regeneration Rate", &mut m.mana_regen_inc)
-        || inc(
-            line,
-            "Life and Mana Regeneration Rate",
-            &mut m.mana_regen_inc,
-        )
-    {
-        return true;
-    }
-    inc(line, "maximum Energy Shield", &mut m.es_inc)
-        || inc(line, "maximum Mana", &mut m.mana_inc)
+    inc(line, "maximum Mana", &mut m.mana_inc)
         || inc(line, "maximum Life", &mut m.life_inc)
-        || inc(line, "Strength", &mut m.str_inc)
-        || inc(line, "Intelligence", &mut m.int_inc)
         || inc(line, "Spirit", &mut m.spirit_inc)
-        || inc(
-            line,
-            "Reservation Efficiency of Minion Skills",
-            &mut m.minion_eff,
-        )
-        || inc(
-            line,
-            "Reservation Efficiency of Skills which create Undead Minions",
-            &mut m.undead_eff,
-        )
-        || inc(line, "Reservation Efficiency of Skills", &mut m.all_eff)
-        || inc(line, "Energy Shield Recharge Rate", &mut m.es_recharge)
-        || inc(line, "Energy Shield Recovery Rate", &mut m.es_recovery)
-        || inc(line, "Energy Shield Regeneration Rate", &mut m.es_regen_inc)
-        || inc(line, "Mana Recovery Rate", &mut m.mana_recovery)
-        || add(
-            line,
-            "% faster start of Energy Shield Recharge",
-            &mut m.es_delay,
-        )
-        || add(
-            line,
-            " seconds to base Energy Shield Recharge Delay",
-            &mut m.es_delay_flat,
-        )
-        || add(line, " to Intelligence", &mut m.int)
-        || add(line, " to Strength", &mut m.str_)
         || add(line, " to maximum Life", &mut m.life)
         || add(line, " to maximum Mana", &mut m.mana)
-        || add(line, " to maximum Energy Shield", &mut m.es)
         || add(line, " to Spirit", &mut m.spirit)
         || add(line, " to Level of all Minion Skills", &mut m.minion_levels)
 }
@@ -342,7 +251,7 @@ fn flask_recovery(m: &Mods, item: &Value, high: bool) -> Option<f64> {
             * factor(m.flask_rate)
             * factor(m.flask_mana_rate)
             * factor(m.flask_effect)
-            * factor(m.mana_recovery),
+            * factor(m.mana_recovery.recovery_rate),
         1,
     ))
 }
@@ -369,24 +278,25 @@ fn rates(
     campaign: super::campaign::Totals,
     high: bool,
 ) -> Result<Rates, &'static str> {
-    let lv = b["level"]
+    let base = b["level"]
         .as_u64()
-        .filter(|v| (1..=100).contains(v))
-        .ok_or("Enter a character level from 1 to 100")? as f64;
+        .and_then(|n| u8::try_from(n).ok())
+        .and_then(crate::character_level::base_pools)
+        .ok_or("Enter a character level from 1 to 100")?;
     let items = b["items"].as_array().ok_or("Missing equipment")?;
     let tree = b["tree"].as_array().ok_or("Missing passive tree")?;
     let mut m = Mods {
-        str_: 7.,
-        int: 15.,
-        mana: 30. + 4. * lv,
-        life: 16. + 12. * lv + campaign.maximum_life_flat as f64,
+        primary: crate::character_stats::Modifiers {
+            flat: std::array::from_fn(|i| [7, 7, 15][i] + campaign.attributes[i]),
+            ..Default::default()
+        },
+        mana: base.mana as f64,
+        life: base.life as f64 + campaign.maximum_life_flat as f64,
         life_inc: campaign.maximum_life_increased as f64,
         mana_inc: campaign.maximum_mana_increased as f64,
-        mana_regen_inc: campaign.mana_regeneration_increased as f64,
         ..Mods::default()
     };
-    m.str_ += campaign.attributes[0] as f64;
-    m.int += campaign.attributes[2] as f64;
+    m.mana_recovery.increased = campaign.mana_regeneration_increased as f64;
     m.spirit += campaign.spirit as f64;
     let mut sources = campaign_resource_sources(campaign);
     if campaign.spirit != 0 || campaign.attributes != [0; 3] {
@@ -395,6 +305,7 @@ fn rates(
             campaign.spirit, campaign.attributes[0], campaign.attributes[2]
         ));
     }
+    let mut applied_passives = crate::passive_coverage::Applied::new();
     let mut seen = BTreeSet::new();
     let attr_source = "passive-tree/Demon-Magus-Endgame-Plant-Magus.json";
     let confirmed_attribute_source = b["passive_route_edited"] != true
@@ -419,19 +330,22 @@ fn rates(
                 .into_iter()
                 .flatten()
                 .filter_map(Value::as_str)
-                .find_map(|l| flat(l, " to any Attribute"))
+                .find_map(|line| {
+                    line.strip_prefix('+')?
+                        .strip_suffix(" to any Attribute")?
+                        .parse::<i64>()
+                        .ok()
+                })
+                .filter(|value| (1..=1000).contains(value))
                 .ok_or("Missing generic attribute stat")?;
-            match a {
-                "Strength" => m.str_ += value,
-                "Intelligence" => m.int += value,
-                "Dexterity" => {}
-                _ => return Err("Unknown attribute choice"),
-            };
+            let index = crate::character_stats::attr(&a.to_ascii_lowercase())
+                .ok_or("Unknown attribute choice")?;
+            m.primary.flat[index] += value;
         }
         match id {
-            "36564" => m.beidat[0] = true,
-            "24039" => m.beidat[1] = true,
-            "46644" => m.beidat[2] = true,
+            crate::BEIDATS_GAZE_PASSIVE => m.beidat[0] = true,
+            energy_shield::BEIDATS_HAND_PASSIVE => m.beidat[1] = true,
+            crate::spirit::BEIDATS_WILL_PASSIVE => m.beidat[2] = true,
             _ => {}
         }
         for l in n["stats"]
@@ -441,7 +355,13 @@ fn rates(
             .filter_map(Value::as_str)
             .flat_map(str::lines)
         {
-            if passive(&mut m, l) {
+            let derived = crate::passive_coverage::mana_from_life_line(id, l)
+                || energy_shield::life_conversion_line(id, l)
+                || (id == crate::spirit::BEIDATS_WILL_PASSIVE
+                    && l.trim()
+                        .eq_ignore_ascii_case("+1 to Maximum Spirit per 25 Maximum Life"));
+            if derived || passive(&mut m, l) {
+                crate::passive_coverage::record(&mut applied_passives, id, l);
                 sources.push(format!("{}: {l}", text(n, "name")));
             }
         }
@@ -454,7 +374,7 @@ fn rates(
         }
         let p = &item["properties"];
         let mut local = Local {
-            es: prop(p, "energy_shield", high) + prop(p, "Energy Shield", high),
+            energy_shield: ItemShield::from_item(item, high)?,
             spirit: prop(p, "spirit", high),
             ..Local::default()
         };
@@ -467,7 +387,7 @@ fn rates(
         {
             if let Some(code) = s[2].as_str()
                 && let Some(n) = s[usize::from(high)].as_f64()
-                && stat(&mut m, &mut local, code, n)
+                && (local.energy_shield.apply(code, n)? || stat(&mut m, &mut local, code, n))
             {
                 sources.push(format!("{name}: base implicit {code} {n}"));
             }
@@ -478,12 +398,12 @@ fn rates(
         {
             let k = s[0].as_str().ok_or("Invalid item stat ID")?;
             let v = s[1].as_f64().ok_or("Invalid item stat roll")?;
-            if stat(&mut m, &mut local, k, v) {
+            if local.energy_shield.apply(k, v)? || stat(&mut m, &mut local, k, v) {
                 sources.push(format!("{name}: {}", s[2].as_str().unwrap_or(k)));
             }
         }
-        m.es += floor(local.es * factor(local.es_inc));
-        m.spirit += floor(local.spirit * factor(local.spirit_inc));
+        m.energy_shield.item_total_and_flat += local.energy_shield.total();
+        m.spirit += crate::spirit::local_pool(local.spirit, local.spirit_inc);
         // Ullr's exact captured header already includes local ES from affixes and sockets.
         // Only read its reservation modifier here: its Life/Mana are structured rolls above.
         if id == "unique:110" {
@@ -493,11 +413,7 @@ fn rates(
                 .flatten()
                 .filter_map(Value::as_str)
             {
-                if inc(
-                    l,
-                    "Reservation Efficiency of Skills which create Undead Minions",
-                    &mut m.undead_eff,
-                ) {
+                if m.spirit_efficiency.passive(l) {
                     sources.push(format!("{name}: {l}"));
                 }
             }
@@ -525,20 +441,25 @@ fn rates(
             }
         }
     }
-    let int = floor(m.int * factor(m.int_inc));
-    let life = floor((m.life + floor(m.str_ * factor(m.str_inc)) * 2.) * factor(m.life_inc));
-    let mana = floor(
-        (m.mana
-            + if m.no_int { 0. } else { int * 2. }
-            + if m.beidat[0] { floor(life / 6.) } else { 0. })
-            * factor(m.mana_inc),
-    );
-    let es = floor((m.es + if m.beidat[1] { floor(life / 8.) } else { 0. }) * factor(m.es_inc));
-    let spirit = if m.no_spirit {
-        0.
-    } else {
-        floor((m.spirit + if m.beidat[2] { floor(life / 25.) } else { 0. }) * factor(m.spirit_inc))
-    };
+    let attrs = crate::character_stats::project([m.primary; 2]).attributes;
+    let int = attrs[2][0] as f64;
+    let (life, mana) = crate::character_level::maximum(crate::character_level::MaximumInput {
+        flat_life: m.life,
+        flat_mana: m.mana,
+        strength: attrs[0][0],
+        intelligence: attrs[2][0],
+        increased_life: m.life_inc,
+        increased_mana: m.mana_inc,
+        suppress_intelligence_mana: m.no_int,
+        mana_from_one_sixth_of_life: m.beidat[0],
+    });
+    let shield = m
+        .energy_shield
+        .evaluate(energy_shield::life_conversion(m.beidat[1], Some(life)))
+        .ok_or("Recorded Life is required for Energy Shield conversion.")?;
+    let spirit =
+        crate::spirit::total_pool(m.spirit, m.spirit_inc, m.no_spirit, m.beidat[2], Some(life))
+            .ok_or("Recorded Life is required for Spirit conversion.")?;
     let presence = m.regen_from_minions.map_or(0., |(each, cap)| {
         o.nearby_minions
             .map_or(if high { cap } else { 0. }, |n| (n as f64 * each).min(cap))
@@ -558,38 +479,9 @@ fn rates(
             "Selected Clarity active: +{clarity}% Mana regeneration"
         ));
     }
-    let mana_base = (mana * ((if m.no_mana_base { 0. } else { 4. }) + m.mana_regen_pct) / 100.
-        + m.mana_regen_flat
-        + life * m.mana_from_life / 100.)
-        .max(0.);
-    let mana_regen = if m.no_mana_regen {
-        0.
-    } else {
-        round(
-            mana_base * factor(m.mana_regen_inc + presence + clarity) * factor(m.mana_recovery),
-            1,
-        )
-    };
-    let es_recharge = if m.no_es_recharge {
-        0.
-    } else {
-        round(
-            es * 0.125 * factor(m.es_recharge) * factor(m.es_recovery),
-            1,
-        )
-    };
-    let es_delay = (!m.no_es_recharge && es > 0. && factor(m.es_delay) > 0.)
-        .then(|| round((4. + m.es_delay_flat).max(0.) / factor(m.es_delay), 2));
-    let es_regen = if m.no_es_regen {
-        0.
-    } else {
-        round(
-            (es * m.es_regen_pct / 100. + m.es_regen_flat)
-                * factor(m.es_regen_inc)
-                * factor(m.es_recovery),
-            1,
-        )
-    };
+    let mana_regen =
+        m.mana_recovery
+            .per_second(mana, life * m.mana_from_life / 100.0, presence + clarity);
     let flask = items
         .iter()
         .find(|i| i["slot"] == "mana")
@@ -598,18 +490,17 @@ fn rates(
         int,
         life,
         mana,
-        es,
+        es: shield.maximum,
         spirit,
         mana_regen,
-        es_recharge,
-        es_delay,
-        es_regen,
+        es_recharge: shield.recharge,
+        es_delay: shield.delay,
+        es_regen: shield.regeneration,
         flask,
         minion_levels: m.minion_levels,
-        minion_eff: m.minion_eff,
-        undead_eff: m.undead_eff,
-        all_eff: m.all_eff,
+        spirit_efficiency: m.spirit_efficiency,
         sources,
+        applied_passives,
     })
 }
 use std::collections::BTreeSet;
@@ -714,14 +605,11 @@ pub fn evaluate_with_campaign(
             .as_u64()
             .or_else(|| row["count"].as_u64())
             .unwrap_or(1);
-        let eff = lo.all_eff
-            + if tag(g, "Minion") { lo.minion_eff } else { 0. }
-            + if tag(g, "CreatesUndeadMinion") {
-                lo.undead_eff
-            } else {
-                0.
-            };
-        let reserved_each = round(base * 100. / (100. + eff.max(-99.)), 0).max(0.);
+        let eff = lo
+            .spirit_efficiency
+            .applied(tag(g, "Minion"), tag(g, "CreatesUndeadMinion"));
+        let reserved_each =
+            crate::spirit::reserved_each(base, eff).ok_or("Invalid reservation input.")?;
         base_total += base * count as f64;
         spent += reserved_each * count as f64;
         reservations.push(Reservation {
@@ -732,11 +620,7 @@ pub fn evaluate_with_campaign(
             reserved_each,
         });
     }
-    if lo.mana != hi.mana
-        || lo.spirit != hi.spirit
-        || lo.all_eff != hi.all_eff
-        || lo.minion_eff != hi.minion_eff
-        || lo.undead_eff != hi.undead_eff
+    if lo.mana != hi.mana || lo.spirit != hi.spirit || lo.spirit_efficiency != hi.spirit_efficiency
     {
         return Err(
             "Variable Mana/Spirit pools or reservation efficiency are outside the checked layer",
@@ -750,7 +634,8 @@ pub fn evaluate_with_campaign(
         intelligence: lo.int,
         spirit_total: lo.spirit,
         spirit_reserved: spent,
-        spirit_unreserved: lo.spirit - spent,
+        spirit_unreserved: crate::spirit::remaining(Some(lo.spirit), spent, true)
+            .ok_or("Spirit balance is unavailable.")?,
         known_base_reservation: base_total,
         mana_regen: ordered(lo.mana_regen, hi.mana_regen),
         mana_flask: lo.flask.zip(hi.flask).map(|(a, b)| ordered(a, b)),
@@ -759,6 +644,7 @@ pub fn evaluate_with_campaign(
         es_regen: ordered(lo.es_regen, hi.es_regen),
         reservations,
         sources: lo.sources,
+        applied_passives: lo.applied_passives,
     })
 }
 

@@ -15,6 +15,7 @@ pub struct Cost {
 
 #[derive(Clone, Debug)]
 pub struct Action {
+    pub id: String,
     pub name: String,
     pub costs: Vec<Cost>,
     pub spirit: Option<f64>,
@@ -153,6 +154,38 @@ fn support_mods(report: &mut Report, links: Option<&[Support<'_>]>) -> Mods {
     mods
 }
 
+/// Exact upfront Mana for an action with verified active scoped modifiers.
+pub(crate) fn upfront_mana(
+    base: f64,
+    links: Option<&[Support<'_>]>,
+    less: f64,
+    efficiency: f64,
+) -> Option<(f64, Vec<String>)> {
+    let mut report = Report::default();
+    let mods = support_mods(&mut report, Some(links?));
+    if !report.unavailable_cost.is_empty() || 1. + (efficiency + mods.mana_efficiency) / 100. <= 0.
+    {
+        return None;
+    }
+    let paid = crate::hit_rules::flat_mana(
+        base,
+        mods.multiplier?,
+        mods.less? * less,
+        efficiency + mods.mana_efficiency,
+    );
+    Some((paid, report.sources))
+}
+
+pub fn reserves_spirit(effect: &Value) -> bool {
+    effect["types"]
+        .as_array()
+        .is_some_and(|t| t.iter().any(|k| k == "HasReservation"))
+        || !effect["static"]["reservations"]["spirit"].is_null()
+        || effect["levels"].as_object().is_some_and(|rows| {
+            rows.values()
+                .any(|row| !row["reservations"]["spirit"].is_null())
+        })
+}
 pub fn evaluate(detail: &Value, level: Option<u64>, links: Option<&[Support<'_>]>) -> Report {
     let mut report = Report::default();
     let mods = support_mods(&mut report, links);
@@ -184,11 +217,12 @@ pub fn evaluate(detail: &Value, level: Option<u64>, links: Option<&[Support<'_>]
                         || mods.less != Some(1.0)
                         || mods.mana_efficiency != 0.))
                     .then(|| {
-                        let mult =
-                            (mods.multiplier.unwrap_or(1.0) * 10_000. + 1e-8).floor() / 10_000.;
-                        let multiplied = (base * mult + 1e-8).floor();
-                        let paid = (multiplied * mods.less.unwrap_or(1.0) - 1e-8).ceil();
-                        (paid / (1. + mods.mana_efficiency / 100.)).round()
+                        crate::hit_rules::flat_mana(
+                            base,
+                            mods.multiplier.unwrap_or(1.0),
+                            mods.less.unwrap_or(1.0),
+                            mods.mana_efficiency,
+                        )
                     });
                 Some(Cost {
                     key: key.clone(),
@@ -205,6 +239,7 @@ pub fn evaluate(detail: &Value, level: Option<u64>, links: Option<&[Support<'_>]
             .as_array()
             .is_some_and(|types| types.iter().any(|t| t == "MultipleReservation"));
         report.actions.push(Action {
+            id: effect["id"].as_str().unwrap_or("").into(),
             name: name.into(),
             costs,
             spirit,

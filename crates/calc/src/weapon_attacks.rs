@@ -295,6 +295,7 @@ pub(super) fn evaluate_with_rank(
         ));
     }
     let mut r = SkillReport {
+        group_id: String::new(),
         name: name.into(),
         actor: Actor::Player,
         effective_level: level,

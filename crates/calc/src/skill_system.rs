@@ -183,6 +183,55 @@ fn damage_type(t: DamageType) -> skill_modifiers::DamageType {
     }
 }
 
+/// A complete calculation for one exact gem and its selected build inputs.
+pub struct GroupReport {
+    pub catalog: Report,
+    pub damage: Result<crate::damage::SkillReport, &'static str>,
+}
+
+impl GroupReport {
+    pub fn prefers_catalog(&self) -> bool {
+        use crate::damage::{Actor, Basis};
+        !self.catalog.parts.is_empty()
+            && self.damage.as_ref().map_or_else(
+                |_| true,
+                |report| {
+                    report.group_id != "Metadata/Items/Gems/SkillGemBladePlunge"
+                        && report.actor != Actor::Minion
+                        && report
+                            .parts
+                            .iter()
+                            .all(|part| part.kind == Basis::BaseReference)
+                },
+            )
+    }
+}
+
+pub fn evaluate_group(skill_id: &str, input: Input<'_>) -> GroupReport {
+    let catalog = evaluate(Input { ..input });
+    let support_ids = input
+        .links
+        .into_iter()
+        .flatten()
+        .map(|link| link.id.to_owned())
+        .collect::<Vec<_>>();
+    let mut damage = crate::damage::draft_with_build_effects(
+        skill_id,
+        Some(input.base),
+        &support_ids,
+        Some(input.detail),
+        input.equipment,
+        crate::damage::DraftEffects {
+            passive_hits: input.passives,
+            rank: Some(&catalog.rank),
+        },
+    );
+    if let Ok(report) = &mut damage {
+        crate::damage::apply_checked_action_costs(report, &input);
+    }
+    GroupReport { catalog, damage }
+}
+
 pub fn evaluate(input: Input<'_>) -> Report {
     let rank = rank(&input);
     let mut parts = Vec::new();
@@ -198,11 +247,22 @@ pub fn evaluate(input: Input<'_>) -> Report {
                 for amount in component.damage {
                     let passive_hit_subtotal = match amount {
                         IntrinsicDamage::Hit { element, low, high } if player_spell => {
-                            let multiplier = input.passives.spell_multiplier(damage_type(element));
-                            (multiplier != 1.).then_some([
-                                (low * multiplier).round(),
-                                (high * multiplier).round(),
-                            ])
+                            let multiplier = input.passives.scoped_spell_multiplier(
+                                damage_type(element),
+                                has("Plant"),
+                                // An action can contain alternative components with
+                                // different area scope. Do not copy its Area tag.
+                                false,
+                            );
+                            (multiplier != 1.).then_some(
+                                crate::hit_rules::Component {
+                                    share: 1.,
+                                    increased_multiplier: multiplier,
+                                    more: 1.,
+                                    maximum_only: 1.,
+                                }
+                                .hit([low, high]),
+                            )
                         }
                         _ => None,
                     };

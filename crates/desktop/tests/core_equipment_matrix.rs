@@ -86,6 +86,7 @@ fn character_stats_are_independent_of_build_and_slot_count() {
                         unassigned: 0,
                         ordinary: &[],
                         campaign,
+                        mana_from_one_sixth_of_life: false,
                         gear: &gear,
                     })
                     .unwrap_or_else(|e| {

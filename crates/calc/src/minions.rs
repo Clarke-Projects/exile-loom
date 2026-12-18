@@ -111,6 +111,7 @@ impl DamageModifiers {
 }
 #[derive(Debug)]
 pub struct BasicAction {
+    pub gem_id: String,
     pub name: String,
     pub action: String,
     pub base_level: u64,
@@ -599,6 +600,7 @@ fn basic(
         .ok_or("Missing pinned basic-action critical chance")?
         * action_rate;
     Ok(BasicAction {
+        gem_id: text(g, "id").into(),
         name: text(row, "name").into(),
         action: text(r, "name").into(),
         base_level,

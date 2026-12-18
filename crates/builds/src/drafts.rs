@@ -12,6 +12,7 @@ pub mod item_sockets;
 pub mod patched_skill;
 pub mod rules;
 pub mod skill_slots;
+pub mod spirit_plan;
 
 const BASE_EXTENSIONS: &str = include_str!("../../../assets/preview/draft-base-extensions.json");
 fn verified_base_properties(base: &Entry, details: &Value) -> Value {
@@ -179,7 +180,7 @@ impl<'a> Catalog<'a> {
             "slot":slot,"id":item.id,"name":item.name,"baseName":base.name,
             "rarity":rarity,"category":base.category,"evidence":evidence,
             "properties":properties,"catalog_base_units":true,"requirements":base_d["requirements"],"catalog_art":item_d["art"],
-            "innate":innate,"lines":lines
+            "innate":innate,"lines":lines,"granted_skill_ids":base_d["grants"]
         });
         match kind {
             ItemKind::Unique => {
@@ -561,6 +562,7 @@ pub struct Workspace {
     pub(crate) ordinary_items: Vec<EquippedOrdinary>,
     pub(crate) item_sockets: Vec<item_sockets::Record>,
     pub(crate) bound_spectre: Option<String>,
+    pub(crate) spirit_plan: spirit_plan::Plan,
 }
 impl Default for Workspace {
     fn default() -> Self {
@@ -575,6 +577,7 @@ impl Default for Workspace {
             ordinary_items: Vec::new(),
             item_sockets: Vec::new(),
             bound_spectre: None,
+            spirit_plan: Default::default(),
         }
     }
 }
@@ -582,7 +585,8 @@ impl Workspace {
     /// Snapshot My loadout stores independently validated equipment and level.
     /// No part of this draft is substituted into the protected calculations.
     pub(super) fn validate_snapshot_equipment(&self) -> super::Result<()> {
-        if self.bound_spectre.is_some()
+        if !self.spirit_plan.is_empty()
+            || self.bound_spectre.is_some()
             || self.weapon_scope.is_some()
             || self.jewels.is_some()
             || self.scope_attributes.is_some()
@@ -601,13 +605,17 @@ impl Workspace {
             || self.scope_attributes.is_some()
             || !self.item_sockets.is_empty()
             || self.bound_spectre.is_some()
+            || !self.spirit_plan.is_empty()
         {
             let mut doc = json!({"schema":4,"level":self.level,"loadout":self.loadout.to_json(),
             "scope_attributes":self.scope_attributes.as_ref().map(|attrs|attrs.iter().map(|(id,a)|(id,a.name())).collect::<BTreeMap<_,_>>()),
             "weapon_scope":self.weapon_scope,"weapon_view":self.weapon_view.max(1),
             "swap_gear":self.swap_gear.as_ref().map(Draft::to_json),"jewels":self.jewels,
             "ordinary_items":self.ordinary_items.iter().map(|r|json!({"slot":r.slot.key(),"set":r.set,"item":r.document})).collect::<Vec<_>>()});
-            if !self.item_sockets.is_empty() || self.bound_spectre.is_some() {
+            if !self.item_sockets.is_empty()
+                || self.bound_spectre.is_some()
+                || !self.spirit_plan.is_empty()
+            {
                 doc["schema"] = json!(5);
                 doc["item_sockets"] = json!(
                     self.item_sockets
@@ -619,6 +627,11 @@ impl Workspace {
             if let Some(id) = &self.bound_spectre {
                 doc["schema"] = json!(6);
                 doc["bound_spectre"] = json!(id);
+            }
+            if !self.spirit_plan.is_empty() {
+                doc["schema"] = json!(7);
+                doc["bound_spectre"] = json!(self.bound_spectre);
+                doc["spirit_plan"] = spirit_plan::encode(&self.spirit_plan);
             }
             return doc;
         }
@@ -642,6 +655,7 @@ impl Workspace {
             4 => 9,
             5 => 10,
             6 => 11,
+            7 => 12,
             _ => return Err("Invalid loadout schema.".into()),
         };
         let keys = [
@@ -656,6 +670,7 @@ impl Workspace {
             "scope_attributes",
             "item_sockets",
             "bound_spectre",
+            "spirit_plan",
         ];
         if v.as_object()
             .is_none_or(|o| o.len() != fields || keys[..fields].iter().any(|k| !o.contains_key(*k)))
@@ -832,6 +847,7 @@ impl Workspace {
             ordinary_items,
             item_sockets: Vec::new(),
             bound_spectre: None,
+            spirit_plan: Default::default(),
         };
         if schema >= 5 {
             let rows = v["item_sockets"]
@@ -844,11 +860,15 @@ impl Workspace {
             workspace.validate_item_sockets(&rows, &Catalog::new(p))?;
             workspace.item_sockets = rows;
         }
-        if schema == 6 {
+        if schema == 6 || (schema == 7 && !v["bound_spectre"].is_null()) {
             let id = v["bound_spectre"]
                 .as_str()
                 .ok_or("Malformed bound Spectre ID.")?;
             workspace.set_bound_spectre(Some(id))?;
+        }
+        if schema == 7 {
+            workspace.spirit_plan =
+                spirit_plan::decode(&v["spirit_plan"], &workspace, &Catalog::new(p))?;
         }
         Ok(workspace)
     }
@@ -869,12 +889,16 @@ impl Workspace {
                 return Err("This exact monster ID is not in the pinned Spectre catalogue.".into());
             }
         }
+        if self.bound_spectre.as_deref() != candidate {
+            self.spirit_plan.retain(|(_, id), _| id != BIND_SPECTRE);
+        }
         self.bound_spectre = candidate.map(str::to_owned);
         Ok(())
     }
     pub fn remove_skill(&mut self, index: usize, r: &Catalog<'_>) -> super::Result<()> {
         self.loadout = self.loadout.remove_skill_group(index, r)?;
         self.clear_orphan_spectre();
+        self.clear_orphan_reservations();
         Ok(())
     }
     fn clear_orphan_spectre(&mut self) {
@@ -1021,6 +1045,7 @@ mod crafted_tests {
                 unassigned: 0,
                 ordinary: &[],
                 campaign: Default::default(),
+                mana_from_one_sixth_of_life: false,
                 gear,
             })
             .unwrap()

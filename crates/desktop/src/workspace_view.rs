@@ -169,28 +169,34 @@ impl Controller {
             .ok()?;
         Some((b.shared_tree_points, b.per_weapon_set_limit))
     }
+    fn active_passives(
+        &self,
+        draft: &Workspace,
+        saved: &passives::RouteState,
+    ) -> Result<std::collections::BTreeSet<String>> {
+        let Some(scope) = &draft.weapon_scope else {
+            return Ok(saved.all_allocated());
+        };
+        let graph = self.weapon_graph()?;
+        let routes = passives::weapon_sets::WeaponRoutes::from_json(scope, &graph)?;
+        let set = if draft.weapon_view == 2 {
+            passives::weapon_sets::Set::II
+        } else {
+            passives::weapon_sets::Set::I
+        };
+        Ok(routes
+            .active(set)
+            .into_iter()
+            .chain(saved.ascendancy.iter().map(String::as_str))
+            .map(str::to_owned)
+            .collect())
+    }
+
     pub(crate) fn skill_modifiers(
         &self,
         draft: &Workspace,
     ) -> Result<calc::skill_modifiers::HitModifiers> {
-        let saved = self.ordinary()?;
-        let active = if let Some(scope) = &draft.weapon_scope {
-            let g = self.weapon_graph()?;
-            let routes = passives::weapon_sets::WeaponRoutes::from_json(scope, &g)?;
-            let set = if draft.weapon_view == 2 {
-                passives::weapon_sets::Set::II
-            } else {
-                passives::weapon_sets::Set::I
-            };
-            routes
-                .active(set)
-                .into_iter()
-                .chain(saved.ascendancy.iter().map(String::as_str))
-                .map(str::to_owned)
-                .collect()
-        } else {
-            saved.all_allocated()
-        };
+        let active = self.active_passives(draft, &self.ordinary()?)?;
         if active.is_empty() {
             return Ok(Default::default());
         }
@@ -205,9 +211,12 @@ impl Controller {
                 .filter_map(Value::as_str)
                 .map(crate::clean_game_text)
                 .collect::<Vec<_>>();
-            rows.push((node.name.clone(), lines));
+            rows.push((node.id.clone(), node.name.clone(), lines));
         }
-        Ok(calc::skill_modifiers::HitModifiers::from_passives(&rows))
+        Ok(calc::skill_modifiers::HitModifiers::from_allocated(
+            rows.iter()
+                .map(|(id, name, lines)| (id.as_str(), name.as_str(), lines.as_slice())),
+        ))
     }
     pub fn snapshot(&self) -> Workspace {
         self.workspace.borrow().clone()
@@ -273,6 +282,14 @@ fn draft_report(
     ctrl: &Controller,
     set: Option<u8>,
 ) -> Result<calc::draft_sheet::Sheet> {
+    draft_character(build, ctrl, set).map(|(sheet, _)| sheet)
+}
+
+fn draft_character(
+    build: &Build,
+    ctrl: &Controller,
+    set: Option<u8>,
+) -> Result<(calc::draft_sheet::Sheet, app_core::spirit_budget::Budget)> {
     let base = ctrl.base_attributes()?;
     let mut w = ctrl.snapshot();
     if let Some(set) = set {
@@ -286,23 +303,11 @@ fn draft_report(
         .map(|(_, x)| passives::RouteState::from_json(&x))
         .transpose()?
         .unwrap_or_default();
-    let (active, chosen, unassigned, route_label) = if let Some(routes) = w.weapon_scope.as_ref() {
-        let wg = ctrl.weapon_graph()?;
-        let paths = passives::weapon_sets::WeaponRoutes::from_json(routes, &wg)?;
-        let set = if w.weapon_view == 2 {
-            passives::weapon_sets::Set::II
-        } else {
-            passives::weapon_sets::Set::I
-        };
-        let ids = paths
-            .active(set)
-            .into_iter()
-            .chain(saved.ascendancy.iter().map(String::as_str))
-            .map(str::to_owned)
-            .collect::<std::collections::BTreeSet<_>>();
+    let active = ctrl.active_passives(&w, &saved)?;
+    let (chosen, unassigned, route_label) = if w.weapon_scope.is_some() {
         let mut selected = [0u64; 3];
         let mut blank = 0;
-        for id in &ids {
+        for id in &active {
             if let Some(n) = graph.attribute_point_value(id) {
                 if let Some(a) = w
                     .scope_attributes
@@ -321,7 +326,6 @@ fn draft_report(
             }
         }
         (
-            ids,
             selected,
             blank,
             Some(if w.weapon_view == 2 {
@@ -332,12 +336,21 @@ fn draft_report(
         )
     } else {
         let (totals, unknown) = graph.attributes(&saved).map_err(|e| e.note())?;
-        (saved.all_allocated(), totals, unknown, None)
+        (totals, unknown, None)
+    };
+    let attribute_choices = if w.weapon_scope.is_some() {
+        w.scope_attributes.as_ref().unwrap_or(&saved.attributes)
+    } else {
+        &saved.attributes
     };
     let ordinary = data
         .nodes
         .iter()
-        .filter(|n| active.contains(&n.id) && graph.attribute_point_value(&n.id).is_none())
+        .filter(|n| {
+            active.contains(&n.id)
+                && (graph.attribute_point_value(&n.id).is_none()
+                    || !attribute_choices.contains_key(&n.id))
+        })
         .filter_map(|n| {
             let raw: Value = serde_json::from_str(&n.raw).ok()?;
             let rows = raw["stats"]
@@ -347,7 +360,11 @@ fn draft_report(
                 .filter_map(Value::as_str)
                 .map(crate::clean_game_text)
                 .collect::<Vec<_>>();
-            Some((n.name.clone(), rows))
+            Some(calc::draft_sheet::PassiveInput {
+                id: n.id.clone(),
+                name: n.name.clone(),
+                stats: rows,
+            })
         })
         .collect::<Vec<_>>();
     let campaign = ctrl
@@ -364,6 +381,7 @@ fn draft_report(
         unassigned,
         ordinary: &ordinary,
         campaign,
+        mana_from_one_sixth_of_life: active.contains(calc::BEIDATS_GAZE_PASSIVE),
         gear: &items,
     })?;
     if let Some(scope) = route_label {
@@ -371,7 +389,25 @@ fn draft_report(
             "Active shared + {scope} route. Nodes from the other set are not counted."
         ));
     }
-    Ok(result)
+    let unknown_grant = ordinary.iter().flat_map(|node| &node.stats).any(|line| {
+        let lower = line.to_ascii_lowercase();
+        lower.contains("grants skill") || lower.contains("grants the skill")
+    });
+    let passives = calc::skill_modifiers::HitModifiers::from_passives(
+        &ordinary
+            .iter()
+            .map(|row| (row.name.clone(), row.stats.clone()))
+            .collect::<Vec<_>>(),
+    );
+    let budget = app_core::spirit_budget::draft_budget(
+        &w,
+        &ctrl.release,
+        &items,
+        &passives,
+        &result,
+        unknown_grant,
+    );
+    Ok((result, budget))
 }
 
 mod draft_overview;

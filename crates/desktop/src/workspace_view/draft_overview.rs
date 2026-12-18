@@ -1,6 +1,6 @@
 //! Editable-build content inside the same responsive Overview as saved plans.
 //! It displays only the selected workspace's evidence and verified sheet.
-use super::{Controller, draft_report, note, replace, styled, success, target_items, tool};
+use super::{Controller, draft_character, note, replace, styled, success, target_items, tool};
 use crate::{
     build_view::{
         chapter, connect_anchor, gear_panel_portrait, number, sourced_stat, stat_lines, stats_core,
@@ -39,8 +39,9 @@ pub(super) fn known_sheet(build: &Build, ctrl: &Controller) -> gtk::Box {
         crate::passive_view::profile_portrait(ctrl.release(), &build.class, &build.ascendancy),
     );
     b.set_widget_name("overview-character-stats");
-    let report = draft_report(build, ctrl, None);
-    let r = report.as_ref().ok();
+    let report = draft_character(build, ctrl, None);
+    let r = report.as_ref().ok().map(|(sheet, _)| sheet);
+    let budget = report.as_ref().ok().map(|(_, budget)| budget);
     let evidence = r.map(|r| r.sources.as_slice()).unwrap_or_default();
     let base_attributes = ctrl.base_attributes().ok();
     let stat = |name, value: &str, css, mut lines: Vec<String>, fallback: &str| {
@@ -127,6 +128,76 @@ pub(super) fn known_sheet(build: &Build, ctrl: &Controller) -> gtk::Box {
     } else {
         "Verified subtotal before unsupported effects."
     };
+    let rating = |name, armour: bool| {
+        let Some(defences) = r.map(|r| &r.defences) else {
+            return stat(
+                name,
+                "—",
+                "",
+                Vec::new(),
+                "Verified defence subtotal unavailable.",
+            );
+        };
+        match defences {
+            Ok(report) => {
+                let [low, high] = if armour {
+                    report.armour
+                } else {
+                    report.evasion
+                };
+                let value = if low == high {
+                    int(low)
+                } else {
+                    format!("{}–{}", int(low), int(high))
+                };
+                let mut lines = report
+                    .sources
+                    .iter()
+                    .filter(|row| (if armour { row.armour } else { row.evasion }) != [0; 2])
+                    .map(|row| format!("{}: {}", row.source, row.modifier))
+                    .collect::<Vec<_>>();
+                lines.extend(report.notes.iter().cloned());
+                stat(name, &value, "", lines, "")
+            }
+            Err(reason) => stat(
+                name,
+                "—",
+                "",
+                vec![format!("Verified defence subtotal unavailable: {reason}")],
+                "",
+            ),
+        }
+    };
+    let shield = r.and_then(|r| r.energy_shield.as_ref().ok());
+    let shield_stat = |name, values: Option<[f64; 2]>, precision, unit: &str| {
+        let value = values.map_or_else(
+            || "—".into(),
+            |[low, high]| {
+                let display = |n: f64| format!("{n:.precision$}");
+                if low == high {
+                    format!("{}{unit}", display(low))
+                } else {
+                    format!("{}–{}{unit}", display(low), display(high))
+                }
+            },
+        );
+        let lines = if let Some(report) = shield {
+            report
+                .sources
+                .iter()
+                .chain(&report.notes)
+                .cloned()
+                .collect::<Vec<_>>()
+        } else {
+            r.and_then(|s| s.energy_shield.as_ref().err())
+                .map_or_else(Vec::new, |why| {
+                    vec![format!(
+                        "Verified Energy Shield subtotal unavailable: {why}"
+                    )]
+                })
+        };
+        stat(name, &value, "", lines, "")
+    };
     let defence_basis = "Recorded item bases only; not final defences.";
     let spirit = defence(
         "Spirit",
@@ -142,12 +213,7 @@ pub(super) fn known_sheet(build: &Build, ctrl: &Controller) -> gtk::Box {
             &["life"],
             life_mana,
         ),
-        defence(
-            "Energy Shield",
-            base(2),
-            &["energy shield", "energy_shield"],
-            defence_basis,
-        ),
+        shield_stat("Energy Shield", shield.and_then(|s| s.maximum), 0, ""),
         defence(
             "Maximum Mana",
             pool(r.and_then(|r| r.known_mana)),
@@ -155,41 +221,101 @@ pub(super) fn known_sheet(build: &Build, ctrl: &Controller) -> gtk::Box {
             life_mana,
         ),
         spirit,
-        defence(
-            "Armour",
-            base(0),
-            &["armour"],
-            if r.is_some_and(|r| r.item_bases[0] == [0, 0]) {
-                ""
-            } else {
-                defence_basis
-            },
-        ),
-        defence("Evasion Rating", base(1), &["evasion"], defence_basis),
+        rating("Armour", true),
+        rating("Evasion Rating", false),
     ];
     let placeholder = |name, key| stat(name, "—", "", Vec::new(), key);
     let recovery = [
         {
-            let mut sources = stat_lines(evidence, &["mana regeneration", "mana_regeneration"]);
-            sources.push("Full Mana regeneration is not modeled for this workspace.".into());
-            stat("Mana regen", "—", "", sources, "")
+            let mut sources = stat_lines(
+                evidence,
+                &["mana regeneration", "mana_regeneration", "mana recovery"],
+            );
+            let mana_regen = r.and_then(|r| r.known_mana_regen);
+            if mana_regen.is_some() {
+                sources.push("Verified unconditional subtotal. Unmodeled Mana and conditional recovery effects are not included.".into());
+            } else {
+                sources
+                    .push("Record a level to show a verified Mana regeneration subtotal.".into());
+            }
+            let value = mana_regen.map_or_else(|| "—".into(), |n| format!("{n:.1}/s"));
+            let row = stat("Mana regen", &value, "", sources, "");
+            row.set_widget_name("overview-stat-mana-regen");
+            row
         },
-        placeholder(
-            "ES recharge",
-            "Energy Shield recharge is not modeled for this workspace.",
-        ),
-        placeholder("Recharge delay", ""),
+        shield_stat("ES recharge", shield.and_then(|s| s.recharge), 1, "/s"),
+        shield_stat("Recharge delay", shield.and_then(|s| s.delay), 2, " s"),
         placeholder(
             "Mana flask",
             "Mana flask recovery is not modeled for this workspace.",
         ),
     ];
-    let spirit_budget = [
-        placeholder("Modeled reservation", ""),
-        placeholder("Available Spirit", ""),
-    ];
+    let spirit_budget = if let Some(budget) = budget {
+        let sources = budget
+            .lines
+            .iter()
+            .chain(&budget.unresolved)
+            .cloned()
+            .collect::<Vec<_>>();
+        let reserved = budget.known_reserved.map_or_else(
+            || "—".into(),
+            |value| {
+                if budget.available.is_some() {
+                    format!("{value:.0}")
+                } else {
+                    format!("{value:.0} known")
+                }
+            },
+        );
+        let available = budget
+            .available
+            .map_or_else(|| "—".into(), |value| format!("{value:.0}"));
+        let reservation_row = stat(
+            "Modeled reservation",
+            &reserved,
+            "",
+            sources.clone(),
+            "Record which persistent skills are active.",
+        );
+        reservation_row.set_widget_name("overview-spirit-reserved");
+        let available_row = stat(
+            "Available Spirit",
+            &available,
+            "",
+            sources,
+            "Full Spirit balance requires verified inputs.",
+        );
+        available_row.set_widget_name("overview-spirit-available");
+        [reservation_row, available_row]
+    } else {
+        [
+            placeholder("Modeled reservation", ""),
+            placeholder("Available Spirit", ""),
+        ]
+    };
     let details = stats_detail_card();
-    details.append(&label("Recovery rates and Spirit reservation are not modeled for this workspace. The dashes do not mean zero."));
+    details.append(&label("Shows verified recovery subtotals and recorded Spirit reservations. Unknown inputs are not treated as zero."));
+    if let Some(budget) = budget {
+        details.append(&label("Record activation and any minion count in the Skill Gems inspector for this weapon set."));
+        for line in budget.lines.iter().chain(&budget.unresolved) {
+            details.append(&label(line));
+        }
+    }
+    if let Some(report) = shield {
+        if let Some([low, high]) = report.regeneration {
+            details.append(&label(&format!(
+                "Energy Shield regeneration: {}/s, separate from recharge.",
+                if low == high {
+                    format!("{low:.1}")
+                } else {
+                    format!("{low:.1}–{high:.1}")
+                }
+            )));
+        }
+        for source in report.sources.iter().chain(&report.notes) {
+            details.append(&label(source));
+        }
+    }
     if let Some(r) = r {
         for source in stat_lines(&r.sources, &["mana regeneration", "mana_regeneration"]) {
             details.append(&label(&source));
@@ -224,6 +350,9 @@ pub(super) fn known_sheet(build: &Build, ctrl: &Controller) -> gtk::Box {
         recovery,
         spirit_budget,
         &details,
+    ));
+    b.append(&crate::build_view::passive_coverage_panel(
+        r.map_or(&[], |report| report.omitted_passives.as_slice()),
     ));
     b
 }
@@ -607,6 +736,82 @@ mod stats_layout_tests {
 
     #[test]
     #[ignore = "requires a local GTK display"]
+    fn native_character_stats_names_unmodeled_allocated_necromantic_talisman() {
+        use calc::passive_coverage::NECROMANTIC_TALISMAN;
+        gtk::init().unwrap();
+        let db = Rc::new(builds::Store::memory().unwrap());
+        let release = catalog::default_release();
+        let build = db
+            .create("Coverage QA", "Witch", "Infernalist", false)
+            .unwrap();
+        let ctrl = Controller::open(&build, &release, db.clone(), Rc::new(|_| {})).unwrap();
+        let graph = ctrl.route_graph().unwrap();
+        let before = passives::RouteState {
+            budget: Some(123),
+            ..Default::default()
+        };
+        let route = graph
+            .shortest_route(&before, NECROMANTIC_TALISMAN)
+            .unwrap()
+            .unwrap();
+        let after = graph.apply_route(&before, &route).unwrap();
+        assert!(after.allocated.contains(NECROMANTIC_TALISMAN));
+        db.save_route_at(build.id, 0, &after.to_json(), &release)
+            .unwrap();
+        let draft_panel = known_sheet(&build, &ctrl);
+        let mut original = calc::planned();
+        let tree = ctrl.tree_data().unwrap();
+        let pinned = tree
+            .nodes
+            .iter()
+            .find(|node| node.id == NECROMANTIC_TALISMAN)
+            .unwrap();
+        let raw: Value = serde_json::from_str(&pinned.raw).unwrap();
+        original["tree"].as_array_mut().unwrap().push(json!({
+            "id": pinned.id, "name": pinned.name, "stats": raw["stats"]
+        }));
+        let snapshot_panel = crate::build_view::planned_reference_sheet(&original);
+        fn find(w: &gtk::Widget, name: &str) -> Option<gtk::Widget> {
+            if w.widget_name() == name {
+                return Some(w.clone());
+            }
+            if let Some(expander) = w.downcast_ref::<gtk::Expander>()
+                && let Some(child) = expander.child()
+                && let Some(found) = find(&child, name)
+            {
+                return Some(found);
+            }
+            let mut cursor = w.first_child();
+            while let Some(child) = cursor {
+                cursor = child.next_sibling();
+                if let Some(found) = find(&child, name) {
+                    return Some(found);
+                }
+            }
+            None
+        }
+        for panel in [draft_panel, snapshot_panel] {
+            let warning = find(panel.upcast_ref(), "unmodeled-necromantic-talisman")
+                .unwrap()
+                .downcast::<gtk::Label>()
+                .unwrap();
+            assert!(warning.text().contains("does not transfer"));
+            let row = find(panel.upcast_ref(), "omitted-passive-39935")
+                .unwrap()
+                .downcast::<gtk::Label>()
+                .unwrap();
+            assert!(row.text().contains("Necromantic Talisman · #39935"));
+            assert!(
+                row.text().contains(
+                    "All bonuses from Equipped Amulet apply to your Minions instead of you"
+                )
+            );
+        }
+        assert_eq!(db.load_route(build.id).unwrap().unwrap().0, 1);
+    }
+
+    #[test]
+    #[ignore = "requires a local GTK display"]
     fn native_custom_character_stats_match_plant_magus_layout() {
         gtk::init().unwrap();
         let db = Rc::new(builds::Store::memory().unwrap());
@@ -677,6 +882,7 @@ mod stats_layout_tests {
             "Modeled reservation",
             "Available Spirit",
             "Reservation and recovery sources",
+            "Passive effects not included",
         ];
         assert_eq!(structure(&reference), expected);
         assert_eq!(structure(&custom), expected);
@@ -701,9 +907,33 @@ mod stats_layout_tests {
         }
         assert_eq!(value(&custom, "Dexterity"), "11");
         assert_eq!(value(&reference, "Intelligence"), "195");
+        assert_eq!(value(&custom, "Armour"), "0");
+        assert_eq!(value(&custom, "Evasion Rating"), "7");
         assert_eq!(value(&custom, "Maximum Mana"), "—");
         assert_eq!(value(&custom, "Mana regen"), "—");
         assert_ne!(value(&reference, "Mana regen"), "—");
+        ctrl.edit(|draft, _| {
+            draft.level = Some(60);
+            Ok(())
+        })
+        .unwrap();
+        let leveled_custom = known_sheet(&build, &ctrl);
+        // Shadow starts at 11 Intelligence. No gear or campaign bonus.
+        assert_eq!(value(&leveled_custom, "Maximum Mana"), "292");
+        assert_eq!(value(&leveled_custom, "Mana regen"), "11.7/s");
+        ctrl.edit(|draft, catalogue| {
+            draft.equip_base(
+                loadout::Slot::Helmet,
+                Some("Metadata/Items/Armours/Helmets/FourHelmetInt8Endgame"),
+                catalogue,
+            )
+        })
+        .unwrap();
+        let equipped_custom = known_sheet(&build, &ctrl);
+        assert_eq!(value(&equipped_custom, "Energy Shield"), "109");
+        assert_eq!(value(&equipped_custom, "ES recharge"), "13.6/s");
+        assert_eq!(value(&equipped_custom, "Recharge delay"), "4.00 s");
+
         let preview = gtk::Box::new(gtk::Orientation::Horizontal, 16);
         preview.set_homogeneous(true);
         preview.append(&reference);
@@ -732,7 +962,7 @@ mod stats_layout_tests {
                     out.push((bounds.y(), bounds.height()));
                 }
             });
-            assert_eq!(out.len(), 2);
+            assert_eq!(out.len(), 3);
             out
         };
         assert_eq!(bounds(&reference), bounds(&custom), "panel sections align");

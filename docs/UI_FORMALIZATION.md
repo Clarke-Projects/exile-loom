@@ -13,15 +13,30 @@ Status: binding contract, 2026-12-17 (owner-directed, post-audit). Owners of thi
 
 ## 2. Single-implementation map (who owns which domain)
 
+**Implementation checkpoint.** The table sets ownership, not completion. Draft
+skill groups and ordinary snapshot skill groups call the same headless
+`calc::skill_system::evaluate_group`. The two saved formats still need
+adapters. The reviewed legacy advanced spell, minion, and character-sheet
+paths remain until the common service can reproduce their verified results.
+The shared Character Stats core handles recognized attributes, resistance
+contributions and caps, maximum Life/Mana, Mana regeneration, planned
+Armour/Evasion, Energy Shield/recharge/regeneration, and verified Spirit
+pool and reservation arithmetic. Draft reservation selections are recorded per
+weapon set. Missing activation, external grants, unmodeled modifiers, or an
+unknown active roster prevent an authoritative balance; equipped is not the
+same as active. Older saves have no recorded activation until the user
+records it. Unsupported conditional recovery and special redirects are still
+incomplete across save formats.
+
 One row per domain. A domain has exactly one owning module; every page that shows the domain mounts that module. Forking a second editor/view/panel for the same domain is prohibited.
 
 | Domain | Owning module (single source) | Data pipeline (single source) | Mounted by |
 |---|---|---|---|
-| Skill gems & sockets | `desktop/src/skill_browser.rs` (`skill_browser::page`) | `builds` store → `builds::socket_projection::evaluate(data)` → `.fixture` → `skill_browser::page(fixture, checks, stack, gem_action)` | Skill Gems tab (`build_view::skills`), Overview gem section (`build_view::overview_campaign`), gear-roll deck |
+| Skill gems & sockets | `desktop/src/skill_browser.rs` (`skill_browser::page`) | `builds` projections → `calc::skill_system` (ordinary groups); `app-core::skills` adapts snapshots and retains reviewed advanced calculations during migration | Skill Gems tab (`build_view::skills`), Overview gem section (`build_view::overview_campaign`), gear-roll deck |
 | Gem edits (shared state) | `skill_browser::GemEdit` + `CaptureEdit`, one `Rc<RefCell<Option<GemEdit>>>` in `main.rs` | one gem action re-renders tab, overview, gear-diff and minions pages | `main.rs` wiring |
 | Crafting workbench | `desktop/src/crafting_view.rs` (UI) + `crates/crafting/src/workbench.rs` (engine, pure) | `crafting::workbench::preview` / `preview_extended` / `choose_branch`; `has_verified_server_odds() == false` | Crafting page (ring layout, §4.1) |
 | Passive tree | `desktop/src/passive_view.rs` (graph canvas) | `passives` crate + store | Passive Tree page |
-| Passive hub overlay | `desktop/src/passive_hub.rs` | same projection as the graph | Hub overlay (known 122%-zoom conflict, board T4) |
+| Passive hub overlay | `desktop/src/passive_hub.rs` | same projection as the graph | Hub overlay (122% clipping independently replayed on release `9906149`) |
 | Equipment & slots | `desktop/src/equipment.rs`, `workspace_view/inline_equipment.rs` | `builds` store revision; `app-core::gear_diff` for diffs | Equipment page, inline editor, gear-roll deck |
 | Gear diff | `desktop/src/gear_diff.rs` | `app-core::gear_diff` use case (typed report, headless) | Equipment Diff page, overview |
 | Spectres | `desktop/src/spectre_view.rs` (Codex → Spectres) + bind flow in `workspace_view/gem_board.rs` | `builds` drafts: `spectre_choice` / `bound_spectre` persisted per gem | Codex Spectres page, gem bind flow |

@@ -8,4 +8,5 @@ publish = false
 [dependencies]
 builds = { path = "../builds" }
 calc = { path = "../calc" }
+loadout = { path = "../loadout" }
 serde_json.workspace = true
