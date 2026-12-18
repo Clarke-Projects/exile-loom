@@ -24,13 +24,21 @@
 
 **Source development:** Use Rust 1.99 or later, GTK 4.10 or later, SQLite and libwebp development libraries, and Python 3 for the packaging and audit tools. GTK runs natively on Wayland or X11; no Electron or browser runtime is required.
 
-The runtime dataset (the hash-pinned catalog modules and passive layouts the calculator reads) is a build product, so it ships as a checksum-verified release asset instead of living in git. From a clean clone, the full path to a working app is:
+The runtime dataset (the hash-pinned catalog modules and passive layouts the calculator reads) is a build product, so it ships as a checksum-verified release asset instead of living in git. From a clean clone, one command installs everything — it fetches and verifies the dataset, builds the desktop app **and** the MCP server together, stages the runtime layout, and registers the desktop entry (replacing any earlier registration):
+
+```sh
+./tools/install.sh
+```
+
+Then launch **Exile Loom** from the application launcher. For a development run instead of an install:
 
 ```sh
 ./tools/fetch-data.sh https://github.com/Clarke-Projects/exile-loom/releases/latest/download/exile-loom-data.tar.zst
-cargo build --locked -p desktop
+cargo build --locked -p desktop -p demon-planner-mcp
 cargo run --locked -p desktop
 ```
+
+The MCP server is a separate binary: without building it, the app reports "MCP executable missing" and the server controls stay disabled. `install.sh` and the build line above both handle it.
 
 `fetch-data.sh` verifies the SHA-256 before extracting into `data/`, refuses a checksum mismatch, and never deletes an existing dataset (`--force` moves it aside). Advanced: rebuild the dataset from source with `cargo xtask build-data` + `cargo xtask verify` against the hash-pinned inputs in the [data contracts](docs/DATA_CONTRACTS.md).
 
