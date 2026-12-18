@@ -930,7 +930,7 @@ fn proposals_section(
     section.set_visible(false);
     section.append(&styled("AGENT PROPOSALS", "kicker"));
     section.append(&styled(
-        "Agents submit build changes over MCP. Approve applies them; Reject records the decision. Nothing changes without your approval here.",
+        "Agents submit build and loot-filter changes over MCP. Approve applies them; Reject records the decision. Nothing changes without your approval here.",
         "planner-note",
     ));
     let list = vertical(6);
@@ -1057,10 +1057,36 @@ fn proposal_card(
                 .filter(|s| !s.is_empty())
                 .unwrap_or("no ascendancy yet"),
         )
+    } else if doc["kind"].as_str() == Some("filter") {
+        format!(
+            "Filter proposal · {}",
+            doc["target"].as_str().unwrap_or("?")
+        )
     } else {
         format!("Edit build #{}", doc["build_id"].as_i64().unwrap_or(-1))
     };
     card.append(&heading(&title));
+    if doc["kind"].as_str() == Some("filter") {
+        card.append(&styled(
+            &format!("Target: {}", doc["target"].as_str().unwrap_or("?")),
+            "planner-note",
+        ));
+        if let Some(w) = doc["warnings"].as_array() {
+            for msg in w.iter().filter_map(serde_json::Value::as_str) {
+                card.append(&styled(&format!("Warning: {msg}"), "planner-note"));
+            }
+        }
+        let text = doc["text"].as_str().unwrap_or("");
+        let preview: String = text.chars().take(200).collect();
+        let ellipsis = if text.len() > 200 { "…" } else { "" };
+        card.append(&styled(
+            &format!("Proposed text ({} bytes): {preview}{ellipsis}", text.len()),
+            "planner-note",
+        ));
+        if let Some(n) = doc["agent_note"].as_str().filter(|s| !s.is_empty()) {
+            card.append(&styled(&format!("Agent note: {n}"), "planner-note"));
+        }
+    }
     card.append(&styled(
         &format!(
             "{} · {} · {} · {}",
@@ -1125,14 +1151,34 @@ fn proposal_card(
         );
         move |_| {
             let dir = builds::proposals::inbox_dir(&db);
-            let result = builds::proposals::decide(&dir, &id, true, None)
-                .and_then(|_| builds::proposals::apply(&store, &db, &release, &id));
+            // The kind comes from the stored document, so the handler never
+            // guesses what it is approving.
+            let kind = builds::filter_proposals::get(&dir, &id)
+                .ok()
+                .flatten()
+                .and_then(|d| d["kind"].as_str().map(str::to_owned))
+                .unwrap_or_default();
+            let result = if kind == "filter" {
+                builds::filter_proposals::decide_filter(&dir, &id, true, None)
+                    .and_then(|_| builds::filter_proposals::apply_filter(&dir, &id))
+            } else {
+                builds::proposals::decide(&dir, &id, true, None)
+                    .and_then(|_| builds::proposals::apply(&store, &db, &release, &id))
+                    .map_err(|e| e.to_string())
+            };
             match result {
                 Ok(summary) => {
-                    status.set_text(&format!(
-                        "Approved proposal {id}: build {} updated.",
-                        summary["build_name"].as_str().unwrap_or("?")
-                    ));
+                    if kind == "filter" {
+                        status.set_text(&format!(
+                            "Approved proposal {id}: filter {} updated.",
+                            summary["target"].as_str().unwrap_or("?")
+                        ));
+                    } else {
+                        status.set_text(&format!(
+                            "Approved proposal {id}: build {} updated.",
+                            summary["build_name"].as_str().unwrap_or("?")
+                        ));
+                    }
                     refresh();
                 }
                 Err(e) => status.set_text(&format!("Proposal {id} was not applied: {e}")),
@@ -1151,7 +1197,17 @@ fn proposal_card(
         );
         move |_| {
             let dir = builds::proposals::inbox_dir(&db);
-            match builds::proposals::decide(&dir, &id, false, None) {
+            let kind = builds::filter_proposals::get(&dir, &id)
+                .ok()
+                .flatten()
+                .and_then(|d| d["kind"].as_str().map(str::to_owned))
+                .unwrap_or_default();
+            let decision = if kind == "filter" {
+                builds::filter_proposals::decide_filter(&dir, &id, false, None)
+            } else {
+                builds::proposals::decide(&dir, &id, false, None).map_err(|e| e.to_string())
+            };
+            match decision {
                 Ok(_) => status.set_text(&format!("Rejected proposal {id}.")),
                 Err(e) => status.set_text(&format!("Proposal {id} was not rejected: {e}")),
             }
