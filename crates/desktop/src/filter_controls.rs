@@ -6,6 +6,7 @@ use std::{cell::RefCell, collections::BTreeSet, rc::Rc};
 
 type Source = Rc<dyn Fn() -> String>;
 type Change = Rc<dyn Fn(String)>;
+type ReflectHook = Rc<RefCell<Option<Rc<dyn Fn()>>>>;
 fn note(s: &str) -> gtk::Label {
     let l = label(s);
     l.add_css_class("planner-note");
@@ -118,13 +119,18 @@ pub fn panel(
     visual.append(&picker);
     let rules = Rc::new(RefCell::new(Vec::<usize>::new()));
     let sync = Rc::new(RefCell::new(false));
+    // The Conditions form reflects the selected rule. The form widgets are
+    // built further down, so refresh calls whatever closure is registered
+    // here (and the selection-sync connections call it too).
+    let reflect_hook: ReflectHook = Rc::new(RefCell::new(None));
     let refresh: Rc<dyn Fn()> = {
-        let (r, p, s, l, sync) = (
+        let (r, p, s, l, sync, reflect_hook) = (
             rules.clone(),
             picker.downgrade(),
             source.clone(),
             list.downgrade(),
             sync.clone(),
+            reflect_hook.clone(),
         );
         Rc::new(move || {
             let Some(p) = p.upgrade() else { return };
@@ -228,10 +234,13 @@ pub fn panel(
                 }
             }
             *sync.borrow_mut() = false;
+            if let Some(f) = reflect_hook.borrow().as_ref() {
+                f();
+            }
         })
     };
     {
-        let (p, sync) = (picker.downgrade(), sync.clone());
+        let (p, sync, hook) = (picker.downgrade(), sync.clone(), reflect_hook.clone());
         list.connect_selected_rows_changed(move |l| {
             if *sync.borrow() {
                 return;
@@ -245,11 +254,14 @@ pub fn panel(
                 *sync.borrow_mut() = true;
                 p.set_selected(idx as u32);
                 *sync.borrow_mut() = false;
+                if let Some(f) = hook.borrow().as_ref() {
+                    f();
+                }
             }
         });
     }
     {
-        let (l, sync) = (list.downgrade(), sync.clone());
+        let (l, sync, hook) = (list.downgrade(), sync.clone(), reflect_hook.clone());
         picker.connect_selected_notify(move |p| {
             if *sync.borrow() {
                 return;
@@ -259,6 +271,9 @@ pub fn panel(
                 *sync.borrow_mut() = true;
                 l.select_row(Some(&row));
                 *sync.borrow_mut() = false;
+                if let Some(f) = hook.borrow().as_ref() {
+                    f();
+                }
             }
         });
     }
@@ -643,6 +658,22 @@ pub fn panel(
             refresh.clone(),
             status.clone(),
         );
+        let (vis, bt_mode, bt_entry, cls_mode, cls_entry, il_mode, il_op, il_value) = (
+            vis.clone(),
+            bt_mode.clone(),
+            bt_entry.clone(),
+            cls_mode.clone(),
+            cls_entry.clone(),
+            il_mode.clone(),
+            il_op.clone(),
+            il_value.clone(),
+        );
+        let (rar_mode, rarity_checks, cor, mir) = (
+            rar_mode.clone(),
+            rarity_checks.clone(),
+            cor.clone(),
+            mir.clone(),
+        );
         apply_conditions.connect_clicked(move |_| {
             let Some(line) = rules.borrow().get(picker.selected() as usize).copied() else {
                 status.set_text("Open a filter containing a rule first.");
@@ -761,6 +792,110 @@ pub fn panel(
                 status.set_text("No condition changes to apply.");
             }
         });
+    }
+
+    // Reflect the selected rule into the form. Only values the form can write
+    // back unchanged are reflected (canonical exact-name conditions, the
+    // supported item-level operators, known rarity names, True/False flags);
+    // hand-written variants stay on Keep so applying can never silently
+    // change their semantics.
+    {
+        let (picker, source) = (picker.downgrade(), source.clone());
+        let reflect: Rc<dyn Fn()> = Rc::new(move || {
+            vis.set_selected(0);
+            bt_mode.set_selected(0);
+            bt_entry.set_text("");
+            cls_mode.set_selected(0);
+            cls_entry.set_text("");
+            il_mode.set_selected(0);
+            il_op.set_selected(0);
+            il_value.set_value(60.);
+            rar_mode.set_selected(0);
+            for c in rarity_checks.iter() {
+                c.set_active(false);
+            }
+            cor.set_selected(0);
+            mir.set_selected(0);
+            let Some(p) = picker.upgrade() else { return };
+            let raw = source();
+            if raw.len() > 2_000_000 {
+                return;
+            }
+            let doc = Document::parse(&raw);
+            let Some(b) = doc.blocks().get(p.selected() as usize) else {
+                return;
+            };
+            vis.set_selected(if b.action == Action::Show { 1 } else { 2 });
+            let args_of = |d: &filters::Directive| -> Vec<String> {
+                d.args.iter().map(|t| t.text.clone()).collect()
+            };
+            let is_op = |t: &str| matches!(t, "==" | "=" | "!=" | "!" | "<" | ">" | "<=" | ">=");
+            for (name, mode, entry) in [
+                ("BaseType", &bt_mode, &bt_entry),
+                ("Class", &cls_mode, &cls_entry),
+            ] {
+                let Some(d) = b.directives.iter().find(|x| x.name == name) else {
+                    continue;
+                };
+                let args = args_of(d);
+                let (op, vals) = match args.first() {
+                    Some(first) if is_op(first) => (Some(first.as_str()), &args[1..]),
+                    _ => (None, args.as_slice()),
+                };
+                if vals.len() == 1 && op.is_some_and(|o| o == "==" || o == "=") {
+                    mode.set_selected(1);
+                    entry.set_text(&vals[0]);
+                }
+            }
+            if let Some(d) = b.directives.iter().find(|x| x.name == "ItemLevel") {
+                let args = args_of(d);
+                let (op, vals) = match args.first() {
+                    Some(first) if is_op(first) => (Some(first.as_str()), &args[1..]),
+                    _ => (None, args.as_slice()),
+                };
+                if let (Some(o), [v]) = (op, vals)
+                    && matches!(o, ">=" | "=" | "<=")
+                    && let Ok(n) = v.parse::<i32>()
+                    && (1..=100).contains(&n)
+                {
+                    il_mode.set_selected(1);
+                    il_op.set_selected(match o {
+                        ">=" => 0,
+                        "=" => 1,
+                        _ => 2,
+                    });
+                    il_value.set_value(n as f64);
+                }
+            }
+            if let Some(d) = b.directives.iter().find(|x| x.name == "Rarity") {
+                let args = args_of(d);
+                if !args.is_empty()
+                    && args
+                        .iter()
+                        .all(|a| matches!(a.as_str(), "Normal" | "Magic" | "Rare" | "Unique"))
+                {
+                    rar_mode.set_selected(1);
+                    for (c, name) in rarity_checks
+                        .iter()
+                        .zip(["Normal", "Magic", "Rare", "Unique"])
+                    {
+                        c.set_active(args.iter().any(|a| a == name));
+                    }
+                }
+            }
+            for (d_name, dd) in [("Corrupted", &cor), ("Mirrored", &mir)] {
+                let Some(d) = b.directives.iter().find(|x| x.name == d_name) else {
+                    continue;
+                };
+                match args_of(d).as_slice() {
+                    [v] if v == "True" => dd.set_selected(1),
+                    [v] if v == "False" => dd.set_selected(2),
+                    _ => {}
+                }
+            }
+        });
+        *reflect_hook.borrow_mut() = Some(reflect.clone());
+        reflect();
     }
 
     // Add a new exact-base rule or preview the current rules for an item.

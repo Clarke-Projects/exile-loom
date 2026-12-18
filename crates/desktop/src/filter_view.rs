@@ -841,6 +841,31 @@ mod tests {
         assert!(text.starts_with("Hide\n"));
         assert!(text.contains("BaseType == \"Bone Wand\""));
         assert!(text.contains("Rarity Normal"));
+        // The form now reflects the selected rule after the refresh.
+        let vis = named(&all, "filter-rule-visibility")
+            .downcast::<gtk::DropDown>()
+            .unwrap();
+        assert_eq!(vis.selected(), 2);
+        let bt_mode = named(&all, "filter-rule-basetype-mode")
+            .downcast::<gtk::DropDown>()
+            .unwrap();
+        assert_eq!(bt_mode.selected(), 1);
+        let bt_entry = named(&all, "filter-rule-basetype")
+            .downcast::<gtk::Entry>()
+            .unwrap();
+        assert_eq!(bt_entry.text(), "Bone Wand");
+        let rar_mode = named(&all, "filter-rule-rarity-mode")
+            .downcast::<gtk::DropDown>()
+            .unwrap();
+        assert_eq!(rar_mode.selected(), 1);
+        let rar_normal = named(&all, "filter-rule-rarity-normal")
+            .downcast::<gtk::CheckButton>()
+            .unwrap();
+        assert!(rar_normal.is_active());
+        let il_mode = named(&all, "filter-rule-itemlevel-mode")
+            .downcast::<gtk::DropDown>()
+            .unwrap();
+        assert_eq!(il_mode.selected(), 0);
         // An empty BaseType in Set mode is refused with a reason, atomically.
         let bt_mode = named(&all, "filter-rule-basetype-mode")
             .downcast::<gtk::DropDown>()
