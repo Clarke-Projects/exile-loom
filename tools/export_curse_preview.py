@@ -3,16 +3,19 @@
 import argparse
 import hashlib
 import json
-from pathlib import Path
 import sqlite3
+from contextlib import closing
+from pathlib import Path
 
 parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument("database", type=Path)
 parser.add_argument("output", type=Path)
 a = parser.parse_args()
-db = sqlite3.connect(a.database.resolve().as_uri() + "?mode=ro", uri=True)
+with closing(sqlite3.connect(a.database.resolve().as_uri() + "?mode=ro", uri=True)) as db:
+    entries = db.execute("SELECT id,name,detail_json FROM entries ORDER BY id").fetchall()
+
 rows = []
-for key, name, raw in db.execute("SELECT id,name,detail_json FROM entries ORDER BY id"):
+for key, name, raw in entries:
     d = json.loads(raw)
     if d.get("state") != "released":
         continue
@@ -24,13 +27,16 @@ for key, name, raw in db.execute("SELECT id,name,detail_json FROM entries ORDER 
                     for group in rank.get("effects", [])]
             for level, rank in action.get("levels", {}).items()
         }
+        if len(levels) != 40:
+            raise ValueError(f"{key}/{action['id']}: expected 40 ranked rows, got {len(levels)}")
         rows.append({
             "gem": key, "name": name, "action": action["id"],
             "cuttable": bool(d.get("tier") and d.get("cutting")),
             "always": action.get("always", []), "levels": levels,
             "source_row_sha256": hashlib.sha256(raw.encode()).hexdigest(),
         })
-assert len(rows) == 10 and all(len(row["levels"]) == 40 for row in rows)
+if len(rows) != 10:
+    raise ValueError(f"expected 10 curse actions, got {len(rows)}")
 doc = {"schema": 1, "version": "1.0.0.4", "engine": "RePoE",
        "source_database_sha256": hashlib.sha256(a.database.read_bytes()).hexdigest(),
        "rows": rows}
