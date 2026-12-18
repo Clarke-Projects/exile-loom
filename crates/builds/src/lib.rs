@@ -27,6 +27,7 @@ const TREE: &str = "73854d1d3484e99dac5a4f82f3b6e0ab9ee45c18";
 const BACKUP_KIND: &str = "demon-magus-native-build";
 const MAX_BACKUP: usize = 2_000_000;
 
+pub mod rule_provenance;
 #[derive(Clone, Debug)]
 pub struct Build {
     pub id: i64,

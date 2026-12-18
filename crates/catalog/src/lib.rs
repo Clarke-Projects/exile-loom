@@ -272,21 +272,21 @@ const PATCH_100C_FINGERPRINTS: [(&str, &str); 3] = [
     ),
 ];
 pub fn verify(release: &Path) -> Result<()> {
-    verify_snapshot(release, None)
+    verify_snapshot(release, None).map(|_| ())
 }
 pub fn verify_base(release: &Path) -> Result<()> {
-    verify_snapshot(release, Some(DATASET))
+    verify_snapshot(release, Some(DATASET)).map(|_| ())
 }
 pub fn verify_supported_100c(release: &Path) -> Result<()> {
-    verify_snapshot(release, Some(PATCH_100C_SNAPSHOT))
+    verify_snapshot(release, Some(PATCH_100C_SNAPSHOT)).map(|_| ())
 }
 pub fn verify_supported_100c_v3(release: &Path) -> Result<()> {
-    verify_snapshot(release, Some(PATCH_100C_V3_SNAPSHOT))
+    verify_snapshot(release, Some(PATCH_100C_V3_SNAPSHOT)).map(|_| ())
 }
 /// The v1 release is accepted only as a read-only source for verified
 /// migration. It is not a valid active catalog under the new Codex seed.
 pub fn verify_legacy_supported_100c(release: &Path) -> Result<()> {
-    verify_snapshot(release, Some(LEGACY_PATCH_100C_SNAPSHOT))
+    verify_snapshot(release, Some(LEGACY_PATCH_100C_SNAPSHOT)).map(|_| ())
 }
 /// Exact compiled source anchor for a successful, fully verified migration.
 pub fn legacy_supported_100c_anchor() -> String {
@@ -297,7 +297,32 @@ pub fn legacy_supported_100c_anchor() -> String {
     sha.update(LEGACY_PATCH_100C_ROWS.as_bytes());
     format!("{:x}", sha.finalize())
 }
-fn verify_snapshot(release: &Path, required: Option<&str>) -> Result<()> {
+/// Immutable semantic identity of an independently verified active catalog.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct VerifiedRuleCatalog {
+    snapshot: String,
+    module_rows_sha256: String,
+    tree_rows_sha256: String,
+}
+
+impl VerifiedRuleCatalog {
+    pub fn snapshot(&self) -> &str {
+        &self.snapshot
+    }
+    pub fn module_rows_sha256(&self) -> &str {
+        &self.module_rows_sha256
+    }
+    pub fn tree_rows_sha256(&self) -> &str {
+        &self.tree_rows_sha256
+    }
+}
+
+/// Derive the identity from checked rows, not a filename or caller's patch label.
+pub fn verify_rule_catalog(release: &Path) -> Result<VerifiedRuleCatalog> {
+    verify_snapshot(release, None)
+}
+
+fn verify_snapshot(release: &Path, required: Option<&str>) -> Result<VerifiedRuleCatalog> {
     let mut metadata = Vec::new();
     fs::File::open(release.join("manifest.json"))?
         .take(65_537)
@@ -394,7 +419,23 @@ fn verify_snapshot(release: &Path, required: Option<&str>) -> Result<()> {
     if anchor.len() != actual.len() {
         return Err("Pinned semantic audit does not cover this release.".into());
     }
-    Ok(())
+    let mut digest = Sha256::new();
+    digest.update(b"exile-loom-rule-catalog-v1\0");
+    // All keys and fingerprints are checked against the exact compiled anchor;
+    // key ordering is fixed and delimiters don't occur in those identifiers.
+    for (name, value) in &actual {
+        if name != "tree-graph.sqlite" {
+            digest.update(name.as_bytes());
+            digest.update([0]);
+            digest.update(value.as_bytes());
+            digest.update([0]);
+        }
+    }
+    Ok(VerifiedRuleCatalog {
+        snapshot: id.to_owned(),
+        module_rows_sha256: format!("{:x}", digest.finalize()),
+        tree_rows_sha256: actual["tree-graph.sqlite"].clone(),
+    })
 }
 
 #[derive(Clone, Debug)]
