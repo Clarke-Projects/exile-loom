@@ -229,6 +229,40 @@ fn proposal_tools_absent_without_builds_db() {
 }
 
 #[test]
+fn auto_approve_applies_validated_proposals_immediately() {
+    let db = Wire::temp_db("auto");
+    let mut wire = Wire::launch(&["--builds-db", db.to_str().unwrap(), "--auto-approve"]);
+    wire.session("auto-test");
+    let spec = json!({"name":"Auto Build","class":"Witch","ascendancy":"Infernalist",
+        "budget":60,"ops":[{"op":"equip","slot":"mainHand","item_id":WAND}]});
+    let p = wire.call(2, "propose_build", spec.clone());
+    let sc = p["result"]["structuredContent"].clone();
+    assert_eq!(sc["proposal"]["status"], json!("applied"), "{p}");
+    assert!(sc["applied"]["build_id"].as_i64().is_some(), "{p}");
+    assert!(
+        sc["proposal"]["decision_note"]
+            .as_str()
+            .is_some_and(|n| n.contains("Auto-approved")),
+        "{p}"
+    );
+    let store = builds::Store::open(&db).unwrap();
+    assert!(store.list().unwrap().iter().any(|b| b.name == "Auto Build"));
+    let _ = std::fs::remove_dir_all(db.parent().unwrap());
+
+    // Without the flag the same proposal stays pending for the owner.
+    let db2 = Wire::temp_db("autooff");
+    let mut wire2 = Wire::launch(&["--builds-db", db2.to_str().unwrap()]);
+    wire2.session("auto-off-test");
+    let p2 = wire2.call(2, "propose_build", spec);
+    assert_eq!(
+        p2["result"]["structuredContent"]["proposal"]["status"],
+        json!("pending"),
+        "{p2}"
+    );
+    let _ = std::fs::remove_dir_all(db2.parent().unwrap());
+}
+
+#[test]
 fn builds_db_without_release_is_a_usage_error() {
     let status = Command::new(env!("CARGO_BIN_EXE_demon-planner-mcp"))
         .arg("--builds-db")

@@ -103,6 +103,7 @@ struct Server {
     catalog: Option<Catalog>,
     release: Option<PathBuf>,
     builds_db: Option<PathBuf>,
+    auto_approve: bool,
     client: String,
 }
 fn err(id: Value, code: i64, message: &str) -> Value {
@@ -206,7 +207,7 @@ fn tools(lookup: bool, without_calculations: bool, builds: bool) -> Value {
                 "expected":expected,"ops":ops,"note":note}),
             json!(["kind","ops"])));
         list.push(tool_annotated("propose_build",
-            "Submit a new-build proposal to the owner's inbox. The owner approves or rejects it in the app; nothing is applied without that approval.",
+            "Submit a new-build proposal to the owner's inbox. The owner approves or rejects it in the app; nothing is applied without that approval — unless the owner enabled auto-approval in the MCP settings, which applies validated proposals immediately.",
             json!({"name":{"type":"string","minLength":1,"maxLength":64},
                 "class":{"type":"string","maxLength":32},
                 "ascendancy":{"type":"string","maxLength":32},
@@ -215,7 +216,7 @@ fn tools(lookup: bool, without_calculations: bool, builds: bool) -> Value {
                 "ops":ops,"note":note}),
             json!(["name","class","ops"]), false));
         list.push(tool_annotated("propose_build_edits",
-            "Submit edit operations for an existing build, pinned to the revisions get_build reports. The owner approves or rejects it in the app.",
+            "Submit edit operations for an existing build, pinned to the revisions get_build reports. The owner approves or rejects it in the app — unless auto-approval is enabled in the MCP settings, which applies validated proposals immediately.",
             json!({"build_id":{"type":"integer","minimum":0},
                 "expected":expected,"ops":ops,"note":note}),
             json!(["build_id","expected","ops"]), false));
@@ -543,8 +544,38 @@ impl Server {
             &self.client,
         )
         .map_err(|e| e.to_string())?;
-        Ok(json!({"proposal": doc,
-            "next": "The owner sees this proposal under Builds · Proposals and approves or rejects it in the app. Nothing changes until then; get_proposal reports the outcome."}))
+        if !self.auto_approve {
+            return Ok(json!({"proposal": doc,
+                "next": "The owner sees this proposal under Builds · Proposals and approves or rejects it in the app. Nothing changes until then; get_proposal reports the outcome."}));
+        }
+        // Trusted-agent mode: the owner enabled auto-approval in the MCP
+        // settings. Validation ran at submit and runs again at apply; only
+        // the human approval step is skipped, and the decision is recorded
+        // verbatim on the proposal.
+        let db = self.builds_db.as_ref().unwrap();
+        let dir = builds::proposals::inbox_dir(db);
+        let id = doc["id"].as_str().unwrap_or_default().to_owned();
+        let decided = builds::proposals::decide(
+            &dir,
+            &id,
+            true,
+            Some("Auto-approved: the owner enabled trusted-agent mode in the MCP settings."),
+        )
+        .map_err(|e| e.to_string())?;
+        match builds::proposals::apply(&store, db, self.release_path(), &id) {
+            Ok(summary) => {
+                // Report the document as it now stands on disk, never the
+                // pre-apply snapshot.
+                let stored = builds::proposals::get(&dir, &id)
+                    .map_err(|e| e.to_string())?
+                    .unwrap_or(decided);
+                Ok(json!({"proposal": stored, "applied": summary,
+                    "next": "Applied immediately: the owner enabled auto-approval for MCP agents. Every validation check still ran; get_proposal reports the outcome."}))
+            }
+            Err(e) => Err(format!(
+                "Auto-approval is enabled but proposal {id} failed to apply: {e}. The proposal is recorded as failed."
+            )),
+        }
     }
     fn get_proposal(&self, pid: &str) -> Result<Value, String> {
         let dir = builds::proposals::inbox_dir(self.builds_db.as_ref().unwrap());
@@ -601,6 +632,7 @@ struct Cli {
     port: Option<u16>,
     exit_on_stdin_eof: bool,
     without_calculations: bool,
+    auto_approve: bool,
 }
 fn cli() -> Result<Cli, ()> {
     let mut args = std::env::args_os().skip(1);
@@ -618,6 +650,8 @@ fn cli() -> Result<Cli, ()> {
             );
         } else if a == "--without-calculations" && !c.without_calculations {
             c.without_calculations = true;
+        } else if a == "--auto-approve" && !c.auto_approve {
+            c.auto_approve = true;
         } else if a == "--exit-on-stdin-eof" && !c.exit_on_stdin_eof {
             c.exit_on_stdin_eof = true;
         } else {
@@ -641,10 +675,11 @@ fn main() -> std::process::ExitCode {
         port,
         without_calculations,
         exit_on_stdin_eof,
+        auto_approve,
     }) = cli()
     else {
         eprintln!(
-            "Usage: demon-planner-mcp [--release CATALOG_DIR] [--builds-db BUILDS_SQLITE] [--http-port PORT] [--without-calculations] [--exit-on-stdin-eof]"
+            "Usage: demon-planner-mcp [--release CATALOG_DIR] [--builds-db BUILDS_SQLITE] [--http-port PORT] [--without-calculations] [--auto-approve] [--exit-on-stdin-eof]"
         );
         return std::process::ExitCode::FAILURE;
     };
@@ -664,6 +699,7 @@ fn main() -> std::process::ExitCode {
         without_calculations,
         release: release_dir,
         builds_db,
+        auto_approve,
         ..Default::default()
     };
     if let Some(port) = port {

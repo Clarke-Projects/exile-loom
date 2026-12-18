@@ -960,7 +960,7 @@ fn proposals_section(
                 return;
             };
             let dir = builds::proposals::inbox_dir(&db);
-            let (docs, skipped) = match builds::proposals::list(&dir, Some("pending")) {
+            let (all, skipped) = match builds::proposals::list(&dir, None) {
                 Ok(v) => v,
                 Err(e) => {
                     list.append(&styled(
@@ -976,14 +976,47 @@ fn proposals_section(
                     "planner-note",
                 ));
             }
-            if docs.is_empty() {
+            let pending: Vec<_> = all
+                .iter()
+                .filter(|d| d["status"].as_str() == Some("pending"))
+                .cloned()
+                .collect();
+            let recent: Vec<_> = all
+                .iter()
+                .filter(|d| d["status"].as_str() != Some("pending"))
+                .rev()
+                .take(5)
+                .cloned()
+                .collect();
+            if pending.is_empty() {
                 list.append(&styled("No pending proposals.", "planner-note"));
-                return;
             }
-            for doc in docs {
+            for doc in pending {
                 list.append(&proposal_card(
                     &doc, &db, &release, &store, &status, &refresh, &hook,
                 ));
+            }
+            // Recent decisions stay visible so auto-approved or rejected
+            // agent work is never silent.
+            if !recent.is_empty() {
+                list.append(&styled("RECENT DECISIONS", "kicker"));
+                for doc in recent {
+                    let detail = doc["applied"]["build_name"]
+                        .as_str()
+                        .or(doc["decision_note"].as_str())
+                        .unwrap_or("");
+                    let line = format!(
+                        "{} · {}{}",
+                        doc["id"].as_str().unwrap_or("?"),
+                        doc["status"].as_str().unwrap_or("?"),
+                        if detail.is_empty() {
+                            String::new()
+                        } else {
+                            format!(" · {detail}")
+                        },
+                    );
+                    list.append(&styled(&line, "planner-note"));
+                }
             }
         })
     };
@@ -996,6 +1029,9 @@ fn proposals_section(
     section
 }
 
+/// The queue's rebuild hook, shared with the page-level refresh pattern.
+type ProposalHook = Rc<RefCell<Option<std::rc::Weak<dyn Fn()>>>>;
+
 fn proposal_card(
     doc: &serde_json::Value,
     db: &Path,
@@ -1003,7 +1039,7 @@ fn proposal_card(
     store: &Rc<Store>,
     status: &gtk::Label,
     refresh: &Refresh,
-    hook: &Rc<RefCell<Option<std::rc::Weak<dyn Fn()>>>>,
+    hook: &ProposalHook,
 ) -> gtk::Box {
     let card = vertical(5);
     card.add_css_class("plan-hero");
