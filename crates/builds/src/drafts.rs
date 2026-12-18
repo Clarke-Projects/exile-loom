@@ -279,6 +279,10 @@ impl<'a> Catalog<'a> {
         serde_json::from_str(&entry.detail).ok()
     }
 
+    pub fn linked_skill_host(&self, id: &str) -> Option<loadout::LinkedRole> {
+        rules::linked_skill_host(&self.skill_detail(id)?)
+    }
+
     pub fn support_detail(&self, id: &str) -> Option<Value> {
         let entry = self.entry(Module::Supports, id)?;
         serde_json::from_str(&entry.detail).ok()
@@ -322,6 +326,25 @@ impl Resolver for Catalog<'_> {
         }
         None
     }
+    fn linked_skill_role(
+        &self,
+        parent: &GemSpec,
+        child: &GemSpec,
+        level: u8,
+    ) -> Option<loadout::LinkedRole> {
+        if parent.kind != GemKind::Skill
+            || child.kind != GemKind::Skill
+            || level < self.planned_gem_minimum(&child.id)?
+            || level > 20
+        {
+            return None;
+        }
+        rules::linked_skill_role(
+            &self.skill_detail(&parent.id)?,
+            &self.skill_detail(&child.id)?,
+        )
+    }
+
     fn support_categories(&self, id: &str) -> Vec<String> {
         rules::families(id)
     }
@@ -395,6 +418,68 @@ pub(crate) fn checked(value: &Value, root: &Path) -> super::Result<Draft> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn exact_meta_links_roundtrip_and_do_not_spend_top_level_slots() {
+        let path = catalog::default_release();
+        let data = Catalog::new(&path);
+        let id = |name| {
+            catalog::search_gems(&path, Module::Skills, name)
+                .unwrap()
+                .into_iter()
+                .find(|e| e.name == name && data.planned_gem_minimum(&e.id).is_some())
+                .unwrap()
+                .id
+        };
+        let parent = id("Cast on Critical");
+        let proxy = id("Spell Totem");
+        let child = id("Fireball");
+        let wrong = id("Sunder");
+        assert_eq!(
+            data.linked_skill_role(&data.gem(&parent).unwrap(), &data.gem(&child).unwrap(), 20),
+            Some(loadout::LinkedRole::Triggered)
+        );
+        assert_eq!(
+            data.linked_skill_role(&data.gem(&proxy).unwrap(), &data.gem(&child).unwrap(), 20),
+            Some(loadout::LinkedRole::Proxy)
+        );
+        let mut workspace = Workspace::default();
+        workspace.place_skill(0, &parent, &data).unwrap();
+        assert_eq!(workspace.loadout.to_json()["schema"], 1);
+        assert!(
+            workspace
+                .loadout
+                .set_linked_skill(0, 0, &wrong, 20, &data)
+                .is_err()
+        );
+        assert!(
+            workspace
+                .loadout
+                .set_linked_skill(0, 0, &child, 1, &data)
+                .is_err()
+        );
+        workspace.loadout = workspace
+            .loadout
+            .set_linked_skill(0, 0, &child, 20, &data)
+            .unwrap();
+        assert!(
+            workspace
+                .loadout
+                .set_linked_skill(0, 1, &child, 20, &data)
+                .is_err()
+        );
+        assert_eq!(workspace.loadout.to_json()["schema"], 2);
+        let saved = Workspace::from_json(&workspace.to_json(), &path).unwrap();
+        assert_eq!(saved.loadout.groups()[0].linked_skills()[0].gem, child);
+        assert_eq!(saved.skill_slots(&data).used, 1);
+        let mut invalid = saved.loadout.to_json();
+        invalid["schema"] = json!(1);
+        assert!(Draft::from_json(&invalid, &data).is_err());
+        let cleaned = saved.loadout.remove_linked_skill(0, 0, &data).unwrap();
+        assert_eq!(cleaned.to_json()["schema"], 1);
+        let replaced = saved.loadout.set_skill_group(0, &child, &data).unwrap();
+        assert!(replaced.groups()[0].linked_skills().is_empty());
+    }
+
     #[test]
     fn exact_support_category_exclusion_and_socket_type() {
         let root = catalog::default_release();

@@ -234,7 +234,10 @@ fn summary(
             for compact in [false, true] {
                 let b = socket_button(ctrl, Socket::Support(i, j), gem, why, compact);
                 b.set_sensitive(
-                    id.is_some() || (j == count && slots.rows[i] == SlotState::Equipped),
+                    id.is_some()
+                        || (j == count
+                            && count + group.linked_skills().len() < loadout::MAX_LINKS_PER_GROUP
+                            && slots.rows[i] == SlotState::Equipped),
                 );
                 on_select(&b, &selection, &selected, &main, &target);
                 if compact {
@@ -254,6 +257,16 @@ fn summary(
         });
         decks.borrow_mut().push(socket_deck.downgrade());
         card.append(&socket_deck);
+        if let Some(role) = catalog.linked_skill_host(group.gem()) {
+            panel.append(&linked_skill_panel(
+                ctrl,
+                i,
+                group,
+                &catalog,
+                role,
+                slots.rows[i] == SlotState::Equipped,
+            ));
+        }
         let mut damage = None;
         if is_bind {
             panel.append(&spectre_panel(
@@ -931,6 +944,294 @@ fn socket_button(
     b
 }
 
+fn linked_skill_panel(
+    ctrl: &Controller,
+    group_index: usize,
+    group: &loadout::SkillGroup,
+    catalog: &Catalog<'_>,
+    role: loadout::LinkedRole,
+    editable: bool,
+) -> gtk::Box {
+    let panel = ui::card("skill-browser-calc");
+    panel.set_widget_name("linked-skill-panel");
+    let actor = match role {
+        loadout::LinkedRole::Triggered => "Triggered",
+        loadout::LinkedRole::Proxy => "Proxy",
+    };
+    panel.append(&ui::title(&format!("{actor} skill sockets")));
+    let used = group.supports().len() + group.linked_skills().len();
+    panel.append(&note(&format!("{used} / {} shared sockets used. Linked skills do not use a top-level skill slot and are not self-cast DPS.", loadout::MAX_LINKS_PER_GROUP)));
+    if let Some(energy) = app_core::skills::meta_base_energy(
+        group.gem(),
+        group
+            .linked_skills()
+            .iter()
+            .map(|s| (s.gem.as_str(), s.level)),
+        ctrl.release(),
+    ) {
+        let activation = if energy.automatic_at_threshold {
+            "automatic at threshold"
+        } else {
+            "manual invocation"
+        };
+        let row = note(&format!(
+            "Base Energy from linked cast times: {:.2} · {activation}. Total cast-time modifiers and event frequency are not included.",
+            energy.energy
+        ));
+        row.set_widget_name("linked-skill-base-energy");
+        panel.append(&row);
+    }
+    for (slot, child) in group.linked_skills().iter().enumerate() {
+        let name = catalog
+            .gem_label(&child.gem, false)
+            .unwrap_or_else(|| child.gem.clone());
+        let row = crate::skill_layout::Rows::wrap(false);
+        let change = gtk::Button::with_label(&format!("{name} · Base Lv {}", child.level));
+        change.set_widget_name(&format!("linked-skill-edit-{slot}"));
+        change.set_sensitive(editable);
+        let controller = ctrl.clone();
+        let parent = group.gem().to_owned();
+        change.connect_clicked(move |b| {
+            if let Some(host) = b.root().and_downcast::<gtk::Window>() {
+                linked_skill_picker(&host, controller.clone(), group_index, slot, parent.clone());
+            }
+        });
+        row.add(&change);
+        panel.append(&row);
+        if let Some(detail) = catalog.skill_detail(&child.gem)
+            && let Ok(raw) = calc::catalog_skill::evaluate(&detail, u64::from(child.level))
+        {
+            let timings: Vec<_> = raw.actions.iter().filter_map(|a| a.timing()).collect();
+            ui::timing_evidence(&panel, &timings);
+            let detail = gtk::Expander::new(Some("Linked skill base hit evidence"));
+            let body = vertical(4);
+            for action in raw.actions {
+                for part in action.components {
+                    for item in part.damage {
+                        if let calc::catalog_skill::IntrinsicDamage::Hit { element, low, high } =
+                            item
+                        {
+                            body.append(&note(&format!(
+                                "{} · {}: {low:.2}–{high:.2} base {element:?} hit",
+                                action.name,
+                                title_component(&part.label)
+                            )));
+                        }
+                    }
+                }
+            }
+            if body.first_child().is_some() {
+                body.append(&note("Unmodified values only. Trigger frequency, actor bonuses and overlap are not inferred."));
+                detail.set_child(Some(&body));
+                panel.append(&detail);
+            }
+        }
+    }
+    let add = gtk::Button::with_label("Link an active skill…");
+    add.set_widget_name("linked-skill-add");
+    add.set_sensitive(editable && used < loadout::MAX_LINKS_PER_GROUP);
+    add.set_halign(gtk::Align::Start);
+    let slot = group.linked_skills().len();
+    let controller = ctrl.clone();
+    let parent = group.gem().to_owned();
+    add.connect_clicked(move |b| {
+        if let Some(host) = b.root().and_downcast::<gtk::Window>() {
+            linked_skill_picker(&host, controller.clone(), group_index, slot, parent.clone());
+        }
+    });
+    panel.append(&add);
+    panel
+}
+
+fn linked_skill_picker(
+    host: &gtk::Window,
+    ctrl: Controller,
+    group: usize,
+    slot: usize,
+    parent: String,
+) {
+    type Choice = (String, String, u8);
+    let dialog = gtk::Window::builder()
+        .transient_for(host)
+        .modal(true)
+        .title("Link an active skill")
+        .default_width(500)
+        .build();
+    dialog.set_widget_name("linked-skill-picker");
+    dialog.add_css_class("planner-app");
+    let body = content();
+    body.append(&heading("Link an active skill"));
+    body.append(&note(
+        "Only exact compatible active gems are listed. This uses one of the parent's sockets.",
+    ));
+    let query = gtk::SearchEntry::builder()
+        .placeholder_text("Search for a compatible skill")
+        .build();
+    query.set_widget_name("linked-skill-query");
+    body.append(&query);
+    let select = gtk::DropDown::from_strings(&[]);
+    select.set_widget_name("linked-skill-results");
+    body.append(&select);
+    let level = gtk::SpinButton::with_range(1., 20., 1.);
+    level.set_widget_name("linked-skill-level");
+    body.append(&label("Base gem level"));
+    body.append(&level);
+    let status = note("");
+    body.append(&status);
+    let save = gtk::Button::with_label("Save link");
+    save.set_widget_name("linked-skill-save");
+    save.add_css_class("suggested-action");
+    body.append(&save);
+    let clear = gtk::Button::with_label("Remove link");
+    clear.set_widget_name("linked-skill-remove");
+    body.append(&clear);
+    let existing = ctrl
+        .snapshot()
+        .loadout
+        .groups()
+        .get(group)
+        .filter(|g| g.gem() == parent)
+        .and_then(|g| g.linked_skills().get(slot))
+        .cloned();
+    clear.set_visible(existing.is_some());
+    dialog.set_child(Some(&body));
+    let choices = Rc::new(RefCell::new(Vec::<Choice>::new()));
+    let tune_level = {
+        let (choices, level, save, existing) = (
+            choices.clone(),
+            level.clone(),
+            save.clone(),
+            existing.clone(),
+        );
+        move |select: &gtk::DropDown| {
+            let choices = choices.borrow();
+            let selected = choices.get(select.selected() as usize);
+            save.set_sensitive(selected.is_some());
+            if let Some((id, _, min)) = selected {
+                level.set_range(f64::from(*min), 20.);
+                level.set_value(f64::from(
+                    existing
+                        .as_ref()
+                        .filter(|e| &e.gem == id)
+                        .map_or(*min, |e| e.level),
+                ));
+            }
+        }
+    };
+    select.connect_selected_notify(tune_level.clone());
+    let update = {
+        let (ctrl, parent, select, choices, save, status) = (
+            ctrl.clone(),
+            parent.clone(),
+            select.downgrade(),
+            choices.clone(),
+            save.downgrade(),
+            status.downgrade(),
+        );
+        let tune = tune_level.clone();
+        move |query: &gtk::SearchEntry| {
+            let (Some(select), Some(save), Some(status)) =
+                (select.upgrade(), save.upgrade(), status.upgrade())
+            else {
+                return;
+            };
+            let query = query.text();
+            let catalog = Catalog::new(ctrl.release());
+            let state = ctrl.snapshot();
+            let list = if state
+                .loadout
+                .groups()
+                .get(group)
+                .is_none_or(|g| g.gem() != parent)
+            {
+                Vec::new()
+            } else {
+                catalog::search_gems(ctrl.release(), Module::Skills, &query)
+                    .unwrap_or_default()
+                    .into_iter()
+                    .filter_map(|entry| {
+                        let min = catalog.planned_gem_minimum(&entry.id)?;
+                        state
+                            .loadout
+                            .set_linked_skill(group, slot, &entry.id, min, &catalog)
+                            .ok()?;
+                        Some((entry.id, entry.name, min))
+                    })
+                    .collect()
+            };
+            let labels: Vec<_> = list
+                .iter()
+                .map(|(_, name, min)| format!("{name} · min Lv {min}"))
+                .collect();
+            let strings: Vec<_> = labels.iter().map(String::as_str).collect();
+            let empty = list.is_empty();
+            choices.replace(list);
+            select.set_model(Some(&gtk::StringList::new(&strings)));
+            select.set_selected(if empty { gtk::INVALID_LIST_POSITION } else { 0 });
+            tune(&select);
+            status.set_text(if empty {
+                "No verified compatible active skills found."
+            } else {
+                ""
+            });
+            save.set_sensitive(!empty);
+        }
+    };
+    if let Some(child) = existing.as_ref() {
+        let catalog = Catalog::new(ctrl.release());
+        if let Some(name) = catalog.gem_label(&child.gem, false) {
+            query.set_text(&name);
+        }
+    }
+    query.connect_changed(update.clone());
+    update(&query);
+    for (button, removing) in [(&save, false), (&clear, true)] {
+        let (ctrl, select, level, choices, dialog, status, parent) = (
+            ctrl.clone(),
+            select.clone(),
+            level.clone(),
+            choices.clone(),
+            dialog.downgrade(),
+            status.clone(),
+            parent.clone(),
+        );
+        button.connect_clicked(move |_| {
+            let selected = choices
+                .borrow()
+                .get(select.selected() as usize)
+                .map(|p| p.0.clone());
+            let selected_level = level.value_as_int() as u8;
+            let changed = ctrl.edit(|w, catalog| {
+                if w.loadout
+                    .groups()
+                    .get(group)
+                    .is_none_or(|g| g.gem() != parent)
+                {
+                    return Err("The parent skill changed. Reopen this socket.".into());
+                }
+                w.loadout = if removing {
+                    w.loadout.remove_linked_skill(group, slot, catalog)?
+                } else {
+                    let gem = selected.as_deref().ok_or("Select a compatible skill.")?;
+                    w.loadout
+                        .set_linked_skill(group, slot, gem, selected_level, catalog)?
+                };
+                Ok(())
+            });
+            match changed {
+                Ok(()) => {
+                    if let Some(dialog) = dialog.upgrade() {
+                        dialog.close();
+                    }
+                }
+                Err(e) => status.set_text(&e.to_string()),
+            }
+        });
+    }
+    dialog.present();
+    query.grab_focus();
+}
+
 fn spectre_panel(ctrl: &Controller, draft: &Workspace, equipped: bool) -> gtk::Box {
     let panel = ui::card("skill-browser-calc");
     panel.append(&ui::title("Bound Spectre"));
@@ -1518,6 +1819,96 @@ fn picker(host: &gtk::Window, ctrl: Controller, socket: Socket) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    #[ignore = "requires a local GTK display"]
+    fn native_meta_skill_editor_validates_persists_and_removes_child() {
+        gtk::init().unwrap();
+        let db = Rc::new(Store::memory().unwrap());
+        let release = catalog::default_release();
+        let build = db.create("Meta socket QA", "Witch", "", false).unwrap();
+        let ctrl = Controller::open(&build, &release, db.clone(), Rc::new(|_| {})).unwrap();
+        let parent = "Metadata/Items/Gems/SkillGemCastOnCritical";
+        ctrl.edit(|w, c| {
+            w.place_skill(0, parent, c)?;
+            Ok(())
+        })
+        .unwrap();
+        let win = gtk::Window::builder()
+            .default_width(1200)
+            .default_height(800)
+            .build();
+        let board = gem_board(ctrl.clone());
+        win.add_css_class("planner-app");
+        crate::build_view::install_theme(&win);
+        win.set_child(Some(&scrolled(&board)));
+        win.present();
+        let settle = || while gtk::glib::MainContext::default().iteration(false) {};
+        settle();
+        let click = |root: &gtk::Widget, name| {
+            find(root, name)
+                .unwrap_or_else(|| panic!("missing {name}"))
+                .downcast::<gtk::Button>()
+                .unwrap()
+                .emit_clicked();
+            settle();
+        };
+        let picker = || {
+            gtk::Window::list_toplevels()
+                .into_iter()
+                .find(|w| w.is_visible() && w.widget_name() == "linked-skill-picker")
+                .unwrap()
+        };
+        click(board.upcast_ref(), "linked-skill-add");
+        let dlg = picker();
+        let query = find(dlg.upcast_ref(), "linked-skill-query")
+            .unwrap()
+            .downcast::<gtk::SearchEntry>()
+            .unwrap();
+        let save = find(dlg.upcast_ref(), "linked-skill-save")
+            .unwrap()
+            .downcast::<gtk::Button>()
+            .unwrap();
+        query.set_text("Sunder");
+        settle();
+        assert!(!save.is_sensitive());
+        query.set_text("Fireball");
+        settle();
+        assert!(save.is_sensitive());
+        find(dlg.upcast_ref(), "linked-skill-level")
+            .unwrap()
+            .downcast::<gtk::SpinButton>()
+            .unwrap()
+            .set_value(20.);
+        save.emit_clicked();
+        settle();
+        assert!(!dlg.is_visible());
+        let (_, workspace) = db.load_workspace(build.id, &release).unwrap().unwrap();
+        let children = workspace.loadout.groups()[0].linked_skills();
+        assert_eq!(children.len(), 1);
+        assert!(children[0].gem.ends_with("SkillGemFireball"));
+        assert_eq!(children[0].level, 20);
+        let budget = find(board.upcast_ref(), "linked-skill-base-energy")
+            .unwrap()
+            .downcast::<gtk::Label>()
+            .unwrap()
+            .text();
+        assert!(
+            budget.contains("120.00") && budget.contains("automatic at threshold"),
+            "{budget}"
+        );
+
+        assert_eq!(workspace.skill_slots(&Catalog::new(&release)).used, 1);
+        click(board.upcast_ref(), "linked-skill-edit-0");
+        let dlg = picker();
+        click(dlg.upcast_ref(), "linked-skill-remove");
+        assert!(
+            ctrl.snapshot().loadout.groups()[0]
+                .linked_skills()
+                .is_empty()
+        );
+        win.close();
+    }
 
     #[test]
     #[ignore = "requires a local GTK display"]

@@ -372,3 +372,5 @@ pub mod draft_sheet;
 pub mod energy_shield;
 
 pub mod target_hit;
+
+pub mod meta_energy;

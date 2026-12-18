@@ -131,7 +131,46 @@ spell_dot_sets = sorted(
 )
 assert len(spell_dot_sets) == len(set(spell_dot_sets))
 print(f"{len(spell_dot_sets)} stat sets explicitly allow spell modifiers on damage over time")
+energy_key = "generic_ongoing_trigger_1_maximum_energy_per_Xms_total_cast_time"
+trigger_key = "generic_ongoing_trigger_triggers_at_maximum_energy"
+energy_supports = {}
+with tarfile.open(web / "skill-editor/pob-skill-sources.tar.gz", "r:gz") as src:
+    sources = {}
+    for ability_file, expected in {
+        "act_str": "038f31f8e3b7d2d8506d742900a4aa62391d48116c259bd154703efb5f18b1ee",
+        "act_dex": "dc44a042b5979f89d3c7fc791000324af0cbb4578d2c45d34e334b3f509559e1",
+        "act_int": "3b56617bca91bb4b656bd8db25e9ed1bdd53cc8828cf2c8cfe214b06b0f5c666",
+    }.items():
+        member = src.extractfile(f"pob/src/Data/Skills/{ability_file}.lua")
+        assert member
+        lua = member.read()
+        assert hashlib.sha256(lua).hexdigest() == expected
+        sources[ability_file] = lua.decode()
+    for action_id, info in archived_skills.items():
+        # This is the child support exact ID, never a partial name.
+        if not (info.get("support") or info.get("support_skill")) and not action_id.startswith("Support"):
+            continue
+        sets = info.get("stat_sets") or []
+        if len(sets) != 1:
+            continue
+        flags = {s["id"]: s.get("value", 1) for s in sets[0]["static"].get("stats", []) if s and "id" in s}
+        divisor = flags.get(energy_key)
+        if not isinstance(divisor, int) or divisor <= 0:
+            continue
+        matcher = r'^skills\["' + re.escape(action_id) + r'"\] = \{(.*?)^\}'
+        definitions = [m[1] for lua in sources.values() if (m := re.search(matcher, lua, re.MULTILINE | re.DOTALL))]
+        if len(definitions) != 1:
+            continue
+        definition = definitions[0]
+        units = re.findall(r'\{ "' + re.escape(energy_key) + r'", (\d+) \}', definition)
+        assert units == [str(divisor)]
+        automatic = flags.get(trigger_key) == 1
+        assert (f'"{trigger_key}"' in definition) == automatic
+        energy_supports[action_id] = {"msPerEnergy": divisor, "automaticAtThreshold": automatic}
+assert len(energy_supports) >= 5
+print(f"{len(energy_supports)} meta links with an exact base Energy divisor")
 payloads = {
+    "meta-energy-data.json": (json.dumps(energy_supports, sort_keys=True, separators=(",", ":")) + "\n").encode(),
     "spell-dot-sets.json": (json.dumps(spell_dot_sets, separators=(",", ":")) + "\n").encode(),
     "skill-damage-data.json": data,
     "minion-damage-data.json": (json.dumps(

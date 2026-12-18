@@ -51,6 +51,42 @@ pub fn snapshot_action_timing(
         .unwrap_or_default()
 }
 
+/// Only verified one-action child spells supply an Energy cost. Their listed
+/// base cast times do not incorporate TotalCastTime modifiers or event rates.
+pub fn meta_base_energy<'a>(
+    parent: &str,
+    links: impl IntoIterator<Item = (&'a str, u8)>,
+    root: &std::path::Path,
+) -> Option<calc::meta_energy::BaseEnergy> {
+    use loadout::Resolver;
+    let catalog = builds::drafts::Catalog::new(root);
+    let parent_spec = catalog.gem(parent)?;
+    let parent = catalog.skill_detail(parent)?;
+    let mut ids = std::collections::BTreeSet::new();
+    let mut times = Vec::new();
+    for (id, level) in links {
+        if times.len() >= loadout::MAX_LINKS_PER_GROUP
+            || !ids.insert(id)
+            || catalog.linked_skill_role(&parent_spec, &catalog.gem(id)?, level)
+                != Some(loadout::LinkedRole::Triggered)
+        {
+            return None;
+        }
+        let detail = catalog.skill_detail(id)?;
+        let checked = calc::catalog_skill::evaluate(&detail, u64::from(level)).ok()?;
+        let mut actions = checked
+            .actions
+            .iter()
+            .filter(|a| a.has_exact_level && a.is_direct_player_spell());
+        let action = actions.next()?;
+        if actions.next().is_some() {
+            return None;
+        }
+        times.push(action.listed_cast_ms?);
+    }
+    calc::meta_energy::base_requirement(&parent, &times)
+}
+
 fn snapshot_skill_equipment(items: Vec<Value>) -> Vec<Value> {
     items
         .into_iter()
@@ -294,6 +330,19 @@ mod shared_calculation_tests {
     use super::*;
     use calc::damage::Actor;
     use serde_json::json;
+
+    #[test]
+    fn exact_meta_energy_uses_saved_child_ids_and_native_cast_times() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../data/poe2-1.0.0.4-native-seed-v1");
+        let parent = "Metadata/Items/Gems/SkillGemCastOnCritical";
+        let child = "Metadata/Items/Gem/SkillGemFireball";
+        let one = meta_base_energy(parent, [(child, 20)], &root).unwrap();
+        assert_eq!(one.energy, 120.);
+        assert!(one.automatic_at_threshold);
+        assert!(meta_base_energy(parent, [(child, 20), (child, 20)], &root).is_none());
+        assert!(meta_base_energy(parent, [(child, 1)], &root).is_none());
+    }
 
     #[test]
     fn exact_action_timing_keeps_cooldowns_and_commands_separate_without_a_rate() {
