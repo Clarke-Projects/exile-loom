@@ -28,3 +28,6 @@
 __pycache__/
 .pytest_cache/
 .ruff_cache/
+
+# Staged public data-release artifacts (tools/stage-data-release.sh)
+dist/
