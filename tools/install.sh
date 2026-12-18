@@ -98,6 +98,10 @@ if [ "$DESKTOP" -eq 1 ]; then
   if [ -z "$REPO_ICON" ]; then
     REPO_ICON=$(find "$ROOT/assets" "$ROOT/docs" -name "*demonmagus*.svg" 2>/dev/null | head -1 || true)
   fi
+  if [ -z "$REPO_ICON" ] && [ -f "$ROOT/assets/branding/planner.svg" ]; then
+    # The bundle tooling's app icon (stage_linux_bundle.py uses the same file).
+    REPO_ICON="$ROOT/assets/branding/planner.svg"
+  fi
   if [ -n "$REPO_ICON" ]; then
     mkdir -p "$ICON_DIR"
     install -m 0644 "$REPO_ICON" "$ICON_DIR/${APP_ID}.svg"
