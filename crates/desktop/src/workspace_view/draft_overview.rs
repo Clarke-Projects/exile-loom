@@ -225,6 +225,10 @@ pub(super) fn known_sheet(build: &Build, ctrl: &Controller) -> gtk::Box {
         rating("Evasion Rating", false),
     ];
     let placeholder = |name, key| stat(name, "—", "", Vec::new(), key);
+    let recoup =
+        crate::build_view::life_recoup_view::draft(ctrl).map_err(|error| error.to_string());
+    let [life_recoup, recoup_speed] =
+        crate::build_view::life_recoup_view::tiles(recoup.as_ref().map_err(String::as_str));
     let recovery = [
         {
             let mut sources = stat_lines(
@@ -255,6 +259,8 @@ pub(super) fn known_sheet(build: &Build, ctrl: &Controller) -> gtk::Box {
             "Mana flask",
             "Mana flask recovery is not modeled for this workspace.",
         ),
+        life_recoup,
+        recoup_speed,
     ];
     let spirit_budget = if let Some(budget) = budget {
         let sources = budget
@@ -358,7 +364,10 @@ pub(super) fn known_sheet(build: &Build, ctrl: &Controller) -> gtk::Box {
         &details,
     ));
     b.append(&crate::build_view::passive_coverage_panel(
-        r.map_or(&[], |report| report.omitted_passives.as_slice()),
+        &crate::build_view::life_recoup_view::visible_omissions(
+            r.map_or_else(Vec::new, |report| report.omitted_passives.clone()),
+            recoup.as_ref().ok(),
+        ),
     ));
     b
 }
@@ -792,6 +801,104 @@ mod stats_layout_tests {
 
     #[test]
     #[ignore = "requires a local GTK display"]
+    fn native_shared_life_recoup_tiles_keep_exact_frostguard_wearer_scope() {
+        gtk::init().unwrap();
+        let db = Rc::new(builds::Store::memory().unwrap());
+        let release = catalog::default_release();
+        let bytes = include_bytes!("../../test-data/frostguard-lich.native-backup.json");
+        let build = db.import_backup_at(bytes, &release).unwrap();
+        let ctrl = Controller::open(&build, &release, db.clone(), Rc::new(|_| {})).unwrap();
+        let refs = crate::build_view::planned_reference_sheet(&calc::planned());
+        let live = known_sheet(&build, &ctrl);
+        fn find(w: &gtk::Widget, name: &str) -> Option<gtk::Widget> {
+            if w.widget_name() == name {
+                return Some(w.clone());
+            }
+            let mut cursor = w.first_child();
+            while let Some(child) = cursor {
+                if let Some(value) = find(&child, name) {
+                    return Some(value);
+                }
+                cursor = child.next_sibling();
+            }
+            None
+        }
+        fn labels(w: &gtk::Widget, lines: &mut Vec<String>) {
+            if let Some(l) = w.downcast_ref::<gtk::Label>() {
+                lines.push(l.text().to_string());
+            }
+            let mut cursor = w.first_child();
+            while let Some(child) = cursor {
+                labels(&child, lines);
+                cursor = child.next_sibling();
+            }
+        }
+        let source_labels = |tile: &gtk::Widget| {
+            let row = tile.first_child().unwrap();
+            let sources = row
+                .last_child()
+                .unwrap()
+                .downcast::<gtk::MenuButton>()
+                .unwrap();
+            let list = sources.popover().unwrap();
+            let mut found = Vec::new();
+            labels(list.upcast_ref(), &mut found);
+            found
+        };
+        let life = find(live.upcast_ref(), "overview-stat-life-recoup").unwrap();
+        let speed = find(live.upcast_ref(), "overview-stat-recoup-speed").unwrap();
+        let reference = find(refs.upcast_ref(), "overview-stat-life-recoup").unwrap();
+        let mut lines = Vec::new();
+        labels(&life, &mut lines);
+        assert!(lines.iter().any(|text| text == "84%"), "{lines:?}");
+        lines.clear();
+        labels(&speed, &mut lines);
+        assert!(lines.iter().any(|text| text == "+61%"), "{lines:?}");
+        assert!(
+            lines
+                .iter()
+                .any(|text| text.contains("+20% additional elemental")),
+            "{lines:?}"
+        );
+        lines.clear();
+        labels(&reference, &mut lines);
+        assert!(lines.iter().any(|text| text == "—"), "{lines:?}");
+        assert!(!lines.iter().any(|text| text == "0%"), "{lines:?}");
+        let life_sources = source_labels(&life);
+        assert!(
+            life_sources
+                .iter()
+                .any(|line| line.contains("+24%") && line.contains("Lunar Amulet")),
+            "{life_sources:?}"
+        );
+        assert!(
+            !life_sources
+                .iter()
+                .any(|line| line.contains("Minions Recoup 15%"))
+        );
+        let speed_sources = source_labels(&speed);
+        assert!(
+            speed_sources
+                .iter()
+                .any(|line| line.contains("+20%") && line.contains("Loose Flesh"))
+        );
+        assert!(
+            speed_sources
+                .iter()
+                .any(|line| line.contains("+25%") && line.contains("Pliable Flesh"))
+        );
+        let unknown_sources = source_labels(&reference);
+        assert!(
+            unknown_sources
+                .iter()
+                .any(|line| line.contains("not a confirmed zero")),
+            "{unknown_sources:?}"
+        );
+        assert_eq!(db.export_backup(build.id).unwrap(), bytes);
+    }
+
+    #[test]
+    #[ignore = "requires a local GTK display"]
     fn native_saved_t8_routes_checked_gear_in_both_editors_and_retains_original_item_card() {
         use builds::drafts::{Catalog, Workspace};
         use calc::passive_coverage::NECROMANTIC_TALISMAN;
@@ -1090,10 +1197,16 @@ mod stats_layout_tests {
                     let name = top.first_child().unwrap().downcast::<gtk::Label>().unwrap();
                     seen.push(name.text().into());
                     assert!(top.last_child().is_some());
-                    assert!(
-                        top.next_sibling().is_none(),
-                        "no extra notes altering tile heights"
-                    );
+                    if w.widget_name() == "overview-stat-recoup-speed" {
+                        let detail = top.next_sibling().expect("elemental Life recoup detail");
+                        assert!(detail.has_css_class("overview-stat-detail"));
+                        assert!(detail.next_sibling().is_none());
+                    } else {
+                        assert!(
+                            top.next_sibling().is_none(),
+                            "no extra notes altering tile heights"
+                        );
+                    }
                 }
             });
             seen
@@ -1122,6 +1235,8 @@ mod stats_layout_tests {
             "ES recharge",
             "Recharge delay",
             "Mana flask",
+            "Life recoup",
+            "Recoup speed",
             "SPIRIT BUDGET",
             "Modeled reservation",
             "Available Spirit",

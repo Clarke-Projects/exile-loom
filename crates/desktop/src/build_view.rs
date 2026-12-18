@@ -1,3 +1,4 @@
+pub(crate) mod life_recoup_view;
 use crate::{content, heading, label, scrolled, vertical};
 use gtk::prelude::*;
 use gtk4 as gtk;
@@ -341,7 +342,7 @@ pub(super) fn stats_core(
 }
 pub(super) fn stats_resources(
     resources: [gtk::Box; 6],
-    recovery: [gtk::Box; 4],
+    recovery: [gtk::Box; 6],
     spirit: [gtk::Box; 2],
     details: &gtk::Box,
 ) -> gtk::Box {
@@ -417,6 +418,7 @@ fn snapshot_passive_panel(
     requirements: Option<&calc::requirements::Report>,
     resources: Option<&calc::recovery::ResourceReport>,
     defences: Option<&calc::defences::Report>,
+    recoup: Option<&calc::life_recoup::Report>,
 ) -> gtk::Box {
     let sources = [
         requirements.map(|r| &r.applied_passives),
@@ -426,13 +428,17 @@ fn snapshot_passive_panel(
     .into_iter()
     .flatten()
     .collect::<Vec<_>>();
-    passive_coverage_panel(&calc::passive_coverage::snapshot_omissions(data, &sources))
+    passive_coverage_panel(&life_recoup_view::visible_omissions(
+        calc::passive_coverage::snapshot_omissions(data, &sources),
+        recoup,
+    ))
 }
 
 fn verified_resources(
     resources: &calc::recovery::ResourceReport,
     defences: Option<&calc::defences::Report>,
     spend: Option<f64>,
+    recoup: Result<&calc::life_recoup::Report, &str>,
 ) -> gtk::Box {
     let int = |x: f64| number(x.round()).trim_end_matches(".00").to_owned();
     let resource = |label, value: String, keys| {
@@ -488,6 +494,7 @@ fn verified_resources(
         defence(true),
         defence(false),
     ];
+    let [life_recoup, recoup_speed] = life_recoup_view::tiles(recoup);
     let recovery = [
         resource(
             "Mana regen",
@@ -517,6 +524,8 @@ fn verified_resources(
                 )
             },
         ),
+        life_recoup,
+        recoup_speed,
     ];
     let spirit = [
         stat_tile(
@@ -1502,14 +1511,21 @@ pub(super) fn planned_reference_sheet(data: &Value) -> gtk::Box {
     if let Some(verified) = &verified {
         c.append(&character_sheet(verified, defences.as_ref(), false));
     }
+    let recoup = life_recoup_view::snapshot(data).map_err(|error| error.to_string());
     if let Some(res) = &resources {
-        c.append(&verified_resources(res, defences.as_ref(), None));
+        c.append(&verified_resources(
+            res,
+            defences.as_ref(),
+            None,
+            recoup.as_ref().map_err(String::as_str),
+        ));
     }
     c.append(&snapshot_passive_panel(
         data,
         verified.as_ref(),
         resources.as_ref(),
         defences.as_ref(),
+        recoup.as_ref().ok(),
     ));
     append_periodic_life_recovery(&c, data);
     c.append(&note_line("Reference values only. My loadout uses its own equipment; campaign bonuses are not assumed."));
@@ -1785,11 +1801,13 @@ pub fn overview_campaign(
             "Attributes and resistances unavailable: {e}"
         ))),
     }
+    let recoup = life_recoup_view::snapshot(data).map_err(|error| error.to_string());
     match &resources {
         Ok(r) => sheet.append(&verified_resources(
             r,
             defences.as_ref(),
             result.as_ref().ok().map(|x| x.mana_per_second),
+            recoup.as_ref().map_err(String::as_str),
         )),
         Err(e) => sheet.append(&note_line(&format!(
             "Reservation and recovery unavailable: {e}"
@@ -1800,6 +1818,7 @@ pub fn overview_campaign(
         verified.as_ref().ok(),
         resources.as_ref().ok(),
         defences.as_ref(),
+        recoup.as_ref().ok(),
     ));
     append_periodic_life_recovery(&sheet, data);
     if is_magus && data["workspace_id"].as_i64() == Some(0) {
