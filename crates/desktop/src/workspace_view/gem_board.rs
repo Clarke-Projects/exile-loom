@@ -1814,7 +1814,8 @@ mod tests {
                 w.place_skill(2, "Metadata/Items/Gem/SkillGemThrashingVines", c)?;
                 w.place_skill(3, "Metadata/Items/Gems/SkillGemThunderstorm", c)?;
                 w.place_skill(4, "Metadata/Items/Gem/SkillGemFireball", c)?;
-                w.place_skill(5, "Metadata/Items/Gem/SkillGemBonestorm", c)
+                w.place_skill(5, "Metadata/Items/Gem/SkillGemBonestorm", c)?;
+                w.place_skill(6, "Metadata/Items/Gems/SkillGemVolcano", c)
             })
             .unwrap();
             gem_board(ctrl)
@@ -1913,6 +1914,7 @@ mod tests {
                 each_spell(3, "Lightning impact", true),
                 each_spell(4, "Requires consuming a Fire Infusion", true),
                 each_spell(5, "Explosion", false),
+                each_spell(6, "Eruption", true),
             ];
             assert!(
                 advanced[2]
@@ -1920,6 +1922,13 @@ mod tests {
                     .any(|line| line.starts_with("Firebolts · "))
             );
             assert!(advanced[3].iter().any(|line| line.contains("Mana/min")));
+            assert!(
+                advanced[4]
+                    .iter()
+                    .any(|line| line.starts_with("Projectiles · "))
+            );
+            assert!(advanced[4].iter().any(|line| line.contains("Mana/min")));
+            assert!(!advanced[4].iter().any(|line| line.starts_with("Hidden · ")));
             if expected_advanced.is_empty() {
                 expected_advanced.extend(advanced);
             } else {

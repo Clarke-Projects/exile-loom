@@ -470,6 +470,7 @@ mod shared_calculation_tests {
         for id in [
             "Metadata/Items/Gem/SkillGemFireball",
             "Metadata/Items/Gem/SkillGemBonestorm",
+            "Metadata/Items/Gems/SkillGemVolcano",
         ] {
             snapshot["gems"] = json!([{"id":id,"lv":15,"links":[]}]);
             let items =
@@ -500,6 +501,69 @@ mod shared_calculation_tests {
                 assert_eq!(snapshot_part.crit_chance, draft_part.crit_chance);
                 assert_eq!(snapshot_part.mana_per_use, draft_part.mana_per_use);
             }
+        }
+    }
+    #[test]
+    fn volcano_keeps_two_area_hits_and_two_distinct_cost_units() {
+        use calc::{
+            skill_modifiers::HitModifiers,
+            skill_resources::Support,
+            skill_system::{Input, evaluate_group},
+        };
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../data/poe2-1.0.0.4-native-seed-v1");
+        let catalog = builds::drafts::Catalog::new(&root);
+        let id = "Metadata/Items/Gems/SkillGemVolcano";
+        let detail = catalog.skill_detail(id).unwrap();
+        let support = "Metadata/Items/Gems/SupportGemConcentratedEffect";
+        let support_detail = catalog.support_detail(support).unwrap();
+        let links = [Support {
+            id: support,
+            name: "Concentrated Area",
+            detail: Some(&support_detail),
+        }];
+        let passives = HitModifiers::default();
+        let evaluate = |links| {
+            evaluate_group(
+                id,
+                Input {
+                    detail: &detail,
+                    base: 20,
+                    equipment: &[],
+                    links,
+                    passives: &passives,
+                },
+            )
+        };
+        let linked = evaluate(Some(&links));
+        let base = evaluate(Some(&[]));
+        for (result, amounts) in [
+            (base, [[129., 194.], [99., 149.]]),
+            (linked, [[168., 252.], [129., 194.]]),
+        ] {
+            assert!(!result.prefers_catalog());
+            let report = result.damage.unwrap();
+            assert_eq!(report.parts.len(), 2);
+            assert_eq!(report.parts[0].name, "Eruption");
+            assert_eq!(report.parts[1].name, "Projectiles");
+            assert!(result.catalog.parts.iter().all(|p| p.component != "Hidden"));
+            for (p, bounds) in report.parts.iter().zip(amounts) {
+                assert_eq!([p.minimum, p.maximum], bounds);
+                assert!(p.rate.is_none() && p.dps.is_none());
+            }
+            assert_eq!(report.parts[0].mana_per_use, Some(73.));
+            assert!(report.parts[1].mana_per_use.is_none());
+            assert!(
+                result
+                    .catalog
+                    .resources
+                    .actions
+                    .iter()
+                    .flat_map(|a| &a.costs)
+                    .any(|c| c.key == "ManaPerMinute"
+                        && c.base == 3680.
+                        && c.mana_with_supports.is_none())
+            );
         }
     }
 }

@@ -240,6 +240,9 @@ pub fn evaluate(input: Input<'_>) -> Report {
             let player_spell = action.is_direct_player_spell() && action.has_type("Hit");
             let plant = action.has_type("Plant");
             for component in action.components {
+                if crate::damage::hidden_reviewed_component(&action.id, &component.label) {
+                    continue;
+                }
                 for amount in component.damage {
                     let passive_hit_subtotal = match amount {
                         IntrinsicDamage::Hit { element, low, high } if player_spell => {

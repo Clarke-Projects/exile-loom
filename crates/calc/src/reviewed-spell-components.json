@@ -13,5 +13,13 @@
       {"id": "BonestormPlayer", "label": "Projectile", "crit": 15.0},
       {"id": "BonestormExplosionPlayer", "label": "Explosion"}
     ]
+  },
+  "Metadata/Items/Gems/SkillGemVolcano": {
+    "action": "VolcanoPlayer",
+    "components": [
+      {"id": "VolcanoPlayer", "label": "Eruption", "crit": 8.0, "condition": "channel-stage-unmodeled"},
+      {"id": "VolcanoProjectilePlayer", "label": "Projectiles", "condition": "projectile-contact-unmodeled"},
+      {"id": "VolcanoSlamPlayer", "label": "Hidden", "hidden": true}
+    ]
   }
 }

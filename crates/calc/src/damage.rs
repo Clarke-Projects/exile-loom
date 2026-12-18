@@ -283,12 +283,16 @@ struct ReviewedComponent {
     label: String,
     crit: Option<f64>,
     condition: Option<HitCondition>,
+    #[serde(default)]
+    hidden: bool,
 }
 
 #[derive(Clone, Copy, serde::Deserialize)]
 #[serde(rename_all = "kebab-case")]
 enum HitCondition {
     FireInfusion,
+    ChannelStageUnmodeled,
+    ProjectileContactUnmodeled,
 }
 
 impl HitCondition {
@@ -296,6 +300,12 @@ impl HitCondition {
         match self {
             Self::FireInfusion => {
                 "Requires consuming a Fire Infusion. Hits are not combined with the projectile or explosion."
+            }
+            Self::ChannelStageUnmodeled => {
+                "Eruption hit before extra channel stages. Channel duration and repeating effects are not assumed."
+            }
+            Self::ProjectileContactUnmodeled => {
+                "One projectile impact. Repeated sprays, Slam frequency and projectile contact are not assumed."
             }
         }
     }
@@ -339,6 +349,18 @@ fn direct_spell_profile(gem: &str) -> Option<DirectSpellProfile> {
         action,
         supplemental_crit,
         named_components: None,
+    })
+}
+
+/// Keep internal stat sets out of damage presentation even when the
+/// detailed calculation cannot be built (e.g. ambiguous linked supports).
+pub(crate) fn hidden_reviewed_component(action: &str, component: &str) -> bool {
+    REVIEWED_SPELLS.values().any(|review| {
+        review.action == action
+            && review
+                .components
+                .iter()
+                .any(|set| set.hidden && set.label == component)
     })
 }
 
@@ -826,7 +848,9 @@ fn draft_calculation(
         return Err("Missing or ambiguous reviewed spell curves at this level.");
     }
     let mut alternates = Vec::new();
-    for (index, p) in r.parts.iter_mut().enumerate() {
+    let mut visible_parts = Vec::new();
+    for (index, mut part) in std::mem::take(&mut r.parts).into_iter().enumerate() {
+        let p = &mut part;
         let raw = CATALOG["rows"][skill_id]["parts"]
             .as_array()
             .and_then(|parts| parts.iter().find(|row| row["label"] == p.name))
@@ -857,6 +881,9 @@ fn draft_calculation(
             });
             if !verified {
                 return Err("Reviewed spell component differs from the exact catalog action.");
+            }
+            if component.hidden {
+                continue;
             }
             p.name.clone_from(&component.label);
         }
@@ -959,7 +986,9 @@ fn draft_calculation(
                 p.note = Some("Tooltip DPS for modeled modifiers, before mitigation. Other components, overlap and encounter uptime are not included.".into());
             }
         }
+        visible_parts.push(part);
     }
+    r.parts = visible_parts;
     r.parts.extend(alternates);
     Ok(r)
 }

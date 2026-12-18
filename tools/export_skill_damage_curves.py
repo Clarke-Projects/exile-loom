@@ -39,6 +39,8 @@ for gem, profile in reviewed.items():
     ):
         assert entry["id"] == raw["id"] and entry["label"] == raw["label"][0]
         assert part["label"] == f"Stat set {index}"
+        assert entry.get("hidden", False) == (not raw["label"][2])
+        assert raw["label"][2] == raw["label"][3]
         flags = {s["id"]: s.get("value", 1) for s in raw.get("static", {}).get("stats", [])}
         assert part["area"] == (flags.get("is_area_damage") == 1)
         assert "tooltip" not in part, "Do not infer cadence for multi-part effects"
@@ -58,6 +60,12 @@ for gem, profile in reviewed.items():
         if entry.get("condition") == "fire-infusion":
             assert "consumes] a [fire] [elementalinfusion|infusion]" in active["description"].casefold()
             assert any("firebolt" in text.casefold() for text in [active["description"], entry["label"]])
+        elif entry.get("condition") == "channel-stage-unmodeled":
+            assert "Channel" in active["types"]
+            assert flags["volcano_initial_explosion_damage_+%_final_per_additional_stage"] > 0
+        elif entry.get("condition") == "projectile-contact-unmodeled":
+            assert "Projectile" in active["types"] and "Projectiles" == entry["label"]
+            assert flags["volcano_fires_projectiles_every_x_ms"] > 0
         else:
             assert entry.get("condition") is None
         verified_components += 1
@@ -68,6 +76,26 @@ with tarfile.open(web / "skill-editor/pob-skill-sources.tar.gz", "r:gz") as src:
     upstream = src.extractfile("pob/src/Data/Skills/minion.lua")
     assert upstream, "Missing PoB2 pinned minion skill data"
     assert hashlib.sha256(upstream.read()).hexdigest() == minions["hashes"]["Data/Skills/minion.lua"]
+    volc_upstream = src.extractfile("pob/src/Data/Skills/act_str.lua")
+    assert volc_upstream, "Missing pinned PoB2 skill data for Volcano"
+    volc_bytes = volc_upstream.read()
+    assert hashlib.sha256(volc_bytes).hexdigest() == "038f31f8e3b7d2d8506d742900a4aa62391d48116c259bd154703efb5f18b1ee"
+    volc = re.search(r'^skills\["VolcanoPlayer"\] = \{(.*?)^\}', volc_bytes.decode(), re.MULTILINE | re.DOTALL)
+    assert volc, "Missing PoB2 VolcanoPlayer"
+    lua_flags = re.findall(r'label = "([^"]+)".*?baseFlags = \{(.*?)\}', volc[1], re.DOTALL)
+    assert [(label, "area = true" in flags) for label, flags in lua_flags] == [
+        ("Eruption", True), ("Projectiles", True)
+    ]
+    volc_costs = re.findall(
+        r'^\s*\[(\d+)\] = \{ critChance = 8, .*?cost = \{ Mana = (\d+), ManaPerMinute = (\d+), \}', volc[1], re.MULTILINE
+    )
+    assert len(volc_costs) == 40
+    for level, mana, channel in volc_costs:
+        assert archived_skills["VolcanoPlayer"]["per_level"][level]["costs"] == {
+            "Mana": int(mana), "ManaPerMinute": int(channel)
+        }
+    print("Volcano visible Area flags and 40 level cost pairs independently match pinned PoB2")
+
 bundle = root / "crates/calc/src"
 payloads = {
     "skill-damage-data.json": data,
