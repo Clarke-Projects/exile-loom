@@ -539,14 +539,15 @@ impl Server {
                                                 .ok()
                                                 .flatten()
                                                 .unwrap_or(decided);
-                                            tool_result(
-                                                json!({"proposal": stored, "applied": summary,
-                                                "next": "Applied immediately: the owner enabled auto-approval for MCP agents. The previous filter bytes are kept as <target>.bak."}),
-                                            )
+                                            tool_result(json!({
+                                                "proposal": stored,
+                                                "applied": summary,
+                                                "next": "Applied immediately: the owner enabled auto-approval for MCP agents. The previous filter bytes are kept as <target>.bak.",
+                                            }))
                                         }
-                                        Err(e) => Some(tool_error(&format!(
+                                        Err(e) => tool_error(&format!(
                                             "Auto-approval is enabled but the filter proposal failed to apply: {e}. The proposal is recorded as failed."
-                                        ))),
+                                        )),
                                     }
                                 }
                             }

@@ -451,6 +451,7 @@ pub fn apply_filter(dir: &Path, id: &str) -> Result<Value, String> {
             return Err(reason);
         }
     };
+    let mut decided = doc;
     decided["status"] = json!("applied");
     decided["decided_at"] = json!(now_iso());
     decided["applied"] = summary.clone();
