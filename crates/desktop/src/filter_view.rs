@@ -276,7 +276,6 @@ pub fn page(win: &gtk::ApplicationWindow, release: &Path, active: Active) -> gtk
     split.set_end_child(Some(&detail));
     split.set_shrink_start_child(false);
     split.set_shrink_end_child(false);
-    page.append(&split);
     let original = Rc::new(RefCell::new(String::new()));
     let exact = Rc::new(RefCell::new(String::new()));
     let dirty = Rc::new(Cell::new(false));
@@ -331,31 +330,43 @@ pub fn page(win: &gtk::ApplicationWindow, release: &Path, active: Active) -> gtk
             rt.set_sensitive(changed);
         })
     };
+    // LF1 (2026-12-18): Rule tools is an in-page tab, never a transient
+    // modal window. The action-bar button switches to the tab; the panel
+    // refreshes its rule list whenever the tab becomes visible.
+    let apply: Rc<dyn Fn(String)> = {
+        let (s, n, l, set) = (status.clone(), names.clone(), log.clone(), set.clone());
+        Rc::new(move |t: String| {
+            if t.len() > MAX_BYTES {
+                s.set_text("Draft would exceed the 2 MB local editor limit.");
+                return;
+            }
+            set(&t, true);
+            lint(&t, &n, &s, &l);
+        })
+    };
+    let (tools_shell, tools_refresh) =
+        crate::filter_controls::panel(names.clone(), source.clone(), apply);
+    tools_shell.set_widget_name("filter-rule-tools-tab");
+    let root_tabs = gtk::Notebook::new();
+    root_tabs.set_widget_name("filter-root-tabs");
+    root_tabs.set_vexpand(true);
+    root_tabs.append_page(&split, Some(&gtk::Label::new(Some("Filter editor"))));
+    root_tabs.append_page(&tools_shell, Some(&gtk::Label::new(Some("Rule tools"))));
     {
-        let (w, n, s, l, src, set) = (
-            win.downgrade(),
-            names.clone(),
-            status.clone(),
-            log.clone(),
-            source.clone(),
-            set.clone(),
-        );
-        visual.connect_clicked(move |_| {
-            if let Some(w) = w.upgrade() {
-                let all = n.clone();
-                let (s, l, n, set) = (s.clone(), l.clone(), n.clone(), set.clone());
-                let apply = Rc::new(move |t: String| {
-                    if t.len() > MAX_BYTES {
-                        s.set_text("Draft would exceed the 2 MB local editor limit.");
-                        return;
-                    }
-                    set(&t, true);
-                    lint(&t, &n, &s, &l);
-                });
-                crate::filter_controls::open(&w, all, src.clone(), apply);
+        let refresh = tools_refresh.clone();
+        root_tabs.connect_switch_page(move |_, _, page_num| {
+            if page_num == 1 {
+                refresh();
             }
         });
     }
+    {
+        let tabs = root_tabs.clone();
+        visual.connect_clicked(move |_| {
+            tabs.set_current_page(Some(1));
+        });
+    }
+    page.append(&root_tabs);
     {
         let (w, e, n, s, set, d, o, l, info) = (
             win.downgrade(),
@@ -553,6 +564,92 @@ mod tests {
         assert!(
             buffer_text(source).is_empty(),
             "the hint is never filter source"
+        );
+        win.close();
+    }
+
+    #[test]
+    #[ignore = "requires a local GTK display"]
+    fn native_loot_filter_rule_tools_is_a_tab_not_a_popup() {
+        gtk::init().unwrap();
+        fn widgets(w: &gtk::Widget) -> Vec<gtk::Widget> {
+            let mut out = vec![w.clone()];
+            let mut child = w.first_child();
+            while let Some(c) = child {
+                out.extend(widgets(&c));
+                child = c.next_sibling();
+            }
+            out
+        }
+        fn named(all: &[gtk::Widget], name: &str) -> gtk::Widget {
+            all.iter()
+                .find(|w| w.widget_name() == name)
+                .unwrap_or_else(|| panic!("missing widget {name}"))
+                .clone()
+        }
+        let win = gtk::ApplicationWindow::builder()
+            .default_width(1076)
+            .default_height(766)
+            .build();
+        let view = page(
+            &win,
+            &catalog::default_release(),
+            Rc::new(RefCell::new(Value::Null)),
+        );
+        win.set_child(Some(&view));
+        win.present();
+        let all = widgets(view.upcast_ref());
+        // The rule tools must never appear as a separate top-level window.
+        assert!(
+            !all.iter().any(|w| w.is::<gtk::Window>()),
+            "rule tools must be embedded in the page, not a popup window"
+        );
+        let root_tabs = named(&all, "filter-root-tabs")
+            .downcast::<gtk::Notebook>()
+            .unwrap();
+        assert_eq!(root_tabs.n_pages(), 2);
+        let tools = named(&all, "filter-rule-tools-tab");
+        let mut anc = tools.parent();
+        let mut inside = false;
+        while let Some(p) = anc {
+            if p.widget_name() == "filter-root-tabs" {
+                inside = true;
+                break;
+            }
+            anc = p.parent();
+        }
+        assert!(inside, "the rule-tools tab is not inside the page notebook");
+        // The action-bar button switches to the tab instead of opening a popup.
+        let rule_tools_button = all
+            .iter()
+            .filter_map(|w| w.downcast_ref::<gtk::Button>())
+            .find(|b| b.label().as_deref() == Some("Rule tools"))
+            .unwrap()
+            .clone();
+        rule_tools_button.emit_clicked();
+        assert_eq!(root_tabs.current_page(), Some(1));
+        // Switching to the tab refreshes the rule picker with honest entries
+        // (no localized "(none)"/"(keine)" placeholder for an empty model).
+        let source = all
+            .iter()
+            .filter_map(|w| w.downcast_ref::<gtk::TextView>())
+            .next()
+            .unwrap()
+            .clone();
+        source.buffer().set_text("Hide\n    Rarity Normal\n");
+        root_tabs.set_current_page(Some(0));
+        rule_tools_button.emit_clicked();
+        let picker = named(&all, "filter-rule-picker")
+            .downcast::<gtk::DropDown>()
+            .unwrap();
+        let model = picker
+            .model()
+            .and_then(|m| m.downcast::<gtk::StringList>().ok())
+            .expect("picker model");
+        let first = model.string(0).unwrap_or_default();
+        assert!(
+            first.starts_with("Line 1") && first.contains("Hide"),
+            "picker entry should summarize the rule, got {first:?}"
         );
         win.close();
     }

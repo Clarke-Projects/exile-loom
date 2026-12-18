@@ -57,20 +57,14 @@ fn spin(l: f64, h: f64, value: f64) -> gtk::SpinButton {
     x.set_numeric(true);
     x
 }
-pub fn open(
-    win: &gtk::ApplicationWindow,
+/// LF1 (2026-12-18): the rule tools live as an in-page tab, not a transient
+/// modal window. Returns the embeddable shell plus a refresh closure the host
+/// page calls when the tab becomes visible.
+pub fn panel(
     names: Rc<BTreeSet<String>>,
     source: Source,
     change: Change,
-) {
-    let d = gtk::Window::builder()
-        .transient_for(win)
-        .title("Loot filter rule tools")
-        .modal(true)
-        .default_width(730)
-        .default_height(610)
-        .build();
-    d.add_css_class("planner-app");
+) -> (gtk::Box, Rc<dyn Fn()>) {
     let tabs = gtk::Notebook::new();
     let status = note("");
     let shell = vertical(6);
@@ -86,6 +80,7 @@ pub fn open(
     visual.append(&heading("Rule appearance"));
     visual.append(&note("Select an existing rule. Change only the selected properties; all other source lines stay as they were."));
     let picker = choices(&[], "Rule to edit");
+    picker.set_widget_name("filter-rule-picker");
     picker.set_hexpand(true);
     visual.append(&picker);
     let rules = Rc::new(RefCell::new(Vec::<usize>::new()));
@@ -97,7 +92,12 @@ pub fn open(
             let raw = s();
             if raw.len() > 2_000_000 {
                 r.borrow_mut().clear();
-                p.set_model(Some(&gtk::StringList::new(&[])));
+                // An explicit honest item replaces GTK's localized "(none)"
+                // placeholder (de_DE rendered "(keine)" in this picker).
+                p.set_model(Some(&gtk::StringList::new(&[
+                    "Filter too large to list rules",
+                ])));
+                p.set_selected(0);
                 return;
             }
             let doc = Document::parse(&raw);
@@ -118,17 +118,25 @@ pub fn open(
                                 .join(" ")
                         })
                         .unwrap_or_default();
-                    let end = if b.continues { " · continue" } else { "" };
-                    format!("Line {} · {} · {cond}{end}", b.line, action_title(b.action))
+                    let mut title = format!("Line {} · {}", b.line, action_title(b.action));
+                    if !cond.is_empty() {
+                        title.push_str(" · ");
+                        title.push_str(&cond);
+                    }
+                    if b.continues {
+                        title.push_str(" · continue");
+                    }
+                    title
                 })
                 .collect::<Vec<_>>();
             r.replace(doc.blocks().iter().map(|b| b.line).collect());
-            p.set_model(Some(&gtk::StringList::new(
-                &titles.iter().map(String::as_str).collect::<Vec<_>>(),
-            )));
-            p.set_selected(if titles.is_empty() {
-                gtk::INVALID_LIST_POSITION
-            } else if current as usize >= titles.len() {
+            let shown: Vec<&str> = if titles.is_empty() {
+                vec!["No rules in the current filter"]
+            } else {
+                titles.iter().map(String::as_str).collect()
+            };
+            p.set_model(Some(&gtk::StringList::new(&shown)));
+            p.set_selected(if titles.is_empty() || current as usize >= titles.len() {
                 0
             } else {
                 current
@@ -320,20 +328,6 @@ pub fn open(
         &scrolled(&checks),
         Some(&gtk::Label::new(Some("Base and preview"))),
     );
-    d.set_child(Some(&shell));
     refresh();
-    let keys = gtk::EventControllerKey::new();
-    let window = d.downgrade();
-    keys.connect_key_pressed(move |_, key, _, _| {
-        if key == gtk::gdk::Key::Escape {
-            if let Some(w) = window.upgrade() {
-                w.close();
-            }
-            gtk::glib::Propagation::Stop
-        } else {
-            gtk::glib::Propagation::Proceed
-        }
-    });
-    d.add_controller(keys);
-    d.present();
+    (shell, refresh)
 }
