@@ -3146,10 +3146,20 @@ mod tests {
             drain.contains("264.16 hit DPS subtotal") && drain.contains("1.2500 casts"),
             "{drain}"
         );
-        a.edit(|w, r| w.equip_base(Slot::MainHand, None, r))
-            .unwrap();
+        a.edit(|w, _| {
+            w.weapon_view = 2;
+            Ok(())
+        })
+        .unwrap();
         while gtk::glib::MainContext::default().iteration(false) {}
         assert!(find(attack.upcast_ref(), row_0).is_none());
+        a.edit(|w, _| {
+            w.weapon_view = 1;
+            Ok(())
+        })
+        .unwrap();
+        while gtk::glib::MainContext::default().iteration(false) {}
+        assert_eq!(dps_label(&attack, row_0), armour);
         assert_eq!(dps_label(&spell, row_0), comet);
     }
 

@@ -32,7 +32,7 @@ enum Timing {
 // castTime/critical chances and ranked skillAttackSpeedMultiplier/additionalAttackTime.
 const RULES: &[(&str, &str, Timing)] = &[
     (
-        "SkillGemComet",
+        "Metadata/Items/Gems/SkillGemComet",
         "CometPlayer",
         Timing::Spell {
             component: "CometPlayer",
@@ -41,7 +41,7 @@ const RULES: &[(&str, &str, Timing)] = &[
         },
     ),
     (
-        "SkillGemEssenceDrain",
+        "Metadata/Items/Gems/SkillGemEssenceDrain",
         "EssenceDrainPlayer",
         Timing::Spell {
             component: "Projectile",
@@ -50,7 +50,7 @@ const RULES: &[(&str, &str, Timing)] = &[
         },
     ),
     (
-        "SkillGemArmourBreaker",
+        "Metadata/Items/Gems/SkillGemArmourBreaker",
         "ArmourBreakerPlayer",
         Timing::Attack {
             speed: 1.,
@@ -58,7 +58,7 @@ const RULES: &[(&str, &str, Timing)] = &[
         },
     ),
     (
-        "SkillGemWindBlast",
+        "Metadata/Items/Gems/SkillGemWindBlast",
         "GaleStrikePlayer",
         Timing::Attack {
             speed: 0.75,
@@ -66,7 +66,7 @@ const RULES: &[(&str, &str, Timing)] = &[
         },
     ),
     (
-        "SkillGemStormWave",
+        "Metadata/Items/Gem/SkillGemStormWave",
         "StormWavePlayer",
         Timing::Attack {
             speed: 0.75,
@@ -98,13 +98,10 @@ pub(crate) fn evaluate(
     report: &Report,
     damage: Option<&SkillReport>,
 ) -> Option<Output> {
-    let (prefix, name) = gem_id.rsplit_once('/')?;
-    if !matches!(prefix, "Metadata/Items/Gems" | "Metadata/Items/Gem")
-        || input.detail["state"] != "released"
-    {
+    if input.detail["state"] != "released" {
         return None;
     }
-    let (_, action_id, timing) = RULES.iter().find(|(gem, _, _)| *gem == name)?;
+    let (_, action_id, timing) = RULES.iter().find(|(gem, _, _)| *gem == gem_id)?;
     let catalog = catalog_skill::evaluate(input.detail, report.rank.effective).ok()?;
     let action = catalog.actions.iter().find(|a| a.id == *action_id)?;
     if !action.has_exact_level || action.cooldown_ms.is_some() || action.stored_uses.is_some() {
@@ -287,6 +284,64 @@ mod tests {
         assert!((result.dps - 602.29).abs() < 1e-8);
         assert!((run(&[], Some(&[])).catalog.repeatable.unwrap().dps - 509.63).abs() < 1e-8);
         assert!(run(&gear, None).catalog.repeatable.is_none());
+    }
+
+    #[test]
+    fn exact_reduced_staff_actions_use_only_the_pinned_weapon_hit() {
+        let gear = [
+            json!({"name":"Wrapped Quarterstaff","slot":"main","category":"Quarterstaves",
+            "catalog_base_units":true,
+            "properties":{"physical_damage_min":7,"physical_damage_max":12,"attack_time":714}}),
+        ];
+        let passives = HitModifiers::default();
+        for (gem, effect, name, expected) in [
+            (
+                "Metadata/Items/Gems/SkillGemWindBlast",
+                "GaleStrikePlayer",
+                "Wind Blast",
+                29.925,
+            ),
+            (
+                "Metadata/Items/Gem/SkillGemStormWave",
+                "StormWavePlayer",
+                "Storm Wave",
+                34.125,
+            ),
+        ] {
+            let detail = json!({"state":"released","tags":["attack","melee"],"effects":[{
+                "id": effect, "name": name, "types": ["Attack","Hit","Melee","Area"],
+                "castMs": 1000, "levels": {"20":{"costs":{"Mana":54}}}
+            },{
+                "id": "OtherTrigger", "name": "Unrelated proc", "types": ["Spell","Hit","Triggered"],
+                "castMs": 120, "levels": {"20":{"effects":[
+                    {"set":"OtherTrigger","lines":["Deals 900 to 1200 Fire Damage"]}
+                ]}}
+            }]});
+            let run = |detail| {
+                evaluate_group(
+                    gem,
+                    Input {
+                        detail,
+                        base: 20,
+                        equipment: GearContext::from_recorded(&gear),
+                        links: Some(&[]),
+                        passives: &passives,
+                    },
+                )
+            };
+            let baseline = run(&detail).catalog.repeatable.unwrap();
+            assert!(baseline.attack && (baseline.per_second - 1.05).abs() < 1e-8);
+            assert!(
+                (baseline.dps - expected).abs() < 1e-8,
+                "{name}: {baseline:?}"
+            );
+            let mut cooldown = detail.clone();
+            cooldown["effects"][0]["levels"]["20"]["cooldown"] = json!(5000);
+            assert!(run(&cooldown).catalog.repeatable.is_none());
+            let mut alternate = detail.clone();
+            alternate["effects"][0]["id"] = json!("AlternateAction");
+            assert!(run(&alternate).catalog.repeatable.is_none());
+        }
     }
 
     #[test]
