@@ -7,6 +7,8 @@ use crate::{
 };
 use serde_json::Value;
 use std::sync::LazyLock;
+#[path = "proxy_hits.rs"]
+mod proxy_hits;
 #[path = "weapon_attacks.rs"]
 mod weapon_attacks;
 
@@ -964,6 +966,16 @@ fn draft_calculation(
     let mut seen = std::collections::BTreeSet::new();
     if supports.iter().any(|id| !seen.insert(id.as_str())) {
         return Err("The draft contains a duplicate support.");
+    }
+    if let Some(proxy) = proxy_hits::evaluate(
+        skill_id,
+        effects.rank.map_or(level, |rank| rank.effective),
+        catalog_detail,
+        supports,
+        main_hand,
+        equipment,
+    ) {
+        return proxy;
     }
     if let Some(attack) = weapon_attacks::curve(skill_id) {
         let (scaling, gear_sources) =

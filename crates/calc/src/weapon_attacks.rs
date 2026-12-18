@@ -36,7 +36,7 @@ fn active_equip_part(slot: &Value) -> bool {
     )
 }
 
-fn equipped_weapon_category(category: &str) -> bool {
+pub(super) fn equipped_weapon_category(category: &str) -> bool {
     use loadout::GearClass;
     matches!(
         GearClass::from_base_category(category),
@@ -111,7 +111,7 @@ pub(super) fn effective_level(
     Ok((level, notes, mastery))
 }
 
-fn base_physical_range(item: &Value) -> Option<[u64; 2]> {
+pub(super) fn base_physical_range(item: &Value) -> Option<[u64; 2]> {
     let p = &item["properties"];
     let min = p["physical_damage_min"].as_u64()?;
     let max = p["physical_damage_max"].as_u64()?;
@@ -120,7 +120,7 @@ fn base_physical_range(item: &Value) -> Option<[u64; 2]> {
 
 /// Independent PoB2 v0.26.0 Item.lua weapon projection: add local flat
 /// rolls before local increased Physical Damage, then round the weapon.
-fn local_physical_range(
+pub(super) fn local_physical_range(
     item: &Value,
     base: [u64; 2],
 ) -> Result<([f64; 2], Vec<String>), &'static str> {
@@ -158,7 +158,7 @@ fn local_physical_range(
     Ok(([low, high], sources))
 }
 
-fn percentage(bps: u64) -> String {
+pub(super) fn percentage(bps: u64) -> String {
     if bps.is_multiple_of(100) {
         format!("{}%", bps / 100)
     } else {
@@ -246,7 +246,7 @@ impl AttackScaling {
     }
 }
 
-fn conversion_shares(source: &Value) -> Option<[u64; 5]> {
+pub(super) fn conversion_shares(source: &Value) -> Option<[u64; 5]> {
     let source = source["physical_conversion_bps"].as_object()?;
     let elements = ["fire", "cold", "lightning", "chaos"];
     let mut shares = [10_000u64, 0, 0, 0, 0];
