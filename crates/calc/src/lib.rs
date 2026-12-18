@@ -12,6 +12,7 @@ pub mod gem_requirements;
 mod hit_rules;
 pub mod life_recoup;
 mod mana_recovery;
+pub mod minion_commands;
 pub mod minions;
 pub mod passive_coverage;
 pub mod recovery;

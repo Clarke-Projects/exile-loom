@@ -13,9 +13,11 @@ use std::{
 };
 
 mod curse_view;
+mod minion_command_view;
 mod remnant_view;
 mod secondary_trigger_view;
 pub(crate) use curse_view::curse_evidence;
+pub(crate) use minion_command_view::append as minion_command_evidence;
 pub(crate) use remnant_view::append as remnant_evidence;
 pub(crate) use secondary_trigger_view::append as secondary_trigger_evidence;
 
@@ -693,6 +695,12 @@ fn chosen_inspector(
             .as_u64()
             .filter(|_| group["recordedOutsideSet"] != true && group["userEditedCapture"] != true);
         secondary_trigger_evidence(
+            &panel,
+            id,
+            event_rank,
+            &crate::build_view::overview_release(),
+        );
+        minion_command_evidence(
             &panel,
             id,
             event_rank,

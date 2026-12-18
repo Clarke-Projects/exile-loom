@@ -354,6 +354,74 @@ fn catalog_groups(
 
 #[cfg(test)]
 #[test]
+fn sniper_command_uses_the_minions_exact_rank_not_the_players_wrapper_damage() {
+    use calc::{damage::Actor, minion_commands::base_impact};
+    use serde_json::json;
+    let root = catalog::default_release();
+    let catalog = builds::drafts::Catalog::new(&root);
+    let id = "Metadata/Items/Gems/SkillGemSkeletalSniper";
+    let detail = catalog.skill_detail(id).unwrap();
+    let projected = base_impact(id, &detail, 20).unwrap();
+    assert_eq!(
+        (
+            projected.minion_id.as_str(),
+            projected.command_id.as_str(),
+            projected.action_id.as_str()
+        ),
+        (
+            "RaisedSkeletonSniper",
+            "CommandSkeletalSniperPlayer",
+            "GasShotSkeletonSniperMinion"
+        )
+    );
+    assert_eq!(projected.command_base_mana, 85.0);
+    assert_eq!(projected.hit.actor, Actor::Minion);
+    assert!(projected.hit.count.is_none());
+    let [impact] = projected.hit.parts.as_slice() else {
+        panic!("Expected only landed arrow impact")
+    };
+    assert!((impact.minimum - 131.2).abs() < 1e-8 && (impact.maximum - 243.2).abs() < 1e-8);
+    assert!(
+        impact.dps.is_none()
+            && impact.rate.is_none()
+            && impact.crit_chance.is_none()
+            && impact.mana_per_use.is_none()
+    );
+    let generic = calc::skill_system::evaluate_group_with_options(
+        id,
+        calc::skill_system::Input {
+            detail: &detail,
+            base: 20,
+            equipment: calc::skill_system::GearContext::from_recorded(&[]),
+            links: Some(&[]),
+            passives: &Default::default(),
+        },
+        Default::default(),
+    );
+    assert!(
+        generic
+            .damage
+            .unwrap()
+            .parts
+            .iter()
+            .all(|p| !p.name.contains("Gas Arrow"))
+    );
+    assert!(base_impact(id, &detail, 0).is_none());
+    assert!(base_impact(id, &detail, 41).is_none());
+    assert!(base_impact("Metadata/Items/Gems/SkillGemSkeletalBrute", &detail, 20).is_none());
+    let mut wrong = detail.clone();
+    wrong["effects"][1]["id"] = json!("CommandSkeletalBrutesPlayer");
+    assert!(base_impact(id, &wrong, 20).is_none());
+    wrong = detail.clone();
+    wrong["effects"][1]["levels"]
+        .as_object_mut()
+        .unwrap()
+        .remove("20");
+    assert!(base_impact(id, &wrong, 20).is_none());
+}
+
+#[cfg(test)]
+#[test]
 fn arcane_wave_is_an_observed_secondary_not_a_buff_or_passive_hit() {
     use calc::secondary_trigger::{ARCANE_PARRY, TriggerObservation as Event, observed_hit};
     let root = catalog::default_release();

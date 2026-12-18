@@ -216,6 +216,11 @@ fn minion_curve(input: &str) -> Option<(&'static str, &'static Value, bool)> {
     Some((name.as_str(), raw, extra))
 }
 
+pub(crate) fn pinned_command_weapon_range(id: &str, actor: &str, rank: u64) -> Option<[f64; 2]> {
+    let (_, row, extension) = minion_curve(id)?;
+    (extension && row["actor"] == actor && row["attack"] == true).then(|| range(row, rank))?
+}
+
 fn minion_base_reference(input: &str, level: u64) -> Option<SkillReport> {
     let (name, raw, extra) = minion_curve(input)?;
     let [minimum, maximum] = range(raw, level)?;

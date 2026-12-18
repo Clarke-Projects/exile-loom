@@ -504,6 +504,14 @@ fn summary(
                 .map(u64::from),
             ctrl.release(),
         );
+        ui::minion_command_evidence(
+            &panel,
+            group.gem(),
+            legal_level
+                .filter(|_| slots.rows[i] == SlotState::Equipped)
+                .map(u64::from),
+            ctrl.release(),
+        );
         ui::remnant_evidence(
             &panel,
             group.gem(),
@@ -2018,6 +2026,54 @@ fn picker(host: &gtk::Window, ctrl: Controller, socket: Socket) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    #[ignore = "requires a local GTK display"]
+    fn native_minion_command_basic_and_recorded_rank_are_distinct() {
+        gtk::init().unwrap();
+        let db = Rc::new(Store::memory().unwrap());
+        let release = catalog::default_release();
+        let build = db.create("Sniper QA", "Witch", "", false).unwrap();
+        let ctrl = Controller::open(&build, &release, db.clone(), Rc::new(|_| {})).unwrap();
+        let id = "Metadata/Items/Gems/SkillGemSkeletalSniper";
+        let board_text = |ctrl: &Controller| {
+            let board = gem_board(ctrl.clone());
+            let panel = find(board.upcast_ref(), "minion-command-base").unwrap();
+            let mut rows = Vec::new();
+            let mut next = panel.first_child();
+            while let Some(node) = next {
+                next = node.next_sibling();
+                if let Some(label) = node.downcast_ref::<gtk::Label>() {
+                    rows.push(label.text().to_string());
+                }
+            }
+            rows.join(" | ")
+        };
+        ctrl.edit(|work, catalog| {
+            work.place_skill(0, id, catalog)?;
+            work.set_planned_gem_level(0, None, catalog)
+        })
+        .unwrap();
+        let unrecorded = board_text(&ctrl);
+        assert!(
+            unrecorded.contains("Record a legal rank") && !unrecorded.contains("131.2"),
+            "{unrecorded}"
+        );
+        ctrl.edit(|work, catalog| work.set_planned_gem_level(0, Some(20), catalog))
+            .unwrap();
+        let before = db.load_workspace(build.id, &release).unwrap().unwrap().1;
+        let recorded = board_text(&ctrl);
+        assert!(
+            recorded.contains("131.2–243.2 base Physical damage if one arrow lands"),
+            "{recorded}"
+        );
+        assert!(recorded.contains("85 base Mana before links"));
+        assert!(recorded.contains("Separate from the Sniper’s basic attack"));
+        assert_eq!(
+            before,
+            db.load_workspace(build.id, &release).unwrap().unwrap().1
+        );
+    }
 
     #[test]
     #[ignore = "requires a local GTK display"]
