@@ -3879,6 +3879,29 @@ mod session_tests {
             shown,
             format!("{} · {} base Spirit", expected.name, expected.spirit)
         );
+        let report_text = || {
+            let r = active("draft-gem-calculation-2");
+            let mut labels = Vec::new();
+            fn gather(w: &gtk::Widget, into: &mut Vec<String>) {
+                if let Some(l) = w.downcast_ref::<gtk::Label>() {
+                    into.push(l.text().to_string());
+                }
+                let mut child = w.first_child();
+                while let Some(c) = child {
+                    gather(&c, into);
+                    child = c.next_sibling();
+                }
+            }
+            gather(&r, &mut labels);
+            labels.join("\n")
+        };
+        let report = report_text();
+        assert!(report.contains("Plague Harvester"));
+        assert!(report.contains("Basic Attack"));
+        assert!(!report.lines().any(|l| l.contains("modeled DPS")));
+        select("skills");
+        assert_eq!(report_text(), report);
+        select("overview");
         let (_, saved) = db.load_workspace(ranger.id, &release).unwrap().unwrap();
         assert_eq!(saved.bound_spectre(), Some(expected.id.as_str()));
         assert_eq!(saved.loadout, draft.loadout);
@@ -3910,6 +3933,13 @@ mod session_tests {
                 .unwrap()
                 .text()
                 .starts_with("No monster bound")
+        );
+        assert!(
+            active("draft-gem-calculation-unavailable-2")
+                .downcast::<gtk::Label>()
+                .unwrap()
+                .text()
+                .contains("Bind an exact monster")
         );
         window.close();
         settle();

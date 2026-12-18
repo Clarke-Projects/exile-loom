@@ -328,6 +328,62 @@ fn summary(
             if is_bind {
                 ui::timing_evidence(&panel, &projected.action_timing);
                 panel.append(&skill_numbers(i, &detail, level, &projected.resources));
+                let bound = bound.map(str::to_owned);
+                let items = items.clone();
+                let passives = passives.clone();
+                let spectral = move |options| {
+                    if shown_level.is_none() {
+                        return Err("Record the Bind Spectre base gem level to calculate a hit.");
+                    }
+                    let links = exact
+                        .iter()
+                        .map(|(id, name, detail)| calc::skill_resources::Support {
+                            id,
+                            name,
+                            detail: detail.as_ref(),
+                        })
+                        .collect::<Vec<_>>();
+                    app_core::skills::bound_spectre_basic(
+                        &skill,
+                        bound.as_deref(),
+                        &calc::skill_system::Input {
+                            detail: &detail,
+                            base: u64::from(level),
+                            equipment: &items,
+                            links: links_verified.then_some(links.as_slice()),
+                            passives: &passives,
+                        },
+                        options,
+                    )
+                };
+                let card = ui::card("skill-browser-calc");
+                card.append(&ui::title("Bound Spectre · Basic Attack"));
+                match spectral(calc::minions::MinionOptions::default()) {
+                    Ok(report) => {
+                        damage = ui::damage_headline(&report);
+                        ui::minion_condition_preview(&card, move |out, options| {
+                            if let Ok(report) = spectral(options) {
+                                let result = vertical(4);
+                                result.set_widget_name(&format!("draft-gem-calculation-{i}"));
+                                result.append(&note(&format!(
+                                    "{} · Effective gem level {}",
+                                    report.name, report.effective_level
+                                )));
+                                for part in &report.parts {
+                                    ui::render_part(&result, part);
+                                }
+                                ui::sources(&result, &report.sources, "Calculation sources");
+                                out.append(&result);
+                            }
+                        });
+                    }
+                    Err(reason) => {
+                        let status = note(reason);
+                        status.set_widget_name(&format!("draft-gem-calculation-unavailable-{i}"));
+                        card.append(&status);
+                    }
+                }
+                panel.append(&card);
             } else {
                 let report = result.damage;
                 let calc = ui::card("skill-browser-calc");

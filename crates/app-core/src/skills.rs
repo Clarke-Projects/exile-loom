@@ -965,3 +965,93 @@ mod shared_calculation_tests {
         assert!(cascade.parts[0].rate.is_none() && cascade.parts[0].dps.is_none());
     }
 }
+
+/// Evaluate only the exact saved monster's audited child action, never a base
+/// Bind Spectre hit or an action guessed from the monster's display name.
+pub fn bound_spectre_basic(
+    parent_id: &str,
+    bound: Option<&str>,
+    input: &calc::skill_system::Input<'_>,
+    options: calc::minions::MinionOptions,
+) -> Result<SkillReport, &'static str> {
+    if parent_id != builds::drafts::BIND_SPECTRE {
+        return Err("Only Bind Spectre can own the bound Spectre action.");
+    }
+    let id = bound.ok_or("Bind an exact monster to calculate its checked basic action.")?;
+    let action = calc::spectre_basic::action_id(id)
+        .ok_or("No checked basic-action damage for this exact bound Spectre.")?;
+    calc::spectre_basic::evaluate(id, action, input, options)
+}
+
+#[cfg(test)]
+mod spectre_tests {
+    use super::*;
+    use builds::drafts::{BIND_SPECTRE, Catalog, Workspace};
+    #[test]
+    fn exact_bound_basic_is_unchanged_across_distinct_native_builds() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../data/poe2-1.0.0.4-native-seed-v1");
+        let repo = Catalog::new(&root);
+        let db = builds::Store::memory().unwrap();
+        let ranger = db
+            .create("Bound ranger", "Ranger", "Pathfinder", false)
+            .unwrap();
+        let witch = db
+            .create("Bound witch", "Witch", "Infernalist", false)
+            .unwrap();
+        let actor = "Metadata/Monsters/PlagueBringer/PlagueBringer";
+        let mut draft = Workspace::default();
+        draft.place_skill(0, BIND_SPECTRE, &repo).unwrap();
+        draft.set_bound_spectre(Some(actor)).unwrap();
+        for b in [&ranger, &witch] {
+            db.save_workspace(b.id, 0, &draft, &root).unwrap();
+        }
+        let reports = [&ranger, &witch].map(|b| {
+            let (_, draft) = db.load_workspace(b.id, &root).unwrap().unwrap();
+            let detail = repo.skill_detail(BIND_SPECTRE).unwrap();
+            let input = calc::skill_system::Input {
+                detail: &detail,
+                base: u64::from(draft.loadout.groups()[0].level().unwrap()),
+                equipment: &draft.calculation_items(&root),
+                links: Some(&[]),
+                passives: &Default::default(),
+            };
+            let r = bound_spectre_basic(
+                BIND_SPECTRE,
+                draft.bound_spectre(),
+                &input,
+                Default::default(),
+            )
+            .unwrap();
+            assert!(bound_spectre_basic(BIND_SPECTRE, None, &input, Default::default()).is_err());
+            assert!(
+                bound_spectre_basic(
+                    BIND_SPECTRE,
+                    Some("Plague Harvester"),
+                    &input,
+                    Default::default()
+                )
+                .is_err()
+            );
+            assert!(
+                bound_spectre_basic(
+                    "not Bind Spectre",
+                    draft.bound_spectre(),
+                    &input,
+                    Default::default()
+                )
+                .is_err()
+            );
+            let hit = &r.parts[0];
+            assert_eq!((hit.rate, hit.dps, r.count), (None, None, None));
+            (
+                r.name,
+                r.effective_level,
+                hit.minimum,
+                hit.maximum,
+                hit.average,
+            )
+        });
+        assert_eq!(reports[0], reports[1]);
+    }
+}

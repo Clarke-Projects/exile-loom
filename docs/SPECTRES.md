@@ -35,3 +35,31 @@ cargo test --locked --offline -p desktop spectre_details
 The Python extractor reads and hashes data without executing Lua. `--verify` compares deterministic normalized contents with `sources/spectres-v0.26.0.json.gz`; omitting it regenerates that projection. The catalog crate embeds the compressed data and verifies its normalized SHA before typed deserialization. The code is shared by Codex and Minions; no sidecar or data-path fallback is needed. This is a new domain projection, separate from the seed SQLite manifest. Release GTK QA uses `native_codex_spectres_search_filter_and_select`.
 
 Only the small factual projection is included in this private bundle; raw third-party archives, descriptive community text and wiki images are not shipped. The original source includes Grinding Gear Games attribution and sits within the project's broader distribution/licensing review.
+
+## Checked bound Spectre hit
+
+On a draft's shared Skill Gems inspector (also embedded in Overview), bind the
+monster by exact native ID and record the Bind Spectre gem's base level. A checked
+**Basic Attack** card uses the same minion hit passives, equipped typed stats
+and independently validated supports as other native minion hits. The result is
+per hit, with no inferred count, frequency, overlap, animation/AI cadence or DPS.
+Reservation remains on its own independent path. A bound monster without the
+checked native action gets an explicit unavailable result, not a different
+monster or a generic Spectre hit. The calc uses the reviewed effective rank, not
+the character level or the bound zone's monster level.
+
+The initial batch covers one exact action, `MASExtraAttackDistance6`, on nine
+native IDs: Fettered Snake, Plague Harvester, Flathead Clubber, Fused Swordsman,
+Gargantuan Wasp, Guardian Lizard, Zealous Guard, Righteous Axewielder and Starlit
+Harvester. Other attacks, spells or combos for these actors remain unmodeled even
+if the catalog calls them Basic Attack as well. A matching name is insufficient.
+
+The small derived table is reproduced by `tools/export_spectre_basic_hits.py`
+using hashed PoB2 v0.26.0 monster records, exact action, rank/damage tables
+and hidden scaling source. It checks actor intrinsic modifiers for hit scope,
+verifies the action has no direct damage override, and compares all overlapping
+Plague Harvester ranks against the archived raw curve. The split between raw
+weapon rolls and its multiplicative hidden scaling follows
+[CalcActiveSkill.lua](https://github.com/PathOfBuildingCommunity/PathOfBuilding-PoE2/blob/v0.26.0/src/Modules/CalcActiveSkill.lua#L1012-L1042)
+and [CalcPerform.lua](https://github.com/PathOfBuildingCommunity/PathOfBuilding-PoE2/blob/v0.26.0/src/Modules/CalcPerform.lua#L1251-L1269).
+The game/server combat cadence and the user's current equipped Spectre were not verified.

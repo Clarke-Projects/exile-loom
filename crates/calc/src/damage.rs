@@ -54,7 +54,7 @@ pub struct TypedDamage {
 }
 
 impl TypedDamage {
-    fn minion(hit: &minions::Hit) -> Vec<Self> {
+    pub(crate) fn minion(hit: &minions::Hit) -> Vec<Self> {
         DamageType::ALL
             .into_iter()
             .filter_map(|kind| {
