@@ -384,6 +384,9 @@ pub fn get_filter_status(
     {
         doc["status"] = json!("applied");
         doc["applied"] = receipt;
+        if let Some(fields) = doc.as_object_mut() {
+            fields.remove("last_apply_error");
+        }
     }
     // Status is not a read API for the pending/revoked editor copy itself.
     if let Some(fields) = doc.as_object_mut() {
@@ -423,19 +426,42 @@ pub fn decide_filter(
 
 /// Update only the owner-granted app copy; export is a separate manual action.
 pub fn apply_filter(store: &crate::Store, dir: &Path, id: &str) -> Result<Value, String> {
+    apply_filter_with_projection(store, dir, id, |doc| {
+        let bytes = serde_json::to_vec_pretty(doc).map_err(|e| e.to_string())?;
+        write_atomic(&dir.join(format!("{id}.json")), &bytes).map_err(|e| e.to_string())
+    })
+}
+
+fn apply_filter_with_projection(
+    store: &crate::Store,
+    dir: &Path,
+    id: &str,
+    persist_status: impl FnOnce(&Value) -> Result<(), String>,
+) -> Result<Value, String> {
     let mut doc = get(dir, id)?.ok_or_else(|| format!("Proposal \"{id}\" does not exist."))?;
     if doc["kind"] != "filter" || doc["status"] != "approved" {
         return Err("The filter proposal must be approved before applying.".into());
     }
-    let summary =
-        crate::managed_filter::apply_approved(store, id, &doc).map_err(|e| e.to_string())?;
+    let summary = match crate::managed_filter::apply_approved(store, id, &doc) {
+        Ok(summary) => summary,
+        Err(e) => {
+            let reason = e.to_string();
+            doc["last_apply_error"] = json!(reason);
+            let _ = persist_status(&doc);
+            // Preserve the owner's existing approval for a safe same-ID
+            // retry. A stale grant or revision will still be refused.
+            return Err(reason);
+        }
+    };
     doc["status"] = json!("applied");
     doc["decided_at"] = json!(now_iso());
     doc["applied"] = summary.clone();
-    let bytes = serde_json::to_vec_pretty(&doc).map_err(|e| e.to_string())?;
-    write_atomic(&dir.join(format!("{id}.json")), &bytes).map_err(|e| {
-        format!("Managed filter committed; inbox receipt could not be updated: {e}")
-    })?;
+    if let Some(fields) = doc.as_object_mut() {
+        fields.remove("last_apply_error");
+    }
+    // SQLite already committed the copy, previous bytes and outcome in one
+    // transaction. The inbox copy cannot turn that success into a failure.
+    let _ = persist_status(&doc);
     Ok(summary)
 }
 
@@ -544,7 +570,7 @@ mod tests {
             managed_filter::editor_copy(&store).unwrap().as_deref(),
             Some(ORIGINAL)
         );
-        let approved = decide_filter(&dir, id, true, None).unwrap();
+        decide_filter(&dir, id, true, None).unwrap();
         store
             .db
             .execute_batch(
@@ -563,16 +589,27 @@ mod tests {
             Some(ORIGINAL)
         );
         assert!(managed_filter::receipt(&store.db, id).unwrap().is_none());
+        let failed = get_filter_status(&store, &dir, id).unwrap().unwrap();
+        assert_eq!(failed["status"], "approved");
+        assert!(
+            failed["last_apply_error"]
+                .as_str()
+                .unwrap()
+                .contains("fixture receipt failure")
+        );
         store
             .db
             .execute_batch("DROP TRIGGER fail_filter_receipt")
             .unwrap();
-        let first = managed_filter::apply_approved(&store, id, &approved).unwrap();
+        let first = apply_filter_with_projection(&store, &dir, id, |_| {
+            Err("fixture: inbox projection could not be written".into())
+        })
+        .unwrap();
         assert_eq!(get(&dir, id).unwrap().unwrap()["status"], "approved");
-        assert_eq!(
-            get_filter_status(&store, &dir, id).unwrap().unwrap()["status"],
-            "applied"
-        );
+        let result = get_filter_status(&store, &dir, id).unwrap().unwrap();
+        assert_eq!(result["status"], "applied");
+        assert_eq!(result["applied"], first);
+        assert!(result["last_apply_error"].is_null());
         assert_eq!(apply_filter(&store, &dir, id).unwrap(), first);
         assert!(apply_filter(&store, &dir, id).is_err());
         assert_eq!(first["revision"], 2);
