@@ -1,5 +1,7 @@
 //! Checked player requirement and sheet inputs for the native planned Witch build.
 //! Damage-effective levels never determine gem equipping requirements.
+pub use crate::character_stats::Resistance;
+use crate::character_stats::{self, ATTRS, Modifiers, attr};
 use serde_json::Value;
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -35,12 +37,6 @@ pub struct Capacity {
     pub state: State,
 }
 #[derive(Debug)]
-pub struct Resistance {
-    pub uncapped: [i64; 2],
-    pub cap: [i64; 2],
-    pub effective: [i64; 2],
-}
-#[derive(Debug)]
 pub struct Report {
     pub character_level: i64,
     pub attributes: [[i64; 2]; 3],
@@ -49,120 +45,6 @@ pub struct Report {
     pub support_capacity: Capacity,
     pub notes: Vec<String>,
     pub sources: Vec<String>,
-}
-const ATTRS: [&str; 3] = ["strength", "dexterity", "intelligence"];
-const ELEMENTS: [&str; 4] = ["fire", "cold", "lightning", "chaos"];
-#[derive(Default)]
-struct Mods {
-    flat: [i64; 3],
-    inc: [i64; 3],
-    res: [i64; 4],
-    cap: [i64; 4],
-}
-fn attr(s: &str) -> Option<usize> {
-    ATTRS.iter().position(|a| *a == s)
-}
-fn resistance(m: &mut Mods, s: &str, max: bool, v: i64) -> bool {
-    let dst = if max { &mut m.cap } else { &mut m.res };
-    if matches!(s, "all elemental" | "all_elements") {
-        dst[..3].iter_mut().for_each(|n| *n += v);
-    } else if let Some(i) = ELEMENTS.iter().position(|e| *e == s) {
-        dst[i] += v;
-    } else {
-        return false;
-    }
-    true
-}
-fn item_id(m: &mut Mods, id: &str, v: i64) -> bool {
-    if id == "additional_all_attributes" {
-        m.flat.iter_mut().for_each(|n| *n += v);
-        return true;
-    }
-    if let Some(i) = id.strip_prefix("additional_").and_then(attr) {
-        m.flat[i] += v;
-        return true;
-    }
-    if let Some(i) = id.strip_suffix("_+%").and_then(attr) {
-        m.inc[i] += v;
-        return true;
-    }
-    if id == "base_resist_all_elements_%" {
-        return resistance(m, "all elemental", false, v);
-    }
-    if id == "additional_maximum_all_elemental_resistances_%" {
-        return resistance(m, "all elemental", true, v);
-    }
-    if let Some(k) = id
-        .strip_prefix("base_")
-        .and_then(|s| s.strip_suffix("_damage_resistance_%"))
-    {
-        return resistance(
-            m,
-            k.trim_start_matches("maximum_"),
-            k.starts_with("maximum_"),
-            v,
-        );
-    }
-    false
-}
-fn passive_line(m: &mut Mods, s: &str) -> bool {
-    let l = s.trim().to_ascii_lowercase();
-    let Some((num, body)) = l.split_once(' ') else {
-        return false;
-    };
-    let pct = num.ends_with('%');
-    let Ok(v) = num.trim_end_matches('%').parse::<i64>() else {
-        return false;
-    };
-    if let Some(k) = body.strip_prefix("to ") {
-        if !pct && k == "all attributes" {
-            m.flat.iter_mut().for_each(|x| *x += v);
-            return true;
-        }
-        if !pct && k.split(" and ").all(|x| attr(x).is_some()) {
-            for x in k.split(" and ") {
-                m.flat[attr(x).unwrap()] += v;
-            }
-            return true;
-        }
-        let max = k.starts_with("maximum ") || k.starts_with("all maximum ");
-        let k = k.trim_start_matches("maximum ");
-        if pct
-            && let Some(r) = k
-                .strip_suffix(" resistances")
-                .or_else(|| k.strip_suffix(" resistance"))
-        {
-            return resistance(
-                m,
-                if r == "all maximum elemental" {
-                    "all elemental"
-                } else {
-                    r
-                },
-                max,
-                v,
-            );
-        }
-    }
-    if pct {
-        let op = body
-            .strip_prefix("increased ")
-            .map(|s| (s, v))
-            .or_else(|| body.strip_prefix("reduced ").map(|s| (s, -v)));
-        if let Some((s, v)) = op {
-            if s == "all attributes" {
-                m.inc.iter_mut().for_each(|n| *n += v);
-                return true;
-            }
-            if s.split(" and ").all(|x| attr(x).is_some()) {
-                for x in s.split(" and ") {
-                    m.inc[attr(x).unwrap()] += v;
-                }
-                return true;
-            }
-        }
-    }
-    false
 }
 fn relevant(s: &str) -> bool {
     let s = s.to_ascii_lowercase();
@@ -188,12 +70,16 @@ fn affects_attr(s: &str) -> bool {
             .any(|k| s.contains(k))
 }
 fn typed_interval(v: &Value) -> Option<[i64; 2]> {
-    v.as_i64().map(|n| [n, n]).or_else(|| {
-        let lo = v["min"].as_i64()?;
-        let hi = v["max"].as_i64()?;
-        (lo <= hi).then_some([lo, hi])
-    })
+    let [low, high] = v
+        .as_i64()
+        .map(|n| [n, n])
+        .or_else(|| Some([v["min"].as_i64()?, v["max"].as_i64()?]))?;
+    (low <= high
+        && (-1_000_000..=1_000_000).contains(&low)
+        && (-1_000_000..=1_000_000).contains(&high))
+    .then_some([low, high])
 }
+
 fn verdict(
     level: i64,
     attrs: [[i64; 2]; 3],
@@ -251,7 +137,7 @@ pub fn evaluate(b: &Value, options: Options) -> Result<Report, &'static str> {
     let tree = b["tree"].as_array().ok_or("Missing tree allocation")?;
     let items = b["items"].as_array().ok_or("Missing equipment")?;
     let gs = b["gems"].as_array().ok_or("Missing gems")?;
-    let mut m = [Mods::default(), Mods::default()];
+    let mut m = [Modifiers::default(), Modifiers::default()];
     for side in &mut m {
         for (i, key) in ["str", "dex", "int"].iter().enumerate() {
             side.flat[i] = t["base_attributes"][key]
@@ -259,11 +145,10 @@ pub fn evaluate(b: &Value, options: Options) -> Result<Report, &'static str> {
                 .ok_or("Missing class start")?
                 + options.campaign_attributes[i];
         }
-        side.res = options.campaign_resistances;
+        side.resistance = options.campaign_resistances;
         for i in 0..3 {
-            side.res[i] += options.elemental_penalty;
+            side.resistance[i] += options.elemental_penalty;
         }
-        side.cap = [75; 4];
     }
     let mut notes = Vec::new();
     let mut sources = vec!["Pinned Witch class start and 75% base maximum resistances".into()];
@@ -341,8 +226,8 @@ pub fn evaluate(b: &Value, options: Options) -> Result<Report, &'static str> {
             .flat_map(str::lines)
         {
             let [lo, hi] = &mut m;
-            if passive_line(lo, line) {
-                passive_line(hi, line);
+            if lo.passive(line) {
+                hi.passive(line);
                 sources.push(format!("{name}: {line}"));
             } else if relevant(line) {
                 unknown_attr |= affects_attr(line);
@@ -372,13 +257,11 @@ pub fn evaluate(b: &Value, options: Options) -> Result<Report, &'static str> {
         for entry in implicit {
             let key = entry[2].as_str().ok_or("Malformed base implicit")?;
             let [lo, hi] = &mut m;
-            if item_id(
-                lo,
+            if lo.typed(
                 key,
                 entry[0].as_i64().ok_or("Malformed base implicit minimum")?,
             ) {
-                item_id(
-                    hi,
+                hi.typed(
                     key,
                     entry[1].as_i64().ok_or("Malformed base implicit maximum")?,
                 );
@@ -396,8 +279,8 @@ pub fn evaluate(b: &Value, options: Options) -> Result<Report, &'static str> {
                 continue;
             };
             let [lo, hi] = &mut m;
-            if item_id(lo, key, a) {
-                item_id(hi, key, b);
+            if lo.typed(key, a) {
+                hi.typed(key, b);
                 sources.push(format!("{name} ({slot}): {label}"));
             } else if relevant(key) || relevant(label) {
                 unknown_attr |= affects_attr(key) || affects_attr(label);
@@ -410,20 +293,10 @@ pub fn evaluate(b: &Value, options: Options) -> Result<Report, &'static str> {
             }
         }
     }
-    let attrs = std::array::from_fn(|i| {
-        let a = m[0].flat[i].max(0) * (100 + m[0].inc[i]).max(0) / 100;
-        let b = m[1].flat[i].max(0) * (100 + m[1].inc[i]).max(0) / 100;
-        [a.min(b), a.max(b)]
-    });
-    let resistances = std::array::from_fn(|i| {
-        let uncapped = [m[0].res[i], m[1].res[i]];
-        let cap = [m[0].cap[i].min(90), m[1].cap[i].min(90)];
-        Resistance {
-            uncapped,
-            cap,
-            effective: [uncapped[0].min(cap[0]), uncapped[1].min(cap[1])],
-        }
-    });
+    let character_stats::Core {
+        attributes: attrs,
+        resistances,
+    } = character_stats::project(m);
     let mut gems = Vec::new();
     let mut used = [0; 3];
     let mut capacity_unknown = unknown_attr;

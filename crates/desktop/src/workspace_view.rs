@@ -357,6 +357,7 @@ fn draft_report(
         unassigned,
         ordinary: &ordinary,
         campaign,
+        mana_from_one_sixth_of_life: active.contains(calc::BEIDATS_GAZE_PASSIVE),
         gear: &items,
     })?;
     if let Some(scope) = route_label {

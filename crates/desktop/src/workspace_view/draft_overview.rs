@@ -170,9 +170,21 @@ pub(super) fn known_sheet(build: &Build, ctrl: &Controller) -> gtk::Box {
     let placeholder = |name, key| stat(name, "—", "", Vec::new(), key);
     let recovery = [
         {
-            let mut sources = stat_lines(evidence, &["mana regeneration", "mana_regeneration"]);
-            sources.push("Full Mana regeneration is not modeled for this workspace.".into());
-            stat("Mana regen", "—", "", sources, "")
+            let mut sources = stat_lines(
+                evidence,
+                &["mana regeneration", "mana_regeneration", "mana recovery"],
+            );
+            let mana_regen = r.and_then(|r| r.known_mana_regen);
+            if mana_regen.is_some() {
+                sources.push("Verified unconditional subtotal. Unmodeled Mana and conditional recovery effects are not included.".into());
+            } else {
+                sources
+                    .push("Record a level to show a verified Mana regeneration subtotal.".into());
+            }
+            let value = mana_regen.map_or_else(|| "—".into(), |n| format!("{n:.1}/s"));
+            let row = stat("Mana regen", &value, "", sources, "");
+            row.set_widget_name("overview-stat-mana-regen");
+            row
         },
         placeholder(
             "ES recharge",
@@ -189,7 +201,7 @@ pub(super) fn known_sheet(build: &Build, ctrl: &Controller) -> gtk::Box {
         placeholder("Available Spirit", ""),
     ];
     let details = stats_detail_card();
-    details.append(&label("Recovery rates and Spirit reservation are not modeled for this workspace. The dashes do not mean zero."));
+    details.append(&label("Shows a verified Mana regeneration subtotal. Unmodeled Energy Shield and flask recovery and Spirit reservation are not zero."));
     if let Some(r) = r {
         for source in stat_lines(&r.sources, &["mana regeneration", "mana_regeneration"]) {
             details.append(&label(&source));
@@ -704,6 +716,15 @@ mod stats_layout_tests {
         assert_eq!(value(&custom, "Maximum Mana"), "—");
         assert_eq!(value(&custom, "Mana regen"), "—");
         assert_ne!(value(&reference, "Mana regen"), "—");
+        ctrl.edit(|draft, _| {
+            draft.level = Some(60);
+            Ok(())
+        })
+        .unwrap();
+        let leveled_custom = known_sheet(&build, &ctrl);
+        // Shadow starts at 11 Intelligence. No gear or campaign bonus.
+        assert_eq!(value(&leveled_custom, "Maximum Mana"), "292");
+        assert_eq!(value(&leveled_custom, "Mana regen"), "11.7/s");
         let preview = gtk::Box::new(gtk::Orientation::Horizontal, 16);
         preview.set_homogeneous(true);
         preview.append(&reference);

@@ -1673,6 +1673,7 @@ mod session_tests {
                 unassigned: 0,
                 ordinary: &[],
                 campaign: Default::default(),
+                mana_from_one_sixth_of_life: false,
                 gear: items,
             })
             .unwrap()
@@ -3674,6 +3675,7 @@ mod session_tests {
             unassigned: 0,
             ordinary: &[],
             campaign: Default::default(),
+            mana_from_one_sixth_of_life: false,
             gear: &gear,
         })
         .unwrap();

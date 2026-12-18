@@ -3,10 +3,12 @@ use serde_json::Value;
 pub mod campaign;
 pub mod catalog_skill;
 mod character_level;
+mod character_stats;
 pub mod damage;
 pub mod defences;
 mod gear_projection;
 pub mod gem_requirements;
+mod mana_recovery;
 pub mod minions;
 pub mod recovery;
 pub mod requirements;
@@ -15,6 +17,9 @@ pub mod skill_resources;
 pub mod skill_system;
 pub mod socket_effects;
 pub mod spell_parts;
+
+/// Verified passive granting maximum Mana based on maximum Life.
+pub const BEIDATS_GAZE_PASSIVE: &str = "36564";
 
 pub fn planned() -> Value {
     serde_json::from_str(include_str!("../../../assets/preview/planned-input.json"))

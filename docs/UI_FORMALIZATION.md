@@ -18,7 +18,11 @@ skill groups and ordinary snapshot skill groups call the same headless
 `calc::skill_system::evaluate_group`. The two saved formats still need
 adapters. The reviewed legacy advanced spell, minion, and character-sheet
 paths remain until the common service can reproduce their verified results.
-Base life/mana progression is already shared; this is not full sheet parity.
+The shared Character Stats core now handles recognized attributes, resistance
+contributions and caps, maximum Life/Mana, and Mana regeneration from scoped
+inputs. Drafts show a sourced unconditional Mana regeneration subtotal once
+level is known. Conditional recovery, final defences, and Spirit reservation
+coverage are still incomplete across save formats.
 
 One row per domain. A domain has exactly one owning module; every page that shows the domain mounts that module. Forking a second editor/view/panel for the same domain is prohibited.
 

@@ -1,5 +1,6 @@
 //! Verified subtotals for general native drafts. A base template is not
 //! a rolled item; unique ranges and effects that require combat state are not guessed.
+use crate::character_stats::{self, Modifiers, scale};
 use serde_json::Value;
 
 pub const IGNIFERIS_ID: &str = "unique:140";
@@ -59,6 +60,7 @@ pub struct Sheet {
     pub attributes: [i64; 3],
     pub known_life: Option<i64>,
     pub known_mana: Option<i64>,
+    pub known_mana_regen: Option<f64>,
     pub known_spirit: i64,
     pub periodic_life_recovery: Option<PeriodicLifeRecovery>,
     pub cast_speed_increased: i64,
@@ -78,43 +80,30 @@ pub struct Input<'a> {
     pub unassigned: usize,
     pub ordinary: &'a [(String, Vec<String>)],
     pub campaign: super::campaign::Totals,
+    pub mana_from_one_sixth_of_life: bool,
     pub gear: &'a [Value],
 }
 
-const ATTR: [&str; 3] = ["strength", "dexterity", "intelligence"];
-const ELEMENT: [&str; 4] = ["fire", "cold", "lightning", "chaos"];
 const RESOURCE: [&str; 3] = ["maximum life", "maximum mana", "spirit"];
 const BASE_RATING: [&str; 4] = ["armour", "evasion", "energy_shield", "ward"];
 #[derive(Default)]
 struct Mods {
-    flat: [i64; 3],
-    inc: [i64; 3],
+    character: Modifiers,
+    mana_recovery: crate::mana_recovery::ManaRecovery,
+    no_int_mana: bool,
     pool: [i64; 3],
     pool_inc: [i64; 3],
-    resist: [i64; 4],
-    max_resist: [i64; 4],
     cast_speed: i64,
     minion_damage: i64,
 }
-fn contribution(dst: &mut [i64], keys: &[&str], label: &str, value: i64) -> bool {
-    if label == "all attributes" {
-        dst.iter_mut().for_each(|n| *n += value);
+fn passive(mods: &mut Mods, lower: &str) -> bool {
+    if lower == "gain no inherent bonus from intelligence" {
+        mods.no_int_mana = true;
         return true;
     }
-    let parts = label
-        .split(" and ")
-        .map(|s| keys.iter().position(|k| *k == s))
-        .collect::<Option<Vec<_>>>();
-    if let Some(ix) = parts {
-        for p in ix {
-            dst[p] += value;
-        }
-        true
-    } else {
-        false
+    if mods.character.passive(lower) || mods.mana_recovery.passive(lower) {
+        return true;
     }
-}
-fn passive(mods: &mut Mods, lower: &str) -> bool {
     let Some((number, rest)) = lower.split_once(' ') else {
         return false;
     };
@@ -127,39 +116,12 @@ fn passive(mods: &mut Mods, lower: &str) -> bool {
     else {
         return false;
     };
-    if let Some(s) = rest.strip_prefix("to ") {
-        if !pct {
-            if contribution(&mut mods.flat, &ATTR, s, n) {
-                return true;
-            }
-            if let Some(idx) = RESOURCE.iter().position(|k| *k == s) {
-                mods.pool[idx] += n;
-                return true;
-            }
-        } else if let Some(s) = s
-            .strip_suffix(" resistances")
-            .or_else(|| s.strip_suffix(" resistance"))
-        {
-            if s == "all elemental" || s == "all maximum elemental" {
-                let target = if s == "all elemental" {
-                    &mut mods.resist
-                } else {
-                    &mut mods.max_resist
-                };
-                target[..3].iter_mut().for_each(|v| *v += n);
-                return true;
-            }
-            let (is_max, s) = s.strip_prefix("maximum ").map_or((false, s), |r| (true, r));
-            if let Some(j) = ELEMENT.iter().position(|e| *e == s) {
-                let target = if is_max {
-                    &mut mods.max_resist
-                } else {
-                    &mut mods.resist
-                };
-                target[j] += n;
-                return true;
-            }
-        }
+    if !pct
+        && let Some(s) = rest.strip_prefix("to ")
+        && let Some(idx) = RESOURCE.iter().position(|k| *k == s)
+    {
+        mods.pool[idx] += n;
+        return true;
     }
     if pct {
         let term = rest
@@ -167,18 +129,6 @@ fn passive(mods: &mut Mods, lower: &str) -> bool {
             .map(|s| (s, n))
             .or_else(|| rest.strip_prefix("reduced ").map(|s| (s, -n)));
         if let Some((term, delta)) = term {
-            if contribution(
-                &mut mods.inc,
-                &ATTR,
-                if term == "attributes" {
-                    "all attributes"
-                } else {
-                    term
-                },
-                delta,
-            ) {
-                return true;
-            }
             if let Some(idx) = RESOURCE.iter().position(|k| *k == term) {
                 mods.pool_inc[idx] += delta;
                 return true;
@@ -196,31 +146,16 @@ fn passive(mods: &mut Mods, lower: &str) -> bool {
     false
 }
 fn typed(mods: &mut Mods, key: &str, value: i64) -> bool {
+    if mods.character.typed(key, value) || mods.mana_recovery.typed(key, value as f64) {
+        return true;
+    }
     let dst = match key {
-        "additional_strength" => &mut mods.flat[0],
-        "additional_dexterity" => &mut mods.flat[1],
-        "additional_intelligence" => &mut mods.flat[2],
-        "strength_+%" => &mut mods.inc[0],
-        "dexterity_+%" => &mut mods.inc[1],
-        "intelligence_+%" => &mut mods.inc[2],
-        "additional_all_attributes" => {
-            mods.flat.iter_mut().for_each(|n| *n += value);
-            return true;
-        }
         "base_maximum_life" => &mut mods.pool[0],
         "base_maximum_mana" => &mut mods.pool[1],
         "base_spirit_from_equipment" | "base_maximum_spirit" | "base_spirit" => &mut mods.pool[2],
         "maximum_life_+%" => &mut mods.pool_inc[0],
         "maximum_mana_+%" => &mut mods.pool_inc[1],
         "spirit_+%" => &mut mods.pool_inc[2],
-        "base_fire_damage_resistance_%" => &mut mods.resist[0],
-        "base_cold_damage_resistance_%" => &mut mods.resist[1],
-        "base_lightning_damage_resistance_%" => &mut mods.resist[2],
-        "base_chaos_damage_resistance_%" => &mut mods.resist[3],
-        "base_resist_all_elements_%" => {
-            mods.resist[..3].iter_mut().for_each(|n| *n += value);
-            return true;
-        }
         "base_cast_speed_+%" | "attack_and_cast_speed_+%" => &mut mods.cast_speed,
         "minion_damage_+%" => &mut mods.minion_damage,
         _ => return false,
@@ -269,8 +204,13 @@ pub fn evaluate(i: Input<'_>) -> Result<Sheet, &'static str> {
         return Err("Campaign contribution is outside the calculator input range.");
     }
     let mut mods = Mods {
-        flat: std::array::from_fn(|j| i.class[j] + i.chosen[j] as i64 + i.campaign.attributes[j]),
-        resist: i.campaign.resistances,
+        character: Modifiers {
+            flat: std::array::from_fn(|j| {
+                i.class[j] + i.chosen[j] as i64 + i.campaign.attributes[j]
+            }),
+            resistance: i.campaign.resistances,
+            ..Default::default()
+        },
         pool: [i.campaign.maximum_life_flat, 0, i.campaign.spirit],
         pool_inc: [
             i.campaign.maximum_life_increased,
@@ -279,6 +219,7 @@ pub fn evaluate(i: Input<'_>) -> Result<Sheet, &'static str> {
         ],
         ..Default::default()
     };
+    mods.mana_recovery.increased = i.campaign.mana_regeneration_increased as f64;
     let [a, b, c] = i.class;
     let mut sources = vec![format!("Pinned class base: {a} Str / {b} Dex / {c} Int")];
     sources.extend(super::recovery::campaign_resource_sources(i.campaign));
@@ -486,32 +427,40 @@ pub fn evaluate(i: Input<'_>) -> Result<Sheet, &'static str> {
     if !i.gear.is_empty() {
         omitted.push("Only recorded ordinary rolls and supported fixed template modifiers are counted. Quality, missing rolls and unsupported effects are not inferred.".into());
     }
-    let scales = |base: i64, percent: i64| base.max(0) * (100 + percent).max(0) / 100;
-    let attributes = std::array::from_fn(|j| scales(mods.flat[j], mods.inc[j]));
+    let core = character_stats::project([mods.character; 2]);
+    let attributes = core.attributes.map(|[value, _]| value);
     let pools = i.level.and_then(crate::character_level::base_pools);
+    let (max_life, max_mana) = pools.map_or((None, None), |base| {
+        let (life, mana) = crate::character_level::maximum(crate::character_level::MaximumInput {
+            flat_life: (base.life + mods.pool[0]) as f64,
+            flat_mana: (base.mana + mods.pool[1]) as f64,
+            strength: attributes[0],
+            intelligence: attributes[2],
+            increased_life: mods.pool_inc[0] as f64,
+            increased_mana: mods.pool_inc[1] as f64,
+            suppress_intelligence_mana: mods.no_int_mana,
+            mana_from_one_sixth_of_life: i.mana_from_one_sixth_of_life,
+        });
+        (Some(life as i64), Some(mana as i64))
+    });
+    let known_mana_regen = max_mana.map(|mana| {
+        sources.push(mods.mana_recovery.inherent_description().into());
+        mods.mana_recovery.per_second(mana as f64, 0.0, 0.0)
+    });
     Ok(Sheet {
         attributes,
-        known_life: pools.as_ref().map(|base| {
-            scales(
-                base.life + 2 * attributes[0] + mods.pool[0],
-                mods.pool_inc[0],
-            )
-        }),
-        known_mana: pools.map(|base| {
-            scales(
-                base.mana + 2 * attributes[2] + mods.pool[1],
-                mods.pool_inc[1],
-            )
-        }),
-        known_spirit: scales(mods.pool[2], mods.pool_inc[2]),
+        known_life: max_life,
+        known_mana: max_mana,
+        known_mana_regen,
+        known_spirit: scale(mods.pool[2], mods.pool_inc[2]),
         periodic_life_recovery: i
             .gear
             .iter()
             .find_map(PeriodicLifeRecovery::equipped_record),
         cast_speed_increased: mods.cast_speed,
         minion_damage_increased: mods.minion_damage,
-        resistance_contributions: mods.resist,
-        max_resistance_contributions: mods.max_resist,
+        resistance_contributions: core.resistances.map(|r| r.uncapped[0]),
+        max_resistance_contributions: mods.character.maximum_resistance,
         item_bases: bases,
         sources,
         omitted,
@@ -535,6 +484,7 @@ mod tests {
                 unassigned: 0,
                 ordinary: &[],
                 campaign,
+                mana_from_one_sixth_of_life: false,
                 gear: &[],
             })
             .unwrap_err(),
@@ -553,6 +503,7 @@ mod tests {
                 unassigned: 0,
                 ordinary: &passive,
                 campaign,
+                mana_from_one_sixth_of_life: false,
                 gear: &[],
             })
             .unwrap()
@@ -666,6 +617,7 @@ mod tests {
                 resistances: [0, 5, 0, 0],
                 ..Default::default()
             },
+            mana_from_one_sixth_of_life: false,
             gear: &gear,
         })
         .unwrap();
