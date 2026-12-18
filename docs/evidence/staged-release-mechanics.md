@@ -33,3 +33,23 @@ a separate end animation override. Volcano's 800 ms listed unit similarly
 does not determine the effective cycle. Quality, cast speed, resource
 behavior, targets, crit weighting, coverage overlap and ailment rates are
 not inferred by this base scenario.
+
+## Worldcutter: unenhanced Strike only
+
+The raw, pinned WorldcutterPlayer primary stat set has three stages and
+150% more damage per **additional** stage. The portable replay checks
+the exact RePoE grant, the primary Strike and two-handed sword requirement
+in PoB, and all 40 matching rank coefficients against the shared weapon
+table. At recorded rank 20, 2.90 × a verified local weapon range becomes
+7.25 × at stage 2 or 11.60 × at stage 3, before skill-hit display rounding.
+The player's checked local weapon rolls are included; unrecorded rolls,
+global scaling, supports, crit, coatings and the Blood/Sand variants are
+not projected by this subtotal. No default stage or release cadence is
+implied.
+
+Timing scope: pinned PoB's CalcOffence.lua only models a Flameblast
+channel phase from stage count and adjusted speed, not release-to-release.
+It does not map Flameblast's raw minimum/end animation constants to a
+verified complete cycle. Volcano's start/end and stage-duration constants
+do not establish where the first stage lands relative to those phases.
+The modeled hits therefore do not acquire a DPS number.

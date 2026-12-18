@@ -297,12 +297,38 @@ pub(super) fn evaluate_with_multiplier(
 pub(super) fn evaluate_with_rank(
     row: &'static Value,
     level: u64,
+    sources: Vec<String>,
+    supports: &[String],
+    modeled_supports: &[&str],
+    main: Option<&Value>,
+    equipment: &[Value],
+    scaling: AttackScaling,
+) -> Result<SkillReport, &'static str> {
+    evaluate_with_rank_and_stage(
+        row,
+        level,
+        sources,
+        supports,
+        modeled_supports,
+        main,
+        equipment,
+        scaling,
+        1.,
+    )
+}
+
+/// Explicit stage applies to the unrounded skill hit, not the rounded weapon-local result or a displayed subtotal.
+#[allow(clippy::too_many_arguments)]
+fn evaluate_with_rank_and_stage(
+    row: &'static Value,
+    level: u64,
     mut sources: Vec<String>,
     supports: &[String],
     modeled_supports: &[&str],
     main: Option<&Value>,
     equipment: &[Value],
     scaling: AttackScaling,
+    stage_multiplier: f64,
 ) -> Result<SkillReport, &'static str> {
     if !(1..=40).contains(&level) {
         return Err("The effective attack level is outside its checked curve (up to level 40).");
@@ -454,7 +480,8 @@ pub(super) fn evaluate_with_rank(
             10_000
         };
         let round = |value: f64| (value + 8.0 * f64::EPSILON * value.abs().max(1.0)).round();
-        let base_hit = |base: f64| base * bps as f64 / 10000. * penalty_bps as f64 / 10000.;
+        let base_hit =
+            |base: f64| base * bps as f64 / 10000. * penalty_bps as f64 / 10000. * stage_multiplier;
         let mut add_part = |hand, [lo, hi]: [f64; 2]| {
             let scored = split.map(|shares| {
                 std::array::from_fn::<_, 5, _>(|i| {
@@ -559,6 +586,42 @@ pub(super) fn evaluate_with_rank(
     };
     note_sources(&mut r, supports, modeled_supports);
     Ok(r)
+}
+
+pub(super) fn worldcutter_stage(
+    level: u64,
+    equipment: &[Value],
+    stage: u8,
+) -> Result<SkillReport, &'static str> {
+    let factor = match stage {
+        1..=3 => 1. + 1.5 * f64::from(stage - 1),
+        _ => return Err("Choose an exact Worldcutter release stage (1–3)."),
+    };
+    let row = curve(super::WORLDCUTTER).ok_or("Missing verified Worldcutter curve.")?;
+    if row["effect_id"] != "WorldcutterPlayer"
+        || row["parts"].as_array().is_none_or(|parts| parts.len() != 1)
+        || row["parts"][0]["label"] != "Strike"
+        || row["parts"][0]["converts_damage"] != false
+        || row["weapon_categories"]
+            .as_array()
+            .is_none_or(|categories| categories.len() != 1 || categories[0] != "Two Hand Swords")
+    {
+        return Err("Unverified Worldcutter Strike source.");
+    }
+    let main = equipment.iter().find(|row| row["slot"] == "main");
+    evaluate_with_rank_and_stage(
+        row,
+        level,
+        vec![format!(
+            "Worldcutter unenhanced Strike · stage {stage} ×{factor:.2} · pinned 150% more per additional stage."
+        )],
+        &[],
+        &[],
+        main,
+        equipment,
+        AttackScaling::legacy(1., 1.),
+        factor,
+    )
 }
 
 #[cfg(test)]
@@ -1004,5 +1067,44 @@ mod tests {
         ] {
             assert!(curve(unsupported).is_none());
         }
+    }
+}
+
+#[cfg(test)]
+mod staged_weapon_tests {
+    use serde_json::json;
+
+    #[test]
+    fn worldcutter_stages_scale_before_rounding_and_only_apply_checked_local_rolls() {
+        let sword = json!({
+            "slot": "main", "category": "Two Hand Swords", "catalog_base_units": true,
+            "properties": {"physical_damage_min": 1, "physical_damage_max": 20},
+            "craft_stats": [["local_minimum_added_physical_damage", 100]]
+        });
+        let strike = |stage, equipment: &[serde_json::Value]| {
+            let report = super::worldcutter_stage(20, equipment, stage).unwrap();
+            let [hit] = report.parts.as_slice() else {
+                panic!("expected exactly one unenhanced Strike");
+            };
+            assert!(hit.dps.is_none());
+            [hit.minimum, hit.maximum]
+        };
+        let row = [sword.clone()];
+        assert_eq!(strike(1, &row), [3., 58.]);
+        assert_eq!(strike(2, &row), [7., 145.]);
+        assert_eq!(strike(3, &row), [12., 232.]);
+        assert!(super::worldcutter_stage(20, &row, 0).is_err());
+        assert!(super::worldcutter_stage(20, &row, 4).is_err());
+        assert!(super::worldcutter_stage(20, &[], 2).is_err());
+        let mut wrong = sword.clone();
+        wrong["category"] = json!("Two Hand Maces");
+        assert!(super::worldcutter_stage(20, &[wrong], 2).is_err());
+        let mut exact = sword;
+        exact["craft_exact"] = json!(true);
+        exact["craft_stats"] = json!([
+            ["local_minimum_added_physical_damage", 1],
+            ["unknown_weapon_effect", 999]
+        ]);
+        assert_eq!(strike(2, &[exact]), [15., 145.]);
     }
 }

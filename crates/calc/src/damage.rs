@@ -12,6 +12,38 @@ mod proxy_hits;
 #[path = "weapon_attacks.rs"]
 mod weapon_attacks;
 
+pub const WORLDCUTTER: &str = "Metadata/Items/Gems/SkillGemWorldcutter";
+
+/// Recorded-rank weapon subtotal with checked local rolls only. This does
+/// not infer effective rank, global modifiers, stance effects or release cadence.
+pub fn worldcutter_stage(
+    detail: &Value,
+    rank: u64,
+    gear: crate::skill_system::GearContext<'_>,
+    stage: u8,
+) -> Result<SkillReport, &'static str> {
+    gear.validate_slots()?;
+    let skill =
+        crate::catalog_skill::evaluate(detail, rank).map_err(|_| "No checked Worldcutter rank.")?;
+    let [action] = skill.actions.as_slice() else {
+        return Err("No exact Worldcutter action.");
+    };
+    if detail["state"] != "released"
+        || action.id != "WorldcutterPlayer"
+        || !action.has_exact_level
+        || !["Attack", "Melee", "Hit", "Channel", "GainsStages"]
+            .into_iter()
+            .all(|t| action.has_type(t))
+        || !action
+            .always
+            .iter()
+            .any(|v| v == "150% more Damage per additional Stage")
+    {
+        return Err("No exact Worldcutter stage evidence.");
+    }
+    weapon_attacks::worldcutter_stage(rank, gear.wearer_rows(), stage)
+}
+
 /// Separate Ancestral Warrior Totem proxy hit; not a player's attack and
 /// not a full damage estimate. The caller must pass the selected active gear.
 pub fn ancestral_mace_proxy_hit(

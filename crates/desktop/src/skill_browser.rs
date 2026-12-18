@@ -877,11 +877,17 @@ fn chosen_inspector(
             event_rank,
             &crate::build_view::overview_release(),
         );
+        let staged_gear = (source.kind == Source::Planned && id == calc::damage::WORLDCUTTER)
+            .then(|| app_core::skills::planned_snapshot_skill_equipment(model).ok())
+            .flatten();
         staged_release_evidence(
             &panel,
             id,
             event_rank,
             &crate::build_view::overview_release(),
+            staged_gear
+                .as_deref()
+                .map(calc::skill_system::GearContext::from_recorded),
         );
         remnant_evidence(
             &panel,

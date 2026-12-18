@@ -293,6 +293,12 @@ fn snapshot_skill_equipment(items: Vec<Value>) -> Vec<Value> {
         .collect::<Vec<_>>()
 }
 
+/// Checked equipment for an explicit stage preview on the planned snapshot,
+/// not a captured tooltip or a different weapon set.
+pub fn planned_snapshot_skill_equipment(data: &Value) -> Result<Vec<Value>, &'static str> {
+    calc::checked_snapshot_equipment(data).map(snapshot_skill_equipment)
+}
+
 /// Player groups consume the same level/link/gear/passive calculator as
 /// the draft editor. Non-player actors retain separate reports.
 fn catalog_groups(

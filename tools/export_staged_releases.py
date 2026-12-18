@@ -54,12 +54,50 @@ def verify_engine(folder: Path) -> None:
         raise ValueError("PoB staged multiplier semantics changed")
 
 
+def verify_worldcutter(source: str, skills: dict, gems: dict) -> None:
+    gem = "Metadata/Items/Gems/SkillGemWorldcutter"
+    action = "WorldcutterPlayer"
+    coefficient = "world_cutter_damage_+%_final_per_additional_stage"
+    maximum = "sword_slam_maximum_number_of_stages"
+    snippet = block(source, "skills", action)
+    header, parts = snippet.split("statSets", 1)
+    strike = parts.split("[2] = {\n", 1)[0]
+    primary = skills[action]["stat_sets"][0]
+    attrs = {entry["id"]: entry.get("value") for entry in primary["static"]["stats"]}
+    checked = json.loads((ROOT / "crates/calc/src/weapon-attack-data.json").read_text())["rows"][gem]
+    ranks = {}
+    for rank, line in re.findall(r"^\s*\[(\d+)\] = \{ ([^\n]+)", header, re.MULTILINE):
+        if 1 <= int(rank) <= 40:
+            multiplier = re.search(r"baseMultiplier = ([\d.]+)", line)
+            ranks[rank] = round(float(multiplier[1]) * 100) if multiplier else 100
+    if (
+        gems[gem]["base_item"]["release_state"] != "released"
+        or gems[gem]["grants_skills"] != [action]
+        or '["Two Hand Sword"] = true' not in header
+        or checked["effect_id"] != action or checked["weapon_categories"] != ["Two Hand Swords"]
+        or [part["label"] for part in checked["parts"]] != ["Strike"]
+        or checked["parts"][0]["converts_damage"]
+        or 'label = "Strike",' not in strike
+        or f'{{ "{coefficient}", 150 }}' not in strike or f'{{ "{maximum}", 3 }}' not in strike
+        or attrs[coefficient] != 150 or attrs[maximum] != 3
+        or primary["static"]["stat_text"][coefficient] != "150% more Damage per additional Stage"
+        or len(ranks) != 40
+        or any(
+            ranks[str(level)] != primary["per_level"][str(level)].get("damage_multiplier", 100)
+            or ranks[str(level)] * 100 != checked["parts"][0]["levels_bps"][level - 1]
+            for level in range(1, 41)
+        )
+    ):
+        raise ValueError("Worldcutter exact unenhanced Strike evidence changed")
+
+
 def export(pob_archive: Path, repoe_archive: Path) -> dict:
     with tarfile.open(pob_archive, "r:gz") as src:
         pob = {f: pinned(read_member(src, f"pob/src/Data/Skills/{f}"), sha, f).decode()
             for f, sha in POB.items()}
     with tarfile.open(repoe_archive, "r:gz") as src:
         skills, gems = [json.loads(pinned(read_member(src, f), sha, f)) for f, sha in REPOE.items()]
+    verify_worldcutter(pob["act_str.lua"], skills, gems)
     output = {}
     for name, file, action, native_component, caption, coefficient_id, cap_id, statement, cap_line, coefficient, cap, free, cast_ms in ROWS:
         gem = f"Metadata/Items/Gems/SkillGem{name}"
@@ -120,7 +158,7 @@ def main() -> None:
             raise SystemExit("Pinned stage release evidence differs")
     else:
         OUT.write_text(encoded)
-    print("Flameblast and Volcano: 40 independently matching Fire base ranks each, distinct stage origins.")
+    print("Flameblast and Volcano: 40 independently matching Fire base ranks each, distinct stage origins. Worldcutter: 40 independently matching unenhanced Strike coefficients; additional-stage scalar verified.")
 
 
 if __name__ == "__main__":

@@ -545,6 +545,10 @@ fn summary(
                 .filter(|_| slots.rows[i] == SlotState::Equipped)
                 .map(u64::from),
             ctrl.release(),
+            items
+                .as_ref()
+                .and_then(|items| items.as_ref().ok())
+                .map(app_core::workspace_equipment::WorkspaceEquipment::context),
         );
         ui::minion_command_evidence(
             &panel,
@@ -2290,6 +2294,62 @@ mod tests {
         assert_eq!(after.reservation_count(2, BRUTE), None);
         window.close();
         drain();
+    }
+
+    #[test]
+    #[ignore = "requires a local GTK display"]
+    fn native_worldcutter_stage_uses_selected_sword_only() {
+        gtk::init().unwrap();
+        let db = Rc::new(Store::memory().unwrap());
+        let release = catalog::default_release();
+        let build = db.create("Staged weapon QA", "Duelist", "", false).unwrap();
+        let ctrl = Controller::open(&build, &release, db.clone(), Rc::new(|_| {})).unwrap();
+        ctrl.edit(|w, r| {
+            w.place_skill(0, calc::damage::WORLDCUTTER, r)?;
+            w.set_planned_gem_level(0, Some(20), r)?;
+            w.weapon_view = 2;
+            w.equip_base(
+                Slot::MainHand,
+                Some("Metadata/Items/Weapons/TwoHandWeapons/TwoHandSwords/FourTwoHandSword1"),
+                r,
+            )?;
+            w.weapon_view = 1;
+            Ok(())
+        })
+        .unwrap();
+        let check = |has_sword| {
+            let saved = db.export_backup(build.id).unwrap();
+            let board = gem_board(ctrl.clone());
+            let picker = find(board.upcast_ref(), "staged-release-selection")
+                .and_downcast::<gtk::DropDown>()
+                .unwrap();
+            let result = find(board.upcast_ref(), "staged-release-result")
+                .and_downcast::<gtk::Label>()
+                .unwrap();
+            assert_eq!(result.text(), "No release stage selected.");
+            picker.set_selected(3);
+            let text = result.text();
+            if has_sword {
+                assert!(
+                    text.contains("Stage 3") && text.contains("Physical per landed Strike"),
+                    "{text}"
+                );
+                assert!(!text.contains("DPS"), "{text}");
+            } else {
+                assert!(text.contains("Two Hand Swords"), "{text}");
+            }
+            picker.set_selected(0);
+            assert_eq!(result.text(), "No release stage selected.");
+            assert_eq!(db.export_backup(build.id).unwrap(), saved);
+            assert!(find(board.upcast_ref(), "repeatable-player-hit-dps").is_none());
+        };
+        check(false);
+        ctrl.edit(|w, _| {
+            w.weapon_view = 2;
+            Ok(())
+        })
+        .unwrap();
+        check(true);
     }
 
     #[test]
