@@ -433,7 +433,7 @@ impl Workspace {
                             resource.amount,
                             format!("{} · socket {}", a.name, i + 1)
                         ]));
-                        row["checked_resource_effect"] = json!({"key":resource.key,"line":resource.label,"amount":resource.amount});
+                        row["checked_resource_effect"] = json!({"key":resource.key,"line":resource.label,"amount":resource.amount,"local":resource.local});
                         rows.push(row);
                         continue;
                     }
@@ -636,6 +636,97 @@ mod tests {
                 .unwrap()
                 .contains("Socket 3")
         );
+    }
+
+    #[test]
+    fn exact_rabbit_spirit_is_local_and_single_set_in_a_fresh_huntress() {
+        use crafting::workbench::{self as bench, Item as Crafted, Pool, Rarity, RecordedAffix};
+        const CLASPED: &str = "Metadata/Items/Weapons/OneHandWeapons/Sceptres/FourSceptre8";
+        const RABBIT: &str = "TalismanRabbit";
+        let rabbit = || Some(vec![Socket::Filled(RABBIT.into())]);
+        let path = catalog::default_release();
+        let c = Catalog::new(&path);
+        let class = catalog::class_attributes(&path, "Huntress").unwrap();
+        let mut w = Workspace {
+            level: Some(90),
+            ..Default::default()
+        };
+        let pool = Pool::load(&path, CLASPED).unwrap();
+        let item = Crafted::ordinary(
+            CLASPED,
+            82,
+            Rarity::Rare,
+            vec![RecordedAffix {
+                id: "mod:LocalIncreasedSpiritPercent8".into(),
+                rolls: vec![65],
+            }],
+        );
+        let exact = bench::portable::encode(&item, &pool).unwrap();
+        w.equip_craft(Slot::OffHand, &exact, &c).unwrap();
+        w.equip_base(Slot::Body, Some(ROBE), &c).unwrap();
+        let view = |w: &Workspace, set: u8| {
+            let items = w.items_for_set(&path, set);
+            calc::draft_sheet::evaluate(calc::draft_sheet::Input {
+                class,
+                level: w.level,
+                chosen: [0; 3],
+                unassigned: 0,
+                ordinary: &[calc::draft_sheet::PassiveInput {
+                    id: "54814".into(),
+                    name: "Profane Commander".into(),
+                    stats: vec!["4% increased Spirit".into()],
+                }],
+                campaign: calc::campaign::Totals {
+                    spirit: 30,
+                    ..Default::default()
+                },
+                mana_from_one_sixth_of_life: false,
+                gear: calc::skill_system::GearContext::from_selected_set(
+                    calc::skill_system::ActiveWeaponSet::try_from(set).unwrap(),
+                    &items,
+                ),
+            })
+            .unwrap()
+        };
+        assert_eq!(view(&w, 1).spirit_pool, Some(202.)); // (165 + 30) × 1.04
+        w.set_item_sockets(Slot::Body, rabbit(), &c).unwrap();
+        assert_eq!(view(&w, 1).spirit_pool, Some(202.)); // Body Armour is rarity only
+        assert!(w.set_item_sockets(Slot::OffHand, rabbit(), &c).is_err()); // one per active set
+        w.set_item_sockets(Slot::Body, None, &c).unwrap();
+        w.set_item_sockets(Slot::OffHand, rabbit(), &c).unwrap();
+        w.weapon_view = 2;
+        w.equip_base(Slot::OffHand, Some(CLASPED), &c).unwrap();
+        assert_eq!(view(&w, 2).spirit_pool, Some(135.)); // no Set I leakage
+        w.set_item_sockets(Slot::OffHand, rabbit(), &c).unwrap();
+        let a = view(&w, 1);
+        let b = view(&w, 2);
+        assert!(a.spirit_efficiency_verified && b.spirit_efficiency_verified);
+        assert_eq!(a.spirit_pool, Some(218.)); // (180 + 30) × 1.04
+        assert_eq!(b.spirit_pool, Some(150.)); // (115 + 30) × 1.04
+        assert!(
+            a.sources
+                .iter()
+                .any(|source| source.contains("+15% local Spirit · Rabbit Idol · socket 1"))
+        );
+        assert!(
+            a.sources
+                .iter()
+                .any(|source| source.contains("+180 Spirit (100 base, +80% local)"))
+        );
+        assert!(
+            b.sources
+                .iter()
+                .any(|source| source.contains("+115 Spirit (100 base, +15% local)"))
+        );
+        let db = Store::memory().unwrap();
+        let profile = db.create("Rabbit QA", "Huntress", "", false).unwrap();
+        db.save_workspace(profile.id, 0, &w, &path).unwrap();
+        let backup = db.export_backup(profile.id).unwrap();
+        let other = Store::memory().unwrap();
+        let restored = other.import_backup_at(&backup, &path).unwrap();
+        let (_, found) = other.load_workspace(restored.id, &path).unwrap().unwrap();
+        assert_eq!(view(&found, 1).spirit_pool, Some(218.));
+        assert_eq!(view(&found, 2).spirit_pool, Some(150.));
     }
 
     #[test]

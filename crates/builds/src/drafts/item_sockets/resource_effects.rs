@@ -11,6 +11,7 @@ pub(super) struct Effect {
     pub key: &'static str,
     pub label: &'static str,
     pub amount: i64,
+    pub local: bool,
     pub required_level: u8,
 }
 
@@ -23,6 +24,7 @@ struct Row {
     key: &'static str,
     label: &'static str,
     amount: i64,
+    local: bool,
 }
 
 const MANA: &str = "mana_regeneration_rate_+%";
@@ -44,6 +46,7 @@ const fn mana(
         key: MANA,
         label,
         amount,
+        local: false,
     }
 }
 const ARMOUR: &str = "Armour";
@@ -114,6 +117,18 @@ const ROWS: &[Row] = &[
         key: MINION,
         label: "8% increased Reservation Efficiency of Minion Skills",
         amount: 8,
+        local: false,
+    },
+    Row {
+        id: "TalismanRabbit",
+        required: None,
+        scope: "Sceptres",
+        kind: "Idol",
+        limited: true,
+        key: "local_spirit_+%",
+        label: "15% increased Spirit",
+        amount: 15,
+        local: true,
     },
 ];
 
@@ -142,7 +157,7 @@ pub(super) fn checked(entry: &catalog::Entry, record: &Value, target: &Value) ->
         || (row.limited && augment["limit"] != "1")
         || (!row.limited && !augment["limit"].is_null())
         || typed["id"] != row.key
-        || typed["local"] != false
+        || typed["local"] != row.local
         || plain(line.as_str()?) != row.label
     {
         return None;
@@ -151,7 +166,8 @@ pub(super) fn checked(entry: &catalog::Entry, record: &Value, target: &Value) ->
         key: row.key,
         label: row.label,
         amount: row.amount,
-        // The released Lesser row has no augment level gate; character level
+        local: row.local,
+        // Some released rows have no augment level gate; character level
         // itself must still be recorded before any projection.
         required_level: row.required.unwrap_or(1),
     })
@@ -185,9 +201,10 @@ mod tests {
             assert_eq!(found.label, row.label);
             assert_eq!(found.amount, row.amount);
             assert_eq!(found.key, row.key);
+            assert_eq!(found.local, row.local);
             assert_eq!(found.required_level, row.required.unwrap_or(1));
             let mut local = target.clone();
-            local["stats"][0]["local"] = json!(true);
+            local["stats"][0]["local"] = json!(!row.local);
             assert!(checked(item, &recorded, &local).is_none());
             let mut prose_only = target.clone();
             prose_only["stats"] = json!([]);

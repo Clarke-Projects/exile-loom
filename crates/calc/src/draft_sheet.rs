@@ -472,9 +472,7 @@ pub fn evaluate(i: Input<'_>) -> Result<Sheet, &'static str> {
             {
                 let (pool, efficiency) = spirit_scope(line);
                 let effect = &socket["checked_resource_effect"];
-                let checked_efficiency = effect["key"]
-                    == "reservation_efficiency_+%_of_minion_skills"
-                    && effect["line"] == line
+                let covered = effect["line"] == line
                     && (1..=100).contains(&effect["amount"].as_i64().unwrap_or_default())
                     && socket["name"].as_str().is_some_and(|name| {
                         let source = format!("{name} · socket {}", index + 1);
@@ -488,7 +486,27 @@ pub fn evaluate(i: Input<'_>) -> Result<Sheet, &'static str> {
                                     && stat[2] == source
                             })
                     });
-                spirit_pool_verified &= !pool;
+                // A checked item-owned socket amount belongs on this sceptre,
+                // never on the wearer. Add it to the ordinary local affixes
+                // before scaling the item's base Spirit exactly once.
+                let checked_local = covered
+                    && sceptre
+                    && p["spirit"] == 100
+                    && effect["key"] == "local_spirit_+%"
+                    && effect["local"] == true;
+                if checked_local {
+                    let amount = effect["amount"].as_i64().expect("verified socket amount");
+                    local_spirit += amount;
+                    sources.push(format!(
+                        "{name}: {amount:+}% local Spirit · {} · socket {}",
+                        socket["name"].as_str().expect("verified socket source"),
+                        index + 1
+                    ));
+                }
+                let checked_efficiency = covered
+                    && effect["key"] == "reservation_efficiency_+%_of_minion_skills"
+                    && effect["local"] == false;
+                spirit_pool_verified &= !pool || checked_local;
                 spirit_efficiency_verified &= !efficiency
                     || checked_efficiency
                     || socket["ineligible_resource_effect"] == line;

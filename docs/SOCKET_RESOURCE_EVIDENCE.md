@@ -20,3 +20,25 @@ not inferred. Below-level exact effects do not apply. Unknown rather than empty
 sockets remain unknown for reservation estimates. Bonded Idol of the Pharisee,
 bonded Rune of the Blossom, relative Spirit, conditional Ward, and local ES/Spirit
 are not silently added. No save/backup schema changes.
+
+## Rabbit Idol: item-local Spirit only
+Released `Metadata/Items/SoulCores/TalismanRabbit` has ordinary **Sceptres**
+target `local_spirit_+%` (+15, `local=true`), limit one per active set, no
+explicit augment level requirement (the level-65 drop requirement is not an
+equip requirement). The Body Armour target is item rarity and does not
+contribute Spirit. The pinned source row covers its ordinary effect, not its
+bonded Command cooldown modifier.
+
+[PoB2 v0.26.0 Item.lua L2600–2603](https://github.com/PathOfBuildingCommunity/PathOfBuilding-PoE2/blob/v0.26.0/src/Classes/Item.lua#L2600-L2603)
+combines all local increased Spirit on each item's own base before
+integer conversion. [Its Rabbit Idol table](https://github.com/PathOfBuildingCommunity/PathOfBuilding-PoE2/blob/v0.26.0/src/Data/ModRunes.lua#L10320-L10349)
+confirms the +15 Sceptre effect. All 16 shipped pinned sceptre base records have
+exactly 100 Spirit (PoB2 source snapshot in `draft-base-extensions.json`),
+so an integer local roll yields the same whole number under floor or nearest.
+No rounding for other base categories or future bases is inferred here.
+The wearer-wide increased Spirit then scales the sum once (see
+[PoB2 CalcPerform.lua L1600](https://github.com/PathOfBuildingCommunity/PathOfBuilding-PoE2/blob/v0.26.0/src/Modules/CalcPerform.lua#L1600)).
+With base 100 Spirit, a local +65% affix and Rabbit Idol, the selected sceptre
+contributes 180 Spirit. With another +30 flat from campaign and +4% wearer-wide,
+the final pool is 218 (floor of 218.4), not 232 (which would result from
+mistaking the socket's +15% for a wearer-wide modifier).
