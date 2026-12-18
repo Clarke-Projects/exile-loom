@@ -374,3 +374,128 @@ fn incompatible_combined_hands_are_refused_without_a_build() {
     drop(wire);
     std::fs::remove_dir_all(db.parent().unwrap()).unwrap();
 }
+
+#[test]
+fn saved_read_tools_are_opt_in_pinned_and_nonmutating() {
+    let path = Wire::temp_db("saved-calculation");
+    let store = builds::Store::open(&path).unwrap();
+    let release = catalog::default_release();
+    let draft = store
+        .create("Isolated calculated build", "Witch", "", false)
+        .unwrap();
+    let mut setup = builds::drafts::Workspace::default().to_json();
+    setup["schema"] = json!(3);
+    setup["level"] = json!(60);
+    setup["weapon_view"] = json!(1);
+    setup["weapon_scope"] = Value::Null;
+    setup["jewels"] = Value::Null;
+    setup["swap_gear"] = json!({"schema":1,"gear":{
+        "mainHand":"Metadata/Items/Weapons/OneHandWeapons/Sceptres/FourSceptre8"
+    },"skills":[]});
+    let ws = builds::drafts::Workspace::from_json(&setup, &release).unwrap();
+    store.save_workspace(draft.id, 0, &ws, &release).unwrap();
+    let before = std::fs::read(&path).unwrap();
+    let build_db = path.to_str().unwrap();
+    let mut regular = Wire::launch(&["--builds-db", build_db]);
+    regular.session("without-saved-reads");
+    let listed = regular.rpc(2, "tools/list", json!({}));
+    assert!(
+        !listed["result"]["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|t| t["name"] == "calculate_build" || t["name"] == "explain_stat")
+    );
+    assert!(
+        regular
+            .call(3, "calculate_build", json!({}))
+            .get("error")
+            .is_some()
+    );
+    drop(regular);
+
+    let mut wire = Wire::launch(&["--builds-db", build_db, "--with-saved-calculations"]);
+    wire.session("saved-read-fixture");
+    let listed = wire.rpc(2, "tools/list", json!({}));
+    for n in ["calculate_build", "explain_stat"] {
+        let t = listed["result"]["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|t| t["name"] == n)
+            .unwrap();
+        assert_eq!(t["annotations"]["readOnlyHint"], true);
+    }
+    let build = wire.call(3, "get_build", json!({"build_id":draft.id}));
+    let pin = &build["result"]["structuredContent"]["calculation_expected"];
+    assert_eq!(pin["workspace_rev"], 1);
+    assert_eq!(pin["route_rev"], 0);
+    assert_eq!(pin["campaign_rev"], 0);
+    let section = wire.call(
+        4,
+        "calculate_build",
+        json!({"build_id":draft.id,"weapon_set":"I","expected":pin,"section":"resources"}),
+    );
+    let out = &section["result"]["structuredContent"];
+    assert_eq!(out["status"], "calculated");
+    assert_eq!(out["output"]["maximum_life"]["status"], "verified_subtotal");
+    let reason = wire.call(
+        5,
+        "explain_stat",
+        json!({"build_id":draft.id,"weapon_set":"II","expected":pin,"stat":"mana_flask_recovery"}),
+    );
+    let row = &reason["result"]["structuredContent"];
+    assert_eq!(row["weapon_set"], "II");
+    assert_eq!(row["output"]["status"], "unavailable");
+    assert_eq!(row["output"]["reason"], "unsupported_workspace_stat");
+    let mut stale = pin.clone();
+    stale["workspace_rev"] = json!(0);
+    for changed in [stale, {
+        let mut p = pin.clone();
+        p["campaign_rev"] = json!(1);
+        p
+    }] {
+        let stale = wire.call(
+            6,
+            "calculate_build",
+            json!({"build_id":draft.id,"weapon_set":"I","expected":changed,"section":"resources"}),
+        );
+        assert_eq!(stale["result"]["structuredContent"]["status"], "stale");
+    }
+    let unsupported = wire.call(
+        7,
+        "calculate_build",
+        json!({"build_id":0,"weapon_set":"I","expected":pin,"section":"resources"}),
+    );
+    assert_eq!(
+        unsupported["result"]["structuredContent"]["reason"],
+        "builtin_plan"
+    );
+    let unsupported = wire.call(
+        8,
+        "calculate_build",
+        json!({"build_id":draft.id,"weapon_set":"I","expected":pin,"section":"dps"}),
+    );
+    assert_eq!(unsupported["result"]["isError"], true);
+    let malformed = wire.call(
+        9,
+        "explain_stat",
+        json!({"build_id":draft.id,"weapon_set":"III","expected":pin,"stat":"maximum_life"}),
+    );
+    assert_eq!(malformed["result"]["isError"], true);
+    let get_spirit = |wire: &mut Wire, set| {
+        wire.call(
+            10,
+            "explain_stat",
+            json!({"build_id":draft.id,"weapon_set":set,"expected":pin,"stat":"spirit_pool"}),
+        )["result"]["structuredContent"]["output"]
+            .clone()
+    };
+    let i = get_spirit(&mut wire, "I");
+    let ii = get_spirit(&mut wire, "II");
+    assert_eq!(ii["value"], json!(100.0), "{ii}");
+    assert_ne!(i["value"], ii["value"], "wrong set used: {i}");
+    assert_eq!(std::fs::read(&path).unwrap(), before);
+    drop(wire);
+    std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
+}

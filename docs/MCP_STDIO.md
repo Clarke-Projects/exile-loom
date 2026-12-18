@@ -104,3 +104,19 @@ Approval updates only the SQLite-backed copy and keeps its prior text in
 the internal receipt. To write a file yourself, use **Load MCP copy** and
 **Export copy** in Loot Filters. No MCP action reads or writes your
 original filter file.
+
+### Opt-in saved workspace calculations
+
+`--with-saved-calculations` enables `calculate_build` and `explain_stat`
+only with the explicitly supplied `--release` and existing `--builds-db`.
+It is off by default and incompatible with `--without-calculations`. No
+launcher behavior or approval settings change.
+
+Pass an explicit saved `build_id`, `weapon_set` of I or II, and the exact
+`calculation_expected` object returned by `get_build`. It includes the
+workspace, route and campaign revisions and pinned catalog identity.
+`calculate_build` returns one bounded section: attributes, resources,
+defences, resistances, or spirit. `explain_stat` returns one typed row
+with the native evidence scope and bounded source/limit lists. A stale
+pin never returns fresh values under an old revision. Native snapshots,
+references, unknown values and whole-build DPS are not inferred.

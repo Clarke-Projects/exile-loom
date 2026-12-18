@@ -1,5 +1,6 @@
 mod http;
 mod reports;
+mod saved_reads;
 
 use catalog::Module;
 use rusqlite::{Connection, OpenFlags, params};
@@ -100,6 +101,7 @@ enum Phase {
 struct Server {
     phase: Phase,
     without_calculations: bool,
+    with_saved_calculations: bool,
     catalog: Option<Catalog>,
     release: Option<PathBuf>,
     builds_db: Option<PathBuf>,
@@ -138,7 +140,7 @@ fn bounded(x: &Value, max: usize) -> Option<&str> {
     x.as_str()
         .filter(|s| !s.trim().is_empty() && s.len() <= max && !s.chars().any(char::is_control))
 }
-fn tools(lookup: bool, without_calculations: bool, builds: bool) -> Value {
+fn tools(lookup: bool, without_calculations: bool, builds: bool, saved: bool) -> Value {
     fn tool(n: &str, d: &str, p: Value, r: Value) -> Value {
         tool_annotated(n, d, p, r, true)
     }
@@ -247,6 +249,17 @@ fn tools(lookup: bool, without_calculations: bool, builds: bool) -> Value {
             json!(["proposal_id"]),
         ));
     }
+    if saved {
+        list.push(tool("calculate_build",
+            "Calculate one bounded section of the verified saved workspace sheet for explicit set I/II and revision pins. No whole-build DPS.",
+            saved_reads::schema(false), json!(["build_id","weapon_set","expected","section"])));
+        list.push(tool(
+            "explain_stat",
+            "Explain one verified saved workspace stat with the native evidence scope and limits.",
+            saved_reads::schema(true),
+            json!(["build_id", "weapon_set", "expected", "stat"]),
+        ));
+    }
     json!({"tools":list})
 }
 impl Server {
@@ -324,6 +337,7 @@ impl Server {
                     self.catalog.is_some(),
                     self.without_calculations,
                     self.release.is_some() && self.builds_db.is_some(),
+                    self.saved_reads_ready(),
                 )
             }
             "tools/call" => {
@@ -551,7 +565,7 @@ impl Server {
                         let mut spec = a.clone();
                         spec.insert("schema".into(), json!(builds::filter_proposals::SCHEMA));
                         spec.insert("kind".into(), json!("filter"));
-                        match self.open_filter_reader().and_then(|store| {
+                        match self.open_read_store().and_then(|store| {
                             builds::filter_proposals::validate_managed_filter(
                                 &store,
                                 &Value::Object(spec),
@@ -577,7 +591,7 @@ impl Server {
                         let mut spec = a.clone();
                         spec.insert("schema".into(), json!(builds::filter_proposals::SCHEMA));
                         spec.insert("kind".into(), json!("filter"));
-                        match self.open_filter_reader().and_then(|store| {
+                        match self.open_read_store().and_then(|store| {
                             builds::filter_proposals::submit_filter(
                                 &store,
                                 &dir,
@@ -604,7 +618,7 @@ impl Server {
                             .get("proposal_id")
                             .and_then(Value::as_str)
                             .unwrap_or_default();
-                        match self.open_filter_reader().and_then(|store| {
+                        match self.open_read_store().and_then(|store| {
                             builds::filter_proposals::get_filter_status(&store, &dir, pid)
                         }) {
                             Ok(Some(doc)) => tool_result(json!({"proposal": doc})),
@@ -612,6 +626,22 @@ impl Server {
                                 "Proposal \"{}\" does not exist.",
                                 a.get("proposal_id").and_then(Value::as_str).unwrap_or("")
                             )),
+                            Err(e) => tool_error(&e),
+                        }
+                    }
+                    Some(name @ ("calculate_build" | "explain_stat"))
+                        if self.saved_reads_ready() =>
+                    {
+                        let outcome = self.open_read_store().and_then(|store| {
+                            saved_reads::read(
+                                &store,
+                                self.release_path(),
+                                &a,
+                                name == "explain_stat",
+                            )
+                        });
+                        match outcome {
+                            Ok(value) => tool_result(value),
                             Err(e) => tool_error(&e),
                         }
                     }
@@ -646,19 +676,22 @@ impl Server {
     }
 }
 impl Server {
+    fn saved_reads_ready(&self) -> bool {
+        self.with_saved_calculations && !self.without_calculations && self.builds_ready()
+    }
     fn builds_ready(&self) -> bool {
         self.release.is_some() && self.builds_db.is_some()
     }
     fn release_path(&self) -> &Path {
         self.release.as_ref().unwrap()
     }
-    fn open_filter_reader(&self) -> Result<builds::Store, String> {
+    fn open_read_store(&self) -> Result<builds::Store, String> {
         let path = self
             .builds_db
             .as_ref()
             .ok_or("The app build store was not supplied.")?;
         builds::managed_filter::open_reader(path)
-            .map_err(|_| "No existing app store for the managed-filter grant.".to_owned())
+            .map_err(|_| "No existing app build store can be opened read-only.".to_owned())
     }
     fn open_store(&self) -> Result<builds::Store, String> {
         builds::Store::open(self.builds_db.as_ref().unwrap())
@@ -680,7 +713,11 @@ impl Server {
             "note": "Read-only view. Build changes happen only through an owner-approved proposal (propose_build / propose_build_edits)."}))
     }
     fn get_build(&self, build_id: i64) -> Result<Value, String> {
-        let store = self.open_store()?;
+        let store = if self.saved_reads_ready() {
+            self.open_read_store()?
+        } else {
+            self.open_store()?
+        };
         let active = store.active().map_err(|e| e.to_string())?;
         let build = store
             .list()
@@ -695,6 +732,11 @@ impl Server {
         summary["expect"] = json!({"workspace_rev": summary["workspace_rev"],
             "route_rev": summary["route"]["rev"],
             "hint": "propose_build_edits must pin these exact revisions."});
+        if self.saved_reads_ready() {
+            summary["calculation_expected"] =
+                saved_reads::pin_for_build(&store, self.release_path(), build_id)?
+                    .unwrap_or(Value::Null);
+        }
         Ok(summary)
     }
     fn validate_spec(&self, tool: &str, a: &Value) -> Result<Value, String> {
@@ -808,6 +850,7 @@ struct Cli {
     port: Option<u16>,
     exit_on_stdin_eof: bool,
     without_calculations: bool,
+    with_saved_calculations: bool,
     auto_approve: bool,
 }
 fn cli() -> Result<Cli, ()> {
@@ -826,6 +869,8 @@ fn cli() -> Result<Cli, ()> {
             );
         } else if a == "--without-calculations" && !c.without_calculations {
             c.without_calculations = true;
+        } else if a == "--with-saved-calculations" && !c.with_saved_calculations {
+            c.with_saved_calculations = true;
         } else if a == "--auto-approve" && !c.auto_approve {
             c.auto_approve = true;
         } else if a == "--exit-on-stdin-eof" && !c.exit_on_stdin_eof {
@@ -842,6 +887,11 @@ fn cli() -> Result<Cli, ()> {
         // release there is nothing honest to offer.
         return Err(());
     }
+    if c.with_saved_calculations
+        && (c.builds_db.is_none() || c.release.is_none() || c.without_calculations)
+    {
+        return Err(());
+    }
     Ok(c)
 }
 fn main() -> std::process::ExitCode {
@@ -850,12 +900,13 @@ fn main() -> std::process::ExitCode {
         builds_db,
         port,
         without_calculations,
+        with_saved_calculations,
         exit_on_stdin_eof,
         auto_approve,
     }) = cli()
     else {
         eprintln!(
-            "Usage: demon-planner-mcp [--release CATALOG_DIR] [--builds-db BUILDS_SQLITE] [--http-port PORT] [--without-calculations] [--auto-approve] [--exit-on-stdin-eof]"
+            "Usage: demon-planner-mcp [--release CATALOG_DIR] [--builds-db BUILDS_SQLITE] [--http-port PORT] [--without-calculations] [--with-saved-calculations] [--auto-approve] [--exit-on-stdin-eof]"
         );
         return std::process::ExitCode::FAILURE;
     };
@@ -873,6 +924,7 @@ fn main() -> std::process::ExitCode {
     let server = Server {
         catalog,
         without_calculations,
+        with_saved_calculations,
         release: release_dir,
         builds_db,
         auto_approve,
