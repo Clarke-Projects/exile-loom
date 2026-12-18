@@ -237,7 +237,7 @@ fn content(ep: Option<Endpoint>, path: Option<PathBuf>) -> gtk::Box {
     catalog.set_active(value.catalog);
     catalog.set_widget_name("mcp-catalog-lookup");
     let auto_approve = gtk::CheckButton::with_label(
-        "Auto-approve · apply validated agent proposals immediately (trusted agents only)",
+        "Auto-approve builds · apply validated build proposals immediately (trusted agents only)",
     );
     auto_approve.set_active(value.auto_approve);
     auto_approve.set_widget_name("mcp-auto-approve");
@@ -259,7 +259,7 @@ fn content(ep: Option<Endpoint>, path: Option<PathBuf>) -> gtk::Box {
 
     let settings = section(
         "Server settings",
-        "Streamable HTTP on this computer only. No telemetry, API key or remote access. Agents can read builds and submit proposals; applying one needs your approval in the app — or the Auto-approve setting on the Tools tab.",
+        "Streamable HTTP on this computer only. No telemetry, API key or remote access. Agents can read builds and submit proposals. Auto-approve builds applies only to build proposals; filter proposals always need your approval in the app.",
     );
     let line = gtk::Box::new(gtk::Orientation::Horizontal, 10);
     line.append(&crate::label("HTTP port"));
