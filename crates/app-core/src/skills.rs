@@ -87,6 +87,33 @@ pub fn meta_base_energy<'a>(
     calc::meta_energy::base_requirement(&parent, &times)
 }
 
+/// Resolve a real nested skill against this catalog before evaluating its
+/// selected weapon. This is separate from the self-cast group's reports.
+pub fn linked_proxy_hit(
+    parent: &str,
+    child: &loadout::LinkedSkill,
+    gear: calc::skill_system::GearContext<'_>,
+    root: &std::path::Path,
+) -> Option<Result<SkillReport, &'static str>> {
+    use loadout::Resolver;
+    let catalog = builds::drafts::Catalog::new(root);
+    let parent_spec = catalog.gem(parent)?;
+    let child_spec = catalog.gem(&child.gem)?;
+    if catalog.linked_skill_role(&parent_spec, &child_spec, child.level)
+        != Some(loadout::LinkedRole::Proxy)
+    {
+        return None;
+    }
+    calc::damage::ancestral_mace_proxy_hit(
+        parent,
+        &catalog.skill_detail(parent)?,
+        &child.gem,
+        u64::from(child.level),
+        &catalog.skill_detail(&child.gem)?,
+        gear,
+    )
+}
+
 fn snapshot_skill_equipment(items: Vec<Value>) -> Vec<Value> {
     items
         .into_iter()
@@ -323,6 +350,87 @@ fn catalog_groups(
         reports.extend(group_reports);
     }
     reports
+}
+
+#[cfg(test)]
+#[test]
+fn pinned_mace_proxy_hit_is_distinct_from_the_wearers_attack() {
+    use calc::damage::Actor;
+    use calc::skill_system::{ActiveWeaponSet, GearContext};
+    use serde_json::json;
+    let root = catalog::default_release();
+    let parent = "Metadata/Items/Gems/SkillGemAncestralWarriorTotem";
+    let sunder = loadout::LinkedSkill {
+        gem: "Metadata/Items/Gems/SkillGemSunder".into(),
+        level: 20,
+    };
+    let weapon = json!({"slot":"main","category":"Two Hand Maces","catalog_base_units":true,
+        "properties":{"physical_damage_min":100,"physical_damage_max":200}, "craft_exact":true,
+        "craft_stats":[["attack_damage_+%",900],["attack_skill_gem_level_+",5]]});
+    let gear = [weapon.clone()];
+    let hit = linked_proxy_hit(
+        parent,
+        &sunder,
+        GearContext::from_selected_set(ActiveWeaponSet::I, &gear),
+        &root,
+    )
+    .unwrap()
+    .unwrap();
+    assert_eq!(hit.actor, Actor::ProxyAction);
+    assert_eq!(hit.effective_level, 20);
+    assert!(hit.count.is_none());
+    assert_eq!(
+        hit.parts
+            .iter()
+            .map(|p| [p.minimum, p.maximum])
+            .collect::<Vec<_>>(),
+        [[653., 1306.], [265., 530.]]
+    );
+    assert!(
+        hit.parts
+            .iter()
+            .all(|p| p.dps.is_none() && p.rate.is_none() && p.mana_per_use.is_none())
+    );
+    let mut invalid = weapon.clone();
+    invalid["category"] = json!("Two Hand Swords");
+    for rows in [
+        vec![],
+        vec![invalid],
+        vec![weapon, json!({"slot":"off","category":"One Hand Maces"})],
+    ] {
+        assert!(
+            linked_proxy_hit(
+                parent,
+                &sunder,
+                GearContext::from_selected_set(ActiveWeaponSet::II, &rows),
+                &root
+            )
+            .unwrap()
+            .is_err()
+        );
+    }
+    let ice_shot = loadout::LinkedSkill {
+        gem: "Metadata/Items/Gem/SkillGemIceShot".into(),
+        level: 20,
+    };
+    assert_eq!(
+        linked_proxy_hit(parent, &ice_shot, GearContext::from_recorded(&gear), &root)
+            .unwrap()
+            .unwrap_err(),
+        "No checked mace-only weapon hit curve for this linked skill."
+    );
+    for id in [
+        "Metadata/Items/Gem/SkillGemHammerOfTheGods",
+        "Metadata/Items/Gem/SkillGemFireball",
+    ] {
+        let child = loadout::LinkedSkill {
+            gem: id.into(),
+            level: 20,
+        };
+        assert!(
+            linked_proxy_hit(parent, &child, GearContext::from_recorded(&gear), &root).is_none()
+        );
+    }
 }
 
 #[cfg(test)]

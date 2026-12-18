@@ -12,6 +12,20 @@ mod proxy_hits;
 #[path = "weapon_attacks.rs"]
 mod weapon_attacks;
 
+/// Separate Ancestral Warrior Totem proxy hit; not a player's attack and
+/// not a full damage estimate. The caller must pass the selected active gear.
+pub fn ancestral_mace_proxy_hit(
+    parent_id: &str,
+    parent: &Value,
+    child_id: &str,
+    rank: u64,
+    child: &Value,
+    gear: crate::skill_system::GearContext<'_>,
+) -> Option<Result<SkillReport, &'static str>> {
+    (parent_id == proxy_hits::ANCESTRAL)
+        .then(|| proxy_hits::linked_mace_hit(parent, child_id, rank, child, gear))
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Actor {
     Player,

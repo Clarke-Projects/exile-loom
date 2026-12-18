@@ -155,6 +155,111 @@ fn project(
     Ok(r)
 }
 
+/// Exact active gem identity for the GGG-documented mace-only meta totem.
+pub(super) const ANCESTRAL: &str = "Metadata/Items/Gems/SkillGemAncestralWarriorTotem";
+
+pub(super) fn linked_mace_hit(
+    parent: &Value,
+    id: &str,
+    rank: u64,
+    detail: &Value,
+    gear: crate::skill_system::GearContext<'_>,
+) -> Result<SkillReport, &'static str> {
+    let owner = crate::catalog_skill::evaluate(parent, 1)?;
+    let parent_ok = parent["state"] == "released"
+        && owner.actions.iter().any(|a| {
+            a.id == "AncestralWarriorTotemPlayer"
+                && a.has_type("Meta")
+                && a.has_type("SummonsTotem")
+        })
+        && parent["effects"].as_array().is_some_and(|effects| {
+            effects.iter().any(|e| {
+                e["id"] == "SupportAncestralWarriorTotemPlayer"
+                    && e["supportRules"]["allowed_types"]
+                        == serde_json::json!(["Attack", "Totemable", "AND"])
+                    && e["supportRules"]["added_types"]
+                        == serde_json::json!([
+                            "UsedByTotem",
+                            "UsedByProxy",
+                            "SupportedByAncestralWarriorTotem"
+                        ])
+                    && e["supportRules"]["excluded_types"]
+                        == serde_json::json!([
+                            "Meta",
+                            "HasUsageCondition",
+                            "Cooldown",
+                            "Channel",
+                            "Triggered",
+                            "Persistent",
+                            "UsedByProxy",
+                            "SupportedByAncestralWarriorTotem",
+                            "NOT",
+                            "AND"
+                        ])
+            })
+        });
+    if !parent_ok {
+        return Err("The active catalog does not verify this mace totem's socketed action rule.");
+    }
+    let curve = weapon_attacks::curve(id)
+        .filter(|c| {
+            c["weapon_categories"] == serde_json::json!(["One Hand Maces", "Two Hand Maces"])
+        })
+        .ok_or("No checked mace-only weapon hit curve for this linked skill.")?;
+    let child = crate::catalog_skill::evaluate(detail, rank)?;
+    let [action] = child.actions.as_slice() else {
+        return Err("The linked skill does not identify a single active attack.");
+    };
+    if detail["state"] != "released"
+        || !action.has_exact_level
+        || curve["effect_id"] != action.id
+        || !["Attack", "Totemable", "Hit"]
+            .iter()
+            .all(|t| action.has_type(t))
+        || [
+            "Meta",
+            "HasUsageCondition",
+            "Cooldown",
+            "Channel",
+            "Triggered",
+            "Persistent",
+            "UsedByProxy",
+            "UsedByTotem",
+            "SupportedByAncestralWarriorTotem",
+            "InbuiltTrigger",
+            "HasReservation",
+            "DualWieldOnly",
+        ]
+        .iter()
+        .any(|t| action.has_type(t))
+    {
+        return Err("The active catalog does not verify a usable linked mace attack at this rank.");
+    }
+    gear.validate_slots()?;
+    let rows = gear.wearer_rows();
+    if rows.iter().any(|item| {
+        item["slot"] == "off"
+            && (item["category"]
+                .as_str()
+                .is_some_and(weapon_attacks::equipped_weapon_category)
+                || weapon_attacks::base_physical_range(item).is_some())
+    }) {
+        return Err("Socketed mace totem dual-wield hand ownership is not verified.");
+    }
+    let mut report = weapon_attacks::evaluate_with_rank(
+        curve, rank,
+        vec!["Grinding Gear Games: Ancestral Warrior Totem uses the equipped weapon; only the checked socketed mace attack's base-rank and local Physical weapon contribution are used. https://www.pathofexile.com/forum/view-thread/3826682".into()],
+        &[], &[], rows.iter().find(|row| row["slot"] == "main"), rows,
+        weapon_attacks::AttackScaling { untyped: 1.0, typed: [1.0; 5] },
+    )?;
+    report.group_id = id.to_owned();
+    report.actor = Actor::ProxyAction;
+    for part in &mut report.parts {
+        part.note = Some("Totem-owned hit subtotal at the socketed gem's base rank. Exact local Physical weapon rolls and the listed intrinsic component only; no wearer bonuses, support effects, rank bonuses, activation, cooldown, counts or encounter rate are assumed.".into());
+    }
+    Ok(report)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

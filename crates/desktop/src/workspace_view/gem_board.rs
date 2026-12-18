@@ -268,7 +268,9 @@ fn summary(
                 group,
                 &catalog,
                 role,
-                slots.rows[i] == SlotState::Equipped,
+                (slots.rows[i] == SlotState::Equipped).then(|| {
+                    calc::skill_system::GearContext::from_selected_set(active_set, &items)
+                }),
             ));
         }
         let mut remnant_rank = None;
@@ -1096,8 +1098,9 @@ fn linked_skill_panel(
     group: &loadout::SkillGroup,
     catalog: &Catalog<'_>,
     role: loadout::LinkedRole,
-    editable: bool,
+    gear: Option<calc::skill_system::GearContext<'_>>,
 ) -> gtk::Box {
+    let editable = gear.is_some();
     let panel = ui::card("skill-browser-calc");
     panel.set_widget_name("linked-skill-panel");
     let actor = match role {
@@ -1147,6 +1150,36 @@ fn linked_skill_panel(
         });
         row.add(&change);
         panel.append(&row);
+        if let Some(result) = gear.and_then(|selected| {
+            app_core::skills::linked_proxy_hit(group.gem(), child, selected, ctrl.release())
+        }) {
+            let evidence = ui::card("skill-browser-calc");
+            evidence.set_widget_name(&format!("linked-proxy-hit-{slot}"));
+            evidence.append(&note("Totem weapon-base hit · socketed gem rank only"));
+            match result {
+                Ok(report) => {
+                    for hit in report.parts {
+                        evidence.append(&note(&format!(
+                            "{}: {:.0}–{:.0} / hit",
+                            hit.name, hit.minimum, hit.maximum
+                        )));
+                    }
+                    evidence.append(&note(
+                        "No wearer modifiers, supports, activation or combat rate assumed.",
+                    ));
+                    let sources = gtk::Expander::new(Some("Totem hit sources"));
+                    let details = vertical(4);
+                    for source in report.sources {
+                        details.append(&note(&source));
+                    }
+                    sources.set_child(Some(&details));
+                    panel.append(&sources);
+                }
+                Err(reason) => evidence.append(&note(reason)),
+            }
+            panel.append(&evidence);
+        }
+
         if let Some(detail) = catalog.skill_detail(&child.gem)
             && let Ok(raw) = calc::catalog_skill::evaluate(&detail, u64::from(child.level))
         {
@@ -2070,6 +2103,57 @@ mod tests {
         assert!(!labels.contains("Each Remnant grants 281 Mana"));
         assert!(labels.contains("GrimFeastPlayer · excluded by sharing rule"));
         win.close();
+    }
+
+    #[test]
+    #[ignore = "requires a local GTK display"]
+    fn native_socketed_mace_totem_discloses_separate_hits_only() {
+        gtk::init().unwrap();
+        let db = Rc::new(Store::memory().unwrap());
+        let release = catalog::default_release();
+        let catalog = Catalog::new(&release);
+        let build = db.create("Totem QA", "Warrior", "Titan", false).unwrap();
+        let ctrl = Controller::open(&build, &release, db, Rc::new(|_| {})).unwrap();
+        let parent = "Metadata/Items/Gems/SkillGemAncestralWarriorTotem";
+        let sunder = "Metadata/Items/Gems/SkillGemSunder";
+        let mace = catalog::equipment_picker_entries(&release, Module::Bases).unwrap().into_iter()
+            .find(|e| e.category == "Two Hand Maces" &&
+                catalog.gear(&e.id).is_some() &&
+                serde_json::from_str::<Value>(&e.detail).unwrap()["properties"]["physical_damage_max"].is_number()
+            ).unwrap().id;
+        ctrl.edit(|w, r| {
+            w.place_skill(0, parent, r)?;
+            w.set_planned_gem_level(0, Some(20), r)?;
+            w.loadout = w.loadout.set_linked_skill(0, 0, sunder, 20, r)?;
+            w.equip_base(Slot::MainHand, Some(&mace), r)
+        })
+        .unwrap();
+        let board = gem_board(ctrl.clone());
+        let evidence = find(board.upcast_ref(), "linked-proxy-hit-0").unwrap();
+        let mut next = evidence.first_child();
+        let mut rows = Vec::new();
+        while let Some(node) = next {
+            next = node.next_sibling();
+            rows.push(node.downcast::<gtk::Label>().unwrap().text().to_string());
+        }
+        let text = rows.join(" | ");
+        assert!(text.contains("Totem weapon-base hit"));
+        assert!(
+            text.contains("Wave") && text.contains("Shockwave"),
+            "{text}"
+        );
+        assert_eq!(text.matches(" / hit").count(), 2);
+        assert!(!text.contains("DPS") && !text.contains("hits/s"));
+        ctrl.edit(|w, r| w.equip_base(Slot::MainHand, None, r))
+            .unwrap();
+        let board = gem_board(ctrl);
+        let evidence = find(board.upcast_ref(), "linked-proxy-hit-0").unwrap();
+        let reason = evidence
+            .last_child()
+            .unwrap()
+            .downcast::<gtk::Label>()
+            .unwrap();
+        assert!(reason.text().contains("weapon"), "{}", reason.text());
     }
 
     #[test]
