@@ -1,3 +1,4 @@
+mod gear_reads;
 mod http;
 mod reports;
 mod saved_reads;
@@ -259,6 +260,9 @@ fn tools(lookup: bool, without_calculations: bool, builds: bool, saved: bool) ->
             saved_reads::schema(true),
             json!(["build_id", "weapon_set", "expected", "stat"]),
         ));
+        list.push(tool("compare_gear",
+            "Compare planned equipment on two explicitly pinned saved builds using the same weapon set and shared slots. No captured gear or DPS.",
+            gear_reads::schema(), json!(["from","to","weapon_set"])));
     }
     json!({"tools":list})
 }
@@ -626,6 +630,15 @@ impl Server {
                                 "Proposal \"{}\" does not exist.",
                                 a.get("proposal_id").and_then(Value::as_str).unwrap_or("")
                             )),
+                            Err(e) => tool_error(&e),
+                        }
+                    }
+                    Some("compare_gear") if self.saved_reads_ready() => {
+                        let outcome = self
+                            .open_read_store()
+                            .and_then(|store| gear_reads::compare(&store, self.release_path(), &a));
+                        match outcome {
+                            Ok(value) => tool_result(value),
                             Err(e) => tool_error(&e),
                         }
                     }

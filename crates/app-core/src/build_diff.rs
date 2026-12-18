@@ -394,6 +394,26 @@ fn read(store: &Store, release: &Path, b: &Build) -> Side {
     out
 }
 
+/// Compare two already-pinned planned workspaces in the same weapon scope,
+/// preserving shared slots, actual item data, and the native diff vocabulary.
+pub fn compare_workspace_gear(
+    before: &Workspace,
+    after: &Workspace,
+    release: &Path,
+    set: calc::skill_system::ActiveWeaponSet,
+) -> Section {
+    use calc::skill_system::ActiveWeaponSet::{I, II};
+    let (index, label) = match set {
+        I => (1, "Planned equipment · Set I"),
+        II => (2, "Planned equipment · Set II"),
+    };
+    delta(
+        label,
+        Ok(gear(&before.items_for_set(release, index), false)),
+        Ok(gear(&after.items_for_set(release, index), false)),
+    )
+}
+
 /// Selections must be explicit and distinct. Never changes the active build
 /// or persists anything. The full report is a comparison of planned inputs.
 pub fn compare(

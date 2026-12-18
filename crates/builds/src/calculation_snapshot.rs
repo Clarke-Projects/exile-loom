@@ -24,12 +24,95 @@ pub enum Read {
     Unsupported(RecordedScope),
 }
 
+pub struct GearInput {
+    pub workspace: Workspace,
+    pub workspace_rev: i64,
+    pub route_rev: Option<i64>,
+    pub campaign_rev: Option<i64>,
+}
+
+pub enum GearRead {
+    Planned(Box<GearInput>),
+    Unavailable(&'static str),
+}
+
 impl Store {
     /// Reads only the explicit target. The deferred read transaction keeps the
     /// profile, workspace, route and campaign on one SQLite snapshot, even
     /// while another connection has an edit pending. No row is modified.
     pub fn calculation_snapshot(&self, id: i64, data: &Path) -> Result<Option<Read>> {
         let tx = self.db.unchecked_transaction()?;
+        let read = self.calculation_snapshot_on(&tx, id, data)?;
+        tx.commit()?;
+        Ok(read)
+    }
+
+    /// Both sides are observed on one deferred read snapshot. Only the
+    /// workspace contents and revision numbers needed for the pin are read.
+    pub fn planned_gear_snapshot_pair(&self, ids: [i64; 2], data: &Path) -> Result<[GearRead; 2]> {
+        if ids[0] == ids[1] {
+            return Err("Comparison needs two different saved builds.".into());
+        }
+        let tx = self.db.unchecked_transaction()?;
+        let read = |id| -> Result<GearRead> {
+            if id == 0 {
+                return Ok(GearRead::Unavailable("builtin_plan"));
+            }
+            let metadata: Option<(bool, bool, String, String)> = tx
+                .query_row(
+                    "SELECT snapshot,archived,dataset,tree FROM builds WHERE id=?1",
+                    [id],
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+                )
+                .optional()?;
+            let Some((snapshot, archived, dataset, tree)) = metadata else {
+                return Ok(GearRead::Unavailable("missing_build"));
+            };
+            if dataset != DATASET || tree != TREE {
+                return Ok(GearRead::Unavailable("unavailable_dataset"));
+            }
+            if snapshot || archived {
+                return Ok(GearRead::Unavailable(if archived {
+                    "archived_build"
+                } else {
+                    "recorded_or_reference_scope"
+                }));
+            }
+            let Some((workspace_rev, workspace)) = self.load_workspace(id, data)? else {
+                return Ok(GearRead::Unavailable("missing_workspace"));
+            };
+            let route_rev = tx
+                .query_row(
+                    "SELECT rev FROM route_drafts WHERE build_id=?1",
+                    [id],
+                    |r| r.get(0),
+                )
+                .optional()?;
+            let campaign_rev = tx
+                .query_row(
+                    "SELECT rev FROM campaign_ledgers WHERE build_id=?1",
+                    [id],
+                    |r| r.get(0),
+                )
+                .optional()?;
+            Ok(GearRead::Planned(Box::new(GearInput {
+                workspace,
+                workspace_rev,
+                route_rev,
+                campaign_rev,
+            })))
+        };
+        let pair = [read(ids[0])?, read(ids[1])?];
+        tx.commit()?;
+        Ok(pair)
+    }
+
+    fn calculation_snapshot_on(
+        &self,
+        tx: &rusqlite::Connection,
+        id: i64,
+        data: &Path,
+    ) -> Result<Option<Read>> {
         let read = if id == 0 {
             self.example_visible()?
                 .then_some(Read::Unsupported(RecordedScope::BuiltinPlan))
@@ -86,7 +169,6 @@ impl Store {
                 None
             }
         };
-        tx.commit()?;
         Ok(read)
     }
 }

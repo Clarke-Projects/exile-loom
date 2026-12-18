@@ -499,3 +499,83 @@ fn saved_read_tools_are_opt_in_pinned_and_nonmutating() {
     drop(wire);
     std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
 }
+
+#[test]
+fn compare_gear_uses_both_pinned_planned_equipment_sides() {
+    let path = Wire::temp_db("compare-gear-pins");
+    let store = builds::Store::open(&path).unwrap();
+    let release = catalog::default_release();
+    let a = store.create("Planned A", "Witch", "", false).unwrap();
+    let b = store.create("Planned B", "Witch", "", false).unwrap();
+    let make = |weapon| {
+        let w = json!({"schema":1,"level":60,"loadout":{"schema":1,"gear":{"mainHand":weapon},"skills":[]}});
+        builds::drafts::Workspace::from_json(&w, &release).unwrap()
+    };
+    let bow = "Metadata/Items/Weapons/TwoHandWeapons/Bows/FourBow2";
+    store
+        .save_workspace(a.id, 0, &make(WAND), &release)
+        .unwrap();
+    store.save_workspace(b.id, 0, &make(bow), &release).unwrap();
+    let before = std::fs::read(&path).unwrap();
+    let spec = [
+        "--builds-db",
+        path.to_str().unwrap(),
+        "--with-saved-calculations",
+    ];
+    let mut regular = Wire::launch(&spec[..2]);
+    regular.session("without-compare");
+    assert!(
+        regular
+            .call(2, "compare_gear", json!({}))
+            .get("error")
+            .is_some()
+    );
+    drop(regular);
+    let mut wire = Wire::launch(&spec);
+    wire.session("pinned-gear-fixture");
+    let pa=wire.call(3,"get_build",json!({"build_id":a.id}))["result"]["structuredContent"]["calculation_expected"].clone();
+    let pb=wire.call(4,"get_build",json!({"build_id":b.id}))["result"]["structuredContent"]["calculation_expected"].clone();
+    let mut input = json!({"from":{"build_id":a.id,"expected":pa},"to":{"build_id":b.id,"expected":pb},"weapon_set":"I"});
+    let first = wire.call(5, "compare_gear", input.clone());
+    let result = &first["result"]["structuredContent"];
+    assert_eq!(result["status"], "compared", "{first}");
+    assert!(
+        result["changes"].to_string().contains("Bone Wand"),
+        "{result}"
+    );
+    assert!(
+        result["changes"].to_string().contains("Shortbow"),
+        "{result}"
+    );
+    input["weapon_set"] = json!("II");
+    let alternate = wire.call(6, "compare_gear", input.clone());
+    assert_eq!(
+        alternate["result"]["structuredContent"]["change_count"], 0,
+        "{alternate}"
+    );
+    assert_eq!(std::fs::read(&path).unwrap(), before);
+    store.save_workspace(b.id, 1, &make(bow), &release).unwrap();
+    let edited = std::fs::read(&path).unwrap();
+    let stale = wire.call(7, "compare_gear", input.clone());
+    assert_eq!(stale["result"]["structuredContent"]["sides"], json!(["to"]));
+    assert!(
+        stale["result"]["structuredContent"]
+            .get("changes")
+            .is_none()
+    );
+    input["from"]["expected"]["workspace_rev"] = json!(0);
+    let both = wire.call(8, "compare_gear", input.clone());
+    assert_eq!(
+        both["result"]["structuredContent"]["sides"],
+        json!(["from", "to"])
+    );
+    input["to"]["build_id"] = json!(0);
+    let unsupported = wire.call(9, "compare_gear", input);
+    assert_eq!(
+        unsupported["result"]["structuredContent"]["reason"],
+        "builtin_plan"
+    );
+    assert_eq!(std::fs::read(&path).unwrap(), edited);
+    drop(wire);
+    std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
+}

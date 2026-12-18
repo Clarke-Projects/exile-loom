@@ -106,7 +106,7 @@ fn release_name(release: &Path) -> Result<&str, String> {
         .filter(|n| !n.is_empty() && n.len() <= 160)
         .ok_or_else(|| "The verified catalog has no bounded release identity.".into())
 }
-fn pins(rev: SavedRevisions, release: &Path) -> Result<Value, String> {
+pub(super) fn pins(rev: SavedRevisions, release: &Path) -> Result<Value, String> {
     Ok(
         json!({"workspace_rev":rev.workspace.unwrap_or(0), "route_rev":rev.route.unwrap_or(0),
         "campaign_rev":rev.campaign.unwrap_or(0), "dataset":catalog::DATASET, "catalog_release":release_name(release)?}),
@@ -132,7 +132,7 @@ pub fn pin_for_build(
         _ => Ok(None),
     }
 }
-fn scope(s: RecordedScope) -> &'static str {
+pub(super) fn scope(s: RecordedScope) -> &'static str {
     match s {
         RecordedScope::Workspace => "workspace",
         RecordedScope::BuiltinPlan => "builtin_plan",
@@ -206,6 +206,30 @@ fn stat_json(e: Explanation, describe: bool) -> Value {
     }
     row
 }
+pub(super) fn expected_pin<'a>(
+    value: Option<&'a Value>,
+    release: &Path,
+) -> Result<&'a Map<String, Value>, String> {
+    let expected = value
+        .and_then(Value::as_object)
+        .ok_or("Supply exact expected calculation pins from get_build.")?;
+    if expected.len() != 5
+        || expected.get("dataset").and_then(Value::as_str) != Some(catalog::DATASET)
+        || expected.get("catalog_release").and_then(Value::as_str) != Some(release_name(release)?)
+        || ["workspace_rev", "route_rev", "campaign_rev"]
+            .iter()
+            .any(|k| {
+                expected
+                    .get(*k)
+                    .and_then(Value::as_i64)
+                    .is_none_or(|n| n < 0)
+            })
+    {
+        return Err("Supply exact dataset, catalog release, and nonnegative workspace/route/campaign revisions.".into());
+    }
+    Ok(expected)
+}
+
 pub fn read(
     store: &builds::Store,
     release: &Path,
@@ -243,24 +267,7 @@ pub fn read(
                 .into(),
         );
     }
-    let expected = args
-        .get("expected")
-        .and_then(Value::as_object)
-        .ok_or("Supply exact expected calculation pins from get_build.")?;
-    if expected.len() != 5
-        || expected.get("dataset").and_then(Value::as_str) != Some(catalog::DATASET)
-        || expected.get("catalog_release").and_then(Value::as_str) != Some(release_name(release)?)
-        || ["workspace_rev", "route_rev", "campaign_rev"]
-            .iter()
-            .any(|k| {
-                expected
-                    .get(*k)
-                    .and_then(Value::as_i64)
-                    .is_none_or(|n| n < 0)
-            })
-    {
-        return Err("Supply exact dataset, catalog release, and nonnegative workspace/route/campaign revisions.".into());
-    }
+    let expected = expected_pin(args.get("expected"), release)?;
     let calc = saved_calculation::calculate_build(store, release, id, set)
         .map_err(|_| "The selected workspace could not be calculated from verified saved data.")?;
     let actual = match &calc {

@@ -120,3 +120,12 @@ defences, resistances, or spirit. `explain_stat` returns one typed row
 with the native evidence scope and bounded source/limit lists. A stale
 pin never returns fresh values under an old revision. Native snapshots,
 references, unknown values and whole-build DPS are not inferred.
+
+With the same opt-in, `compare_gear` takes `from` and `to` objects
+(each with `build_id` and the full `expected` calculation pins), and one
+common explicit `weapon_set`. It returns bounded differences between two
+saved planned workspaces, including shared equipment slots. Both sides
+are read together and checked against the supplied pins before returning
+differences. Archived workspaces, missing equipment records, captures,
+imports, and built-in snapshots are not substituted. No build is selected
+or modified, and no DPS or item-impact estimate is inferred.
