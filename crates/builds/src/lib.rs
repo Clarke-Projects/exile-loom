@@ -2345,3 +2345,5 @@ pub mod drafts;
 pub mod skill_edits;
 
 pub mod socket_projection;
+
+pub mod calculation_snapshot;

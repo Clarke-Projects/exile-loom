@@ -235,6 +235,141 @@ fn malformed_and_oversize_frames_are_bounded() {
 }
 #[test]
 #[ignore = "uses the local project-built catalog release"]
+fn catalog_backed_mcp_uses_the_native_skill_projection() {
+    let mut c = Client::launch(true);
+    assert!(c.initialize("2025-11-25")["result"].is_object());
+    c.ready();
+    let result = c.call(2, "planned_calculations", json!({"section":"skill_damage"}));
+    let report = &result["result"]["structuredContent"]["values"];
+    assert_eq!(report["projection"], "sharedNative", "{result}");
+    let rows = report["skills"].as_array().unwrap();
+    let entangle = rows
+        .iter()
+        .find(|row| row["skill"] == "Entangle" && row["actor"] == "player")
+        .unwrap();
+    assert_eq!(entangle["skillId"], "Metadata/Items/Gem/SkillGemEntangle");
+    assert!((entangle["parts"][0]["dps"].as_f64().unwrap() - 25195.15).abs() < 0.01);
+    let part = &entangle["parts"][0];
+    let damage = part["typedDamage"].as_array().unwrap();
+    assert!(damage.iter().any(|d| d["type"] == "Physical"));
+    assert!(damage.iter().any(|d| d["type"] == "Cold"));
+    assert!(damage.iter().all(|d| d["shareBasisPoints"].is_null()));
+    for index in 0..2 {
+        let total: f64 = damage
+            .iter()
+            .map(|d| d["hitRange"][index].as_f64().unwrap())
+            .sum();
+        assert_eq!(total, part["hitRange"][index].as_f64().unwrap());
+    }
+    assert!(entangle["parts"][1]["dps"].is_null());
+    let storm = rows
+        .iter()
+        .find(|row| row["skill"] == "Thunderstorm" && row["actor"] == "player")
+        .unwrap();
+    assert_eq!(storm["parts"][0]["manaPerUse"], 45.0);
+    assert!(storm["parts"][0]["dps"].is_null());
+    assert_eq!(
+        rows.iter()
+            .filter(|row| row["actor"] == "demonMagus")
+            .count(),
+        3
+    );
+}
+#[test]
+#[ignore = "uses the local project-built catalog release"]
+fn explicit_target_defences_leave_skill_baseline_untouched() {
+    let mut c = Client::launch(true);
+    assert!(c.initialize("2025-11-25")["result"].is_object());
+    c.ready();
+    let read = |response: Value| {
+        let v = response["result"]["structuredContent"]["values"]["skills"]
+            .as_array()
+            .unwrap();
+        v.iter()
+            .find(|r| r["skill"] == "Entangle" && r["actor"] == "player")
+            .unwrap()["parts"][0]
+            .clone()
+    };
+    let baseline = read(c.call(2, "planned_calculations", json!({"section":"skill_damage"})));
+    let partial = read(c.call(
+        3,
+        "planned_calculations",
+        json!({"section":"skill_damage","target":{}}),
+    ));
+    assert!(partial["targetPreview"]["hitRange"].is_null(), "{partial}");
+    let explicit = read(c.call(
+        4,
+        "planned_calculations",
+        json!({"section":"skill_damage","target":{"armour":20000,"fire":0,"cold":50,"lightning":0,"chaos":0}}),
+    ));
+    assert_eq!(explicit["hitRange"], baseline["hitRange"]);
+    assert_eq!(explicit["dps"], baseline["dps"]);
+    let after = explicit["targetPreview"]["hitRange"].as_array().unwrap();
+    assert!(after[0].as_f64().unwrap() < baseline["hitRange"][0].as_f64().unwrap());
+    assert!(
+        c.call(
+            5,
+            "planned_calculations",
+            json!({"section":"defences","target":{"armour":0}})
+        )["error"]
+            .is_object()
+    );
+    assert!(
+        c.call(
+            6,
+            "planned_calculations",
+            json!({"section":"skill_damage","target":{"cold":101}})
+        )["error"]
+            .is_object()
+    );
+}
+
+#[test]
+#[ignore = "uses the local project-built catalog release"]
+fn catalog_lookup_returns_field_specific_error_reasons() {
+    let mut c = Client::launch(true);
+    assert!(c.initialize("2025-11-25")["result"].is_object());
+    c.ready();
+    for (i, (args, reason)) in [
+        (
+            json!({"module":"unsupported","mode":"name", "value":"Entangle"}),
+            "allowed catalog module",
+        ),
+        (
+            json!({"module":"skills","mode":"fuzzy","value":"Entangle"}),
+            "mode must be",
+        ),
+        (
+            json!({"module":"skills","mode":"name"}),
+            "value must be nonempty",
+        ),
+        (
+            json!({"module":"skills","mode":"namePrefix","value":"En"}),
+            "at least three characters",
+        ),
+        (
+            json!({"module":"skills","mode":"name","value":"Entangle","limit":11}),
+            "integer from 1 to 10",
+        ),
+        (
+            json!({"module":"skills","mode":"name","value":"Entangle","other":true}),
+            "accepts only",
+        ),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let r = c.call(i as i64 + 2, "catalog_lookup", args);
+        assert_eq!(r["error"]["code"], -32602, "{r}");
+        assert!(
+            r["error"]["message"].as_str().unwrap().contains(reason),
+            "{r}"
+        );
+    }
+}
+
+#[test]
+#[ignore = "uses the local project-built catalog release"]
 fn verified_catalog_exact_and_prefix() {
     let mut c = Client::launch(true);
     assert!(c.initialize("2025-11-25")["result"].is_object());

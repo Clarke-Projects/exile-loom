@@ -461,6 +461,7 @@ mod tests {
     #[test]
     fn no_cross_borrow_no_duplicates_or_special_connections() {
         let t = Tree {
+            class_ascendancies: Default::default(),
             nodes: vec![
                 node(
                     10,

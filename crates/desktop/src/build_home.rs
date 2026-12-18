@@ -531,7 +531,7 @@ pub fn page(
     hero.append(&styled("LOCAL BUILD LIBRARY", "kicker"));
     hero.append(&heading("Builds"));
     hero.append(&styled(
-        "Open, create, or import a build. You can also add the bundled Demon Magus example.",
+        "Open, create, or import a build. Demon Magus is the bundled example.",
         "planner-note",
     ));
     b.append(&hero);
@@ -572,6 +572,9 @@ pub fn page(
     actions.append(&pob);
 
     b.append(&actions);
+    let compare = crate::build_diff::button(win, release, store.clone());
+    compare.set_halign(gtk::Align::Start);
+    b.append(&compare);
     new.set_sensitive(persistent);
     copy.set_sensitive(persistent);
     restore.set_sensitive(persistent);

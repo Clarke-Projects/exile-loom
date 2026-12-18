@@ -52,11 +52,17 @@ fn summary(
     ));
     cap.set_widget_name("draft-gem-capacity");
     card_deck.append(&cap);
+    let active_set = match calc::skill_system::ActiveWeaponSet::try_from(draft.weapon_view) {
+        Ok(set) => set,
+        Err(message) => {
+            card_deck.append(&note(message));
+            return card_deck;
+        }
+    };
     if slots.used > 0 {
-        card_deck.append(&note(if draft.weapon_view == 2 {
-            "Skill calculations · Weapon Set II"
-        } else {
-            "Skill calculations · Weapon Set I"
+        card_deck.append(&note(match active_set {
+            calc::skill_system::ActiveWeaponSet::I => "Skill calculations · Weapon Set I",
+            calc::skill_system::ActiveWeaponSet::II => "Skill calculations · Weapon Set II",
         }));
     }
     if slots.used == 0 {
@@ -114,11 +120,23 @@ fn summary(
         .and_then(|id| groups.iter().position(|g| g.gem() == id))
         .unwrap_or(0);
     let diagnostics = draft.loadout.validate(&catalog);
-    let items = if groups.is_empty() {
-        Vec::new()
-    } else {
-        draft.calculation_items(ctrl.release())
-    };
+    let items = (!groups.is_empty()).then(|| ctrl.calculation_equipment(&draft));
+    if let Some(result) = &items {
+        match result {
+            Ok(equipment) => {
+                if let Some(line) = equipment.ownership_note() {
+                    let label = note(line);
+                    label.set_widget_name("skill-ownership-note");
+                    card_deck.append(&label);
+                }
+            }
+            Err(error) => {
+                let label = note(&format!("Skill calculations unavailable: {error}"));
+                label.set_widget_name("skill-ownership-unavailable");
+                card_deck.append(&label);
+            }
+        }
+    }
     let active_modifiers = if slots.used == 0 {
         Ok(Default::default())
     } else {
@@ -127,8 +145,6 @@ fn summary(
     if let Err(error) = &active_modifiers {
         card_deck.append(&note(&format!("Passive modifiers unavailable: {error}")));
     }
-    let empty_modifiers = calc::skill_modifiers::HitModifiers::default();
-    let passives = active_modifiers.as_ref().unwrap_or(&empty_modifiers);
     for (i, group) in groups.iter().enumerate() {
         let card = ui::card("skill-browser-tile");
         let panel = ui::card("skill-browser-inspector");
@@ -234,7 +250,10 @@ fn summary(
             for compact in [false, true] {
                 let b = socket_button(ctrl, Socket::Support(i, j), gem, why, compact);
                 b.set_sensitive(
-                    id.is_some() || (j == count && slots.rows[i] == SlotState::Equipped),
+                    id.is_some()
+                        || (j == count
+                            && count + group.linked_skills().len() < loadout::MAX_LINKS_PER_GROUP
+                            && slots.rows[i] == SlotState::Equipped),
                 );
                 on_select(&b, &selection, &selected, &main, &target);
                 if compact {
@@ -254,6 +273,18 @@ fn summary(
         });
         decks.borrow_mut().push(socket_deck.downgrade());
         card.append(&socket_deck);
+        if let Some(role) = catalog.linked_skill_host(group.gem()) {
+            let editable = slots.rows[i] == SlotState::Equipped;
+            let gear = items
+                .as_ref()
+                .filter(|_| editable && active_modifiers.is_ok())
+                .and_then(|equipment| equipment.as_ref().ok())
+                .map(app_core::workspace_equipment::WorkspaceEquipment::context);
+            panel.append(&linked_skill_panel(
+                ctrl, i, group, &catalog, role, editable, gear,
+            ));
+        }
+        let mut remnant_rank = None;
         let mut damage = None;
         if is_bind {
             panel.append(&spectre_panel(
@@ -264,6 +295,13 @@ fn summary(
             damage = monster.map(|row| row.name.clone());
         }
         if slots.rows[i] == SlotState::Equipped
+            && let Some(mode) = catalog.reservation_mode(group.gem())
+        {
+            panel.append(&reservation_controls(ctrl, &draft, group.gem(), mode));
+        }
+        if slots.rows[i] == SlotState::Equipped
+            && let Ok(passives) = &active_modifiers
+            && let Some(Ok(items)) = &items
             && let Some(level) = legal_level.or(minimum.filter(|_| shown_level.is_none()))
             && let Some(detail) = catalog.skill_detail(group.gem())
         {
@@ -275,68 +313,181 @@ fn summary(
                 .iter()
                 .map(|id| {
                     (
-                        id,
+                        id.clone(),
                         catalog.gem_label(id, true).unwrap_or_else(|| id.clone()),
                         catalog.support_detail(id),
                     )
                 })
                 .collect::<Vec<_>>();
-            let links = exact
-                .iter()
-                .map(|(id, name, detail)| calc::skill_resources::Support {
-                    id,
-                    name,
-                    detail: detail.as_ref(),
-                })
-                .collect::<Vec<_>>();
-            let projected = calc::skill_system::evaluate(calc::skill_system::Input {
-                detail: &detail,
-                base: u64::from(level),
-                equipment: &items,
-                links: links_verified.then_some(links.as_slice()),
-                passives,
-            });
-            if is_bind {
-                panel.append(&skill_numbers(i, &detail, level, &projected.resources));
-            } else {
-                let verified_ids = if links_verified {
-                    group.supports()
-                } else {
-                    &[]
-                };
-                let report = calc::damage::draft_with_build_effects(
-                    group.gem(),
-                    Some(u64::from(level)),
-                    verified_ids,
-                    Some(&detail),
-                    &items,
-                    calc::damage::DraftEffects {
-                        passive_hits: passives,
-                        rank: Some(&projected.rank),
+            let skill = group.gem().to_owned();
+            let project = |options| {
+                let links = exact
+                    .iter()
+                    .map(|(id, name, detail)| calc::skill_resources::Support {
+                        id,
+                        name,
+                        detail: detail.as_ref(),
+                    })
+                    .collect::<Vec<_>>();
+                calc::skill_system::evaluate_group_with_options(
+                    &skill,
+                    calc::skill_system::Input {
+                        detail: &detail,
+                        base: u64::from(level),
+                        equipment: items.context(),
+                        links: links_verified.then_some(links.as_slice()),
+                        passives,
                     },
-                );
+                    options,
+                )
+            };
+            let result = project(calc::minions::MinionOptions::default());
+            let prefers_catalog = result.prefers_catalog();
+            let coverage = result.coverage();
+            let projected = result.catalog;
+            if shown_level.is_some() {
+                ui::curse_evidence(&panel, &skill, projected.rank.effective);
+                remnant_rank = links_verified.then_some(projected.rank.effective);
+            }
+            if is_bind {
+                ui::timing_evidence(&panel, &projected.action_timing);
+                panel.append(&skill_numbers(i, &detail, level, &projected.resources));
+                let bound = bound.map(str::to_owned);
+                let items = items.clone();
+                let passives = passives.clone();
+                let spectral = move |options| {
+                    if shown_level.is_none() {
+                        return Err("Record the Bind Spectre base gem level to calculate a hit.");
+                    }
+                    let links = exact
+                        .iter()
+                        .map(|(id, name, detail)| calc::skill_resources::Support {
+                            id,
+                            name,
+                            detail: detail.as_ref(),
+                        })
+                        .collect::<Vec<_>>();
+                    app_core::skills::bound_spectre_basic(
+                        &skill,
+                        bound.as_deref(),
+                        &calc::skill_system::Input {
+                            detail: &detail,
+                            base: u64::from(level),
+                            equipment: items.context(),
+                            links: links_verified.then_some(links.as_slice()),
+                            passives: &passives,
+                        },
+                        options,
+                    )
+                };
+                let card = ui::card("skill-browser-calc");
+                card.append(&ui::title("Bound Spectre · Basic Attack"));
+                match spectral(calc::minions::MinionOptions::default()) {
+                    Ok(report) => {
+                        damage = ui::damage_headline(&report);
+                        ui::minion_condition_preview(&card, move |out, options| {
+                            if let Ok(report) = spectral(options) {
+                                let result = vertical(4);
+                                result.set_widget_name(&format!("draft-gem-calculation-{i}"));
+                                result.append(&note(&format!(
+                                    "{} · Effective gem level {}",
+                                    report.name, report.effective_level
+                                )));
+                                for part in &report.parts {
+                                    ui::render_part(&result, part);
+                                }
+                                ui::sources(&result, &report.sources, "Calculation sources");
+                                out.append(&result);
+                            }
+                        });
+                    }
+                    Err(reason) => {
+                        let status = note(reason);
+                        status.set_widget_name(&format!("draft-gem-calculation-unavailable-{i}"));
+                        card.append(&status);
+                    }
+                }
+                panel.append(&card);
+            } else {
+                let report = result.damage;
                 let calc = ui::card("skill-browser-calc");
                 calc.append(&ui::title(
-                    if report
-                        .as_ref()
-                        .is_ok_and(|r| r.actor != calc::damage::Actor::Player)
-                    {
+                    if report.as_ref().is_ok_and(|r| {
+                        matches!(
+                            r.actor,
+                            calc::damage::Actor::Minion | calc::damage::Actor::DemonMagus
+                        )
+                    }) {
                         "Calculated minion damage"
                     } else {
                         "Skill damage"
                     },
                 ));
                 damage = report.as_ref().ok().and_then(ui::damage_headline);
+                let scope = note(coverage.caption());
+                scope.set_widget_name("skill-calculation-coverage");
+                calc.append(&scope);
                 if !links_verified {
                     calc.append(&note(
                         "Unverified support links are excluded from this calculation.",
                     ));
                 }
-                calc.append(&skill_result(
-                    i, &detail, level, report, &projected, passives,
-                ));
+                if report
+                    .as_ref()
+                    .is_ok_and(|r| r.actor == calc::damage::Actor::Minion)
+                {
+                    let passives = passives.clone();
+                    let items = items.clone();
+                    ui::minion_condition_preview(&calc, move |out, options| {
+                        let links = exact
+                            .iter()
+                            .map(|(id, name, detail)| calc::skill_resources::Support {
+                                id,
+                                name,
+                                detail: detail.as_ref(),
+                            })
+                            .collect::<Vec<_>>();
+                        let fresh = calc::skill_system::evaluate_group_with_options(
+                            &skill,
+                            calc::skill_system::Input {
+                                detail: &detail,
+                                base: u64::from(level),
+                                equipment: items.context(),
+                                links: links_verified.then_some(links.as_slice()),
+                                passives: &passives,
+                            },
+                            options,
+                        );
+                        let prefer = fresh.prefers_catalog();
+                        out.append(&skill_result(
+                            i,
+                            &detail,
+                            level,
+                            fresh.damage,
+                            &fresh.catalog,
+                            prefer,
+                        ));
+                    });
+                } else {
+                    calc.append(&skill_result(
+                        i,
+                        &detail,
+                        level,
+                        report,
+                        &projected,
+                        prefers_catalog,
+                    ));
+                }
                 panel.append(&calc);
             }
+        } else if slots.rows[i] == SlotState::Equipped && active_modifiers.is_err() {
+            let card = ui::card("skill-browser-calc");
+            let status = note(
+                "Skill calculation unavailable until the active passive route can be verified.",
+            );
+            status.set_widget_name(&format!("draft-gem-calculation-unavailable-{i}"));
+            card.append(&status);
+            panel.append(&card);
         } else if !is_bind {
             let calc = ui::card("skill-browser-calc");
             calc.append(&ui::title("Skill damage"));
@@ -345,6 +496,36 @@ fn summary(
             ));
             panel.append(&calc);
         }
+        ui::herald_evidence(
+            &panel,
+            group.gem(),
+            legal_level
+                .filter(|_| slots.rows[i] == SlotState::Equipped)
+                .map(u64::from),
+            ctrl.release(),
+        );
+        ui::secondary_trigger_evidence(
+            &panel,
+            group.gem(),
+            legal_level
+                .filter(|_| slots.rows[i] == SlotState::Equipped)
+                .map(u64::from),
+            ctrl.release(),
+        );
+        ui::minion_command_evidence(
+            &panel,
+            group.gem(),
+            legal_level
+                .filter(|_| slots.rows[i] == SlotState::Equipped)
+                .map(u64::from),
+            ctrl.release(),
+        );
+        ui::remnant_evidence(
+            &panel,
+            group.gem(),
+            remnant_rank,
+            group.supports().iter().map(String::as_str),
+        );
         let facts = match (shown_level, minimum, legal_level) {
             (Some(level), _, Some(_)) => format!("Base Lv {level}"),
             (None, Some(level), _) => format!("Base Lv {level} preview"),
@@ -441,13 +622,18 @@ fn skill_numbers(
     for action in &resources.actions {
         displayed = true;
         list.append(&label(&action.name));
+        let display_cost_summary = !caption_used;
         for cost in &action.costs {
             let text = resource_cost_label(cost);
-            if !caption_used {
+            if display_cost_summary {
+                // Both upfront Mana and Mana/min belong to one channelled
+                // action. Neither unit should be hidden in the expander.
                 let caption = note(&text);
-                caption.set_widget_name(&format!("draft-gem-base-cost-{index}"));
+                if !caption_used {
+                    caption.set_widget_name(&format!("draft-gem-base-cost-{index}"));
+                    caption_used = true;
+                }
                 source.append(&caption);
-                caption_used = true;
             }
             list.append(&note(&text));
             if let Some(value) = cost.mana_with_supports {
@@ -468,7 +654,7 @@ fn skill_numbers(
             list.append(&note(&text));
             if let Some(value) = action.spirit_with_supports {
                 list.append(&note(&format!(
-                    "Including known support reservation: {value} Spirit{scope}"
+                    "With checked supports: {value:.4} Spirit{scope} · before reservation efficiency and final rounding"
                 )));
             }
             list.append(&note("Not counted as active automatically."));
@@ -534,6 +720,91 @@ fn skill_numbers(
     source
 }
 
+fn reservation_controls(
+    ctrl: &Controller,
+    draft: &Workspace,
+    id: &str,
+    mode: builds::drafts::spirit_plan::Mode,
+) -> gtk::Box {
+    use builds::drafts::spirit_plan::{MAX_RECORDED_COPIES, Mode};
+    let controls = vertical(4);
+    let set = draft.weapon_view;
+    controls.append(&ui::style(
+        &format!("SPIRIT PLAN · SET {}", if set == 2 { "II" } else { "I" }),
+        "kicker",
+    ));
+    let states = if mode == Mode::Ambiguous {
+        &["Not recorded", "Inactive"][..]
+    } else {
+        &["Not recorded", "Inactive", "Active"][..]
+    };
+    let choice = gtk::DropDown::from_strings(states);
+    choice.set_widget_name("draft-spirit-activation");
+    choice.update_property(&[gtk::accessible::Property::Label(
+        "Recorded Spirit activation",
+    )]);
+    let stored = draft.reservation_count(set, id);
+    choice.set_selected(stored.map_or(0, |count| if count == 0 { 1 } else { 2 }));
+    controls.append(&choice);
+    let copies = gtk::SpinButton::with_range(0.0, f64::from(MAX_RECORDED_COPIES), 1.0);
+    copies.set_numeric(true);
+    copies.set_widget_name("draft-spirit-copies");
+    copies.update_property(&[gtk::accessible::Property::Label("Recorded active copies")]);
+    copies.set_value(f64::from(stored.unwrap_or(0)));
+    if mode == Mode::PerEntity {
+        controls.append(&note(
+            "Enter the active copy count. This does not assume or calculate a roster cap.",
+        ));
+        controls.append(&copies);
+        copies.set_sensitive(choice.selected() == 2);
+        let field = copies.downgrade();
+        choice.connect_selected_notify(move |s| {
+            if let Some(field) = field.upgrade() {
+                field.set_sensitive(s.selected() == 2);
+            }
+        });
+    } else if mode == Mode::Ambiguous {
+        controls.append(&note(
+            "This skill’s exact reservation action is not modeled. It can only be marked inactive.",
+        ));
+    }
+    let status = note("Planning record only; it does not change the game.");
+    let apply = gtk::Button::with_label("Save Spirit state");
+    apply.set_widget_name("draft-spirit-save");
+    let (choice, copies, response) = (choice.downgrade(), copies, status.clone());
+    let ctrl = ctrl.clone();
+    let id = id.to_owned();
+    apply.connect_clicked(move |_| {
+        let Some(choice) = choice.upgrade() else {
+            return;
+        };
+        let count = match choice.selected() {
+            0 => None,
+            1 => Some(0),
+            2 if mode == Mode::Single => Some(1),
+            2 if mode == Mode::PerEntity && copies.value_as_int() > 0 => {
+                Some(copies.value_as_int() as u16)
+            }
+            _ => {
+                response.set_text("Enter a positive recorded count before saving Active.");
+                return;
+            }
+        };
+        match ctrl.edit(|draft, catalogue| {
+            if draft.weapon_view != set {
+                return Err("The selected weapon set changed. Reopen this skill.".into());
+            }
+            draft.record_reservation(set, &id, count, catalogue)
+        }) {
+            Ok(()) => response.set_text("Spirit state saved."),
+            Err(reason) => response.set_text(&reason.to_string()),
+        }
+    });
+    controls.append(&apply);
+    controls.append(&status);
+    controls
+}
+
 fn requirement_label(id: &str, level: u8) -> Option<String> {
     let entry = calc::gem_requirements::equip(id, level)?;
     let mut limits = Vec::new();
@@ -557,6 +828,9 @@ fn requirement_label(id: &str, level: u8) -> Option<String> {
 
 fn resource_cost_label(cost: &calc::skill_resources::Cost) -> String {
     let key = cost.key.as_str();
+    if key == calc::skill_resources::MANA_FLASK_CHARGES {
+        return format!("Base cost: {} Mana Flask charges/use", cost.base);
+    }
     let (unit, rate) = key
         .strip_suffix("PerMinute")
         .map_or((key, false), |u| (u, true));
@@ -583,21 +857,12 @@ fn skill_result(
     level: u8,
     report: std::result::Result<calc::damage::SkillReport, &'static str>,
     projected: &calc::skill_system::Report,
-    passives: &calc::skill_modifiers::HitModifiers,
+    prefer_catalog: bool,
 ) -> gtk::Box {
-    use calc::damage::{Basis, DpsKind};
+    use calc::damage::DpsKind;
     let out = vertical(5);
-    let prefer_catalog = !projected.parts.is_empty()
-        && report.as_ref().map_or_else(
-            |_| true,
-            |r| {
-                r.name != "Blade Plunge"
-                    && r.actor != calc::damage::Actor::Minion
-                    && r.parts.iter().all(|p| p.kind == Basis::BaseReference)
-            },
-        );
     if prefer_catalog {
-        out.append(&catalog_results(index, level, projected, passives));
+        out.append(&catalog_results(index, level, projected));
     } else {
         match report {
             Ok(report) => {
@@ -614,7 +879,9 @@ fn skill_result(
                     ui::render_part(&headline, part);
                 }
                 out.append(&headline);
-                if report.parts.len() == 1
+                ui::target_reports(&out, &report.parts);
+                if report.group_id == "Metadata/Items/Gems/SkillGemBladePlunge"
+                    && report.parts.len() == 1
                     && report.parts[0].dps_kind == Some(DpsKind::BaseDamageOverTime)
                 {
                     out.append(&note(
@@ -630,16 +897,12 @@ fn skill_result(
             }
         }
     }
+    ui::timing_evidence(&out, &projected.action_timing);
     out.append(&skill_numbers(index, detail, level, &projected.resources));
     out
 }
 
-fn catalog_results(
-    index: usize,
-    base: u8,
-    report: &calc::skill_system::Report,
-    passives: &calc::skill_modifiers::HitModifiers,
-) -> gtk::Box {
+fn catalog_results(index: usize, base: u8, report: &calc::skill_system::Report) -> gtk::Box {
     use calc::catalog_skill::{Activity, IntrinsicDamage};
     let out = vertical(4);
     let head = vertical(4);
@@ -651,6 +914,7 @@ fn catalog_results(
         )));
     }
     let rest = vertical(4);
+    let mut target_hits = Vec::new();
     for (i, row) in report.parts.iter().enumerate() {
         let activity = match row.activity {
             Activity::MinionCommand => "minion command",
@@ -664,8 +928,8 @@ fn catalog_results(
         let effect = title_component(&row.component);
         let value = match row.amount {
             IntrinsicDamage::Hit { element, low, high } => {
-                if let Some([a, b]) = row.passive_hit_subtotal {
-                    format!("{a:.2}–{b:.2} {element:?} hit subtotal ({low:.2}–{high:.2} base)")
+                if let Some([a, b]) = row.hit_subtotal {
+                    format!("{a:.2}–{b:.2} hit subtotal ({low:.2}–{high:.2} base {element:?})")
                 } else {
                     format!("{low:.2}–{high:.2} base {element:?} damage/hit")
                 }
@@ -676,32 +940,43 @@ fn catalog_results(
             IntrinsicDamage::DamageOverTime {
                 element,
                 per_second,
-            } => format!("{per_second:.2} base {element:?} damage/s"),
+            } => match row.dot_subtotal {
+                Some(amount) => {
+                    format!("{amount:.2} {element:?} damage/s while applied ({per_second:.2} base)")
+                }
+                None => format!("{per_second:.2} base {element:?} damage/s"),
+            },
         };
         let text = if !effect.is_empty() && effect != row.action {
             format!("{} · {effect} ({activity}): {value}", row.action)
         } else {
             format!("{} ({activity}): {value}", row.action)
         };
+        if let IntrinsicDamage::Hit { low, high, .. } = row.amount {
+            target_hits.push(ui::TargetPreviewHit {
+                name: if effect.is_empty() || effect == row.action {
+                    row.action.clone()
+                } else {
+                    format!("{} · {effect}", row.action)
+                },
+                before: row.hit_subtotal.unwrap_or([low, high]),
+                parts: row.typed_damage.clone(),
+            });
+        }
         if i < 2 {
             head.append(&note(&text));
         } else {
             rest.append(&note(&text));
         }
     }
-    head.append(&note("Alternates shown separately. No overlap, crit, full support effects, or full build DPS inferred."));
+    head.append(&note("Alternates shown separately. Verified direct modifiers only; no assumed Area scope, overlap, crit or full build DPS."));
     out.append(&head);
+    ui::target_preview(&out, target_hits);
     for line in &report.rank.sources {
         rest.append(&note(line));
     }
-    if report
-        .parts
-        .iter()
-        .any(|p| p.passive_hit_subtotal.is_some())
-    {
-        for line in passives.sources() {
-            rest.append(&note(line));
-        }
+    for line in &report.subtotal_sources {
+        rest.append(&note(line));
     }
     if rest.first_child().is_some() {
         let expander = gtk::Expander::new(Some("Other components and calculation sources"));
@@ -788,6 +1063,388 @@ fn socket_button(
         }
     });
     b
+}
+
+fn observed_energy_preview() -> gtk::Expander {
+    let section = gtk::Expander::new(Some("Events before the next trigger"));
+    section.set_widget_name("linked-skill-observed-energy");
+    let body = vertical(4);
+    section.set_child(Some(&body));
+    body.append(&note("Enter actual Energy values for this setup. This counts equal, qualifying events to the first trigger only; it does not estimate seconds, successful procs or DPS."));
+    let grid = gtk::Grid::builder()
+        .column_spacing(8)
+        .row_spacing(4)
+        .build();
+    let mut fields = Vec::new();
+    for (row, title) in [
+        "Actual maximum Energy",
+        "Current Energy",
+        "Energy gained per event",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let entry = gtk::Entry::new();
+        entry.set_widget_name(&format!("meta-observed-energy-{row}"));
+        entry.update_property(&[gtk::accessible::Property::Label(title)]);
+        grid.attach(&label(title), 0, row as i32, 1, 1);
+        grid.attach(&entry, 1, row as i32, 1, 1);
+        fields.push(entry);
+    }
+    body.append(&grid);
+    let status = note("Enter all three Energy values. Enter 0 explicitly when empty.");
+    status.set_widget_name("meta-observed-energy-result");
+    let inputs: Vec<_> = fields.iter().map(|e| e.downgrade()).collect();
+    let weak = status.downgrade();
+    let redraw = Rc::new(move || {
+        let Some(status) = weak.upgrade() else { return };
+        let observed: Option<Vec<_>> = inputs
+            .iter()
+            .map(|entry| calc::meta_energy::parse_observed_energy(entry.upgrade()?.text().as_str()))
+            .collect();
+        let Some(values) = observed else {
+            status.set_text("Enter valid non-negative Energy values with up to two decimals.");
+            return;
+        };
+        match calc::meta_energy::events_until_threshold(values[0], values[1], values[2]) {
+            Some(0) => status.set_text("Already at the entered Energy threshold."),
+            Some(n) => status.set_text(&format!(
+                "{n} qualifying {} until the first trigger.",
+                if n == 1 { "event" } else { "events" }
+            )),
+            None => status.set_text(
+                "Maximum and gain must be positive; current Energy cannot exceed the maximum.",
+            ),
+        }
+    });
+    for input in fields {
+        let redraw = redraw.clone();
+        input.connect_changed(move |_| redraw());
+    }
+    body.append(&status);
+    section
+}
+
+fn linked_skill_panel(
+    ctrl: &Controller,
+    group_index: usize,
+    group: &loadout::SkillGroup,
+    catalog: &Catalog<'_>,
+    role: loadout::LinkedRole,
+    editable: bool,
+    gear: Option<calc::skill_system::GearContext<'_>>,
+) -> gtk::Box {
+    let panel = ui::card("skill-browser-calc");
+    panel.set_widget_name("linked-skill-panel");
+    let actor = match role {
+        loadout::LinkedRole::Triggered => "Triggered",
+        loadout::LinkedRole::Proxy => "Proxy",
+    };
+    panel.append(&ui::title(&format!("{actor} skill sockets")));
+    let used = group.supports().len() + group.linked_skills().len();
+    panel.append(&note(&format!("{used} / {} shared sockets used. Linked skills do not use a top-level skill slot and are not self-cast DPS.", loadout::MAX_LINKS_PER_GROUP)));
+    if let Some(energy) = app_core::skills::meta_base_energy(
+        group.gem(),
+        group
+            .linked_skills()
+            .iter()
+            .map(|s| (s.gem.as_str(), s.level)),
+        ctrl.release(),
+    ) {
+        let activation = if energy.automatic_at_threshold {
+            "automatic at threshold"
+        } else {
+            "manual invocation"
+        };
+        let row = note(&format!(
+            "Base Energy from linked cast times: {:.2} · {activation}. Total cast-time modifiers and event frequency are not included.",
+            energy.energy
+        ));
+        row.set_widget_name("linked-skill-base-energy");
+        panel.append(&row);
+        if energy.automatic_at_threshold {
+            panel.append(&observed_energy_preview());
+        }
+    }
+    for (slot, child) in group.linked_skills().iter().enumerate() {
+        let name = catalog
+            .gem_label(&child.gem, false)
+            .unwrap_or_else(|| child.gem.clone());
+        let row = crate::skill_layout::Rows::wrap(false);
+        let change = gtk::Button::with_label(&format!("{name} · Base Lv {}", child.level));
+        change.set_widget_name(&format!("linked-skill-edit-{slot}"));
+        change.set_sensitive(editable);
+        let controller = ctrl.clone();
+        let parent = group.gem().to_owned();
+        change.connect_clicked(move |b| {
+            if let Some(host) = b.root().and_downcast::<gtk::Window>() {
+                linked_skill_picker(&host, controller.clone(), group_index, slot, parent.clone());
+            }
+        });
+        row.add(&change);
+        panel.append(&row);
+        if let Some(result) = gear.and_then(|selected| {
+            app_core::skills::linked_proxy_hit(group.gem(), child, selected, ctrl.release())
+        }) {
+            let evidence = ui::card("skill-browser-calc");
+            evidence.set_widget_name(&format!("linked-proxy-hit-{slot}"));
+            evidence.append(&note("Totem weapon-base hit · socketed gem rank only"));
+            match result {
+                Ok(report) => {
+                    for hit in report.parts {
+                        evidence.append(&note(&format!(
+                            "{}: {:.0}–{:.0} / hit",
+                            hit.name, hit.minimum, hit.maximum
+                        )));
+                    }
+                    evidence.append(&note(
+                        "No wearer modifiers, supports, activation or combat rate assumed.",
+                    ));
+                    let sources = gtk::Expander::new(Some("Totem hit sources"));
+                    let details = vertical(4);
+                    for source in report.sources {
+                        details.append(&note(&source));
+                    }
+                    sources.set_child(Some(&details));
+                    panel.append(&sources);
+                }
+                Err(reason) => evidence.append(&note(reason)),
+            }
+            panel.append(&evidence);
+        }
+
+        if let Some(detail) = catalog.skill_detail(&child.gem)
+            && let Ok(raw) = calc::catalog_skill::evaluate(&detail, u64::from(child.level))
+        {
+            let timings: Vec<_> = raw.actions.iter().filter_map(|a| a.timing()).collect();
+            ui::timing_evidence(&panel, &timings);
+            let detail = gtk::Expander::new(Some("Linked skill base hit evidence"));
+            let body = vertical(4);
+            for action in raw.actions {
+                for part in action.components {
+                    for item in part.damage {
+                        if let calc::catalog_skill::IntrinsicDamage::Hit { element, low, high } =
+                            item
+                        {
+                            body.append(&note(&format!(
+                                "{} · {}: {low:.2}–{high:.2} base {element:?} hit",
+                                action.name,
+                                title_component(&part.label)
+                            )));
+                        }
+                    }
+                }
+            }
+            if body.first_child().is_some() {
+                body.append(&note("Unmodified values only. Trigger frequency, actor bonuses and overlap are not inferred."));
+                detail.set_child(Some(&body));
+                panel.append(&detail);
+            }
+        }
+    }
+    let add = gtk::Button::with_label("Link an active skill…");
+    add.set_widget_name("linked-skill-add");
+    add.set_sensitive(editable && used < loadout::MAX_LINKS_PER_GROUP);
+    add.set_halign(gtk::Align::Start);
+    let slot = group.linked_skills().len();
+    let controller = ctrl.clone();
+    let parent = group.gem().to_owned();
+    add.connect_clicked(move |b| {
+        if let Some(host) = b.root().and_downcast::<gtk::Window>() {
+            linked_skill_picker(&host, controller.clone(), group_index, slot, parent.clone());
+        }
+    });
+    panel.append(&add);
+    panel
+}
+
+fn linked_skill_picker(
+    host: &gtk::Window,
+    ctrl: Controller,
+    group: usize,
+    slot: usize,
+    parent: String,
+) {
+    type Choice = (String, String, u8);
+    let dialog = gtk::Window::builder()
+        .transient_for(host)
+        .modal(true)
+        .title("Link an active skill")
+        .default_width(500)
+        .build();
+    dialog.set_widget_name("linked-skill-picker");
+    dialog.add_css_class("planner-app");
+    let body = content();
+    body.append(&heading("Link an active skill"));
+    body.append(&note(
+        "Only exact compatible active gems are listed. This uses one of the parent's sockets.",
+    ));
+    let query = gtk::SearchEntry::builder()
+        .placeholder_text("Search for a compatible skill")
+        .build();
+    query.set_widget_name("linked-skill-query");
+    body.append(&query);
+    let select = gtk::DropDown::from_strings(&[]);
+    select.set_widget_name("linked-skill-results");
+    body.append(&select);
+    let level = gtk::SpinButton::with_range(1., 20., 1.);
+    level.set_widget_name("linked-skill-level");
+    body.append(&label("Base gem level"));
+    body.append(&level);
+    let status = note("");
+    body.append(&status);
+    let save = gtk::Button::with_label("Save link");
+    save.set_widget_name("linked-skill-save");
+    save.add_css_class("suggested-action");
+    body.append(&save);
+    let clear = gtk::Button::with_label("Remove link");
+    clear.set_widget_name("linked-skill-remove");
+    body.append(&clear);
+    let existing = ctrl
+        .snapshot()
+        .loadout
+        .groups()
+        .get(group)
+        .filter(|g| g.gem() == parent)
+        .and_then(|g| g.linked_skills().get(slot))
+        .cloned();
+    clear.set_visible(existing.is_some());
+    dialog.set_child(Some(&body));
+    let choices = Rc::new(RefCell::new(Vec::<Choice>::new()));
+    let tune_level = {
+        let (choices, level, save, existing) = (
+            choices.clone(),
+            level.clone(),
+            save.clone(),
+            existing.clone(),
+        );
+        move |select: &gtk::DropDown| {
+            let choices = choices.borrow();
+            let selected = choices.get(select.selected() as usize);
+            save.set_sensitive(selected.is_some());
+            if let Some((id, _, min)) = selected {
+                level.set_range(f64::from(*min), 20.);
+                level.set_value(f64::from(
+                    existing
+                        .as_ref()
+                        .filter(|e| &e.gem == id)
+                        .map_or(*min, |e| e.level),
+                ));
+            }
+        }
+    };
+    select.connect_selected_notify(tune_level.clone());
+    let update = {
+        let (ctrl, parent, select, choices, save, status) = (
+            ctrl.clone(),
+            parent.clone(),
+            select.downgrade(),
+            choices.clone(),
+            save.downgrade(),
+            status.downgrade(),
+        );
+        let tune = tune_level.clone();
+        move |query: &gtk::SearchEntry| {
+            let (Some(select), Some(save), Some(status)) =
+                (select.upgrade(), save.upgrade(), status.upgrade())
+            else {
+                return;
+            };
+            let query = query.text();
+            let catalog = Catalog::new(ctrl.release());
+            let state = ctrl.snapshot();
+            let list = if state
+                .loadout
+                .groups()
+                .get(group)
+                .is_none_or(|g| g.gem() != parent)
+            {
+                Vec::new()
+            } else {
+                catalog::search_gems(ctrl.release(), Module::Skills, &query)
+                    .unwrap_or_default()
+                    .into_iter()
+                    .filter_map(|entry| {
+                        let min = catalog.planned_gem_minimum(&entry.id)?;
+                        state
+                            .loadout
+                            .set_linked_skill(group, slot, &entry.id, min, &catalog)
+                            .ok()?;
+                        Some((entry.id, entry.name, min))
+                    })
+                    .collect()
+            };
+            let labels: Vec<_> = list
+                .iter()
+                .map(|(_, name, min)| format!("{name} · min Lv {min}"))
+                .collect();
+            let strings: Vec<_> = labels.iter().map(String::as_str).collect();
+            let empty = list.is_empty();
+            choices.replace(list);
+            select.set_model(Some(&gtk::StringList::new(&strings)));
+            select.set_selected(if empty { gtk::INVALID_LIST_POSITION } else { 0 });
+            tune(&select);
+            status.set_text(if empty {
+                "No verified compatible active skills found."
+            } else {
+                ""
+            });
+            save.set_sensitive(!empty);
+        }
+    };
+    if let Some(child) = existing.as_ref() {
+        let catalog = Catalog::new(ctrl.release());
+        if let Some(name) = catalog.gem_label(&child.gem, false) {
+            query.set_text(&name);
+        }
+    }
+    query.connect_changed(update.clone());
+    update(&query);
+    for (button, removing) in [(&save, false), (&clear, true)] {
+        let (ctrl, select, level, choices, dialog, status, parent) = (
+            ctrl.clone(),
+            select.clone(),
+            level.clone(),
+            choices.clone(),
+            dialog.downgrade(),
+            status.clone(),
+            parent.clone(),
+        );
+        button.connect_clicked(move |_| {
+            let selected = choices
+                .borrow()
+                .get(select.selected() as usize)
+                .map(|p| p.0.clone());
+            let selected_level = level.value_as_int() as u8;
+            let changed = ctrl.edit(|w, catalog| {
+                if w.loadout
+                    .groups()
+                    .get(group)
+                    .is_none_or(|g| g.gem() != parent)
+                {
+                    return Err("The parent skill changed. Reopen this socket.".into());
+                }
+                w.loadout = if removing {
+                    w.loadout.remove_linked_skill(group, slot, catalog)?
+                } else {
+                    let gem = selected.as_deref().ok_or("Select a compatible skill.")?;
+                    w.loadout
+                        .set_linked_skill(group, slot, gem, selected_level, catalog)?
+                };
+                Ok(())
+            });
+            match changed {
+                Ok(()) => {
+                    if let Some(dialog) = dialog.upgrade() {
+                        dialog.close();
+                    }
+                }
+                Err(e) => status.set_text(&e.to_string()),
+            }
+        });
+    }
+    dialog.present();
+    query.grab_focus();
 }
 
 fn spectre_panel(ctrl: &Controller, draft: &Workspace, equipped: bool) -> gtk::Box {
@@ -1378,6 +2035,587 @@ fn picker(host: &gtk::Window, ctrl: Controller, socket: Socket) {
 mod tests {
     use super::*;
 
+    #[test]
+    #[ignore = "requires a local GTK display"]
+    fn native_minion_command_basic_and_recorded_rank_are_distinct() {
+        gtk::init().unwrap();
+        let db = Rc::new(Store::memory().unwrap());
+        let release = catalog::default_release();
+        let build = db.create("Sniper QA", "Witch", "", false).unwrap();
+        let ctrl = Controller::open(&build, &release, db.clone(), Rc::new(|_| {})).unwrap();
+        let id = "Metadata/Items/Gems/SkillGemSkeletalSniper";
+        let board_text = |ctrl: &Controller| {
+            let board = gem_board(ctrl.clone());
+            let panel = find(board.upcast_ref(), "minion-command-base").unwrap();
+            let mut rows = Vec::new();
+            let mut next = panel.first_child();
+            while let Some(node) = next {
+                next = node.next_sibling();
+                if let Some(label) = node.downcast_ref::<gtk::Label>() {
+                    rows.push(label.text().to_string());
+                }
+            }
+            rows.join(" | ")
+        };
+        ctrl.edit(|work, catalog| {
+            work.place_skill(0, id, catalog)?;
+            work.set_planned_gem_level(0, None, catalog)
+        })
+        .unwrap();
+        let unrecorded = board_text(&ctrl);
+        assert!(
+            unrecorded.contains("Record a legal rank") && !unrecorded.contains("131.2"),
+            "{unrecorded}"
+        );
+        ctrl.edit(|work, catalog| work.set_planned_gem_level(0, Some(20), catalog))
+            .unwrap();
+        let before = db.load_workspace(build.id, &release).unwrap().unwrap().1;
+        let recorded = board_text(&ctrl);
+        assert!(
+            recorded.contains("131.2–243.2 base Physical damage if one arrow lands"),
+            "{recorded}"
+        );
+        assert!(recorded.contains("85 base Mana before links"));
+        assert!(recorded.contains("Separate from the Sniper’s basic attack"));
+        assert_eq!(
+            before,
+            db.load_workspace(build.id, &release).unwrap().unwrap().1
+        );
+    }
+
+    #[test]
+    #[ignore = "requires a local GTK display"]
+    fn native_secondary_trigger_is_separate_on_the_actual_draft_board() {
+        gtk::init().unwrap();
+        let db = Rc::new(Store::memory().unwrap());
+        let release = catalog::default_release();
+        let build = db.create("Arcane Parry QA", "Warrior", "", false).unwrap();
+        let ctrl = Controller::open(&build, &release, db.clone(), Rc::new(|_| {})).unwrap();
+        let id = calc::secondary_trigger::ARCANE_PARRY;
+        ctrl.edit(|work, catalog| {
+            work.place_skill(0, id, catalog)?;
+            work.set_planned_gem_level(0, Some(20), catalog)
+        })
+        .unwrap();
+        let base = db.load_workspace(build.id, &release).unwrap().unwrap().1;
+        let board = gem_board(ctrl);
+        let result = find(board.upcast_ref(), "secondary-trigger-result")
+            .unwrap()
+            .downcast::<gtk::Label>()
+            .unwrap();
+        assert!(result.text().contains("No active hit"));
+        let check = find(board.upcast_ref(), "secondary-trigger-confirmed")
+            .unwrap()
+            .downcast::<gtk::CheckButton>()
+            .unwrap();
+        check.set_active(true);
+        assert!(
+            result
+                .text()
+                .contains("94–141 base Physical damage / triggered hit"),
+            "{}",
+            result.text()
+        );
+        check.set_active(false);
+        assert!(result.text().contains("No active hit"));
+        assert_eq!(
+            base,
+            db.load_workspace(build.id, &release).unwrap().unwrap().1,
+            "The event preview must never edit the build"
+        );
+    }
+
+    #[test]
+    #[ignore = "requires a local GTK display"]
+    fn native_herald_observation_on_both_editor_entry_points_never_saves() {
+        gtk::init().unwrap();
+        let db = Rc::new(Store::memory().unwrap());
+        let release = catalog::default_release();
+        let build = db.create("Herald QA", "Witch", "", false).unwrap();
+        let ctrl = Controller::open(&build, &release, db.clone(), Rc::new(|_| {})).unwrap();
+        let id = "Metadata/Items/Gem/SkillGemHeraldOfPlague";
+        ctrl.edit(|work, catalog| {
+            work.place_skill(0, id, catalog)?;
+            work.set_planned_gem_level(0, Some(20), catalog)
+        })
+        .unwrap();
+        let base = db.load_workspace(build.id, &release).unwrap().unwrap().1;
+        let overview = super::super::overview(
+            &build,
+            ctrl.clone(),
+            std::array::from_fn(|_| gtk::Button::new()),
+            Rc::new(|_| {}),
+            crate::passive_view::HubAccess {
+                store: db.clone(),
+                build: build.clone(),
+                changed: Rc::new(|_| {}),
+            },
+            &std::cell::OnceCell::new(),
+        );
+        let spells = super::super::skills(ctrl);
+        for view in [overview.upcast(), spells.upcast()] {
+            let result = find(&view, "herald-scenario-result")
+                .unwrap()
+                .downcast::<gtk::Label>()
+                .unwrap();
+            let check = find(&view, "herald-observation-confirmed")
+                .unwrap()
+                .downcast::<gtk::CheckButton>()
+                .unwrap();
+            assert!(result.text().contains("No active effect"));
+            check.set_active(true);
+            assert!(
+                result.text().contains("within 1.8 metres; 29% chance"),
+                "{}",
+                result.text()
+            );
+            check.set_active(false);
+            assert!(result.text().contains("No active effect"));
+        }
+        assert_eq!(
+            base,
+            db.load_workspace(build.id, &release).unwrap().unwrap().1
+        );
+    }
+
+    #[test]
+    #[ignore = "requires a local GTK display"]
+    fn native_remnant_evidence_on_both_editor_entry_points() {
+        gtk::init().unwrap();
+        let db = Rc::new(Store::memory().unwrap());
+        let build = db.create("Static Remnants", "Witch", "", false).unwrap();
+        let ctrl = Controller::open(
+            &build,
+            &catalog::default_release(),
+            db.clone(),
+            Rc::new(|_| {}),
+        )
+        .unwrap();
+        const MANA: &str = "Metadata/Items/Gem/SkillGemManaRemnants";
+        const SELFLESS: &str = "Metadata/Items/Gem/SupportGemFigurehead";
+        ctrl.edit(|w, c| {
+            w.place_skill(0, MANA, c)?;
+            w.set_planned_gem_level(0, Some(20), c)?;
+            w.loadout = w.loadout.add_support(0, SELFLESS, c)?;
+            Ok(())
+        })
+        .unwrap();
+        let shown = ctrl.snapshot();
+        let overview = super::super::overview(
+            &build,
+            ctrl.clone(),
+            std::array::from_fn(|_| gtk::Button::new()),
+            Rc::new(|_| {}),
+            crate::passive_view::HubAccess {
+                store: db.clone(),
+                build: build.clone(),
+                changed: Rc::new(|_| {}),
+            },
+            &std::cell::OnceCell::new(),
+        );
+        let spells = super::super::skills(ctrl.clone());
+        fn text(w: &gtk::Widget) -> String {
+            if let Some(label) = w.downcast_ref::<gtk::Label>() {
+                return label.text().to_string();
+            }
+            let mut out = String::new();
+            let mut child = w.first_child();
+            while let Some(w) = child {
+                out.push_str(&text(&w));
+                child = w.next_sibling();
+            }
+            out
+        }
+        let win = gtk::Window::builder()
+            .default_width(1200)
+            .default_height(800)
+            .build();
+        let pages = gtk::Stack::new();
+        pages.add_named(&overview, Some("overview"));
+        pages.add_named(&spells, Some("skills"));
+        crate::build_view::install_theme(&win);
+        win.set_child(Some(&pages));
+        win.present();
+        let context = gtk::glib::MainContext::default();
+        for (page, widget) in [("overview", &overview), ("skills", spells.upcast_ref())] {
+            pages.set_visible_child_name(page);
+            while context.pending() {
+                context.iteration(false);
+            }
+            let evidence = find(widget, "skill-remnant-evidence").expect(page);
+            let section = evidence.downcast::<gtk::Expander>().unwrap();
+            section.set_expanded(true);
+            let labels = text(&section.child().unwrap());
+            for exact in [
+                "ManaRemnantsPlayer",
+                "Exact catalog rank 20",
+                "25% chance to spawn a Remnant on killing an enemy affected by an Elemental Ailment",
+                "Each Remnant grants 281 Mana",
+                "SupportSelflessRemnantsPlayer",
+                "affect Allies in your Presence instead of you when collected",
+                "passes the source remnant-sharing rule",
+            ] {
+                assert!(labels.contains(exact), "{page} missing {exact}: {labels}");
+            }
+        }
+        assert_eq!(ctrl.snapshot().loadout.groups(), shown.loadout.groups());
+
+        let unresolved = vertical(5);
+        ui::remnant_evidence(&unresolved, MANA, None, []);
+        ui::remnant_evidence(
+            &unresolved,
+            "Metadata/Items/Gem/SkillGemGrimFeast",
+            None,
+            [SELFLESS],
+        );
+        let mut labels = String::new();
+        let mut child = unresolved.first_child();
+        while let Some(w) = child {
+            let section = w.clone().downcast::<gtk::Expander>().unwrap();
+            labels.push_str(&text(&section.child().unwrap()));
+            child = w.next_sibling();
+        }
+        assert!(labels.contains("Exact rank evidence unavailable"));
+        assert!(!labels.contains("Each Remnant grants 281 Mana"));
+        assert!(labels.contains("GrimFeastPlayer · excluded by sharing rule"));
+        win.close();
+    }
+
+    #[test]
+    #[ignore = "requires a local GTK display"]
+    fn native_socketed_mace_totem_discloses_separate_hits_only() {
+        gtk::init().unwrap();
+        let db = Rc::new(Store::memory().unwrap());
+        let release = catalog::default_release();
+        let catalog = Catalog::new(&release);
+        let build = db.create("Totem QA", "Warrior", "Titan", false).unwrap();
+        let ctrl = Controller::open(&build, &release, db, Rc::new(|_| {})).unwrap();
+        let parent = "Metadata/Items/Gems/SkillGemAncestralWarriorTotem";
+        let sunder = "Metadata/Items/Gems/SkillGemSunder";
+        let mace = catalog::equipment_picker_entries(&release, Module::Bases).unwrap().into_iter()
+            .find(|e| e.category == "Two Hand Maces" &&
+                catalog.gear(&e.id).is_some() &&
+                serde_json::from_str::<Value>(&e.detail).unwrap()["properties"]["physical_damage_max"].is_number()
+            ).unwrap().id;
+        ctrl.edit(|w, r| {
+            w.place_skill(0, parent, r)?;
+            w.set_planned_gem_level(0, Some(20), r)?;
+            w.loadout = w.loadout.set_linked_skill(0, 0, sunder, 20, r)?;
+            w.equip_base(Slot::MainHand, Some(&mace), r)
+        })
+        .unwrap();
+        let board = gem_board(ctrl.clone());
+        let evidence = find(board.upcast_ref(), "linked-proxy-hit-0").unwrap();
+        let mut next = evidence.first_child();
+        let mut rows = Vec::new();
+        while let Some(node) = next {
+            next = node.next_sibling();
+            rows.push(node.downcast::<gtk::Label>().unwrap().text().to_string());
+        }
+        let text = rows.join(" | ");
+        assert!(text.contains("Totem weapon-base hit"));
+        assert!(
+            text.contains("Wave") && text.contains("Shockwave"),
+            "{text}"
+        );
+        assert_eq!(text.matches(" / hit").count(), 2);
+        assert!(!text.contains("DPS") && !text.contains("hits/s"));
+        ctrl.edit(|w, r| w.equip_base(Slot::MainHand, None, r))
+            .unwrap();
+        let board = gem_board(ctrl);
+        let evidence = find(board.upcast_ref(), "linked-proxy-hit-0").unwrap();
+        let reason = evidence
+            .last_child()
+            .unwrap()
+            .downcast::<gtk::Label>()
+            .unwrap();
+        assert!(reason.text().contains("weapon"), "{}", reason.text());
+    }
+
+    #[test]
+    #[ignore = "requires a local GTK display"]
+    fn native_mace_totem_picker_blocks_new_bows_and_repairs_legacy_link() {
+        gtk::init().unwrap();
+        let db = Rc::new(Store::memory().unwrap());
+        let release = catalog::default_release();
+        let build = db
+            .create("Legacy totem QA", "Warrior", "Titan", false)
+            .unwrap();
+        let ctrl = Controller::open(&build, &release, db.clone(), Rc::new(|_| {})).unwrap();
+        let parent = calc::damage::ANCESTRAL_MACE_HOST;
+        let bow = "Metadata/Items/Gem/SkillGemIceShot";
+        let sunder = "Metadata/Items/Gems/SkillGemSunder";
+        let legacy = serde_json::json!({"schema": 2, "gear": {}, "skills": [
+            {"gem":parent, "level":20, "supports":[], "linkedSkills":[{"gem":bow,"level":20}]}
+        ]});
+        let catalog = Catalog::new(&release);
+        let seed_legacy = || {
+            ctrl.edit(|w, r| {
+                w.loadout = loadout::Draft::from_json(&legacy, r)?;
+                Ok(())
+            })
+            .unwrap();
+            assert_eq!(
+                db.load_workspace(build.id, &release)
+                    .unwrap()
+                    .unwrap()
+                    .1
+                    .loadout
+                    .to_json(),
+                legacy
+            );
+        };
+        let empty = loadout::Draft::default()
+            .set_skill_group(0, parent, &catalog)
+            .unwrap();
+        assert!(matches!(
+            empty.set_linked_skill(0, 0, bow, 20, &catalog),
+            Err(loadout::Error::IncompatibleLinkedSkill { .. })
+        ));
+        seed_legacy();
+        let win = gtk::Window::builder()
+            .default_width(920)
+            .default_height(720)
+            .build();
+        win.add_css_class("planner-app");
+        crate::build_view::install_theme(&win);
+        win.set_child(Some(&scrolled(&gem_board(ctrl.clone()))));
+        win.present();
+        let settle = || while gtk::glib::MainContext::default().iteration(false) {};
+        let picker = || {
+            linked_skill_picker(&win, ctrl.clone(), 0, 0, parent.into());
+            settle();
+            gtk::Window::list_toplevels()
+                .into_iter()
+                .find(|w| w.is_visible() && w.widget_name() == "linked-skill-picker")
+                .unwrap()
+        };
+        let button = |w: &gtk::Widget, name| {
+            find(w.upcast_ref(), name)
+                .unwrap()
+                .downcast::<gtk::Button>()
+                .unwrap()
+        };
+        let dlg = picker();
+        let save = button(&dlg, "linked-skill-save");
+        let remove = button(&dlg, "linked-skill-remove");
+        assert!(!save.is_sensitive() && remove.is_visible() && remove.is_sensitive());
+        let query = find(dlg.upcast_ref(), "linked-skill-query")
+            .unwrap()
+            .downcast::<gtk::SearchEntry>()
+            .unwrap();
+        query.set_text("Sunder");
+        settle();
+        assert!(save.is_sensitive());
+        save.emit_clicked();
+        settle();
+        assert_eq!(
+            db.load_workspace(build.id, &release)
+                .unwrap()
+                .unwrap()
+                .1
+                .loadout
+                .groups()[0]
+                .linked_skills()[0]
+                .gem,
+            sunder
+        );
+
+        seed_legacy();
+        let dlg = picker();
+        button(&dlg, "linked-skill-remove").emit_clicked();
+        settle();
+        assert!(
+            db.load_workspace(build.id, &release)
+                .unwrap()
+                .unwrap()
+                .1
+                .loadout
+                .groups()[0]
+                .linked_skills()
+                .is_empty()
+        );
+        win.close();
+    }
+
+    #[test]
+    #[ignore = "requires a local GTK display"]
+    fn native_meta_skill_editor_validates_persists_and_removes_child() {
+        gtk::init().unwrap();
+        let db = Rc::new(Store::memory().unwrap());
+        let release = catalog::default_release();
+        let build = db.create("Meta socket QA", "Witch", "", false).unwrap();
+        let ctrl = Controller::open(&build, &release, db.clone(), Rc::new(|_| {})).unwrap();
+        let parent = "Metadata/Items/Gems/SkillGemCastOnCritical";
+        ctrl.edit(|w, c| {
+            w.place_skill(0, parent, c)?;
+            Ok(())
+        })
+        .unwrap();
+        let win = gtk::Window::builder()
+            .default_width(1200)
+            .default_height(800)
+            .build();
+        let board = gem_board(ctrl.clone());
+        win.add_css_class("planner-app");
+        crate::build_view::install_theme(&win);
+        win.set_child(Some(&scrolled(&board)));
+        win.present();
+        let settle = || while gtk::glib::MainContext::default().iteration(false) {};
+        settle();
+        let click = |root: &gtk::Widget, name| {
+            find(root, name)
+                .unwrap_or_else(|| panic!("missing {name}"))
+                .downcast::<gtk::Button>()
+                .unwrap()
+                .emit_clicked();
+            settle();
+        };
+        let picker = || {
+            gtk::Window::list_toplevels()
+                .into_iter()
+                .find(|w| w.is_visible() && w.widget_name() == "linked-skill-picker")
+                .unwrap()
+        };
+        click(board.upcast_ref(), "linked-skill-add");
+        let dlg = picker();
+        let query = find(dlg.upcast_ref(), "linked-skill-query")
+            .unwrap()
+            .downcast::<gtk::SearchEntry>()
+            .unwrap();
+        let save = find(dlg.upcast_ref(), "linked-skill-save")
+            .unwrap()
+            .downcast::<gtk::Button>()
+            .unwrap();
+        query.set_text("Sunder");
+        settle();
+        assert!(!save.is_sensitive());
+        query.set_text("Fireball");
+        settle();
+        assert!(save.is_sensitive());
+        find(dlg.upcast_ref(), "linked-skill-level")
+            .unwrap()
+            .downcast::<gtk::SpinButton>()
+            .unwrap()
+            .set_value(20.);
+        save.emit_clicked();
+        settle();
+        assert!(!dlg.is_visible());
+        let (_, workspace) = db.load_workspace(build.id, &release).unwrap().unwrap();
+        let children = workspace.loadout.groups()[0].linked_skills();
+        assert_eq!(children.len(), 1);
+        assert!(children[0].gem.ends_with("SkillGemFireball"));
+        assert_eq!(children[0].level, 20);
+        let budget = find(board.upcast_ref(), "linked-skill-base-energy")
+            .unwrap()
+            .downcast::<gtk::Label>()
+            .unwrap()
+            .text();
+        assert!(
+            budget.contains("120.00") && budget.contains("automatic at threshold"),
+            "{budget}"
+        );
+
+        find(board.upcast_ref(), "linked-skill-observed-energy")
+            .unwrap()
+            .downcast::<gtk::Expander>()
+            .unwrap()
+            .set_expanded(true);
+        for (index, value) in ["120", "5", "39.25"].into_iter().enumerate() {
+            find(board.upcast_ref(), &format!("meta-observed-energy-{index}"))
+                .unwrap()
+                .downcast::<gtk::Entry>()
+                .unwrap()
+                .set_text(value);
+        }
+        let result = find(board.upcast_ref(), "meta-observed-energy-result")
+            .unwrap()
+            .downcast::<gtk::Label>()
+            .unwrap()
+            .text();
+        assert_eq!(result, "3 qualifying events until the first trigger.");
+        assert_eq!(
+            workspace,
+            db.load_workspace(build.id, &release).unwrap().unwrap().1
+        );
+        assert_eq!(workspace.skill_slots(&Catalog::new(&release)).used, 1);
+        click(board.upcast_ref(), "linked-skill-edit-0");
+        let dlg = picker();
+        click(dlg.upcast_ref(), "linked-skill-remove");
+        assert!(
+            ctrl.snapshot().loadout.groups()[0]
+                .linked_skills()
+                .is_empty()
+        );
+        win.close();
+    }
+
+    #[test]
+    #[ignore = "requires a local GTK display"]
+    fn native_draft_spirit_budget_waits_for_explicit_activation() {
+        use gtk::prelude::*;
+        gtk::init().unwrap();
+        let db = Rc::new(builds::Store::memory().unwrap());
+        let release = catalog::default_release();
+        let build = db
+            .create("Spirit QA", "Ranger", "Pathfinder", false)
+            .unwrap();
+        let ctrl = Controller::open(&build, &release, db.clone(), Rc::new(|_| {})).unwrap();
+        let id = "Metadata/Items/Gem/SkillGemWindDancer";
+        ctrl.edit(|draft, catalogue| {
+            draft.level = Some(60);
+            draft.equip_base(
+                loadout::Slot::MainHand,
+                Some("Metadata/Items/Weapons/OneHandWeapons/Sceptres/FourSceptre8"),
+                catalogue,
+            )?;
+            draft.place_skill(0, id, catalogue)
+        })
+        .unwrap();
+        let sheet =
+            |ctrl: &Controller| crate::workspace_view::draft_overview::known_sheet(&build, ctrl);
+        let value = |ctrl: &Controller| {
+            let outer = sheet(ctrl);
+            let row = find(outer.upcast_ref(), "overview-spirit-available").unwrap();
+            let top = row.first_child().unwrap();
+            let label = top
+                .first_child()
+                .unwrap()
+                .next_sibling()
+                .unwrap()
+                .downcast::<gtk::Label>()
+                .unwrap();
+            label.text().to_string()
+        };
+        assert_eq!(value(&ctrl), "—");
+
+        let gems = gem_board(ctrl.clone());
+        let activation = find(gems.upcast_ref(), "draft-spirit-activation")
+            .unwrap()
+            .downcast::<gtk::DropDown>()
+            .unwrap();
+        assert_eq!(activation.selected(), 0);
+        activation.set_selected(2);
+        let save = find(gems.upcast_ref(), "draft-spirit-save")
+            .unwrap()
+            .downcast::<gtk::Button>()
+            .unwrap();
+        save.emit_clicked();
+        assert_eq!(ctrl.snapshot().reservation_count(1, id), Some(1));
+        assert_eq!(value(&ctrl), "70");
+
+        let reopened = Controller::open(&build, &release, db, Rc::new(|_| {})).unwrap();
+        assert_eq!(value(&reopened), "70");
+        reopened
+            .edit(|draft, _| {
+                draft.weapon_view = 2;
+                Ok(())
+            })
+            .unwrap();
+        assert_eq!(value(&reopened), "—");
+        assert_eq!(reopened.snapshot().reservation_count(1, id), Some(1));
+    }
+
     fn find(w: &gtk::Widget, name: &str) -> Option<gtk::Widget> {
         if w.widget_name() == name {
             return Some(w.clone());
@@ -1589,6 +2827,7 @@ mod tests {
             .create("Shared spell QA", "Sorceress", "Stormweaver", false)
             .unwrap();
         let id_blade = id("Sunder");
+        let id_molten = id("Molten Blast");
         let id_spark = id("Spark");
         let id_buff = id("Wind Dancer");
         let warrior = Controller::open(&attack, &release, db.clone(), Rc::new(|_| {})).unwrap();
@@ -1602,6 +2841,8 @@ mod tests {
             .edit(|w, r| {
                 w.place_skill(0, &id_blade, r)?;
                 w.set_planned_gem_level(0, Some(20), r)?;
+                w.place_skill(1, &id_molten, r)?;
+                w.set_planned_gem_level(1, Some(20), r)?;
                 w.equip_base(Slot::MainHand, Some(&mace), r)
             })
             .unwrap();
@@ -1636,6 +2877,13 @@ mod tests {
             weapon.contains("Wave") && weapon.contains("Shockwave"),
             "{weapon}"
         );
+        let typed_result = txt(&a, "draft-gem-calculation-1");
+        assert!(
+            typed_result.contains("40% Physical")
+                && typed_result.contains("60% Fire")
+                && !typed_result.contains("tooltip DPS"),
+            "{typed_result}"
+        );
         let spark = txt(&b, "draft-gem-calculation-0");
         assert!(
             spark.contains("Lightning") && spark.contains("Cold"),
@@ -1646,6 +2894,16 @@ mod tests {
             "Base Spirit reservation: 30"
         );
         warrior
+            .edit(|w, r| w.equip_base(Slot::OffHand, Some(&mace), r))
+            .unwrap();
+        while gtk::glib::MainContext::default().iteration(false) {}
+        let dual = txt(&a, "draft-gem-calculation-0");
+        assert!(
+            dual.contains("Wave · Main hand") && dual.contains("Wave · Off hand"),
+            "{dual}"
+        );
+        assert!(!dual.contains("tooltip DPS"), "{dual}");
+        warrior
             .edit(|w, r| w.equip_base(Slot::MainHand, None, r))
             .unwrap();
         while gtk::glib::MainContext::default().iteration(false) {}
@@ -1653,6 +2911,142 @@ mod tests {
         assert!(txt(&b, "draft-gem-calculation-0").contains("Lightning"));
         let (_, saved_spell) = db.load_workspace(spell.id, &release).unwrap().unwrap();
         assert_eq!(saved_spell.loadout.groups().len(), 2);
+    }
+
+    #[test]
+    #[ignore = "requires a local GTK display"]
+    fn native_dual_weapon_strike_checks_both_hands_of_the_active_set() {
+        gtk::init().unwrap();
+        let db = Rc::new(Store::memory().unwrap());
+        let release = catalog::default_release();
+        let catalog = Catalog::new(&release);
+        let sword = catalog::equipment_picker_entries(&release, Module::Bases)
+            .unwrap()
+            .into_iter()
+            .find(|row| {
+                row.category == "One Hand Swords"
+                    && catalog
+                        .gear_record(Slot::MainHand, &row.id)
+                        .is_some_and(|item| item["properties"]["physical_damage_max"].is_number())
+            })
+            .unwrap()
+            .id;
+        let gem = "Metadata/Items/Gems/SkillGemGladiatorsProwess";
+        let collect = |board: &gtk::Box| {
+            let scored = find(board.upcast_ref(), "draft-gem-calculation-0").unwrap();
+            let mut rows = Vec::new();
+            fn descend(widget: &gtk::Widget, rows: &mut Vec<String>) {
+                if let Some(label) = widget.downcast_ref::<gtk::Label>() {
+                    rows.push(label.text().to_string());
+                }
+                let mut next = widget.first_child();
+                while let Some(node) = next {
+                    next = node.next_sibling();
+                    descend(&node, rows);
+                }
+            }
+            descend(&scored, &mut rows);
+            rows
+        };
+        let mut expected = None;
+        for (class, asc) in [("Warrior", "Titan"), ("Witch", "Infernalist")] {
+            let build = db
+                .create(&format!("{class} paired strike QA"), class, asc, false)
+                .unwrap();
+            let ctrl = Controller::open(&build, &release, db.clone(), Rc::new(|_| {})).unwrap();
+            ctrl.edit(|w, c| {
+                w.place_skill(0, gem, c)?;
+                w.set_planned_gem_level(0, Some(20), c)?;
+                w.equip_base(Slot::MainHand, Some(&sword), c)?;
+                w.equip_base(Slot::OffHand, Some(&sword), c)?;
+                w.weapon_view = 2;
+                w.equip_base(Slot::MainHand, Some(&sword), c)?;
+                w.weapon_view = 1;
+                Ok(())
+            })
+            .unwrap();
+            let board = gem_board(ctrl.clone());
+            let rows = collect(&board);
+            for hand in ["Main hand", "Off hand"] {
+                assert!(rows.iter().any(|text| text.contains(hand)), "{rows:?}");
+            }
+            assert!(!rows.iter().any(|text| text.contains("DPS")));
+            if let Some(other) = &expected {
+                assert_eq!(&rows, other);
+            } else {
+                expected = Some(rows);
+            }
+            ctrl.edit(|w, _| {
+                w.weapon_view = 2;
+                Ok(())
+            })
+            .unwrap();
+            let board = gem_board(ctrl);
+            assert!(find(board.upcast_ref(), "draft-gem-calculation-0").is_none());
+            let unavailable = find(board.upcast_ref(), "draft-gem-calculation-unavailable-0")
+                .unwrap()
+                .downcast::<gtk::Label>()
+                .unwrap();
+            assert!(unavailable.text().contains("active set"));
+        }
+    }
+
+    #[test]
+    #[ignore = "requires a local GTK display"]
+    fn native_pinned_flask_charge_cost_is_separate_from_mana() {
+        gtk::init().unwrap();
+        let release = catalog::default_release();
+        let catalog = Catalog::new(&release);
+        for skill in [
+            "Bleeding",
+            "Explosive",
+            "Fulminating",
+            "Poisonous",
+            "Shattering",
+        ] {
+            let id = format!("Metadata/Items/Gem/SkillGemAscendancy{skill}Concoction");
+            let detail = catalog.skill_detail(&id).unwrap();
+            let report = calc::skill_resources::evaluate(&detail, Some(20), Some(&[]));
+            let view = skill_numbers(0, &detail, 20, &report);
+            let base_cost = find(view.upcast_ref(), "draft-gem-base-cost-0")
+                .unwrap()
+                .downcast::<gtk::Label>()
+                .unwrap();
+            assert_eq!(base_cost.text(), "Base cost: 5 Mana Flask charges/use");
+            assert!(
+                report.actions[0]
+                    .costs
+                    .iter()
+                    .any(|cost| cost.key == "Mana" && cost.base == 0.)
+            );
+        }
+    }
+
+    #[test]
+    #[ignore = "requires a local GTK display"]
+    fn native_invalid_active_route_never_calculates_without_passives() {
+        gtk::init().unwrap();
+        let db = Rc::new(Store::memory().unwrap());
+        let build = db.create("Route verification", "Witch", "", false).unwrap();
+        let release = catalog::default_release();
+        let ctrl = Controller::open(&build, &release, db, Rc::new(|_| {})).unwrap();
+        let catalog = Catalog::new(&release);
+        let mut valid = Workspace::default();
+        valid
+            .place_skill(0, "Metadata/Items/Gem/SkillGemEntangle", &catalog)
+            .unwrap();
+        valid.set_planned_gem_level(0, Some(20), &catalog).unwrap();
+        let slots = valid.skill_slots(&catalog);
+        let original = summary(&ctrl, valid.clone(), slots.clone());
+        assert!(find(original.upcast_ref(), "draft-gem-calculation-0").is_some());
+
+        let mut invalid = valid;
+        invalid.weapon_scope = Some(serde_json::json!({"schema": 999}));
+        assert!(ctrl.skill_modifiers(&invalid).is_err());
+        let blocked = summary(&ctrl, invalid, slots);
+        assert!(find(blocked.upcast_ref(), "draft-gem-calculation-0").is_none());
+        assert!(find(blocked.upcast_ref(), "draft-gem-calculation-unavailable-0").is_some());
+        assert!(find(blocked.upcast_ref(), "draft-main-gem-0").is_some());
     }
 
     #[test]
@@ -1666,7 +3060,14 @@ mod tests {
             let ctrl = Controller::open(&build, &release, db.clone(), Rc::new(|_| {})).unwrap();
             ctrl.edit(|w, c| {
                 w.place_skill(0, "Metadata/Items/Gem/SkillGemEntangle", c)?;
-                w.place_skill(1, "Metadata/Items/Gems/SkillGemBladePlunge", c)
+                w.place_skill(1, "Metadata/Items/Gems/SkillGemBladePlunge", c)?;
+                w.place_skill(2, "Metadata/Items/Gem/SkillGemThrashingVines", c)?;
+                w.place_skill(3, "Metadata/Items/Gems/SkillGemThunderstorm", c)?;
+                w.place_skill(4, "Metadata/Items/Gem/SkillGemFireball", c)?;
+                w.place_skill(5, "Metadata/Items/Gem/SkillGemBonestorm", c)?;
+                w.place_skill(6, "Metadata/Items/Gems/SkillGemVolcano", c)?;
+                w.place_skill(7, "Metadata/Items/Gems/SkillGemEssenceDrain", c)?;
+                w.place_skill(8, "Metadata/Items/Gems/SkillGemSkeletalBrute", c)
             })
             .unwrap();
             gem_board(ctrl)
@@ -1685,6 +3086,7 @@ mod tests {
             }
         }
         let mut expected = Vec::new();
+        let mut expected_advanced = Vec::new();
         for board in [&shadow, &witch, &sorceress] {
             let grid = find(board.upcast_ref(), "skill-groups").unwrap();
             assert!(grid.is::<crate::skill_layout::Rows>());
@@ -1729,6 +3131,67 @@ mod tests {
                 )
                 .is_some()
             );
+            let each_spell = |slot: usize, text: &str, has_mana: bool| {
+                let gem = find(board.upcast_ref(), &format!("draft-main-gem-{slot}"))
+                    .unwrap()
+                    .downcast::<gtk::Button>()
+                    .unwrap();
+                gem.emit_clicked();
+                assert_eq!(
+                    inspector.visible_child_name().as_deref(),
+                    Some(slot.to_string().as_str())
+                );
+                let mut values = Vec::new();
+                labels(&inspector.visible_child().unwrap(), &mut values);
+                assert!(
+                    values.iter().any(|label| label.contains(text)),
+                    "{values:?}"
+                );
+                assert_eq!(
+                    values
+                        .iter()
+                        .filter(|label| label.contains("mana/use"))
+                        .count(),
+                    usize::from(has_mana),
+                    "{values:?}"
+                );
+                assert!(
+                    !values.iter().any(|label| label.contains("tooltip DPS")),
+                    "{values:?}"
+                );
+                values
+            };
+            let advanced = [
+                each_spell(2, "Vine hit · Overgrown", true),
+                each_spell(3, "Lightning impact", true),
+                each_spell(4, "Requires consuming a Fire Infusion", true),
+                each_spell(5, "Explosion", false),
+                each_spell(6, "Eruption", true),
+                each_spell(7, "Damage Over Time", false),
+                each_spell(8, "modeled DPS / minion", false),
+            ];
+            assert!(
+                advanced[2]
+                    .iter()
+                    .any(|line| line.starts_with("Firebolts · "))
+            );
+            assert!(advanced[3].iter().any(|line| line.contains("Mana/min")));
+            assert!(
+                advanced[4]
+                    .iter()
+                    .any(|line| line.starts_with("Projectiles · "))
+            );
+            assert!(
+                advanced[4].iter().any(|line| line.contains("Mana/min")),
+                "{:?}",
+                advanced[4]
+            );
+            assert!(!advanced[4].iter().any(|line| line.starts_with("Hidden · ")));
+            if expected_advanced.is_empty() {
+                expected_advanced.extend(advanced);
+            } else {
+                assert_eq!(expected_advanced, advanced);
+            }
         }
     }
 
@@ -1821,6 +3284,71 @@ mod tests {
             "Skill gem slots: 1 / 10 used"
         );
         assert!(find(board.upcast_ref(), "draft-empty-main-8").is_some());
+        win.close();
+    }
+    #[test]
+    #[ignore = "requires a local GTK display"]
+    fn native_spirit_support_resources_keep_command_cost_and_raw_reservation_separate() {
+        gtk::init().unwrap();
+        let release = catalog::default_release();
+        let catalogue = builds::drafts::Catalog::new(&release);
+        let id = "Metadata/Items/Gems/SkillGemSkeletalBrute";
+        let support = "Metadata/Items/Gems/SupportGemEssenceHarvest";
+        let detail = catalogue.skill_detail(id).unwrap();
+        let essence = catalogue.support_detail(support).unwrap();
+        let checked = calc::skill_resources::evaluate(
+            &detail,
+            Some(20),
+            Some(&[calc::skill_resources::Support {
+                id: support,
+                name: "Essence Harvest",
+                detail: Some(&essence),
+            }]),
+        );
+        let panel = skill_numbers(0, &detail, 20, &checked);
+        let win = gtk::Window::builder().child(&panel).build();
+        crate::build_view::install_theme(&win);
+        win.present();
+        let mut data = panel.last_child();
+        while let Some(w) = data {
+            if let Some(expander) = w.downcast_ref::<gtk::Expander>() {
+                expander.set_expanded(true);
+            }
+            data = w.prev_sibling();
+        }
+        fn texts(w: &gtk::Widget, rows: &mut Vec<String>) {
+            if let Some(label) = w.downcast_ref::<gtk::Label>() {
+                rows.push(label.text().to_string());
+            }
+            let mut child = w.first_child();
+            while let Some(c) = child {
+                texts(&c, rows);
+                child = c.next_sibling();
+            }
+        }
+        let mut rows = Vec::new();
+        texts(panel.upcast_ref(), &mut rows);
+        assert!(
+            rows.iter()
+                .any(|text| text == "Base Spirit reservation: 48 per summon"),
+            "{rows:?}"
+        );
+        assert!(
+            rows.iter()
+                .any(|text| text.contains("52.8000 Spirit per summon")
+                    && text.contains("before reservation efficiency")),
+            "{rows:?}"
+        );
+        assert!(
+            rows.iter().any(|text| text == "Base cost: 83 Mana"),
+            "{rows:?}"
+        );
+        assert!(
+            rows.iter()
+                .any(|text| text.contains("+10% Spirit reservation multiplier")
+                    && text.contains("SupportEssenceHarvestPlayer")),
+            "{rows:?}"
+        );
         win.close();
     }
 }

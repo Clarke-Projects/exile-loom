@@ -1,5 +1,6 @@
 //! Verified subtotals for general native drafts. A base template is not
 //! a rolled item; unique ranges and effects that require combat state are not guessed.
+use crate::character_stats::{self, Modifiers};
 use serde_json::Value;
 
 pub const IGNIFERIS_ID: &str = "unique:140";
@@ -59,7 +60,11 @@ pub struct Sheet {
     pub attributes: [i64; 3],
     pub known_life: Option<i64>,
     pub known_mana: Option<i64>,
+    pub known_mana_regen: Option<f64>,
     pub known_spirit: i64,
+    pub spirit_pool: Option<f64>,
+    pub spirit_efficiency: crate::spirit::Efficiency,
+    pub spirit_efficiency_verified: bool,
     pub periodic_life_recovery: Option<PeriodicLifeRecovery>,
     pub cast_speed_increased: i64,
     pub minion_damage_increased: i64,
@@ -68,53 +73,57 @@ pub struct Sheet {
     /// Sums of selected ordinary item base Armour/Evasion/Energy Shield.
     /// These are not final character defences.
     pub item_bases: [[i64; 2]; 4],
+    pub defences: Result<crate::defences::Report, &'static str>,
+    pub energy_shield: Result<crate::energy_shield::DraftReport, &'static str>,
     pub sources: Vec<String>,
     pub omitted: Vec<String>,
+    pub omitted_passives: Vec<crate::passive_coverage::OmittedLine>,
+}
+pub struct PassiveInput {
+    pub id: String,
+    pub name: String,
+    pub stats: Vec<String>,
 }
 pub struct Input<'a> {
     pub class: [i64; 3],
     pub level: Option<u8>,
     pub chosen: [u64; 3],
     pub unassigned: usize,
-    pub ordinary: &'a [(String, Vec<String>)],
+    pub ordinary: &'a [PassiveInput],
     pub campaign: super::campaign::Totals,
-    pub gear: &'a [Value],
+    pub mana_from_one_sixth_of_life: bool,
+    pub gear: crate::skill_system::GearContext<'a>,
 }
 
-const ATTR: [&str; 3] = ["strength", "dexterity", "intelligence"];
-const ELEMENT: [&str; 4] = ["fire", "cold", "lightning", "chaos"];
 const RESOURCE: [&str; 3] = ["maximum life", "maximum mana", "spirit"];
 const BASE_RATING: [&str; 4] = ["armour", "evasion", "energy_shield", "ward"];
 #[derive(Default)]
 struct Mods {
-    flat: [i64; 3],
-    inc: [i64; 3],
+    character: Modifiers,
+    mana_recovery: crate::mana_recovery::ManaRecovery,
+    no_int_mana: bool,
+    no_spirit: bool,
+    spirit_efficiency: crate::spirit::Efficiency,
     pool: [i64; 3],
     pool_inc: [i64; 3],
-    resist: [i64; 4],
-    max_resist: [i64; 4],
     cast_speed: i64,
     minion_damage: i64,
 }
-fn contribution(dst: &mut [i64], keys: &[&str], label: &str, value: i64) -> bool {
-    if label == "all attributes" {
-        dst.iter_mut().for_each(|n| *n += value);
+fn passive(mods: &mut Mods, lower: &str) -> bool {
+    if lower == "you have no spirit" {
+        mods.no_spirit = true;
         return true;
     }
-    let parts = label
-        .split(" and ")
-        .map(|s| keys.iter().position(|k| *k == s))
-        .collect::<Option<Vec<_>>>();
-    if let Some(ix) = parts {
-        for p in ix {
-            dst[p] += value;
-        }
-        true
-    } else {
-        false
+    if lower == "gain no inherent bonus from intelligence" {
+        mods.no_int_mana = true;
+        return true;
     }
-}
-fn passive(mods: &mut Mods, lower: &str) -> bool {
+    if mods.character.passive(lower)
+        || mods.mana_recovery.passive(lower)
+        || mods.spirit_efficiency.passive(lower)
+    {
+        return true;
+    }
     let Some((number, rest)) = lower.split_once(' ') else {
         return false;
     };
@@ -127,39 +136,12 @@ fn passive(mods: &mut Mods, lower: &str) -> bool {
     else {
         return false;
     };
-    if let Some(s) = rest.strip_prefix("to ") {
-        if !pct {
-            if contribution(&mut mods.flat, &ATTR, s, n) {
-                return true;
-            }
-            if let Some(idx) = RESOURCE.iter().position(|k| *k == s) {
-                mods.pool[idx] += n;
-                return true;
-            }
-        } else if let Some(s) = s
-            .strip_suffix(" resistances")
-            .or_else(|| s.strip_suffix(" resistance"))
-        {
-            if s == "all elemental" || s == "all maximum elemental" {
-                let target = if s == "all elemental" {
-                    &mut mods.resist
-                } else {
-                    &mut mods.max_resist
-                };
-                target[..3].iter_mut().for_each(|v| *v += n);
-                return true;
-            }
-            let (is_max, s) = s.strip_prefix("maximum ").map_or((false, s), |r| (true, r));
-            if let Some(j) = ELEMENT.iter().position(|e| *e == s) {
-                let target = if is_max {
-                    &mut mods.max_resist
-                } else {
-                    &mut mods.resist
-                };
-                target[j] += n;
-                return true;
-            }
-        }
+    if !pct
+        && let Some(s) = rest.strip_prefix("to ")
+        && let Some(idx) = RESOURCE.iter().position(|k| *k == s)
+    {
+        mods.pool[idx] += n;
+        return true;
     }
     if pct {
         let term = rest
@@ -167,18 +149,6 @@ fn passive(mods: &mut Mods, lower: &str) -> bool {
             .map(|s| (s, n))
             .or_else(|| rest.strip_prefix("reduced ").map(|s| (s, -n)));
         if let Some((term, delta)) = term {
-            if contribution(
-                &mut mods.inc,
-                &ATTR,
-                if term == "attributes" {
-                    "all attributes"
-                } else {
-                    term
-                },
-                delta,
-            ) {
-                return true;
-            }
             if let Some(idx) = RESOURCE.iter().position(|k| *k == term) {
                 mods.pool_inc[idx] += delta;
                 return true;
@@ -196,31 +166,19 @@ fn passive(mods: &mut Mods, lower: &str) -> bool {
     false
 }
 fn typed(mods: &mut Mods, key: &str, value: i64) -> bool {
+    if mods.character.typed(key, value)
+        || mods.mana_recovery.typed(key, value as f64)
+        || mods.spirit_efficiency.typed(key, value as f64)
+    {
+        return true;
+    }
     let dst = match key {
-        "additional_strength" => &mut mods.flat[0],
-        "additional_dexterity" => &mut mods.flat[1],
-        "additional_intelligence" => &mut mods.flat[2],
-        "strength_+%" => &mut mods.inc[0],
-        "dexterity_+%" => &mut mods.inc[1],
-        "intelligence_+%" => &mut mods.inc[2],
-        "additional_all_attributes" => {
-            mods.flat.iter_mut().for_each(|n| *n += value);
-            return true;
-        }
         "base_maximum_life" => &mut mods.pool[0],
         "base_maximum_mana" => &mut mods.pool[1],
         "base_spirit_from_equipment" | "base_maximum_spirit" | "base_spirit" => &mut mods.pool[2],
         "maximum_life_+%" => &mut mods.pool_inc[0],
         "maximum_mana_+%" => &mut mods.pool_inc[1],
         "spirit_+%" => &mut mods.pool_inc[2],
-        "base_fire_damage_resistance_%" => &mut mods.resist[0],
-        "base_cold_damage_resistance_%" => &mut mods.resist[1],
-        "base_lightning_damage_resistance_%" => &mut mods.resist[2],
-        "base_chaos_damage_resistance_%" => &mut mods.resist[3],
-        "base_resist_all_elements_%" => {
-            mods.resist[..3].iter_mut().for_each(|n| *n += value);
-            return true;
-        }
         "base_cast_speed_+%" | "attack_and_cast_speed_+%" => &mut mods.cast_speed,
         "minion_damage_+%" => &mut mods.minion_damage,
         _ => return false,
@@ -245,7 +203,9 @@ pub fn evaluate(i: Input<'_>) -> Result<Sheet, &'static str> {
     {
         return Err("Invalid base class, level or allocation range.");
     }
-    if i.gear.len() > loadout::Slot::ALL.len() {
+    i.gear.validate_slots()?;
+    let gear = i.gear.wearer_rows();
+    if gear.len() > loadout::Slot::ALL.len() {
         return Err("More items than equipment positions in the selected weapon set.");
     }
     // The public calculator accepts caller-supplied aggregates as well as validated
@@ -269,8 +229,13 @@ pub fn evaluate(i: Input<'_>) -> Result<Sheet, &'static str> {
         return Err("Campaign contribution is outside the calculator input range.");
     }
     let mut mods = Mods {
-        flat: std::array::from_fn(|j| i.class[j] + i.chosen[j] as i64 + i.campaign.attributes[j]),
-        resist: i.campaign.resistances,
+        character: Modifiers {
+            flat: std::array::from_fn(|j| {
+                i.class[j] + i.chosen[j] as i64 + i.campaign.attributes[j]
+            }),
+            resistance: i.campaign.resistances,
+            ..Default::default()
+        },
         pool: [i.campaign.maximum_life_flat, 0, i.campaign.spirit],
         pool_inc: [
             i.campaign.maximum_life_increased,
@@ -279,6 +244,7 @@ pub fn evaluate(i: Input<'_>) -> Result<Sheet, &'static str> {
         ],
         ..Default::default()
     };
+    mods.mana_recovery.increased = i.campaign.mana_regeneration_increased as f64;
     let [a, b, c] = i.class;
     let mut sources = vec![format!("Pinned class base: {a} Str / {b} Dex / {c} Int")];
     sources.extend(super::recovery::campaign_resource_sources(i.campaign));
@@ -308,41 +274,57 @@ pub fn evaluate(i: Input<'_>) -> Result<Sheet, &'static str> {
         let [a, b, c, d] = i.campaign.resistances;
         sources.push(format!("Recorded campaign resistances: {a:+}% Fire / {b:+}% Cold / {c:+}% Lightning / {d:+}% Chaos"));
     }
-    for (name, stats) in i.ordinary {
-        for line in stats.iter().flat_map(|x| x.lines()).map(str::trim) {
-            let lower = line.to_ascii_lowercase();
-            if passive(&mut mods, &lower) {
-                sources.push(format!("{name}: {line}"));
-            } else if [
-                "attribute",
-                "strength",
-                "dexterity",
-                "intelligence",
-                "maximum life",
-                "maximum mana",
-                "spirit",
-                "resistance",
-            ]
+    let mut spirit_pool_verified = true;
+    let mut spirit_efficiency_verified = true;
+    let from_life = i
+        .ordinary
+        .iter()
+        .any(|node| node.id == crate::spirit::BEIDATS_WILL_PASSIVE);
+    let spirit_scope = |line: &str| {
+        let line = line.to_ascii_lowercase();
+        (
+            line.contains("spirit") && !line.contains("reserv"),
+            line.contains("reserv") && (line.contains("efficien") || line.contains("spirit")),
+        )
+    };
+    let mut omitted_passives = Vec::new();
+    let mut seen_nodes = std::collections::BTreeSet::new();
+    for node in i.ordinary {
+        if !seen_nodes.insert(node.id.as_str()) {
+            return Err("Duplicate passive in character stat input.");
+        }
+        for line in node
+            .stats
             .iter()
-            .any(|k| lower.contains(k))
-                && ![
-                    "minions ",
-                    "companions ",
-                    "offerings ",
-                    "shades ",
-                    "totems ",
-                    "damage penetrates ",
-                    "enemies ",
-                ]
-                .iter()
-                .any(|prefix| lower.starts_with(prefix))
+            .flat_map(|x| x.lines())
+            .map(str::trim)
+            .filter(|line| !line.is_empty())
+        {
+            let lower = line.to_ascii_lowercase();
+            if passive(&mut mods, &lower)
+                || (i.mana_from_one_sixth_of_life
+                    && crate::passive_coverage::mana_from_life_line(&node.id, line))
             {
-                omitted.push(format!("Not applied from {name}: {line}"));
+                sources.push(format!("{} #{}: {line}", node.name, node.id));
+            } else if from_life
+                && node.id == crate::spirit::BEIDATS_WILL_PASSIVE
+                && lower == "+1 to maximum spirit per 25 maximum life"
+            {
+                // Coverage is recorded below only if maximum Life is known.
+            } else {
+                let (pool, efficiency) = spirit_scope(line);
+                spirit_pool_verified &= !pool;
+                spirit_efficiency_verified &= !efficiency;
+                omitted_passives.push(crate::passive_coverage::OmittedLine {
+                    id: node.id.clone(),
+                    name: node.name.clone(),
+                    text: line.into(),
+                });
             }
         }
     }
     let mut bases = [[0_i64; 2]; 4];
-    for item in i.gear {
+    for item in gear {
         let name = item["name"].as_str().unwrap_or("Unnamed item");
         if matches!(
             item["category"].as_str(),
@@ -353,10 +335,27 @@ pub fn evaluate(i: Input<'_>) -> Result<Sheet, &'static str> {
         let unique = item["rarity"] == "Unique";
         let exact = item["craft_exact"] == true;
         if item["rarity"] != "Base target" && !exact && !unique {
+            spirit_pool_verified = false;
+            spirit_efficiency_verified = false;
             omitted.push(format!("{name}: not a supported equipment record."));
             continue;
         }
         if unique {
+            let fixed = item["verified_template_lines"].as_array();
+            for line in item["lines"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_str)
+            {
+                if !fixed.is_some_and(|rows| rows.iter().any(|row| row == line))
+                    || (line.contains('(') && line.contains('-'))
+                {
+                    let (pool, efficiency) = spirit_scope(line);
+                    spirit_pool_verified &= !pool;
+                    spirit_efficiency_verified &= !efficiency;
+                }
+            }
             for line in item["verified_template_lines"]
                 .as_array()
                 .into_iter()
@@ -366,6 +365,10 @@ pub fn evaluate(i: Input<'_>) -> Result<Sheet, &'static str> {
                 for s in line.lines().map(str::trim) {
                     if passive(&mut mods, &s.to_ascii_lowercase()) {
                         sources.push(format!("{name}: {s} · fixed unique template modifier"));
+                    } else {
+                        let (pool, efficiency) = spirit_scope(s);
+                        spirit_pool_verified &= !pool;
+                        spirit_efficiency_verified &= !efficiency;
                     }
                 }
             }
@@ -420,7 +423,10 @@ pub fn evaluate(i: Input<'_>) -> Result<Sheet, &'static str> {
                         _ => key,
                     };
                     sources.push(format!("{name}: {value:+} {display} · {spec}"));
-                } else {
+                } else if !crate::energy_shield::is_typed_key(key) {
+                    let (pool, efficiency) = spirit_scope(key);
+                    spirit_pool_verified &= !pool;
+                    spirit_efficiency_verified &= !efficiency;
                     omitted.push(format!(
                         "{name}: {spec} / {key} has no evaluator on this sheet."
                     ));
@@ -428,24 +434,82 @@ pub fn evaluate(i: Input<'_>) -> Result<Sheet, &'static str> {
             }
         }
         for stat in item["socket_stats"].as_array().into_iter().flatten() {
-            if let (
-                Some(key @ ("base_fire_damage_resistance_%" | "base_cold_damage_resistance_%")),
-                Some(amount),
-                Some(source),
-            ) = (
+            if let (Some(key), Some(amount), Some(source)) = (
                 stat[0].as_str(),
                 stat[1].as_i64().filter(|n| (1..=100).contains(n)),
                 stat[2].as_str(),
-            ) {
-                typed(&mut mods, key, amount);
-                let element = if key == "base_fire_damage_resistance_%" {
-                    "Fire"
-                } else {
-                    "Cold"
+            ) && typed(&mut mods, key, amount)
+            {
+                let label = match key {
+                    "base_fire_damage_resistance_%" => "Fire Resistance",
+                    "base_cold_damage_resistance_%" => "Cold Resistance",
+                    "mana_regeneration_rate_+%" => "Mana Regeneration Rate (%)",
+                    "reservation_efficiency_+%_of_minion_skills" => {
+                        "Minion Skill Reservation Efficiency (%)"
+                    }
+                    _ => key,
                 };
-                sources.push(format!(
-                    "{name}: +{amount}% {element} Resistance · {source}"
-                ));
+                sources.push(format!("{name}: +{amount} {label} · {source}"));
+            }
+        }
+        for (index, socket) in item["socket_details"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .enumerate()
+        {
+            if socket["state"] == "unknown" {
+                spirit_pool_verified = false;
+                spirit_efficiency_verified = false;
+            }
+            // Socket text is reference evidence only unless the exact
+            // supported effect appears among the verified typed rows.
+            for line in socket["effects"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_str)
+            {
+                let (pool, efficiency) = spirit_scope(line);
+                let effect = &socket["checked_resource_effect"];
+                let covered = effect["line"] == line
+                    && (1..=100).contains(&effect["amount"].as_i64().unwrap_or_default())
+                    && socket["name"].as_str().is_some_and(|name| {
+                        let source = format!("{name} · socket {}", index + 1);
+                        item["socket_stats"]
+                            .as_array()
+                            .into_iter()
+                            .flatten()
+                            .any(|stat| {
+                                stat[0] == effect["key"]
+                                    && stat[1] == effect["amount"]
+                                    && stat[2] == source
+                            })
+                    });
+                // A checked item-owned socket amount belongs on this sceptre,
+                // never on the wearer. Add it to the ordinary local affixes
+                // before scaling the item's base Spirit exactly once.
+                let checked_local = covered
+                    && sceptre
+                    && p["spirit"] == 100
+                    && effect["key"] == "local_spirit_+%"
+                    && effect["local"] == true;
+                if checked_local {
+                    let amount = effect["amount"].as_i64().expect("verified socket amount");
+                    local_spirit += amount;
+                    sources.push(format!(
+                        "{name}: {amount:+}% local Spirit · {} · socket {}",
+                        socket["name"].as_str().expect("verified socket source"),
+                        index + 1
+                    ));
+                }
+                let checked_efficiency = covered
+                    && effect["key"] == "reservation_efficiency_+%_of_minion_skills"
+                    && effect["local"] == false;
+                spirit_pool_verified &= !pool || checked_local;
+                spirit_efficiency_verified &= !efficiency
+                    || checked_efficiency
+                    || socket["ineligible_resource_effect"] == line;
             }
         }
         omitted.extend(
@@ -458,12 +522,13 @@ pub fn evaluate(i: Input<'_>) -> Result<Sheet, &'static str> {
         );
         if sceptre {
             if let Some([low, _]) = number(&p["spirit"]).filter(|[a, b]| a == b) {
-                let total = low * (100 + local_spirit).max(0) / 100;
+                let total = crate::spirit::local_pool(low as f64, local_spirit as f64) as i64;
                 mods.pool[2] += total;
                 sources.push(format!(
                     "{name}: +{total} Spirit ({low} base, {local_spirit:+}% local)"
                 ));
             } else {
+                spirit_pool_verified = false;
                 omitted.push(format!(
                     "{name}: no verified fixed base Spirit in this record."
                 ));
@@ -483,38 +548,107 @@ pub fn evaluate(i: Input<'_>) -> Result<Sheet, &'static str> {
             }
         }
     }
-    if !i.gear.is_empty() {
+    if !gear.is_empty() {
         omitted.push("Only recorded ordinary rolls and supported fixed template modifiers are counted. Quality, missing rolls and unsupported effects are not inferred.".into());
     }
-    let scales = |base: i64, percent: i64| base.max(0) * (100 + percent).max(0) / 100;
-    let attributes = std::array::from_fn(|j| scales(mods.flat[j], mods.inc[j]));
-    let lvl = i.level.map(i64::from);
+    let core = character_stats::project([mods.character; 2]);
+    let attributes = core.attributes.map(|[value, _]| value);
+    let pools = i.level.and_then(crate::character_level::base_pools);
+    let (max_life, max_mana) = pools.map_or((None, None), |base| {
+        let (life, mana) = crate::character_level::maximum(crate::character_level::MaximumInput {
+            flat_life: (base.life + mods.pool[0]) as f64,
+            flat_mana: (base.mana + mods.pool[1]) as f64,
+            strength: attributes[0],
+            intelligence: attributes[2],
+            increased_life: mods.pool_inc[0] as f64,
+            increased_mana: mods.pool_inc[1] as f64,
+            suppress_intelligence_mana: mods.no_int_mana,
+            mana_from_one_sixth_of_life: i.mana_from_one_sixth_of_life,
+        });
+        (Some(life as i64), Some(mana as i64))
+    });
+    let mana = max_mana.map(|value| value as f64);
+    // A generic unassigned attribute may become Strength; the current
+    // maximum Life subtotal cannot then establish a Life-derived base.
+    let life = (i.unassigned == 0)
+        .then_some(max_life)
+        .flatten()
+        .map(|value| value as f64);
+    let known_mana_regen = mods.mana_recovery.per_second(mana, life, 0.0);
+    if known_mana_regen.is_some() {
+        sources.push(mods.mana_recovery.inherent_description().into());
+    }
+    if let Some(description) = mods.mana_recovery.life_description(life) {
+        sources.push(description);
+    }
+    let defences = crate::defences::evaluate_draft(gear, i.ordinary);
+    if let Ok(verified) = &defences {
+        omitted_passives.retain(|row| {
+            !verified
+                .applied_passives
+                .contains(&(row.id.clone(), row.text.clone()))
+        });
+    }
+    let energy_shield =
+        crate::energy_shield::evaluate_draft(gear, i.ordinary, max_life.map(|value| value as f64));
+    if let Ok(verified) = &energy_shield {
+        omitted_passives.retain(|row| {
+            !verified
+                .applied_passives
+                .contains(&(row.id.clone(), row.text.clone()))
+        });
+    }
+    let pool = crate::spirit::total_pool(
+        mods.pool[2] as f64,
+        mods.pool_inc[2] as f64,
+        mods.no_spirit,
+        from_life,
+        max_life.map(|n| n as f64),
+    );
+    let spirit_pool = (spirit_pool_verified || mods.no_spirit)
+        .then_some(pool)
+        .flatten();
+    let known_spirit = pool.unwrap_or_else(|| {
+        crate::spirit::total_pool(
+            mods.pool[2] as f64,
+            mods.pool_inc[2] as f64,
+            false,
+            false,
+            None,
+        )
+        .unwrap_or_default()
+    }) as i64;
+    if from_life {
+        if max_life.is_some() {
+            sources.push("Beidat's Will · recorded maximum Life contributes to Spirit.".into());
+        } else {
+            omitted_passives.push(crate::passive_coverage::OmittedLine {
+                id: crate::spirit::BEIDATS_WILL_PASSIVE.into(),
+                name: "Beidat's Will".into(),
+                text: "+1 to Maximum Spirit per 25 Maximum Life (maximum Life unrecorded)".into(),
+            });
+        }
+    }
     Ok(Sheet {
         attributes,
-        known_life: lvl.map(|n| {
-            scales(
-                16 + 12 * n + 2 * attributes[0] + mods.pool[0],
-                mods.pool_inc[0],
-            )
-        }),
-        known_mana: lvl.map(|n| {
-            scales(
-                30 + 4 * n + 2 * attributes[2] + mods.pool[1],
-                mods.pool_inc[1],
-            )
-        }),
-        known_spirit: scales(mods.pool[2], mods.pool_inc[2]),
-        periodic_life_recovery: i
-            .gear
-            .iter()
-            .find_map(PeriodicLifeRecovery::equipped_record),
+        known_life: max_life,
+        known_mana: max_mana,
+        known_mana_regen,
+        known_spirit,
+        spirit_pool,
+        spirit_efficiency: mods.spirit_efficiency,
+        spirit_efficiency_verified,
+        periodic_life_recovery: gear.iter().find_map(PeriodicLifeRecovery::equipped_record),
         cast_speed_increased: mods.cast_speed,
         minion_damage_increased: mods.minion_damage,
-        resistance_contributions: mods.resist,
-        max_resistance_contributions: mods.max_resist,
+        resistance_contributions: core.resistances.map(|r| r.uncapped[0]),
+        max_resistance_contributions: mods.character.maximum_resistance,
         item_bases: bases,
+        defences,
+        energy_shield,
         sources,
         omitted,
+        omitted_passives,
     })
 }
 
@@ -535,7 +669,8 @@ mod tests {
                 unassigned: 0,
                 ordinary: &[],
                 campaign,
-                gear: &[],
+                mana_from_one_sixth_of_life: false,
+                gear: crate::skill_system::GearContext::from_recorded(&[]),
             })
             .unwrap_err(),
             "Campaign contribution is outside the calculator input range."
@@ -544,8 +679,12 @@ mod tests {
 
     #[test]
     fn campaign_flat_rewards_scale_before_additive_increases() {
-        let passive = [("Growth".into(), vec!["10% increased maximum Life".into()])];
         let calculate = |campaign, level| {
+            let passive = [super::PassiveInput {
+                id: "test-node".into(),
+                name: "Growth".into(),
+                stats: vec!["10% increased maximum Life".into()],
+            }];
             super::evaluate(super::Input {
                 class: [7, 7, 15],
                 level,
@@ -553,7 +692,8 @@ mod tests {
                 unassigned: 0,
                 ordinary: &passive,
                 campaign,
-                gear: &[],
+                mana_from_one_sixth_of_life: false,
+                gear: crate::skill_system::GearContext::from_recorded(&[]),
             })
             .unwrap()
         };
@@ -625,9 +765,10 @@ mod tests {
     #[test]
     fn exact_passives_and_active_gear_keep_conditions_separate() {
         let n = vec![
-            (
-                "Known stats".into(),
-                [
+            super::PassiveInput {
+                id: "known".into(),
+                name: "Known stats".into(),
+                stats: [
                     "+5 to Intelligence",
                     "+15 to maximum Life",
                     "3% increased maximum Life",
@@ -638,17 +779,18 @@ mod tests {
                 ]
                 .map(str::to_owned)
                 .to_vec(),
-            ),
-            (
-                "Other actor or condition".into(),
-                [
+            },
+            super::PassiveInput {
+                id: "other".into(),
+                name: "Other actor or condition".into(),
+                stats: [
                     "Attributes from all passives are doubled",
                     "Minions have +20% to Cold Resistance",
                     "+50 to Spirit when you have killed Recently",
                 ]
                 .map(str::to_owned)
                 .to_vec(),
-            ),
+            },
         ];
         let gear = [
             serde_json::json!({"name":"Clasped Sceptre","category":"Sceptres","slot":"off","rarity":"Base target","properties":{"spirit":100}}),
@@ -666,7 +808,8 @@ mod tests {
                 resistances: [0, 5, 0, 0],
                 ..Default::default()
             },
-            gear: &gear,
+            mana_from_one_sixth_of_life: false,
+            gear: crate::skill_system::GearContext::from_recorded(&gear),
         })
         .unwrap();
         assert_eq!(r.attributes, [12, 7, 20]);
@@ -676,6 +819,7 @@ mod tests {
         assert_eq!(r.resistance_contributions, [0, 13, 0, 0]);
         assert_eq!(r.max_resistance_contributions, [2, 2, 2, 0]);
         assert_eq!(r.item_bases, [[0, 0], [0, 0], [180, 180], [0, 0]]);
-        assert_eq!(r.omitted.len(), 5);
+        assert_eq!(r.omitted.len(), 3);
+        assert_eq!(r.omitted_passives.len(), 3);
     }
 }

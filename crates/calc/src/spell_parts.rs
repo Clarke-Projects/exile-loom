@@ -1,9 +1,8 @@
 //! Audited player-only primary hit and Mana/use estimates for the pinned profile.
 //! No Magus contribution, overlap, recast DPS, Drench assumptions, or duration.
+use crate::gear_projection;
 use serde_json::Value;
 use std::collections::BTreeSet;
-#[path = "gear_projection.rs"]
-mod gear_projection;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum PlayerSpell {
@@ -145,7 +144,8 @@ pub fn evaluate(b: &Value, spell: PlayerSpell) -> Result<SpellReport, &'static s
             rune.item_name, rune.socket_number, rune.rune_name, rune.source_label
         ));
     }
-    for item in &gear.items {
+    let equipment = crate::skill_system::GearContext::checked_recorded(&gear.items)?;
+    for item in equipment.wearer_rows() {
         for stat in item["stats"]
             .as_array()
             .ok_or("Missing audited item stats")?
@@ -299,13 +299,15 @@ pub fn evaluate(b: &Value, spell: PlayerSpell) -> Result<SpellReport, &'static s
     let crit_damage_bonus = (100.0 + m.crit_bonus).max(0.0);
     let hit = |overgrowth_factor: f64| {
         let more = m.more.iter().product::<f64>() * overgrowth_factor;
-        let round = |n: f64| (n + 8.0 * f64::EPSILON * n.abs().max(1.0)).round();
-        let range = |share: f64, typed: f64, max_only: f64| {
-            let f = share * (1.0 + (m.inc + typed) / 100.0).max(0.0) * more;
-            Range {
-                low: round(base.low * f),
-                high: round(base.high * f * max_only),
+        let range = |share, typed, maximum_only| {
+            let [low, high] = crate::hit_rules::Component {
+                share,
+                increased_multiplier: 1. + (m.inc + typed) / 100.,
+                more,
+                maximum_only,
             }
+            .hit([base.low, base.high]);
+            Range { low, high }
         };
         let physical = range(
             f64::from(is_vines) + m.extra_physical / 100.0,
@@ -330,12 +332,9 @@ pub fn evaluate(b: &Value, spell: PlayerSpell) -> Result<SpellReport, &'static s
     };
     let normal = hit(1.0);
     let overgrown = is_vines.then(|| hit(1.5));
-    let support_cost = (multiplier * 10000.0 + 1e-8).floor() / 10000.0;
-    let after_support = (f64::from(base_mana) * support_cost + 1e-10).floor();
     let discount = m.less_cost.iter().product::<f64>();
-    let mana_per_use = (((after_support * discount - 1e-10).ceil() / (1.0 + m.mana_eff / 100.0))
-        .round()
-        .max(0.0)) as u64;
+    let mana_per_use =
+        crate::hit_rules::flat_mana(f64::from(base_mana), multiplier, discount, m.mana_eff) as u64;
     m.sources.push(format!("Pinned PoB v0.26.0 level {effective_level}: base hit {lo}–{hi}; {base_crit}% crit; {base_mana} Mana"));
     if is_vines {
         m.sources.push(

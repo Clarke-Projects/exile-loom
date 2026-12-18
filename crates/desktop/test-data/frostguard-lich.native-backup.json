@@ -1,0 +1,680 @@
+{
+  "catalog": "1.0.0.4",
+  "kind": "demon-magus-native-build",
+  "profile": {
+    "ascendancy": "Lich",
+    "campaign": {
+      "character_id": "portable",
+      "claims": [
+        {
+          "choice_id": "claim",
+          "reward_id": "gembloom",
+          "state": "claimed"
+        },
+        {
+          "choice_id": "claim",
+          "reward_id": "gemcrust",
+          "state": "claimed"
+        },
+        {
+          "choice_id": "claim",
+          "reward_id": "gemrot",
+          "state": "claimed"
+        }
+      ],
+      "ruleset": "1.0.0.4",
+      "schema": 1
+    },
+    "class": "Witch",
+    "name": "Frostguard Lich",
+    "route_draft": {
+      "allocated": [
+        "10242",
+        "10320",
+        "10742",
+        "11679",
+        "13307",
+        "13542",
+        "1433",
+        "14548",
+        "14666",
+        "15358",
+        "15408",
+        "15782",
+        "15885",
+        "17394",
+        "17501",
+        "17973",
+        "18101",
+        "1826",
+        "20388",
+        "21540",
+        "21606",
+        "2254",
+        "22783",
+        "25557",
+        "2606",
+        "27658",
+        "27674",
+        "29148",
+        "30346",
+        "30720",
+        "30979",
+        "31238",
+        "32128",
+        "33612",
+        "34006",
+        "34058",
+        "3443",
+        "34840",
+        "35896",
+        "36286",
+        "37594",
+        "38105",
+        "38111",
+        "38856",
+        "3894",
+        "39037",
+        "40783",
+        "41991",
+        "4203",
+        "42736",
+        "44082",
+        "44299",
+        "44495",
+        "4456",
+        "44733",
+        "44871",
+        "45530",
+        "46358",
+        "47155",
+        "47168",
+        "4748",
+        "48552",
+        "49088",
+        "4931",
+        "49357",
+        "50104",
+        "50423",
+        "53675",
+        "54036",
+        "54521",
+        "54814",
+        "55180",
+        "55668",
+        "57110",
+        "57710",
+        "5777",
+        "58651",
+        "58789",
+        "59376",
+        "59438",
+        "59498",
+        "59603",
+        "6006",
+        "60685",
+        "6079",
+        "61026",
+        "61615",
+        "62159",
+        "8983",
+        "95",
+        "9642"
+      ],
+      "ascendancy": [
+        "23352",
+        "33141",
+        "33570",
+        "39241",
+        "58751",
+        "59",
+        "62797",
+        "8611"
+      ],
+      "attributes": {
+        "11679": "Strength",
+        "1433": "Intelligence",
+        "15782": "Intelligence",
+        "15885": "Intelligence",
+        "1826": "Intelligence",
+        "25557": "Intelligence",
+        "29148": "Intelligence",
+        "30979": "Intelligence",
+        "31238": "Intelligence",
+        "34058": "Intelligence",
+        "34840": "Intelligence",
+        "35896": "Intelligence",
+        "38856": "Intelligence",
+        "39037": "Intelligence",
+        "40783": "Intelligence",
+        "4203": "Intelligence",
+        "42736": "Intelligence",
+        "44495": "Intelligence",
+        "4456": "Intelligence",
+        "44733": "Intelligence",
+        "46358": "Intelligence",
+        "47168": "Intelligence",
+        "48552": "Intelligence",
+        "49357": "Intelligence",
+        "50104": "Intelligence",
+        "50423": "Intelligence",
+        "54521": "Intelligence",
+        "55668": "Intelligence",
+        "57710": "Intelligence",
+        "59376": "Intelligence",
+        "60685": "Intelligence"
+      },
+      "budget": 91,
+      "marks": []
+    },
+    "snapshot": null,
+    "socket_worksheet": null,
+    "workspace": {
+      "bound_spectre": null,
+      "item_sockets": [],
+      "jewels": null,
+      "level": 92,
+      "loadout": {
+        "gear": {
+          "amulet": "Metadata/Items/Amulets/FourAmulet6",
+          "belt": "Metadata/Items/Belts/FourBelt10",
+          "body": "Metadata/Items/Armours/BodyArmours/FourBodyInt8Endgame",
+          "boots": "unique:110",
+          "gloves": "Metadata/Items/Armours/Gloves/FourGlovesInt6Endgame",
+          "helmet": "Metadata/Items/Armours/Helmets/FourHelmetInt8Endgame",
+          "mainHand": "Metadata/Items/Weapons/OneHandWeapons/Wands/FourWand4",
+          "offHand": "Metadata/Items/Weapons/OneHandWeapons/Sceptres/FourSceptre8",
+          "ringLeft": "Metadata/Items/Rings/FourRing6",
+          "ringRight": "Metadata/Items/Rings/FourRing6"
+        },
+        "schema": 1,
+        "skills": [
+          {
+            "gem": "Metadata/Items/Gems/SkillGemSkeletalBrute",
+            "level": 20,
+            "supports": [
+              "Metadata/Items/Gems/SupportGemMinionMastery",
+              "Metadata/Items/Gems/SupportGemFeedingFrenzyTwo",
+              "Metadata/Items/Gems/SupportGemElementalArmy"
+            ]
+          },
+          {
+            "gem": "Metadata/Items/Gems/SkillGemComet",
+            "level": 20,
+            "supports": [
+              "Metadata/Items/Gems/SupportGemGlaciation",
+              "Metadata/Items/Gems/SupportGemColdMastery",
+              "Metadata/Items/Gems/SupportGemArcaneTempoTwo",
+              "Metadata/Items/Gems/SupportGemInspirationTwo"
+            ]
+          },
+          {
+            "gem": "Metadata/Items/Gems/SkillGemVulnerability",
+            "level": 20,
+            "supports": [
+              "Metadata/Items/Gems/SupportGemHeightenedCurse",
+              "Metadata/Items/Gems/SupportGemInspirationTwo"
+            ]
+          }
+        ]
+      },
+      "ordinary_items": [
+        {
+          "item": {
+            "dataset": "poe2-1.0.0.4-native-seed-v1",
+            "item": {
+              "base": "Metadata/Items/Armours/Helmets/FourHelmetInt8Endgame",
+              "explicits": [
+                {
+                  "id": "mod:LocalIncreasedEnergyShield8",
+                  "rolls": [
+                    73
+                  ]
+                },
+                {
+                  "id": "mod:LocalIncreasedEnergyShieldPercent7_",
+                  "rolls": [
+                    100
+                  ]
+                },
+                {
+                  "id": "mod:LocalIncreasedEnergyShieldAndLife6",
+                  "rolls": [
+                    42,
+                    49
+                  ]
+                },
+                {
+                  "id": "mod:GlobalMinionSpellSkillGemLevel2",
+                  "rolls": [
+                    2
+                  ]
+                },
+                {
+                  "id": "mod:FireResist8",
+                  "rolls": [
+                    45
+                  ]
+                },
+                {
+                  "id": "mod:ColdResist8",
+                  "rolls": [
+                    45
+                  ]
+                }
+              ],
+              "itemLevel": 82,
+              "rarity": "rare"
+            },
+            "kind": "demon-magus-ordinary-item",
+            "origin": "native-workbench",
+            "schema": 1,
+            "scope": "ordinary"
+          },
+          "set": 0,
+          "slot": "helmet"
+        },
+        {
+          "item": {
+            "dataset": "poe2-1.0.0.4-native-seed-v1",
+            "item": {
+              "base": "Metadata/Items/Armours/BodyArmours/FourBodyInt8Endgame",
+              "explicits": [
+                {
+                  "id": "mod:LocalIncreasedEnergyShield11",
+                  "rolls": [
+                    96
+                  ]
+                },
+                {
+                  "id": "mod:LocalIncreasedEnergyShieldPercent8",
+                  "rolls": [
+                    110
+                  ]
+                },
+                {
+                  "id": "mod:IncreasedSpirit8",
+                  "rolls": [
+                    61
+                  ]
+                },
+                {
+                  "id": "mod:FireResist8",
+                  "rolls": [
+                    45
+                  ]
+                },
+                {
+                  "id": "mod:LightningResist8",
+                  "rolls": [
+                    45
+                  ]
+                },
+                {
+                  "id": "mod:ChaosResist6",
+                  "rolls": [
+                    27
+                  ]
+                }
+              ],
+              "itemLevel": 82,
+              "rarity": "rare"
+            },
+            "kind": "demon-magus-ordinary-item",
+            "origin": "native-workbench",
+            "schema": 1,
+            "scope": "ordinary"
+          },
+          "set": 0,
+          "slot": "body"
+        },
+        {
+          "item": {
+            "dataset": "poe2-1.0.0.4-native-seed-v1",
+            "item": {
+              "base": "Metadata/Items/Armours/Gloves/FourGlovesInt6Endgame",
+              "explicits": [
+                {
+                  "id": "mod:LocalIncreasedEnergyShield7",
+                  "rolls": [
+                    60
+                  ]
+                },
+                {
+                  "id": "mod:LocalIncreasedEnergyShieldPercent7_",
+                  "rolls": [
+                    100
+                  ]
+                },
+                {
+                  "id": "mod:LocalIncreasedEnergyShieldAndLife6",
+                  "rolls": [
+                    42,
+                    49
+                  ]
+                },
+                {
+                  "id": "mod:ColdResist8",
+                  "rolls": [
+                    45
+                  ]
+                },
+                {
+                  "id": "mod:LightningResist8",
+                  "rolls": [
+                    45
+                  ]
+                },
+                {
+                  "id": "mod:ChaosResist6",
+                  "rolls": [
+                    27
+                  ]
+                }
+              ],
+              "itemLevel": 82,
+              "rarity": "rare"
+            },
+            "kind": "demon-magus-ordinary-item",
+            "origin": "native-workbench",
+            "schema": 1,
+            "scope": "ordinary"
+          },
+          "set": 0,
+          "slot": "gloves"
+        },
+        {
+          "item": {
+            "dataset": "poe2-1.0.0.4-native-seed-v1",
+            "item": {
+              "base": "Metadata/Items/Belts/FourBelt10",
+              "explicits": [
+                {
+                  "id": "mod:IncreasedLife10",
+                  "rolls": [
+                    179
+                  ]
+                },
+                {
+                  "id": "mod:FireResist8",
+                  "rolls": [
+                    45
+                  ]
+                },
+                {
+                  "id": "mod:ColdResist8",
+                  "rolls": [
+                    45
+                  ]
+                },
+                {
+                  "id": "mod:LightningResist8",
+                  "rolls": [
+                    45
+                  ]
+                }
+              ],
+              "itemLevel": 82,
+              "rarity": "rare"
+            },
+            "kind": "demon-magus-ordinary-item",
+            "origin": "native-workbench",
+            "schema": 1,
+            "scope": "ordinary"
+          },
+          "set": 0,
+          "slot": "belt"
+        },
+        {
+          "item": {
+            "dataset": "poe2-1.0.0.4-native-seed-v1",
+            "item": {
+              "base": "Metadata/Items/Amulets/FourAmulet6",
+              "explicits": [
+                {
+                  "id": "mod:IncreasedEnergyShield10",
+                  "rolls": [
+                    89
+                  ]
+                },
+                {
+                  "id": "mod:IncreasedEnergyShieldPercent7",
+                  "rolls": [
+                    50
+                  ]
+                },
+                {
+                  "id": "mod:IncreasedSpirit5",
+                  "rolls": [
+                    50
+                  ]
+                },
+                {
+                  "id": "mod:GlobalMinionSpellSkillGemLevel3",
+                  "rolls": [
+                    3
+                  ]
+                },
+                {
+                  "id": "mod:DamageTakenGainedAsLife5",
+                  "rolls": [
+                    24
+                  ]
+                },
+                {
+                  "id": "mod:ChaosResist6",
+                  "rolls": [
+                    27
+                  ]
+                }
+              ],
+              "itemLevel": 82,
+              "rarity": "rare"
+            },
+            "kind": "demon-magus-ordinary-item",
+            "origin": "native-workbench",
+            "schema": 1,
+            "scope": "ordinary"
+          },
+          "set": 0,
+          "slot": "amulet"
+        },
+        {
+          "item": {
+            "dataset": "poe2-1.0.0.4-native-seed-v1",
+            "item": {
+              "base": "Metadata/Items/Rings/FourRing6",
+              "explicits": [
+                {
+                  "id": "mod:IncreasedLife8",
+                  "rolls": [
+                    139
+                  ]
+                },
+                {
+                  "id": "mod:FireResist8",
+                  "rolls": [
+                    45
+                  ]
+                },
+                {
+                  "id": "mod:LightningResist8",
+                  "rolls": [
+                    45
+                  ]
+                },
+                {
+                  "id": "mod:ChaosResist6",
+                  "rolls": [
+                    27
+                  ]
+                }
+              ],
+              "itemLevel": 82,
+              "rarity": "rare"
+            },
+            "kind": "demon-magus-ordinary-item",
+            "origin": "native-workbench",
+            "schema": 1,
+            "scope": "ordinary"
+          },
+          "set": 0,
+          "slot": "ringLeft"
+        },
+        {
+          "item": {
+            "dataset": "poe2-1.0.0.4-native-seed-v1",
+            "item": {
+              "base": "Metadata/Items/Rings/FourRing6",
+              "explicits": [
+                {
+                  "id": "mod:IncreasedLife8",
+                  "rolls": [
+                    139
+                  ]
+                },
+                {
+                  "id": "mod:ColdResist8",
+                  "rolls": [
+                    45
+                  ]
+                },
+                {
+                  "id": "mod:ChaosResist6",
+                  "rolls": [
+                    27
+                  ]
+                },
+                {
+                  "id": "mod:CastSpeedJewellery5",
+                  "rolls": [
+                    20
+                  ]
+                }
+              ],
+              "itemLevel": 82,
+              "rarity": "rare"
+            },
+            "kind": "demon-magus-ordinary-item",
+            "origin": "native-workbench",
+            "schema": 1,
+            "scope": "ordinary"
+          },
+          "set": 0,
+          "slot": "ringRight"
+        },
+        {
+          "item": {
+            "dataset": "poe2-1.0.0.4-native-seed-v1",
+            "item": {
+              "base": "Metadata/Items/Weapons/OneHandWeapons/Wands/FourWand4",
+              "explicits": [
+                {
+                  "id": "mod:GlobalColdSpellGemsLevelWeaponPrefix4",
+                  "rolls": [
+                    4
+                  ]
+                },
+                {
+                  "id": "mod:MoreSpellDamageOnWeapon8",
+                  "rolls": [
+                    57
+                  ]
+                },
+                {
+                  "id": "mod:SpellDamageGainedAsCold6",
+                  "rolls": [
+                    30
+                  ]
+                },
+                {
+                  "id": "mod:IncreasedCastSpeed7",
+                  "rolls": [
+                    30
+                  ]
+                }
+              ],
+              "itemLevel": 82,
+              "rarity": "rare"
+            },
+            "kind": "demon-magus-ordinary-item",
+            "origin": "native-workbench",
+            "schema": 1,
+            "scope": "ordinary"
+          },
+          "set": 1,
+          "slot": "mainHand"
+        },
+        {
+          "item": {
+            "dataset": "poe2-1.0.0.4-native-seed-v1",
+            "item": {
+              "base": "Metadata/Items/Weapons/OneHandWeapons/Sceptres/FourSceptre8",
+              "explicits": [
+                {
+                  "id": "mod:GlobalMinionSpellSkillGemLevelWeaponPrefix4",
+                  "rolls": [
+                    4
+                  ]
+                },
+                {
+                  "id": "mod:LocalIncreasedSpiritPercent8",
+                  "rolls": [
+                    65
+                  ]
+                },
+                {
+                  "id": "mod:LocalIncreasedSpiritAndMana7",
+                  "rolls": [
+                    38,
+                    45
+                  ]
+                },
+                {
+                  "id": "mod:MinionLife6",
+                  "rolls": [
+                    50
+                  ]
+                },
+                {
+                  "id": "mod:NearbyAlliesAllResistances6",
+                  "rolls": [
+                    18
+                  ]
+                },
+                {
+                  "id": "mod:NearbyAlliesLifeRegeneration10",
+                  "rolls": [
+                    1980
+                  ]
+                }
+              ],
+              "itemLevel": 82,
+              "rarity": "rare"
+            },
+            "kind": "demon-magus-ordinary-item",
+            "origin": "native-workbench",
+            "schema": 1,
+            "scope": "ordinary"
+          },
+          "set": 1,
+          "slot": "offHand"
+        }
+      ],
+      "schema": 7,
+      "scope_attributes": null,
+      "spirit_plan": [
+        {
+          "count": 12,
+          "gem": "Metadata/Items/Gems/SkillGemSkeletalBrute",
+          "set": 1
+        }
+      ],
+      "swap_gear": null,
+      "weapon_scope": null,
+      "weapon_view": 1
+    }
+  },
+  "schema": 5,
+  "tree_revision": "73854d1d3484e99dac5a4f82f3b6e0ab9ee45c18"
+}

@@ -86,7 +86,8 @@ fn character_stats_are_independent_of_build_and_slot_count() {
                         unassigned: 0,
                         ordinary: &[],
                         campaign,
-                        gear: &gear,
+                        mana_from_one_sixth_of_life: false,
+                        gear: calc::skill_system::GearContext::from_recorded(&gear),
                     })
                     .unwrap_or_else(|e| {
                         panic!("{class} level {level:?} Set {set}, {n} slots: {e}")

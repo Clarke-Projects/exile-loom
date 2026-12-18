@@ -6,6 +6,7 @@ rust-version.workspace = true
 
 [dependencies]
 filters = { path = "../filters" }
+app-core = { path = "../app-core" }
 builds = { path = "../builds" }
 calc = { path = "../calc" }
 catalog = { path = "../catalog" }

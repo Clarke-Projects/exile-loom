@@ -35,10 +35,10 @@ Port the single-file web planner (`My build/DemonMagus_BuildPlanner.html`, 2.1 M
 | *(crafted/implicit/enchant mods)* | `special-mods.sqlite` | 1 | not faked as prefixes | DATA_CONTRACTS |
 | DB: skill gems | `skill-gems.sqlite` | 1 | levels/quality/reqs/tags; minion templates → `minions.sqlite` | DATA_CONTRACTS |
 | DB: support gems | `support-gems.sqlite` | 1 | categories/restrictions | DATA_CONTRACTS |
-| DB: passive tree — **stat** nodes | `tree-small.sqlite` (+ `tree-graph.sqlite`) | 1 | derives from source traits, not drawn size | DATA_CONTRACTS |
-| DB: passive tree — **medium** nodes | `tree-notables.sqlite` | 1 | isNotable = 1,326 | DATA_CONTRACTS |
-| DB: passive tree — **big** nodes | `tree-keystones.sqlite` | 1 | isKeystone = 38 | DATA_CONTRACTS |
-| *(mastery / jewel / starts)* | `tree-special.sqlite` | 1 | flags may overlap; no double-count | DATA_CONTRACTS |
+| DB: passive tree — **stat** nodes | `tree-graph.sqlite`; derived `passives/attributes.sqlite` and `passives/small.sqlite` | 1 | derives from source traits, not drawn size | DATA_CONTRACTS |
+| DB: passive tree — **medium** nodes | `tree-graph.sqlite`; derived `passives/notables.sqlite` | 1 | 1,325 notable-class rows; 1,326 source notable flags | DATA_CONTRACTS |
+| DB: passive tree — **big** nodes | `tree-graph.sqlite`; derived `passives/keystones.sqlite` | 1 | keystone trait, not display size | DATA_CONTRACTS |
+| *(mastery / jewel / starts)* | `tree-graph.sqlite`; derived `passives/special.sqlite` | 1 | flags may overlap; no double-count | DATA_CONTRACTS |
 | DB: per-class layouts | `classes/<class-id>.sqlite` (×12) | 1 | overlay (attrs/start/ascendancy), **not** copied graph | DATA_CONTRACTS |
 | *(base↔affix pools)* | `item-pools.sqlite` | 1 | 2,114 bases × 102,627 pool-mods, ilvl gates | DATA_CONTRACTS |
 | *(campaign / socketables / filter vocab / provenance)* | `rewards` · `augments` · `filter-vocabulary` · `provenance` | 1 | field-level source links; tombstones | DATA_CONTRACTS |
@@ -79,7 +79,7 @@ Source-of-truth (measured, checksum-pinned — see DATA_CONTRACTS "local anchors
 
 **Owner's 8 DB asks → correct schema (refinements A–D from Phase-0, now implemented):**
 - *"affixes" + "suffixes"* → **`prefixes.sqlite` + `suffixes.sqlite`** (an affix *is* a prefix or suffix — `generation`; a combined Affixes search view is provided). Crafted/implicit/enchant mods → `special-mods.sqlite`, never faked as prefixes.
-- *"passive tree: stat / medium / big"* → **`tree-small` / `tree-notables` / `tree-keystones`** (classification derives from **source traits**, not drawn size: stat+attribute → small, notable → medium, keystone → big). Topology lives once in `tree-graph.sqlite`; no edge copies. Mastery/jewel/starts → `tree-special.sqlite`.
+- *"passive tree: stat / medium / big"* → **one canonical `tree-graph.sqlite`** and derived `passives/{attributes,small,notables,keystones,special}.sqlite` presentation partitions. Source traits, not drawn size, determine classification; topology and legal allocations come from the canonical graph, not the derived partitions.
 - *"each player class regarding layouts"* → **`classes/<class-id>.sqlite` overlay** (base attrs, start, ascendancy nodes, per-class overrides) — the tree is **one shared graph**, not 12 copies.
 - *Added (owner's list omitted):* **`item-pools.sqlite`** (which affixes roll on which base, with ilvl gates — the backbone of best-in-slot), **`minions.sqlite`**, **`rewards`/`augments`/`filter-vocabulary`/`provenance`**.
 
@@ -101,7 +101,7 @@ Owner asked for **stats · damage · minions · "and so on"**. HAL's `calc` cove
 | `ailments` | freeze build-up, chill, shatter, armour-break | no fabricated target/behaviour |
 | `validation` / `diff` | equip legality, gem/support restrictions, deterministic deltas | exact source coverage |
 
-**Golden-test parity (the trust core):** the web planner's verified numbers are fixture tests the Rust calc must reproduce — Entangle Fissure **25,195.15** @ eff-L28 · **149.08** Mana/s · **249/147/102** Spirit · sustain **9,517.20** · Physical Mastery **11,619.56** · spell-crit **12,390.68** · Raxx ref **64,646.20** · L21 current **2,825.82**. *Status: `calc` covers the reviewed Entangle fixture; `calc::minions` is new; full stats layer still partial (see §7 gap #7).*
+**Golden-test parity (the trust core):** the web planner's verified numbers are fixture tests the Rust calc must reproduce — Entangle Fissure **25,195.15** @ eff-L28 · **149.08** Mana/s · **249/147/102** Spirit · sustain **9,517.20** · Physical Mastery **11,619.56** · spell-crit **12,390.68** · Raxx ref **64,646.20** · L21 current **2,825.82**. *These values are regression fixtures, not a second calculator for Demon Magus. Shared skill projections select checked mechanics by skill/action data; availability varies by mechanic. The Entangle freeze/chill evidence panel is a separate observed-plan preview limited to verified modifier sources; it does not calculate enemy thresholds, freeze success, uptime or sustained damage. Full stats and ailment coverage remain partial (see §7 gap #7).*
 
 ---
 

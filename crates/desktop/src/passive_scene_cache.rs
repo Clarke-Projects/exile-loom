@@ -1056,6 +1056,7 @@ mod edge_tests {
             ascendancy: None,
         };
         let data = Tree {
+            class_ascendancies: Default::default(),
             nodes: vec![
                 node("a", EDGE_WORLD - 200., 180. / EDGE_REFERENCE_Z),
                 node("b", EDGE_WORLD + 300., 220. / EDGE_REFERENCE_Z),

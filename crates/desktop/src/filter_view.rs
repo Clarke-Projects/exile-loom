@@ -9,6 +9,7 @@ use std::{
     io::Read,
     path::Path,
     rc::Rc,
+    sync::{Arc, mpsc},
 };
 
 const BEGIN: &str = "# BEGIN NATIVE BUILD TARGETS";
@@ -141,26 +142,41 @@ fn count_fmt(all: &[filters::Diagnostic]) -> (usize, usize) {
     let errors = all.iter().filter(|d| d.severity == Severity::Error).count();
     (errors, all.len() - errors)
 }
-fn lint(text: &str, names: &BTreeSet<String>, info: &gtk::Label, log: &gtk::TextView) -> bool {
+struct LintReport {
+    summary: String,
+    details: String,
+    valid: bool,
+}
+
+impl LintReport {
+    fn show(&self, info: &gtk::Label, log: &gtk::TextView) {
+        info.set_text(&self.summary);
+        log.buffer().set_text(&self.details);
+    }
+}
+
+fn inspect_filter(text: &str, names: &BTreeSet<String>) -> LintReport {
     if text.trim().is_empty() {
-        info.set_text("No filter rules entered.");
-        log.buffer()
-            .set_text("Nothing to check yet. Open a filter, add build bases, or type a rule.");
-        return false;
+        return LintReport {
+            summary: "No filter rules entered.".into(),
+            details: "Nothing to check yet. Open a filter, add build bases, or type a rule.".into(),
+            valid: false,
+        };
     }
     if text.len() > MAX_BYTES {
-        info.set_text("Filter exceeds the 2 MB local editor limit.");
-        log.buffer()
-            .set_text("No diagnostics generated for an oversized filter.");
-        return false;
+        return LintReport {
+            summary: "Filter exceeds the 2 MB local editor limit.".into(),
+            details: "No diagnostics generated for an oversized filter.".into(),
+            valid: false,
+        };
     }
     let document = Document::parse(text);
     let all = document.lint(|n| names.contains(n));
     let (errors, warnings) = count_fmt(&all);
-    info.set_text(&format!(
+    let summary = format!(
         "{} rules · {errors} errors · {warnings} warnings. A local lint is not game validation.",
         document.blocks().len()
-    ));
+    );
     let mut grouped: BTreeMap<&str, Vec<usize>> = BTreeMap::new();
     for x in all.iter().filter(|d| d.severity == Severity::Warning) {
         grouped.entry(x.message.as_str()).or_default().push(x.line);
@@ -185,14 +201,24 @@ fn lint(text: &str, names: &BTreeSet<String>, info: &gtk::Label, log: &gtk::Text
         };
         lines.push(format!("Warning · lines {loc}{more}: {m}"));
     }
-    if lines.is_empty() {
-        log.buffer()
-            .set_text("No local diagnostics. Verify the filter in game before using it.");
+    let details = if lines.is_empty() {
+        "No local diagnostics. Verify the filter in game before using it.".into()
     } else {
-        log.buffer().set_text(&lines.join("\n"));
+        lines.join("\n")
+    };
+    LintReport {
+        summary,
+        details,
+        valid: errors == 0,
     }
-    errors == 0
 }
+
+fn lint(text: &str, names: &BTreeSet<String>, info: &gtk::Label, log: &gtk::TextView) -> bool {
+    let report = inspect_filter(text, names);
+    report.show(info, log);
+    report.valid
+}
+
 fn buffer_text(v: &gtk::TextView) -> String {
     let b = v.buffer();
     b.text(&b.start_iter(), &b.end_iter(), true).to_string()
@@ -227,7 +253,14 @@ pub fn page(win: &gtk::ApplicationWindow, release: &Path, active: Active) -> gtk
     page.append(&note);
     let status = label("");
     status.add_css_class("planner-note");
-    page.append(&status);
+    status.set_widget_name("filter-load-status");
+    let status_row = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+    let load_spinner = gtk::Spinner::new();
+    load_spinner.set_widget_name("filter-loading-spinner");
+    load_spinner.set_visible(false);
+    status_row.append(&load_spinner);
+    status_row.append(&status);
+    page.append(&status_row);
     let editor = gtk::TextView::builder()
         .monospace(true)
         .left_margin(10)
@@ -368,34 +401,110 @@ pub fn page(win: &gtk::ApplicationWindow, release: &Path, active: Active) -> gtk
     }
     page.append(&root_tabs);
     {
-        let (w, e, n, s, set, d, o, l, info) = (
-            win.downgrade(),
+        let w = win.downgrade();
+        let names = Arc::new(names.as_ref().clone());
+        let progress = load_spinner.clone();
+        let (editor, status, set, dirty, original, log, note, bar, tabs) = (
             editor.clone(),
-            names.clone(),
             status.clone(),
             set.clone(),
             dirty.clone(),
             original.clone(),
             log.clone(),
             note.clone(),
+            bar.clone(),
+            root_tabs.clone(),
         );
+        let choosing = Rc::new(Cell::new(false));
         open.connect_clicked(move |_| {
-            if d.get(){s.set_text("Export or revert your edits before opening another filter.");return;}
-            let Some(w)=w.upgrade() else{return};
-            let (n,s,set,o,l,info,e,d)=(n.clone(),s.clone(),set.clone(),o.clone(),l.clone(),info.clone(),e.clone(),d.clone());
-            dialog("Open a local loot filter").open(Some(&w),None::<&gtk::gio::Cancellable>,move |result| match result {
-                Ok(f)=>match f.path().ok_or_else(||"Select a local file.".into()).and_then(|p| read_local(&p).map(|t|(p,t))){
-                    Ok((p,t))=>{
-                        if d.get(){s.set_text("New edits were made while the picker was open. Export or revert them first.");return;}
-                        set(&t,false);*o.borrow_mut()=t.clone();
-                        info.set_text(&format!("Opened {} · source is not modified.",p.file_name().unwrap_or_default().to_string_lossy()));
-                        lint(&t,&n,&s,&l);e.grab_focus();
-                    },
-                    Err(error)=>s.set_text(&error.to_string()),
+            if dirty.get() {
+                status.set_text("Export or revert your edits before opening another filter.");
+                return;
+            }
+            if choosing.replace(true) {
+                return;
+            }
+            let Some(parent) = w.upgrade() else {
+                choosing.set(false);
+                return;
+            };
+            let (names, progress, editor, status, set, dirty, original, log, note, bar, tabs, choosing) = (
+                names.clone(), progress.clone(), editor.clone(), status.clone(), set.clone(),
+                dirty.clone(), original.clone(), log.clone(), note.clone(), bar.clone(), tabs.clone(),
+                choosing.clone()
+            );
+            dialog("Open a local loot filter").open(
+                Some(&parent), None::<&gtk::gio::Cancellable>, move |result| {
+                    choosing.set(false);
+                    let path = match result {
+                        Ok(file) => match file.path() {
+                            Some(path) => path,
+                            None => {
+                                status.set_text("Select a local file.");
+                                return;
+                            }
+                        },
+                        Err(e) if e.matches(gtk::DialogError::Dismissed) => return,
+                        Err(e) => {
+                            status.set_text(&e.to_string());
+                            return;
+                        }
+                    };
+                    if dirty.get() {
+                        status.set_text("New edits were made while the picker was open. Export or revert them first.");
+                        return;
+                    }
+                    let filename = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
+                    status.set_text(&format!("Loading {filename} · checking filter rules…"));
+                    progress.set_visible(true);
+                    progress.start();
+                    bar.set_sensitive(false);
+                    tabs.set_sensitive(false);
+                    let (send, receive) = mpsc::sync_channel(1);
+                    let worker = std::thread::Builder::new().name("loot-filter-load".into()).spawn(move || {
+                        let outcome = read_local(&path)
+                            .map(|text| {
+                                let report = inspect_filter(&text, &names);
+                                (text, report)
+                            })
+                            .map_err(|error| error.to_string());
+                        let _ = send.send(outcome);
+                    });
+                    let done = move |result: Result<(String, LintReport), String>| {
+                        progress.stop();
+                        progress.set_visible(false);
+                        bar.set_sensitive(true);
+                        tabs.set_sensitive(true);
+                        match result {
+                            Ok((text, report)) => {
+                                set(&text, false);
+                                *original.borrow_mut() = text;
+                                note.set_text(&format!("Opened {filename} · source is not modified."));
+                                report.show(&status, &log);
+                                editor.grab_focus();
+                            }
+                            Err(error) => status.set_text(&error),
+                        }
+                    };
+                    if let Err(error) = worker {
+                        done(Err(format!("Could not start filter loading: {error}")));
+                        return;
+                    }
+                    let mut done = Some(done);
+                    gtk::glib::timeout_add_local(std::time::Duration::from_millis(32), move || {
+                        use gtk::glib::ControlFlow;
+                        let outcome = match receive.try_recv() {
+                            Ok(outcome) => outcome,
+                            Err(mpsc::TryRecvError::Empty) => return ControlFlow::Continue,
+                            Err(mpsc::TryRecvError::Disconnected) => Err("Filter loading did not complete.".into()),
+                        };
+                        if let Some(done) = done.take() {
+                            done(outcome);
+                        }
+                        ControlFlow::Break
+                    });
                 },
-                Err(e) if e.matches(gtk::DialogError::Dismissed)=>{},
-                Err(e)=>s.set_text(&e.to_string())
-            });
+            );
         });
     }
     {

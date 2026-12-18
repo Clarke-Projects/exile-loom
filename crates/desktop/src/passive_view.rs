@@ -7,6 +7,8 @@ pub(super) use passive_hub::HubAccess;
 pub(crate) use passive_hub::profile_portrait;
 #[path = "passive_scene_cache.rs"]
 mod passive_scene_cache;
+#[path = "passive_variant_view.rs"]
+mod passive_variant_view;
 use passive_scene_cache::{
     OverviewCache, Palette, Spatial, SpriteCache, SpritePlacement, TreeCanvas, WorldTileCache,
     frame_texture, world_rect,
@@ -106,6 +108,7 @@ struct Detail {
     start: bool,
     special_unlock: bool,
     generic_attribute: bool,
+    variants: Option<Vec<passive_variant_view::Effect>>,
 }
 struct Art {
     images: BTreeMap<&'static str, Pix>,
@@ -319,6 +322,7 @@ fn detail(n: &Node, art: &Art, bld_class: &str, raw: &Value) -> Detail {
         start,
         special_unlock: raw.get("unlockConstraint").is_some_and(|v| !v.is_null()),
         generic_attribute: raw["isGenericAttribute"] == true,
+        variants: passive_variant_view::effects(raw),
     }
 }
 fn perf_draw<R>(draw: impl FnOnce() -> R) -> R {
@@ -539,7 +543,11 @@ fn project_layout(data: Tree, active: Option<&str>, centers: &mut BTreeMap<u64, 
         .into_iter()
         .filter_map(|(a, b)| Some((remap[a]?, remap[b]?)))
         .collect();
-    Tree { nodes, edges }
+    Tree {
+        nodes,
+        edges,
+        class_ascendancies: data.class_ascendancies,
+    }
 }
 #[cfg(test)]
 pub fn page_editable(release: &Path, build: &Value, edit: Option<PassiveEdit>) -> gtk::Box {
@@ -615,6 +623,29 @@ fn page_inner(
         active_ascendancy.as_deref(),
         &mut centers,
     ));
+    // Overview reads only the explicit selections from this save's verified
+    // normal route. Scoped weapon workspaces have a separate point contract.
+    let overview_variants = inline
+        .then(|| {
+            let access = access.as_ref()?;
+            let (_, doc) = access.store.load_route(access.build.id).ok()??;
+            let state = RouteState::from_json(&doc).ok()?;
+            if state.ascendancy_variants.is_empty()
+                || access
+                    .store
+                    .load_workspace(access.build.id, release)
+                    .ok()?
+                    .is_some_and(|(_, w)| w.weapon_scope.is_some())
+            {
+                return None;
+            }
+            catalog::verify(release).ok()?;
+            let graph =
+                RouteGraph::with_ascendancy(&data, class, active_ascendancy.as_deref()?).ok()?;
+            Some(graph.selected_ascendancy_effects(&state).ok()?.clone())
+        })
+        .flatten()
+        .unwrap_or_default();
     let art = PINNED_ART.with(Clone::clone);
     let hub = passive_hub::Hub::new(&art, release, class, active_ascendancy.as_deref(), access)
         .map_err(|e| {
@@ -762,7 +793,7 @@ fn page_inner(
     // move the RouteState JSON through a file dialog, fail-closed.
     let reset_btn = gtk::Button::with_label("Reset this tree");
     reset_btn.set_tooltip_text(Some(
-        "Clear all allocations and attribute choices. Marks and the planning budget stay; Undo restores the plan (Ctrl+Z).",
+        "Clear all allocations and passive choices. Marks and the planning budget stay; Undo restores the plan (Ctrl+Z).",
     ));
     reset_btn.set_widget_name("passive-reset-tree");
     reset_btn.set_sensitive(false);
@@ -1053,6 +1084,7 @@ fn page_inner(
     let attr = gtk::Button::with_label("Save attribute choice");
     attrs.set_visible(false);
     attr.set_visible(false);
+    let variants = passive_variant_view::Panel::new();
     if edit.is_some() {
         side.append(&spend);
         side.append(&mark_btn);
@@ -1060,6 +1092,7 @@ fn page_inner(
         side.append(&routes_scroll);
         side.append(&attrs);
         side.append(&attr);
+        side.append(&variants.widget);
         side.append(&route_message);
     }
     let result_status = label("");
@@ -1742,6 +1775,7 @@ fn page_inner(
         let notice = route_message.downgrade();
         let attr_picker = attrs.downgrade();
         let attr_apply = attr.downgrade();
+        let present_variants = variants.presenter();
         Rc::new(move |i, focus| {
             let ids = ids.borrow();
             let n = &data.nodes[i];
@@ -1774,7 +1808,31 @@ fn page_inner(
             if !d.text.is_empty() {
                 tags.push(d.text.clone());
             }
+            if on
+                && let Some(id) = overview_variants.get(&n.id)
+                && let Some(option) = d
+                    .variants
+                    .as_ref()
+                    .and_then(|v| v.iter().find(|o| o.id == *id))
+            {
+                tags.push(format!("Selected effect #{id}\n{}", option.text));
+            }
             stats.set_text(&tags.join("\n"));
+            let (options, selected) = edit.as_ref().map_or((None, None), |(g, state)| {
+                let options = d.variants.as_deref().filter(|o| {
+                    g.ascendancy_effect_options(&n.id)
+                        .is_some_and(|owned| passive_variant_view::matches(o, owned))
+                });
+                let selected = if options.is_some() && on {
+                    g.selected_ascendancy_effects(&state.borrow())
+                        .ok()
+                        .and_then(|choices| choices.get(&n.id).copied())
+                } else {
+                    None
+                };
+                (options, selected)
+            });
+            present_variants(options, selected, on);
             if let Some(((g, state), b)) = edit.as_ref().zip(action.upgrade()) {
                 if let (Some(p), Some(apply)) = (attr_picker.upgrade(), attr_apply.upgrade()) {
                     let possible = on && g.attribute_point_value(&n.id).is_some();
@@ -2434,7 +2492,7 @@ fn page_inner(
         }
         {
             // Reset this tree (HTML tree.js:1362): allocations, ascendancy
-            // allocations and attribute choices are cleared; marks and the
+            // allocations and passive choices are cleared; marks and the
             // planning budget stay. Recorded like every other commit, so
             // Ctrl+Z restores the plan ("Current plan reset. Undo is
             // available." is the HTML notice).
@@ -2445,10 +2503,8 @@ fn page_inner(
                     let current = state.borrow();
                     RouteState {
                         budget: current.budget,
-                        allocated: BTreeSet::new(),
-                        ascendancy: BTreeSet::new(),
                         marks: current.marks.clone(),
-                        attributes: BTreeMap::new(),
+                        ..RouteState::default()
                     }
                 };
                 sync(Ok(reset));
@@ -2608,6 +2664,29 @@ fn page_inner(
                     let next = g.set_attribute(&state.borrow(), &data.nodes[i].id, choice);
                     sync(next);
                 }
+            });
+        }
+        for (button, clear) in [(&variants.save, false), (&variants.clear, true)] {
+            let (g, state, sync, picked, data, pending) = (
+                g.clone(),
+                state.clone(),
+                sync.clone(),
+                picked.clone(),
+                data.clone(),
+                variants.pending.clone(),
+            );
+            button.connect_clicked(move |button| {
+                if !button.is_sensitive() || !button.is_visible() {
+                    return;
+                }
+                let Some(i) = picked.get() else { return };
+                let result = if clear {
+                    g.set_ascendancy_effect(&state.borrow(), &data.nodes[i].id, None)
+                } else {
+                    let Some(effect) = pending.get() else { return };
+                    g.set_ascendancy_effect(&state.borrow(), &data.nodes[i].id, Some(effect))
+                };
+                sync(result);
             });
         }
         let picked = picked.clone();
@@ -2959,9 +3038,8 @@ mod tests {
         let state = RouteState {
             budget: Some(3),
             allocated: BTreeSet::from(["44871".to_string()]),
-            ascendancy: BTreeSet::new(),
             marks: BTreeSet::from(["44871".to_string()]),
-            attributes: BTreeMap::new(),
+            ..RouteState::default()
         };
         let bytes = serde_json::to_vec(&state.to_json()).unwrap();
         let back = parse_route_import(&bytes).unwrap();
@@ -3680,6 +3758,204 @@ mod gtk_tests {
     }
 
     #[test]
+    #[ignore = "requires an isolated native Wayland GTK display and pinned catalog"]
+    fn native_ascendancy_choice_edit_reopen_overview_and_refund() {
+        gtk::init().unwrap();
+        let db = catalog::default_release();
+        let graph =
+            RouteGraph::with_ascendancy(&catalog::tree(&db).unwrap(), "Ranger", "Ranger3").unwrap();
+        let temp = std::env::temp_dir().join(format!(
+            "exile-native-ascendancy-choice-{}",
+            std::process::id()
+        ));
+        std::fs::create_dir(&temp).unwrap();
+        let file = temp.join("builds.sqlite");
+        let store = Rc::new(builds::Store::open(&file).unwrap());
+        let build = store
+            .create("Native choice QA", "Ranger", "Pathfinder", false)
+            .unwrap();
+        let other = store
+            .create("Native choice QA", "Ranger", "Pathfinder", false)
+            .unwrap();
+        let entry = graph.toggle(&RouteState::default(), "49503").unwrap();
+        assert_eq!(
+            store
+                .save_route_at(build.id, 0, &entry.to_json(), &db)
+                .unwrap(),
+            1
+        );
+        assert_eq!(
+            store
+                .save_route_at(other.id, 0, &entry.to_json(), &db)
+                .unwrap(),
+            1
+        );
+        store.select(other.id).unwrap();
+
+        let open = |store: Rc<builds::Store>, inline: bool| {
+            let mut model = build.model(calc::planned());
+            store.overlay_passives(&build, &db, &mut model).unwrap();
+            let view = if inline {
+                overview_preview(
+                    &db,
+                    &model,
+                    Some(HubAccess {
+                        store: store.clone(),
+                        build: build.clone(),
+                        changed: Rc::new(|_| {}),
+                    }),
+                )
+            } else {
+                let (rev, state) = store.passive_plan(&build, &db, &model).unwrap();
+                let revision = Cell::new(rev);
+                let (db, id) = (db.clone(), build.id);
+                page_editable(
+                    &db.clone(),
+                    &model,
+                    Some(PassiveEdit {
+                        state,
+                        save: Rc::new(move |state| {
+                            let rev = store
+                                .save_route_at(id, revision.get(), &state.to_json(), &db)
+                                .map_err(|e| e.to_string())?;
+                            revision.set(rev);
+                            Ok(())
+                        }),
+                    }),
+                )
+            };
+            let window = gtk::Window::builder()
+                .child(&view)
+                .default_width(1230)
+                .default_height(800)
+                .build();
+            crate::build_view::install_theme(&window);
+            window.present();
+            (view, window)
+        };
+        let widget = |view: &gtk::Box, name: &str| {
+            widgets(view.upcast_ref())
+                .into_iter()
+                .find(|w| w.widget_name() == name)
+                .unwrap_or_else(|| panic!("missing {name}"))
+        };
+        let pick = |view: &gtk::Box, id: &str| {
+            let search = widget(view, "passive-node-search")
+                .downcast::<gtk::SearchEntry>()
+                .unwrap();
+            search.set_text(id);
+            search.emit_by_name::<()>("search-changed", &[]);
+            search.emit_by_name::<()>("activate", &[]);
+        };
+        let button = |view: &gtk::Box, text: &str| {
+            widgets(view.upcast_ref())
+                .into_iter()
+                .find_map(|w| {
+                    w.downcast::<gtk::Button>()
+                        .ok()
+                        .filter(|b| b.label().as_deref() == Some(text))
+                })
+                .unwrap_or_else(|| panic!("missing {text}"))
+        };
+        let current = |store: &builds::Store| {
+            let (r, v) = store.load_route(build.id).unwrap().unwrap();
+            (r, RouteState::from_json(&v).unwrap())
+        };
+        let radio = |view: &gtk::Box, id: u32| {
+            widget(view, &format!("passive-variant-effect-{id}"))
+                .downcast::<gtk::CheckButton>()
+                .unwrap()
+        };
+        let (view, window) = open(store.clone(), false);
+        pick(&view, "57141");
+        assert!(widget(&view, "passive-variant-panel").is_visible());
+        assert!(!button(&view, "Save choice").is_visible());
+        let preview = widget(&view, "passive-variant-effect-38004")
+            .downcast::<gtk::Label>()
+            .unwrap();
+        assert!(
+            preview
+                .text()
+                .contains("Grants Skill: Explosive Concoction")
+        );
+        assert!(!preview.text().contains("<underline>"));
+        assert_eq!(current(&store).0, 1, "inspection does not save");
+        button(&view, "Allocate passive").emit_clicked();
+        let (rev, no_choice) = current(&store);
+        assert_eq!(rev, 2);
+        assert_eq!(graph.ascendancy_spent(&no_choice), 2);
+        assert!(
+            graph
+                .selected_ascendancy_effects(&no_choice)
+                .unwrap()
+                .is_empty()
+        );
+        assert!(!button(&view, "Save choice").is_sensitive());
+        radio(&view, 38004).set_active(true);
+        assert_eq!(current(&store).0, 2, "staging a radio option does not save");
+        button(&view, "Save choice").emit_clicked();
+        assert_eq!(
+            current(&store).1.ascendancy_variants.get("57141"),
+            Some(&38004)
+        );
+        radio(&view, 18940).set_active(true);
+        assert!(!radio(&view, 38004).is_active());
+        button(&view, "Save choice").emit_clicked();
+        let (_, chosen) = current(&store);
+        assert_eq!(
+            chosen.ascendancy_variants,
+            BTreeMap::from([("57141".into(), 18940)])
+        );
+        assert_eq!(chosen.ascendancy, no_choice.ascendancy);
+        assert_eq!(chosen.allocated, no_choice.allocated);
+        window.close();
+        drop(view);
+        drop(window);
+        drop(store);
+
+        let store = Rc::new(builds::Store::open(&file).unwrap());
+        let (preview, preview_window) = open(store.clone(), true);
+        pick(&preview, "57141");
+        let texts = widgets(preview.upcast_ref())
+            .into_iter()
+            .filter_map(|w| w.downcast::<gtk::Label>().ok())
+            .map(|w| w.text().to_string())
+            .collect::<Vec<_>>();
+        assert!(
+            texts
+                .iter()
+                .any(|t| t.contains("Selected effect #18940\nGrants Skill: Shattering Concoction"))
+        );
+        assert!(widgets(preview.upcast_ref()).iter().all(|w| !matches!(
+            w.widget_name().as_str(),
+            "passive-variant-save" | "passive-variant-clear"
+        )));
+        preview_window.close();
+
+        let (editor, second_window) = open(store.clone(), false);
+        pick(&editor, "57141");
+        assert!(radio(&editor, 18940).is_active());
+        button(&editor, "Clear choice").emit_clicked();
+        assert!(current(&store).1.ascendancy_variants.is_empty());
+        assert_eq!(graph.ascendancy_spent(&current(&store).1), 2);
+        radio(&editor, 56618).set_active(true);
+        button(&editor, "Save choice").emit_clicked();
+        button(&editor, "Refund passive").emit_clicked();
+        let (_, refunded) = current(&store);
+        assert_eq!(refunded, entry);
+        assert_eq!(
+            store.load_route(other.id).unwrap(),
+            Some((1, entry.to_json()))
+        );
+        assert_eq!(store.active().unwrap(), other.id);
+        second_window.close();
+        drop(editor);
+        drop(second_window);
+        drop(store);
+        std::fs::remove_dir_all(temp).unwrap();
+    }
+
+    #[test]
     #[ignore = "requires a local GTK display"]
     fn native_passive_reset_and_route_file_actions() {
         gtk::init().unwrap();
@@ -3820,7 +4096,15 @@ fn native_ascendancy_hub_layout_matches_the_html_anchor() {
             })
         })
         .count();
+    let identities = original.class_ascendancies.clone();
     let visual = project_layout(original, asc.as_deref(), &mut groups);
+    assert_eq!(visual.class_ascendancies, identities);
+    assert_eq!(
+        RouteGraph::with_ascendancy(&visual, "Witch", "Infernalist")
+            .unwrap()
+            .ascendancy_root(),
+        Some("32699")
+    );
     let anchor = visual.nodes.iter().find(|n| n.id == "32699").unwrap();
     assert!(anchor.x.abs() < 0.1);
     assert!((anchor.y + 1320.).abs() < 0.1);

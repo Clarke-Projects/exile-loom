@@ -78,7 +78,7 @@ def direct_table(source, indent, field):
     return block_after(source, starts[0].end() - 1) if len(starts) == 1 else None
 
 
-def coeffs(levels):
+def coeffs(levels, upper_bps=1_000_000):
     if levels is None:
         return {}
     values = {}
@@ -93,7 +93,7 @@ def coeffs(levels):
             continue
         bps = Decimal(found[0][1]) * 10000
         # Exact under the stored scale: no rounding or interpolation.
-        if bps == bps.to_integral_value() and 0 < bps <= 1_000_000 and 1 <= level <= 40:
+        if bps == bps.to_integral_value() and 0 < bps <= upper_bps and 1 <= level <= 40:
             values[level] = int(bps)
     return values
 
@@ -122,7 +122,86 @@ def po_actions(archive):
     return actions, hashes
 
 
-def reviewed_parts(body):
+DUAL_HIT_FLAG = "display_skill_hits_with_both_weapons_when_dual_wielding"
+DUAL_DAMAGE_STAT = "active_skill_damage_+%_final_while_dual_wielding"
+
+
+def verified_dual_damage(raw_sets, pos, label, part):
+    """Match component labels and data across sources; no inferred hand rule."""
+    if pos > len(raw_sets) or f'"{DUAL_HIT_FLAG}"' not in part:
+        return None
+    raw = raw_sets[pos - 1]
+    if raw.get("label") and raw["label"][1] != label:
+        return None
+    def relevant(row):
+        return {
+            s["id"]: s.get("value", 1)
+            for s in row.get("stats", [])
+            if s is not None and s.get("id") in {DUAL_HIT_FLAG, DUAL_DAMAGE_STAT}
+        }
+    flags = relevant(raw.get("static", {}))
+    if flags.get(DUAL_HIT_FLAG) != 1 or any(relevant(r) for r in raw["per_level"].values()):
+        return None
+    lua = re.findall(r'\{ "' + re.escape(DUAL_DAMAGE_STAT) + r'", (-?\d+) \}', part)
+    if len(lua) > 1:
+        return None
+    penalty = flags.get(DUAL_DAMAGE_STAT, 0)
+    if penalty != (int(lua[0]) if lua else 0) or not -100 <= penalty <= 100:
+        return None
+    return (100 + penalty) * 100
+
+
+CONVERT_PREFIX = "active_skill_base_physical_damage_%_to_convert_to_"
+CONVERT_TYPES = ("fire", "cold", "lightning", "chaos")
+CONVERT_IDS = {CONVERT_PREFIX + name: name for name in CONVERT_TYPES}
+
+
+def verified_conversion(raw_sets, pos, label, part, shared_conversion, *, additive_constants=False):
+    """Only static component-local one-step conversion proven from both inputs."""
+    if shared_conversion or pos > len(raw_sets):
+        return None
+    raw = raw_sets[pos - 1]
+    if raw.get("label") and raw["label"][1] != label:
+        return None
+    keys = CONVERSION.findall(part)
+    if not keys or any(key[1:-1] not in CONVERT_IDS for key in keys):
+        return None
+    relevant = [
+        stat for stat in raw.get("static", {}).get("stats", [])
+        if stat and CONVERSION.fullmatch('"' + stat.get("id", "") + '"')
+    ]
+    if any(stat["id"] not in CONVERT_IDS for stat in relevant):
+        return None
+    if any(
+        stat and CONVERSION.fullmatch('"' + stat.get("id", "") + '"')
+        for level in raw["per_level"].values()
+        for stat in level.get("stats", [])
+    ):
+        return None
+    lua = re.findall(r'\{ "(' + re.escape(CONVERT_PREFIX) + r'[a-z]+)", (\d+) \}', part)
+    values = {stat["id"]: stat.get("value") for stat in relevant}
+    if len(relevant) != len(values) or len(lua) != len(keys):
+        return None
+    if additive_constants:
+        # The loaded child's alternate often uses two independent PoB
+        # constant entries (e.g. 80 + 20) for one exact RePoE 100% stat.
+        if any(stat.get("type") != "constant" for stat in relevant):
+            return None
+        aggregate = {}
+        for key, amount in lua:
+            aggregate[key] = aggregate.get(key, 0) + int(amount)
+    elif len(lua) != len(values):
+        return None
+    else:
+        aggregate = {key: int(n) for key, n in lua}
+    if values != aggregate:
+        return None
+    if any(not isinstance(n, int) or not 1 <= n <= 100 for n in values.values()) or sum(values.values()) > 100:
+        return None
+    return {CONVERT_IDS[key]: n * 100 for key, n in values.items()}
+
+
+def reviewed_parts(body, raw_sets):
     statsets = direct_table(body, 1, "statSets")
     if statsets is None:
         return [], []
@@ -149,15 +228,149 @@ def reviewed_parts(body):
         if not levels:
             omitted.append(label)
             continue
-        parts.append({
+        row = {
             "label": label, "levels_bps": levels,
             "converts_damage": shared_conversion or bool(CONVERSION.search(part)),
-        })
+        }
+        conversion = verified_conversion(raw_sets, pos, label, part, shared_conversion)
+        if conversion is not None:
+            row["physical_conversion_bps"] = conversion
+        dual = verified_dual_damage(raw_sets, pos, label, part)
+        if dual is not None:
+            row["dual_each_hand_bps"] = dual
+        parts.append(row)
     return parts, omitted
 
 
-def export(catalog, archive):
+MAX_CROSSBOW_BPS = 2_000_000  # Plasma Blast's exact level-40 coefficient is 150.22×.
+
+
+def ranked_crossbow_pair(detail, gem, actions, raw_actions):
+    # The native catalog and RePoE must grant the same two IDs. Roles come from
+    # their explicit tags and manual-use flags, never spelling/suffix heuristics.
+    if "Crossbow" not in detail.get("cutting", []) or not gem:
+        return None
+    effects = detail.get("effects", [])
+    ids = {e["id"] for e in effects}
+    if len(effects) != 2 or set(gem.get("grants_skills", [])) != ids:
+        return None
+    roles = {}
+    for effect in effects:
+        key = effect["id"]
+        raw = raw_actions.get(key, {}).get("active_skill") or {}
+        types = set(effect.get("types", []))
+        if types != set(raw.get("types", [])) or key not in actions:
+            return None
+        if not {"Attack", "Hit"} <= types or types & UNMODELED_ACTION:
+            return None
+        if "CrossbowAmmoSkill" in types and "CrossbowSkill" not in types and raw.get("is_manually_casted") is True:
+            role = "load"
+        elif "CrossbowSkill" in types and "CrossbowAmmoSkill" not in types and raw.get("is_manually_casted") is False:
+            role = "fire"
+        else:
+            return None
+        _, body = actions[key]
+        declared = direct_table(body, 1, "weaponTypes") or ""
+        if {w for w, flag in WEAPON_TYPE.findall(declared) if flag == "true"} != {"Crossbow"} or role in roles:
+            return None
+        roles[role] = effect
+    if roles.keys() != {"load", "fire"}:
+        return None
+    return roles["load"], roles["fire"]
+
+
+def reviewed_loaded_parts(body, raw_sets):
+    # Child-shot RePoE rows contain explicit ranked damage multipliers, including
+    # ranks where the generated PoB export leaves baseMultiplier blank. Match all
+    # ranked values that PoB does supply; never inherit a coefficient for an
+    # explosion, beam or second projectile that lacks its own exact row.
+    sets = direct_table(body, 1, "statSets") or ""
+    primary = coeffs(direct_table(body, 1, "levels"), MAX_CROSSBOW_BPS)
+    shared = body.split("\n\tstatSets = {", 1)[0]
+    shared_conversion = bool(CONVERSION.search(shared))
+    verified, omitted = [], []
+    raw_labels = [r["label"][1] if r.get("label") else str(i) for i, r in enumerate(raw_sets, 1)]
+    for match in PART.finditer(sets):
+        pos = int(match[1])
+        part = block_after(sets, match.end() - 1)
+        title = re.search(r'^\t\t\tlabel = "([^"\\]+)",', part, re.MULTILINE)
+        if not title or pos > len(raw_sets) or title[1] != raw_labels[pos - 1]:
+            continue
+        label = title[1]
+        flags = direct_table(part, 3, "baseFlags") or ""
+        raw = raw_sets[pos - 1]
+        if NO_HIT.search(part) or not re.search(r"^\s*attack = true,", flags, re.MULTILINE):
+            continue
+        native = {}
+        for rank, record in raw["per_level"].items():
+            percent = record.get("damage_multiplier")
+            if type(percent) is int and 0 < percent * 100 <= MAX_CROSSBOW_BPS:
+                native[int(rank)] = percent * 100
+        local = coeffs(direct_table(part, 3, "levels"), MAX_CROSSBOW_BPS)
+        pob = {**primary, **local} if pos == 1 else local
+        if not pob or any(native.get(rank) != value for rank, value in pob.items()):
+            continue
+        # Exact missing rows stay null; an isolated hole must not erase the
+        # independently verified values on either side.
+        if len(native) < 20:
+            continue
+        levels = [native.get(rank) for rank in range(1, 41)]
+        component = {
+            "label": label, "levels_bps": levels,
+            "converts_damage": shared_conversion or bool(CONVERSION.search(part)),
+            "agreed_pob_ranks": len(pob),
+        }
+        conversion = verified_conversion(
+            raw_sets, pos, label, part, shared_conversion, additive_constants=True,
+        )
+        if conversion is not None:
+            component["physical_conversion_bps"] = conversion
+        verified.append(component)
+    supported = {part["label"] for part in verified}
+    omitted.extend(label for label in raw_labels if label not in supported)
+    return verified, omitted
+
+
+def verified_dual_only_parts(effect, body, raw_action, parts):
+    """Match the exact dual-only tag and each retained part's ranked hit and hand rule."""
+    native = raw_action.get("active_skill") or {}
+    types = set(effect.get("types", []))
+    if not {"DualWieldOnly", "Attack", "Melee", "Hit"} <= types:
+        return []
+    if types != set(native.get("types", [])) or native.get("is_manually_casted") is not True:
+        return []
+    rules = direct_table(body, 1, "skillTypes")
+    # PoB emits skillTypes as an inline table, so match the exact enum token.
+    if rules is None or not re.search(r"\[SkillType\.DualWieldOnly\] = true\b", rules):
+        return []
+    raw_sets = raw_action.get("stat_sets") or []
+    verified = []
+    for part in parts:
+        if "dual_each_hand_bps" not in part:
+            continue
+        matching = [row for row in raw_sets if row.get("label") and row["label"][1] == part["label"]]
+        if len(matching) != 1:
+            continue
+        rows = matching[0]["per_level"]
+        if not all(
+            isinstance(native_percent := rows.get(str(rank), {}).get("damage_multiplier"), int)
+            and native_percent * 100 == bps
+            for rank, bps in enumerate(part["levels_bps"], start=1)
+        ):
+            continue
+        verified.append(part)
+    return verified
+
+
+def export(catalog, archive, repoe_archive):
     actions, hashes = po_actions(archive)
+    with tarfile.open(repoe_archive, "r:gz") as src:
+        raw = read_member(src, "rep-skills.min.json")
+        gems = read_member(src, "rep-skill_gems.min.json")
+    assert hashlib.sha256(raw).hexdigest() == "39ca1cded54ea2d097faceb079451169d8ddfdbcd13c4f19d9a7c81806ad267b"
+    assert hashlib.sha256(gems).hexdigest() == "f123f38a9aad62c1836d90b57a8b0290ff047dd8169fca370e5a7618d936f1a8"
+    raw_actions = json.loads(raw)
+    raw_gems = json.loads(gems)
     db_file = catalog / "skill-gems.sqlite"
     manifest = json.loads((catalog / "manifest.json").read_text())
     source_hash = hashlib.sha256(db_file.read_bytes()).hexdigest()
@@ -171,27 +384,44 @@ def export(catalog, archive):
             if kind[0] != "released" or not kind[1].startswith("SkillGem"):
                 continue
             # One unambiguous active action. Inbuilt triggers, proxy, minion,
-            # dual-only and shapeshift contexts are not silently reclassified.
+            # shapeshift and unverified dual-only contexts are not reclassified.
             effects = []
             for effect in detail.get("effects", []):
                 types = set(effect.get("types", []))
-                if {"Attack", "Hit"} <= types and not types & UNMODELED_ACTION:
+                blocked = types & UNMODELED_ACTION
+                if {"Attack", "Hit"} <= types and (
+                    not blocked
+                    or (blocked == {"DualWieldOnly"} and detail.get("tier") and detail.get("cutting"))
+                ):
                     effects.append(effect)
-            if len(effects) != 1:
+            pair = ranked_crossbow_pair(detail, raw_gems.get(gem_id), actions, raw_actions)
+            if pair is None and (len(effects) != 1 or any("CrossbowAmmoSkill" in e.get("types", []) for e in effects)):
                 continue
-            effect = effects[0]
+            loader, effect = pair if pair is not None else (None, effects[0])
             key = effect["id"]
             if key not in actions:
                 continue
             file, body = actions[key]
+            dual_only = "DualWieldOnly" in effect.get("types", [])
             raw_weapons = direct_table(body, 1, "weaponTypes")
             if raw_weapons is None:
                 continue
             weapons = {w for w, flag in WEAPON_TYPE.findall(raw_weapons) if flag == "true"}
             supported = sorted({SUPPORTED_TYPES[w] for w in weapons & SUPPORTED_TYPES.keys()})
+            if dual_only:
+                # Model ordinary one-handed pairs, not special equip rules.
+                supported = [category for category in supported if category.startswith("One Hand ")]
             if not supported:
                 continue
-            parts, omitted = reviewed_parts(body)
+            raw_sets = raw_actions.get(key, {}).get("stat_sets") or []
+            if loader is not None:
+                parts, omitted = reviewed_loaded_parts(body, raw_sets)
+            else:
+                parts, omitted = reviewed_parts(body, raw_sets)
+            if dual_only:
+                verified = verified_dual_only_parts(effect, body, raw_actions.get(key, {}), parts)
+                omitted.extend(part["label"] for part in parts if part not in verified)
+                parts = verified
             if not parts or len({p["label"] for p in parts}) != len(parts):
                 continue
             out[gem_id] = {
@@ -199,6 +429,14 @@ def export(catalog, archive):
                 "skill_types": sorted(set(effect["types"])), "parts": parts, "omitted_parts": omitted,
                 "weapon_hint": "Select a verified main-hand weapon in the active set: " + ", ".join(supported) + ".",
             }
+            if dual_only:
+                out[gem_id]["requires_dual_wield"] = True
+                out[gem_id]["weapon_hint"] = (
+                    "Equip two verified one-handed melee weapons of the same eligible class "
+                    "in the active set: " + ", ".join(supported) + "."
+                )
+            if loader is not None:
+                out[gem_id]["ammunition_load_effect_id"] = loader["id"]
     return {
         "schema": 1, "source": "PathOfBuilding-PoE2 v0.26.0 + pinned RePoE 1.0.0.4 skills",
         "skills_sqlite_sha256": source_hash, "pob_sha256": hashes, "rows": out,
@@ -208,10 +446,11 @@ def export(catalog, archive):
 parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument("--pob-archive", type=Path, default=ROOT.parent / "My build/skill-editor/pob-skill-sources.tar.gz")
 parser.add_argument("--catalog", type=Path, default=ROOT / "data/poe2-1.0.0.4-native-seed-v1")
+parser.add_argument("--repoe-archive", type=Path, default=ROOT.parent / "My build/poe2-data/source_snapshot.tar.gz")
 parser.add_argument("--check", action="store_true")
 if __name__ == "__main__":
     args = parser.parse_args()
-    result = export(args.catalog, args.pob_archive)
+    result = export(args.catalog, args.pob_archive, args.repoe_archive)
     dest = ROOT / "crates/calc/src/weapon-attack-data.json"
     raw = json.dumps(result, sort_keys=True, ensure_ascii=False, separators=(",", ":")) + "\n"
     if args.check:
@@ -220,3 +459,7 @@ if __name__ == "__main__":
     else:
         dest.write_text(raw)
     print(f"{len(result['rows'])} exact gems · {sum(len(v['parts']) for v in result['rows'].values())} verified hit components")
+
+    print(sum("dual_each_hand_bps" in p for v in result["rows"].values() for p in v["parts"]), "independently verified both-hand components")
+
+    print(sum("physical_conversion_bps" in p for v in result["rows"].values() for p in v["parts"]), "independently verified Physical conversion components")

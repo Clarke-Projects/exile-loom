@@ -12,6 +12,7 @@ pub mod item_sockets;
 pub mod patched_skill;
 pub mod rules;
 pub mod skill_slots;
+pub mod spirit_plan;
 
 const BASE_EXTENSIONS: &str = include_str!("../../../assets/preview/draft-base-extensions.json");
 fn verified_base_properties(base: &Entry, details: &Value) -> Value {
@@ -121,23 +122,7 @@ impl<'a> Catalog<'a> {
         let (item, base, kind) = self.gear_info(id)?;
         let base_d: Value = serde_json::from_str(&base.detail).ok()?;
         let item_d: Value = serde_json::from_str(&item.detail).ok()?;
-        let slot = match slot {
-            loadout::Slot::MainHand => "main",
-            loadout::Slot::OffHand => "off",
-            loadout::Slot::Helmet => "head",
-            loadout::Slot::Body => "body",
-            loadout::Slot::Gloves => "gloves",
-            loadout::Slot::Boots => "boots",
-            loadout::Slot::Belt => "belt",
-            loadout::Slot::Amulet => "amulet",
-            loadout::Slot::RingLeft => "ring1",
-            loadout::Slot::RingRight => "ring2",
-            loadout::Slot::LifeFlask => "life",
-            loadout::Slot::ManaFlask => "mana",
-            loadout::Slot::Charm1 => "charm1",
-            loadout::Slot::Charm2 => "charm2",
-            loadout::Slot::Charm3 => "charm3",
-        };
+        let slot = slot.calculation_key();
         let external_unique = kind == ItemKind::Unique
             && item_d["currentTemplate"]["source"]
                 .as_str()
@@ -179,7 +164,7 @@ impl<'a> Catalog<'a> {
             "slot":slot,"id":item.id,"name":item.name,"baseName":base.name,
             "rarity":rarity,"category":base.category,"evidence":evidence,
             "properties":properties,"catalog_base_units":true,"requirements":base_d["requirements"],"catalog_art":item_d["art"],
-            "innate":innate,"lines":lines
+            "innate":innate,"lines":lines,"granted_skill_ids":base_d["grants"]
         });
         match kind {
             ItemKind::Unique => {
@@ -278,6 +263,10 @@ impl<'a> Catalog<'a> {
         serde_json::from_str(&entry.detail).ok()
     }
 
+    pub fn linked_skill_host(&self, id: &str) -> Option<loadout::LinkedRole> {
+        rules::linked_skill_host(&self.skill_detail(id)?)
+    }
+
     pub fn support_detail(&self, id: &str) -> Option<Value> {
         let entry = self.entry(Module::Supports, id)?;
         serde_json::from_str(&entry.detail).ok()
@@ -321,6 +310,32 @@ impl Resolver for Catalog<'_> {
         }
         None
     }
+    fn linked_skill_role(
+        &self,
+        parent: &GemSpec,
+        child: &GemSpec,
+        level: u8,
+    ) -> Option<loadout::LinkedRole> {
+        if parent.kind != GemKind::Skill
+            || child.kind != GemKind::Skill
+            || level < self.planned_gem_minimum(&child.id)?
+            || level > 20
+        {
+            return None;
+        }
+        rules::linked_skill_role(
+            &self.skill_detail(&parent.id)?,
+            &self.skill_detail(&child.id)?,
+        )
+    }
+
+    fn linked_skill_placement_allowed(&self, parent: &GemSpec, child: &GemSpec) -> bool {
+        parent.id != calc::damage::ANCESTRAL_MACE_HOST
+            || self.skill_detail(&child.id).is_none_or(|detail| {
+                !calc::damage::ruled_out_ancestral_mace_child(&parent.id, &child.id, &detail)
+            })
+    }
+
     fn support_categories(&self, id: &str) -> Vec<String> {
         rules::families(id)
     }
@@ -394,6 +409,68 @@ pub(crate) fn checked(value: &Value, root: &Path) -> super::Result<Draft> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn exact_meta_links_roundtrip_and_do_not_spend_top_level_slots() {
+        let path = catalog::default_release();
+        let data = Catalog::new(&path);
+        let id = |name| {
+            catalog::search_gems(&path, Module::Skills, name)
+                .unwrap()
+                .into_iter()
+                .find(|e| e.name == name && data.planned_gem_minimum(&e.id).is_some())
+                .unwrap()
+                .id
+        };
+        let parent = id("Cast on Critical");
+        let proxy = id("Spell Totem");
+        let child = id("Fireball");
+        let wrong = id("Sunder");
+        assert_eq!(
+            data.linked_skill_role(&data.gem(&parent).unwrap(), &data.gem(&child).unwrap(), 20),
+            Some(loadout::LinkedRole::Triggered)
+        );
+        assert_eq!(
+            data.linked_skill_role(&data.gem(&proxy).unwrap(), &data.gem(&child).unwrap(), 20),
+            Some(loadout::LinkedRole::Proxy)
+        );
+        let mut workspace = Workspace::default();
+        workspace.place_skill(0, &parent, &data).unwrap();
+        assert_eq!(workspace.loadout.to_json()["schema"], 1);
+        assert!(
+            workspace
+                .loadout
+                .set_linked_skill(0, 0, &wrong, 20, &data)
+                .is_err()
+        );
+        assert!(
+            workspace
+                .loadout
+                .set_linked_skill(0, 0, &child, 1, &data)
+                .is_err()
+        );
+        workspace.loadout = workspace
+            .loadout
+            .set_linked_skill(0, 0, &child, 20, &data)
+            .unwrap();
+        assert!(
+            workspace
+                .loadout
+                .set_linked_skill(0, 1, &child, 20, &data)
+                .is_err()
+        );
+        assert_eq!(workspace.loadout.to_json()["schema"], 2);
+        let saved = Workspace::from_json(&workspace.to_json(), &path).unwrap();
+        assert_eq!(saved.loadout.groups()[0].linked_skills()[0].gem, child);
+        assert_eq!(saved.skill_slots(&data).used, 1);
+        let mut invalid = saved.loadout.to_json();
+        invalid["schema"] = json!(1);
+        assert!(Draft::from_json(&invalid, &data).is_err());
+        let cleaned = saved.loadout.remove_linked_skill(0, 0, &data).unwrap();
+        assert_eq!(cleaned.to_json()["schema"], 1);
+        let replaced = saved.loadout.set_skill_group(0, &child, &data).unwrap();
+        assert!(replaced.groups()[0].linked_skills().is_empty());
+    }
+
     #[test]
     fn exact_support_category_exclusion_and_socket_type() {
         let root = catalog::default_release();
@@ -561,6 +638,7 @@ pub struct Workspace {
     pub(crate) ordinary_items: Vec<EquippedOrdinary>,
     pub(crate) item_sockets: Vec<item_sockets::Record>,
     pub(crate) bound_spectre: Option<String>,
+    pub(crate) spirit_plan: spirit_plan::Plan,
 }
 impl Default for Workspace {
     fn default() -> Self {
@@ -575,6 +653,7 @@ impl Default for Workspace {
             ordinary_items: Vec::new(),
             item_sockets: Vec::new(),
             bound_spectre: None,
+            spirit_plan: Default::default(),
         }
     }
 }
@@ -582,7 +661,8 @@ impl Workspace {
     /// Snapshot My loadout stores independently validated equipment and level.
     /// No part of this draft is substituted into the protected calculations.
     pub(super) fn validate_snapshot_equipment(&self) -> super::Result<()> {
-        if self.bound_spectre.is_some()
+        if !self.spirit_plan.is_empty()
+            || self.bound_spectre.is_some()
             || self.weapon_scope.is_some()
             || self.jewels.is_some()
             || self.scope_attributes.is_some()
@@ -601,13 +681,17 @@ impl Workspace {
             || self.scope_attributes.is_some()
             || !self.item_sockets.is_empty()
             || self.bound_spectre.is_some()
+            || !self.spirit_plan.is_empty()
         {
             let mut doc = json!({"schema":4,"level":self.level,"loadout":self.loadout.to_json(),
             "scope_attributes":self.scope_attributes.as_ref().map(|attrs|attrs.iter().map(|(id,a)|(id,a.name())).collect::<BTreeMap<_,_>>()),
             "weapon_scope":self.weapon_scope,"weapon_view":self.weapon_view.max(1),
             "swap_gear":self.swap_gear.as_ref().map(Draft::to_json),"jewels":self.jewels,
             "ordinary_items":self.ordinary_items.iter().map(|r|json!({"slot":r.slot.key(),"set":r.set,"item":r.document})).collect::<Vec<_>>()});
-            if !self.item_sockets.is_empty() || self.bound_spectre.is_some() {
+            if !self.item_sockets.is_empty()
+                || self.bound_spectre.is_some()
+                || !self.spirit_plan.is_empty()
+            {
                 doc["schema"] = json!(5);
                 doc["item_sockets"] = json!(
                     self.item_sockets
@@ -619,6 +703,11 @@ impl Workspace {
             if let Some(id) = &self.bound_spectre {
                 doc["schema"] = json!(6);
                 doc["bound_spectre"] = json!(id);
+            }
+            if !self.spirit_plan.is_empty() {
+                doc["schema"] = json!(7);
+                doc["bound_spectre"] = json!(self.bound_spectre);
+                doc["spirit_plan"] = spirit_plan::encode(&self.spirit_plan);
             }
             return doc;
         }
@@ -642,6 +731,7 @@ impl Workspace {
             4 => 9,
             5 => 10,
             6 => 11,
+            7 => 12,
             _ => return Err("Invalid loadout schema.".into()),
         };
         let keys = [
@@ -656,6 +746,7 @@ impl Workspace {
             "scope_attributes",
             "item_sockets",
             "bound_spectre",
+            "spirit_plan",
         ];
         if v.as_object()
             .is_none_or(|o| o.len() != fields || keys[..fields].iter().any(|k| !o.contains_key(*k)))
@@ -832,6 +923,7 @@ impl Workspace {
             ordinary_items,
             item_sockets: Vec::new(),
             bound_spectre: None,
+            spirit_plan: Default::default(),
         };
         if schema >= 5 {
             let rows = v["item_sockets"]
@@ -844,11 +936,15 @@ impl Workspace {
             workspace.validate_item_sockets(&rows, &Catalog::new(p))?;
             workspace.item_sockets = rows;
         }
-        if schema == 6 {
+        if schema == 6 || (schema == 7 && !v["bound_spectre"].is_null()) {
             let id = v["bound_spectre"]
                 .as_str()
                 .ok_or("Malformed bound Spectre ID.")?;
             workspace.set_bound_spectre(Some(id))?;
+        }
+        if schema == 7 {
+            workspace.spirit_plan =
+                spirit_plan::decode(&v["spirit_plan"], &workspace, &Catalog::new(p))?;
         }
         Ok(workspace)
     }
@@ -869,12 +965,16 @@ impl Workspace {
                 return Err("This exact monster ID is not in the pinned Spectre catalogue.".into());
             }
         }
+        if self.bound_spectre.as_deref() != candidate {
+            self.spirit_plan.retain(|(_, id), _| id != BIND_SPECTRE);
+        }
         self.bound_spectre = candidate.map(str::to_owned);
         Ok(())
     }
     pub fn remove_skill(&mut self, index: usize, r: &Catalog<'_>) -> super::Result<()> {
         self.loadout = self.loadout.remove_skill_group(index, r)?;
         self.clear_orphan_spectre();
+        self.clear_orphan_reservations();
         Ok(())
     }
     fn clear_orphan_spectre(&mut self) {
@@ -1021,7 +1121,8 @@ mod crafted_tests {
                 unassigned: 0,
                 ordinary: &[],
                 campaign: Default::default(),
-                gear,
+                mana_from_one_sixth_of_life: false,
+                gear: calc::skill_system::GearContext::from_recorded(gear),
             })
             .unwrap()
         };

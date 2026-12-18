@@ -5,7 +5,8 @@ use gtk::cairo::{FontSlant, FontWeight, LinearGradient};
 use gtk::gdk::Texture;
 use gtk::prelude::*;
 use gtk4 as gtk;
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
+use std::collections::BTreeMap;
 use std::f64::consts::TAU;
 use std::rc::Rc;
 
@@ -55,6 +56,10 @@ pub(super) const DIAMETER: f64 = 3000.;
 pub(super) const RIM_RATIO: f64 = 4008. / 3000.;
 
 thread_local! {
+    // GTK textures are immutable. Share live exact portraits across canvases,
+    // but do not keep large pixel buffers alive for profiles no canvas uses.
+    static HUB_PORTRAITS: RefCell<BTreeMap<String, gtk::glib::WeakRef<Texture>>> =
+        const { RefCell::new(BTreeMap::new()) };
     static HUB_FRAME: Result<[Texture; 2], String> = load_frame();
 }
 fn load_frame() -> Result<[Texture; 2], String> {
@@ -73,6 +78,20 @@ fn load_frame() -> Result<[Texture; 2], String> {
 }
 fn texture(data: &'static [u8], side: i32) -> Result<Texture, String> {
     crate::image_assets::webp(data, Some(side)).map(|image| Texture::for_pixbuf(&image))
+}
+
+fn hub_portrait(id: &str) -> Result<Texture, String> {
+    HUB_PORTRAITS.with(|cache| {
+        let mut cache = cache.borrow_mut();
+        if let Some(portrait) = cache.get(id).and_then(gtk::glib::WeakRef::upgrade) {
+            return Ok(portrait);
+        }
+        let bytes = portraits::bytes(id).ok_or_else(|| format!("no exact portrait for {id}"))?;
+        let portrait = texture(bytes, 1500).map_err(|e| format!("{id} portrait: {e}"))?;
+        cache.retain(|_, entry| entry.upgrade().is_some());
+        cache.insert(id.to_owned(), portrait.downgrade());
+        Ok(portrait)
+    })
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Default)]
@@ -112,11 +131,7 @@ impl Hub {
         // IDs come from the pinned catalog. Never borrow another class's
         // portrait just to fill the centre if no artwork is available.
         let id = ascendancy.unwrap_or(class);
-        let portrait = texture(
-            portraits::bytes(id).ok_or_else(|| format!("no exact portrait for {id}"))?,
-            1500,
-        )
-        .map_err(|e| format!("{id} portrait: {e}"))?;
+        let portrait = hub_portrait(id)?;
         let rim = HUB_FRAME.with(Clone::clone)?;
         let socket = |name| {
             let [x, y, w, h] = art
@@ -721,6 +736,43 @@ impl Hub {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    #[ignore = "requires GTK display"]
+    fn native_hub_portraits_share_exact_pixels_only_while_used() {
+        gtk::init().unwrap();
+        let db = catalog::default_release();
+        let art = Art::new();
+        let reference = |id| texture(portraits::bytes(id).unwrap(), 1500).unwrap();
+        let first = Hub::new(&art, &db, "Witch", Some("Witch1"), None).unwrap();
+        let second = Hub::new(&art, &db, "Witch", Some("Witch1"), None).unwrap();
+        let other = Hub::new(&art, &db, "Witch", Some("Witch2"), None).unwrap();
+        let encode = |t: &Texture| t.save_to_png_bytes();
+        assert_eq!(
+            first.portrait, second.portrait,
+            "exact ID should share one texture"
+        );
+        assert_ne!(
+            first.portrait, other.portrait,
+            "distinct IDs must not alias"
+        );
+        assert_eq!(encode(&first.portrait), encode(&reference("Witch1")));
+        assert_eq!(encode(&other.portrait), encode(&reference("Witch2")));
+        assert!(Hub::new(&art, &db, "Witch", Some("unproven"), None).is_err());
+        let weak = first.portrait.downgrade();
+        drop(first);
+        assert!(
+            weak.upgrade().is_some(),
+            "the second canvas still owns the texture"
+        );
+        drop(second);
+        assert!(
+            weak.upgrade().is_none(),
+            "cache must release unused decoded artwork"
+        );
+        let reopened = Hub::new(&art, &db, "Witch", Some("Witch1"), None).unwrap();
+        assert_eq!(encode(&reopened.portrait), encode(&reference("Witch1")));
+    }
+
     #[test]
     #[ignore = "requires GTK display"]
     fn native_exclusive_hub_choices_switch_in_place_only_on_save() {

@@ -3,6 +3,7 @@
 //! released RePoE effect IDs. No untested condition, conversion or cadence
 //! is used to infer a final hit or encounter DPS.
 use super::{Actor, Basis, PHYSICAL_MASTERY, SkillReport, hit, note_sources};
+use crate::skill_modifiers::DamageType;
 use serde_json::Value;
 use std::sync::LazyLock;
 
@@ -35,26 +36,16 @@ fn active_equip_part(slot: &Value) -> bool {
     )
 }
 
-fn equipped_weapon_category(category: &str) -> bool {
+pub(super) fn equipped_weapon_category(category: &str) -> bool {
+    use loadout::GearClass;
     matches!(
-        category,
-        "Bows"
-            | "Crossbows"
-            | "Claws"
-            | "Daggers"
-            | "Flails"
-            | "One Hand Axes"
-            | "One Hand Maces"
-            | "One Hand Swords"
-            | "Quarterstaves"
-            | "Sceptres"
-            | "Spears"
-            | "Staves"
-            | "Talismans"
-            | "Two Hand Axes"
-            | "Two Hand Maces"
-            | "Two Hand Swords"
-            | "Wands"
+        GearClass::from_base_category(category),
+        Some(
+            GearClass::OneHandWeapon
+                | GearClass::PairedMelee(_)
+                | GearClass::TwoHandWeapon
+                | GearClass::Bow
+        )
     )
 }
 
@@ -120,19 +111,152 @@ pub(super) fn effective_level(
     Ok((level, notes, mastery))
 }
 
-fn base_physical_range(item: &Value) -> Option<[u64; 2]> {
+pub(super) fn base_physical_range(item: &Value) -> Option<[u64; 2]> {
     let p = &item["properties"];
     let min = p["physical_damage_min"].as_u64()?;
     let max = p["physical_damage_max"].as_u64()?;
     (min <= max && (1..=10_000).contains(&max)).then_some([min, max])
 }
 
-fn percentage(bps: u64) -> String {
+/// Independent PoB2 v0.26.0 Item.lua weapon projection: add local flat
+/// rolls before local increased Physical Damage, then round the weapon.
+pub(super) fn local_physical_range(
+    item: &Value,
+    base: [u64; 2],
+) -> Result<([f64; 2], Vec<String>), &'static str> {
+    let mut flat = [0., 0.];
+    let mut increased = 0.;
+    let mut sources = Vec::new();
+    for field in ["fixed_implicit_stats", "craft_stats", "socket_stats"] {
+        if field == "craft_stats" && item["craft_exact"] != true {
+            continue;
+        }
+        for stat in item[field].as_array().into_iter().flatten() {
+            let (Some(key), Some(n)) = (stat[0].as_str(), stat[1].as_f64()) else {
+                continue;
+            };
+            if !(-1000. ..=10000.).contains(&n) {
+                continue;
+            }
+            match key {
+                "local_minimum_added_physical_damage" => flat[0] += n,
+                "local_maximum_added_physical_damage" => flat[1] += n,
+                "local_physical_damage_+%" => increased += n,
+                _ => continue,
+            }
+            sources.push(format!(
+                "{}: {key} {n} · exact local roll.",
+                item["name"].as_str().unwrap_or("Equipped weapon")
+            ));
+        }
+    }
+    let factor = (1. + increased / 100.).max(0.);
+    let [low, high] = [0, 1].map(|i| ((base[i] as f64 + flat[i]).max(0.) * factor).round());
+    if low > high {
+        return Err("Checked local weapon rolls produce an invalid Physical range.");
+    }
+    Ok(([low, high], sources))
+}
+
+pub(super) fn percentage(bps: u64) -> String {
     if bps.is_multiple_of(100) {
         format!("{}%", bps / 100)
     } else {
         format!("{}.{:02}%", bps / 100, bps % 100)
     }
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct AttackScaling {
+    pub untyped: f64,
+    pub typed: [f64; 5],
+}
+
+impl AttackScaling {
+    pub(super) fn from_inputs(
+        passives: &crate::skill_modifiers::HitModifiers,
+        equipment: &[Value],
+    ) -> (Self, Vec<String>) {
+        use DamageType::{Chaos, Cold, Fire, Lightning, Physical};
+        let mut wide = 0.;
+        let mut elemental = 0.;
+        let mut typed = [0.; 5];
+        let mut notes = Vec::new();
+        for item in equipment
+            .iter()
+            .filter(|item| item["catalog_base_units"] == true && active_equip_part(&item["slot"]))
+        {
+            for field in ["fixed_implicit_stats", "craft_stats", "socket_stats"] {
+                if field == "craft_stats" && item["craft_exact"] != true {
+                    continue;
+                }
+                for stat in item[field].as_array().into_iter().flatten() {
+                    let (Some(key), Some(n)) = (
+                        stat[0].as_str(),
+                        stat[1].as_f64().filter(|n| (-1000. ..=10000.).contains(n)),
+                    ) else {
+                        continue;
+                    };
+                    let dest = match key {
+                        "attack_damage_+%" | "damage_+%" => &mut wide,
+                        "elemental_damage_+%" | "elemental_damage_with_attack_skills_+%" => {
+                            &mut elemental
+                        }
+                        "physical_damage_+%" => &mut typed[Physical as usize],
+                        "fire_damage_+%" => &mut typed[Fire as usize],
+                        "cold_damage_+%" => &mut typed[Cold as usize],
+                        "lightning_damage_+%" => &mut typed[Lightning as usize],
+                        "chaos_damage_+%" => &mut typed[Chaos as usize],
+                        _ => continue,
+                    };
+                    *dest += n;
+                    notes.push(format!(
+                        "{}: {key} {n} · exact equipped attack modifier.",
+                        item["name"].as_str().unwrap_or("Equipped item")
+                    ));
+                }
+            }
+        }
+        let typed = DamageType::ALL.map(|ty| {
+            let elemental = if matches!(ty, Fire | Cold | Lightning) {
+                elemental
+            } else {
+                0.
+            };
+            passives.typed_attack_multiplier(ty, wide + typed[ty as usize] + elemental)
+        });
+        (
+            Self {
+                untyped: passives.attack_wide_multiplier_with(wide),
+                typed,
+            },
+            notes,
+        )
+    }
+
+    fn legacy(untyped: f64, physical: f64) -> Self {
+        Self {
+            untyped,
+            typed: [physical, untyped, untyped, untyped, untyped],
+        }
+    }
+
+    pub(super) fn modified(self) -> bool {
+        self.untyped != 1. || self.typed.into_iter().any(|n| n != 1.)
+    }
+}
+
+pub(super) fn conversion_shares(source: &Value) -> Option<[u64; 5]> {
+    let source = source["physical_conversion_bps"].as_object()?;
+    let elements = ["fire", "cold", "lightning", "chaos"];
+    let mut shares = [10_000u64, 0, 0, 0, 0];
+    for (name, value) in source {
+        let index = elements.iter().position(|element| element == name)?;
+        let bps = value.as_u64().filter(|n| *n > 0)?;
+        shares[0] = shares[0].checked_sub(bps)?;
+        shares[index + 1] = bps;
+    }
+    Some(shares)
 }
 
 pub(super) fn evaluate(
@@ -162,14 +286,13 @@ pub(super) fn evaluate_with_multiplier(
         if mastery { &[PHYSICAL_MASTERY] } else { &[] },
         main,
         equipment,
-        1.0,
-        physical_attack_multiplier,
+        AttackScaling::legacy(1.0, physical_attack_multiplier),
     )
 }
 
 /// Consume an already projected effective level from shared active-set inputs.
-/// Type-specific Physical increases must not scale converted components;
-/// only the independent untyped/Attack multiplier applies there.
+/// Intrinsic conversion precedes destination-type scaling: the retained
+/// Physical share still uses Physical increases; converted shares use their own type.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn evaluate_with_rank(
     row: &'static Value,
@@ -179,29 +302,33 @@ pub(super) fn evaluate_with_rank(
     modeled_supports: &[&str],
     main: Option<&Value>,
     equipment: &[Value],
-    attack_wide_multiplier: f64,
-    physical_attack_multiplier: f64,
+    scaling: AttackScaling,
 ) -> Result<SkillReport, &'static str> {
     if !(1..=40).contains(&level) {
         return Err("The effective attack level is outside its checked curve (up to level 40).");
     }
-    if [attack_wide_multiplier, physical_attack_multiplier]
-        .into_iter()
+    if std::iter::once(scaling.untyped)
+        .chain(scaling.typed)
         .any(|m| !(0.0..=100.0).contains(&m))
     {
         return Err("Invalid scoped attack multiplier.");
     }
-    if equipment.iter().any(|item| {
+    let mut offhands = equipment.iter().filter(|item| {
         item["slot"] == "off"
             && item["category"]
                 .as_str()
                 .is_some_and(equipped_weapon_category)
-    }) {
-        return Err("Dual-wield attack contributions are not modeled for this skill.");
+    });
+    let offhand = offhands.next();
+    if offhands.next().is_some() {
+        return Err("Duplicate off-hand weapon in the active set.");
     }
     let weapon_hint = row["weapon_hint"]
         .as_str()
         .ok_or("Missing attack weapon requirements.")?;
+    if row["requires_dual_wield"] == true && offhand.is_none() {
+        return Err(weapon_hint);
+    }
     let eligible = row["weapon_categories"]
         .as_array()
         .ok_or("Missing attack weapon categories.")?;
@@ -229,12 +356,56 @@ pub(super) fn evaluate_with_rank(
     sources.push(format!(
         "Pinned PoB2 v0.26.0 · {file} · {effect} · SHA-256 {checksum}."
     ));
+    let ammunition = row["ammunition_load_effect_id"].as_str();
+    if let Some(loader) = ammunition {
+        sources.push(format!(
+            "Loaded Crossbow shot ({effect}), not the ammo action ({loader}). Each hit component is shown separately. Reloads, clip size, shot timing, conditions and impacts are not combined into DPS."
+        ));
+    }
     sources.push(format!(
         "{weapon_name}: {base_min}–{base_max} verified base Physical weapon damage."
     ));
-    if attack_wide_multiplier != 1.0 || physical_attack_multiplier != 1.0 {
+    let ([weapon_min, weapon_max], local_sources) =
+        local_physical_range(weapon, [base_min, base_max])?;
+    if !local_sources.is_empty() {
+        sources.extend(local_sources);
+        sources.push(format!("{weapon_name}: {weapon_min}–{weapon_max} Physical weapon subtotal after checked local rolls (quality not modeled)."));
+        sources.push("Local roll ordering: pinned PoB2 v0.26.0, src/Classes/Item.lua, weaponData Physical calculation.".into());
+    }
+    let offhand_range = if let Some(off) = offhand {
+        let category = |row: &Value| {
+            row["category"]
+                .as_str()
+                .and_then(loadout::GearClass::from_base_category)
+        };
+        let off_class = category(off);
+        if off["catalog_base_units"] != true
+            || !matches!(off_class, Some(loadout::GearClass::PairedMelee(_)))
+            || off_class != category(weapon)
+            || !eligible.contains(&off["category"])
+        {
+            return Err(
+                "Dual-wield attack requires two verified eligible weapons of the same one-handed melee class.",
+            );
+        }
+        let base = base_physical_range(off)
+            .ok_or("The off hand has no verified base Physical hit range.")?;
+        let (range, notes) = local_physical_range(off, base)?;
         sources.push(format!(
-            "Reviewed additive modifiers before rounding: converted weapon-base references ×{attack_wide_multiplier:.2}; non-converting Physical components ×{physical_attack_multiplier:.2}."
+            "Off hand · {}: {}–{} Physical weapon subtotal.",
+            off["name"].as_str().unwrap_or("Equipped weapon"),
+            range[0],
+            range[1]
+        ));
+        sources.extend(notes);
+        Some(range)
+    } else {
+        None
+    };
+    if scaling.modified() {
+        sources.push(format!(
+            "Reviewed attack increases: untyped ×{:.2}; non-converting Physical components ×{:.2}; Fire ×{:.2}; Cold ×{:.2}; Lightning ×{:.2}; Chaos ×{:.2}. Type-specific modifiers are applied only after a verified conversion.",
+            scaling.untyped, scaling.typed[0], scaling.typed[1], scaling.typed[2], scaling.typed[3], scaling.typed[4],
         ));
     }
     let mut parts = Vec::new();
@@ -251,42 +422,124 @@ pub(super) fn evaluate_with_rank(
         let Some(bps) = source["levels_bps"]
             .get((level - 1) as usize)
             .and_then(Value::as_u64)
-            .filter(|n| (1..=1_000_000).contains(n))
+            .filter(|n| {
+                (1..=if ammunition.is_some() {
+                    2_000_000
+                } else {
+                    1_000_000
+                })
+                    .contains(n)
+            })
         else {
             omitted.push(label);
             continue;
         };
         let conversion = source["converts_damage"].as_bool().unwrap_or(true);
+        let split = conversion_shares(source);
         let multiplier = if conversion {
-            attack_wide_multiplier
+            scaling.untyped
         } else {
-            physical_attack_multiplier
+            scaling.typed[0]
         };
-        let from_base = |base| {
-            let value = (base * bps) as f64 / 10000. * multiplier;
-            (value + 8.0 * f64::EPSILON * value.abs().max(1.0)).round()
+        let penalty_bps = if offhand_range.is_some() {
+            let Some(bps) = source["dual_each_hand_bps"]
+                .as_u64()
+                .filter(|bps| *bps <= 20_000)
+            else {
+                omitted.push(label);
+                continue;
+            };
+            bps
+        } else {
+            10_000
         };
-        let (low, high) = (from_base(base_min), from_base(base_max));
-        let mut part = hit(
-            format!("{label} · weapon-base hit"),
-            low,
-            high,
-            Some((low + high) / 2.),
-        );
-        part.kind = Basis::DraftSubtotal;
-        part.note = Some(format!(
-            "{} × base Physical weapon damage{}; item rolls, crit and mitigation omitted. This component is separate; its activation or overlap is not assumed.",
-            percentage(bps),
-            if conversion {
-                " before its intrinsic conversion (no Physical-only bonus applied)"
+        let round = |value: f64| (value + 8.0 * f64::EPSILON * value.abs().max(1.0)).round();
+        let base_hit = |base: f64| base * bps as f64 / 10000. * penalty_bps as f64 / 10000.;
+        let mut add_part = |hand, [lo, hi]: [f64; 2]| {
+            let scored = split.map(|shares| {
+                std::array::from_fn::<_, 5, _>(|i| {
+                    [lo, hi].map(|base| {
+                        round(base_hit(base) * shares[i] as f64 / 10000. * scaling.typed[i])
+                    })
+                })
+            });
+            let [low, high] = scored.map_or_else(
+                || [lo, hi].map(|base| round(base_hit(base) * multiplier)),
+                |ranges| {
+                    ranges
+                        .into_iter()
+                        .fold([0., 0.], |[lo, hi], [a, b]| [lo + a, hi + b])
+                },
+            );
+            let mut part = hit(
+                format!("{label}{hand} · weapon-base hit"),
+                low,
+                high,
+                Some((low + high) / 2.),
+            );
+            part.kind = Basis::DraftSubtotal;
+            let behaviour = if offhand_range.is_some() {
+                format!(
+                    " Both-hand stat set: {} of each weapon's contribution; shown per hand, not a combined total.",
+                    percentage(penalty_bps)
+                )
             } else {
-                ""
-            },
-        ));
-        parts.push(part);
+                String::new()
+            };
+            let scope = if let Some((shares, ranges)) = split.zip(scored) {
+                part.typed_damage = (0..5)
+                    .filter(|i| shares[*i] > 0)
+                    .map(|i| super::TypedDamage {
+                        kind: DamageType::ALL[i],
+                        share_bps: Some(shares[i]),
+                        bounds: ranges[i],
+                    })
+                    .collect();
+                let contributions = part
+                    .typed_damage
+                    .iter()
+                    .map(|d| {
+                        format!(
+                            "{} {} ({}–{})",
+                            percentage(d.share_bps.unwrap_or_default()),
+                            d.kind.label(),
+                            d.bounds[0],
+                            d.bounds[1]
+                        )
+                    })
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                format!("; verified intrinsic type split: {contributions}")
+            } else if conversion {
+                " before any unverified type conversion; only untyped/Attack increases applied"
+                    .into()
+            } else {
+                part.typed_damage = vec![super::TypedDamage {
+                    kind: DamageType::Physical,
+                    share_bps: Some(10_000),
+                    bounds: [low, high],
+                }];
+                String::new()
+            };
+            part.note = Some(format!(
+                "{} × verified Physical weapon subtotal{scope}; unverified rolls, quality, crit and mitigation omitted. This component is separate; its activation or overlap is not assumed.{behaviour}",
+                percentage(bps),
+            ));
+            parts.push(part);
+        };
+        if let Some(off) = offhand_range {
+            add_part(" · Main hand", [weapon_min, weapon_max]);
+            add_part(" · Off hand", off);
+        } else {
+            add_part("", [weapon_min, weapon_max]);
+        }
     }
     if parts.is_empty() {
-        return Err("No checked weapon-hit component is available at this effective attack level.");
+        return Err(if offhand_range.is_some() {
+            "Dual-wield attack contributions are not modeled for this skill and level."
+        } else {
+            "No checked weapon-hit component is available at this effective attack level."
+        });
     }
     if !omitted.is_empty() {
         sources.push(format!(
@@ -295,6 +548,7 @@ pub(super) fn evaluate_with_rank(
         ));
     }
     let mut r = SkillReport {
+        group_id: String::new(),
         name: name.into(),
         actor: Actor::Player,
         effective_level: level,
@@ -311,6 +565,134 @@ mod tests {
     use super::*;
     use serde_json::json;
     const RAKE: &str = "Metadata/Items/Gem/SkillGemRake";
+    #[test]
+    fn verified_dual_only_strike_requires_eligible_pair_in_selected_set() {
+        use crate::skill_system::{ActiveWeaponSet, GearContext, Input, evaluate_group};
+        const ID: &str = "Metadata/Items/Gems/SkillGemGladiatorsProwess";
+        let row = curve(ID).unwrap();
+        let detail = json!({
+            "state": "released",
+            "tags": ["attack", "melee", "physical", "sword"],
+            "effects": [{"id": row["effect_id"], "types": row["skill_types"]}],
+        });
+        let passive = crate::skill_modifiers::HitModifiers::default();
+        let skill = |set, items: &[Value]| {
+            evaluate_group(
+                ID,
+                Input {
+                    detail: &detail,
+                    base: 20,
+                    equipment: GearContext::from_selected_set(set, items),
+                    links: Some(&[]),
+                    passives: &passive,
+                },
+            )
+            .damage
+        };
+        assert_eq!(row["requires_dual_wield"], true);
+        assert_eq!(row["parts"].as_array().unwrap().len(), 1);
+        assert_eq!(row["parts"][0]["levels_bps"][0], 5000);
+        assert_eq!(row["parts"][0]["levels_bps"][19], 15600);
+        assert_eq!(row["parts"][0]["levels_bps"][39], 41400);
+        assert_eq!(row["parts"][0]["dual_each_hand_bps"], 10000);
+        assert_eq!(row["omitted_parts"], json!(["Explosion", "Sand Disks"]));
+
+        let main = json!({"slot":"main","name":"Main Sword","catalog_base_units":true,
+            "category":"One Hand Swords","properties":{"physical_damage_min":20,"physical_damage_max":40}});
+        let off = json!({"slot":"off","name":"Off Sword","catalog_base_units":true,
+            "category":"One Hand Swords","properties":{"physical_damage_min":10,"physical_damage_max":15},
+            "craft_exact":true,"craft_stats":[["local_physical_damage_+%", 100]]});
+        let shield = json!({"slot":"off", "catalog_base_units":true,"category":"Shields"});
+        let set_i = [main.clone(), off.clone()];
+        let set_ii = [main.clone(), shield];
+        let report = skill(ActiveWeaponSet::I, &set_i).unwrap();
+        assert_eq!(report.parts.len(), 2);
+        for (part, (hand, range)) in report
+            .parts
+            .iter()
+            .zip([("Main hand", [31.0, 62.0]), ("Off hand", [31.0, 47.0])])
+        {
+            assert!(part.name.contains("Strike") && part.name.contains(hand));
+            assert_eq!([part.minimum, part.maximum], range);
+            assert!(part.rate.is_none() && part.dps.is_none());
+            assert!(
+                part.note
+                    .as_deref()
+                    .unwrap()
+                    .contains("not a combined total")
+            );
+        }
+        assert!(
+            skill(ActiveWeaponSet::II, &set_ii)
+                .unwrap_err()
+                .contains("active set")
+        );
+        assert!(skill(ActiveWeaponSet::II, std::slice::from_ref(&main)).is_err());
+        let mut wrong_off = off.clone();
+        wrong_off["category"] = json!("One Hand Maces");
+        assert!(skill(ActiveWeaponSet::II, &[main.clone(), wrong_off]).is_err());
+        let mut unknown_off = off;
+        unknown_off["catalog_base_units"] = json!(false);
+        assert!(skill(ActiveWeaponSet::II, &[main, unknown_off]).is_err());
+    }
+
+    #[test]
+    fn exact_dual_weapon_components_keep_local_rolls_and_hands_separate() {
+        let id = "Metadata/Items/Gems/SkillGemSunder";
+        let row = DATA["rows"]
+            .as_object()
+            .unwrap()
+            .values()
+            .find(|r| r["effect_id"] == "SunderPlayer")
+            .unwrap();
+        let main = json!({"slot":"main","name":"Main Mace","catalog_base_units":true,
+            "category":"One Hand Maces","properties":{"physical_damage_min":20,"physical_damage_max":40}});
+        let off = json!({"slot":"off","name":"Off Mace","catalog_base_units":true,
+            "category":"One Hand Maces","properties":{"physical_damage_min":10,"physical_damage_max":15},
+            "craft_exact":true,"craft_stats":[["local_physical_damage_+%", 100]]});
+        let gear = [main.clone(), off.clone()];
+        let skill = evaluate(row, 20, &[], Some(&main), &gear).unwrap();
+        let component = &row["parts"][0];
+        let coef = component["levels_bps"][19].as_f64().unwrap() / 10000.;
+        assert_eq!(component["dual_each_hand_bps"], 7000);
+        let matching: Vec<_> = skill
+            .parts
+            .iter()
+            .filter(|p| p.name.starts_with("Wave"))
+            .collect();
+        assert_eq!(matching.len(), 2, "{id}");
+        assert!(matching[0].name.contains("Main hand"));
+        assert_eq!(matching[0].maximum, (40. * coef * 0.7).round());
+        assert!(matching[1].name.contains("Off hand"));
+        assert_eq!(matching[1].maximum, (30. * coef * 0.7).round());
+        assert!(matching.iter().all(|p| p.dps.is_none() && p.rate.is_none()));
+        let sceptre = json!({"slot":"off","category":"Sceptres","catalog_base_units":true});
+        let single = evaluate(row, 20, &[], Some(&main), &[main.clone(), sceptre]).unwrap();
+        assert_eq!(single.parts[0].maximum, (40. * coef).round());
+        assert!(!single.parts.iter().any(|p| p.name.contains("Off hand")));
+        let mut wrong = off;
+        wrong["category"] = json!("One Hand Swords");
+        assert!(evaluate(row, 20, &[], Some(&main), &[main.clone(), wrong]).is_err());
+    }
+
+    #[test]
+    fn exact_local_flat_and_percent_rolls_are_ordered_and_slot_scoped() {
+        let weapon = json!({"name":"Test spear","craft_exact":true,
+            "fixed_implicit_stats":[["local_physical_damage_+%",20]],
+            "craft_stats":[["local_minimum_added_physical_damage",5],
+                ["local_maximum_added_physical_damage",10],["local_physical_damage_+%",30],
+                ["physical_damage_+%",999]]});
+        let (range, sources) = local_physical_range(&weapon, [25, 40]).unwrap();
+        assert_eq!(range, [45., 75.]);
+        assert_eq!(sources.len(), 4);
+        let mut unverified = weapon;
+        unverified["craft_exact"] = json!(false);
+        assert_eq!(
+            local_physical_range(&unverified, [25, 40]).unwrap().0,
+            [30., 48.]
+        );
+    }
+
     #[test]
     fn exact_spear_attack_uses_active_weapon_and_tagged_skill_levels() {
         let spear = json!({"id":"Metadata/Items/Weapons/OneHandWeapons/Spears/FourSpear1",
@@ -360,15 +742,32 @@ mod tests {
         let molten =
             super::super::draft_from_equipment(MOLTEN, Some(20), &[], None, &[mace]).unwrap();
         assert_eq!(molten.parts.len(), 2);
-        for part in &molten.parts {
-            assert_eq!((part.minimum, part.maximum, part.dps), (106., 186., None));
-            assert!(
-                part.note
-                    .as_deref()
-                    .unwrap()
-                    .contains("before its intrinsic conversion")
-            );
-        }
+        let projectile = &molten.parts[0];
+        let shrapnel = &molten.parts[1];
+        // The two independently rounded type ranges sum to 185, not the
+        // old raw Physical-only scalar rounded once to 186.
+        assert_eq!(
+            (projectile.minimum, projectile.maximum, projectile.dps),
+            (106., 185., None)
+        );
+        assert!(
+            projectile
+                .note
+                .as_deref()
+                .unwrap()
+                .contains("verified intrinsic type split")
+        );
+        assert_eq!(
+            (shrapnel.minimum, shrapnel.maximum, shrapnel.dps),
+            (106., 186., None)
+        );
+        assert!(
+            shrapnel
+                .note
+                .as_deref()
+                .unwrap()
+                .contains("unverified type conversion")
+        );
         let bow = json!({"name":"Test bow","slot":"main","category":"Bows","catalog_base_units":true,
             "properties":{"physical_damage_min":20,"physical_damage_max":30}});
         let gas =
@@ -413,7 +812,7 @@ mod tests {
     }
 
     #[test]
-    fn precomputed_rank_does_not_double_count_levels_and_converted_hits_skip_physical_only() {
+    fn precomputed_rank_does_not_double_count_and_converted_hits_use_destination_types() {
         let mace = json!({"name":"Test mace","slot":"main","category":"Two Hand Maces","catalog_base_units":true,
             "properties":{"physical_damage_min":40,"physical_damage_max":70},
             "craft_exact":true, "craft_stats":[["attack_skill_gem_level_+",4,"already considered"]]});
@@ -427,23 +826,165 @@ mod tests {
             &[],
             Some(&mace),
             std::slice::from_ref(&mace),
-            1.2,
-            1.5,
+            AttackScaling::legacy(1.2, 1.5),
         )
         .unwrap();
         assert_eq!(adjusted.effective_level, 20);
-        for (reference, supported) in plain.parts.iter().zip(&adjusted.parts) {
-            assert_eq!(supported.minimum, 127.); // 40 × 2.65 × 1.2, excludes Physical-only
-            assert_eq!(reference.minimum, 106.);
-            assert!(
-                supported
-                    .note
-                    .as_deref()
-                    .unwrap()
-                    .contains("no Physical-only bonus")
-            );
-        }
+        let projectile = &adjusted.parts[0];
+        // 40 × 2.65: retain 40% Physical ×1.5 and convert 60% to Fire ×1.2.
+        assert_eq!(projectile.minimum, 140.);
+        assert_eq!(plain.parts[0].minimum, 106.);
+        assert!(projectile.note.as_deref().unwrap().contains("60% Fire (76"));
+        assert_eq!(adjusted.parts[1].minimum, 127.);
+        assert!(
+            adjusted.parts[1]
+                .note
+                .as_deref()
+                .unwrap()
+                .contains("unverified type conversion")
+        );
         assert!(adjusted.sources.iter().any(|s| s == "caller rank source"));
+    }
+
+    #[test]
+    fn exact_two_destination_conversion_scales_global_and_final_types_without_leakage() {
+        let p = crate::skill_modifiers::HitModifiers::from_passives(&[(
+            "typed fixture".into(),
+            vec![
+                "10% increased Attack Damage".into(),
+                "50% increased Physical Damage".into(),
+                "25% increased Fire Damage".into(),
+                "20% increased Elemental Damage".into(),
+                "100% increased Spell Damage".into(),
+            ],
+        )]);
+        let gear = [
+            json!({"name":"Exact ring","slot":"ring1","catalog_base_units":true,
+            "craft_exact":true, "craft_stats":[["attack_damage_+%",5],
+                ["elemental_damage_with_attack_skills_+%",5], ["cold_damage_+%",10],
+                ["spell_damage_+%",999], ["attack_damage_+%_when_on_low_life",999]]}),
+        ];
+        let (scaling, notes) = AttackScaling::from_inputs(&p, &gear);
+        assert_eq!(scaling.typed, [1.65, 1.65, 1.5, 1.4, 1.15]);
+        assert_eq!(notes.len(), 3);
+        let row = DATA["rows"]
+            .as_object()
+            .unwrap()
+            .values()
+            .find(|r| r["name"] == "Shattering Spite")
+            .unwrap();
+        let shares = conversion_shares(&row["parts"][0]).unwrap();
+        assert_eq!(shares, [2000, 4000, 0, 4000, 0]);
+        let category = row["weapon_categories"][0].as_str().unwrap();
+        let main = json!({"slot":"main","category":category,"catalog_base_units":true,
+            "properties":{"physical_damage_min":100,"physical_damage_max":100}});
+        let report =
+            evaluate_with_rank(row, 20, vec![], &[], &[], Some(&main), &[], scaling).unwrap();
+        let unconverted = row["parts"][0]["levels_bps"][19].as_f64().unwrap() / 100.;
+        let expected = (unconverted * 0.2 * 1.65).round()
+            + (unconverted * 0.4 * 1.65).round()
+            + (unconverted * 0.4 * 1.4).round();
+        assert_eq!(report.parts[0].minimum, expected);
+        let note = report.parts[0].note.as_deref().unwrap();
+        assert!(
+            note.contains("20% Physical")
+                && note.contains("40% Fire")
+                && note.contains("40% Lightning")
+        );
+        let breakdown = &report.parts[0].typed_damage;
+        assert_eq!(breakdown.len(), 3);
+        assert_eq!(
+            breakdown.iter().filter_map(|d| d.share_bps).sum::<u64>(),
+            10_000
+        );
+        assert_eq!(breakdown.iter().map(|d| d.bounds[0]).sum::<f64>(), expected);
+        assert!(!note.contains("Cold"));
+    }
+
+    #[test]
+    fn loaded_crossbow_components_are_ranked_but_never_counted_as_reload_dps() {
+        let id = |suffix| format!("Metadata/Items/Gem/SkillGem{suffix}");
+        let weapon = json!({
+            "name": "Crossbow test", "slot": "main", "category": "Crossbows",
+            "catalog_base_units": true,
+            "properties": {"physical_damage_min": 100, "physical_damage_max": 200}
+        });
+        let indexed = DATA["rows"].as_object().unwrap();
+        let families = indexed
+            .values()
+            .filter(|row| row["ammunition_load_effect_id"].is_string());
+        assert_eq!(families.clone().count(), 15);
+        assert!(
+            families
+                .clone()
+                .all(|row| row["weapon_categories"] == json!(["Crossbows"]))
+        );
+        assert_eq!(
+            families
+                .map(|row| row["parts"].as_array().unwrap().len())
+                .sum::<usize>(),
+            23
+        );
+        let rapid = curve(&id("RapidShot")).unwrap();
+        assert_eq!(rapid["ammunition_load_effect_id"], "RapidShotAmmoPlayer");
+        assert_eq!(rapid["effect_id"], "RapidShotPlayer");
+        assert!(curve("RapidShotAmmoPlayer").is_none());
+        assert!(evaluate(rapid, 21, &[], Some(&weapon), &[]).is_err());
+        let ordinary = evaluate(rapid, 22, &[], Some(&weapon), &[]).unwrap();
+        assert!(
+            ordinary
+                .sources
+                .iter()
+                .any(|s| s.contains("not the ammo action"))
+        );
+        assert!(
+            ordinary
+                .parts
+                .iter()
+                .all(|p| p.dps.is_none() && p.rate.is_none())
+        );
+        let mut bow = weapon.clone();
+        bow["category"] = json!("Bows");
+        assert!(evaluate(rapid, 22, &[], Some(&bow), &[]).is_err());
+        let fragment = curve(&id("FragmentationRounds")).unwrap();
+        let exact = evaluate(fragment, 20, &[], Some(&weapon), &[]).unwrap();
+        assert_eq!(exact.parts.len(), 2);
+        assert_eq!(
+            (exact.parts[0].minimum, exact.parts[0].maximum),
+            (72., 144.)
+        );
+        assert_eq!(
+            (exact.parts[1].minimum, exact.parts[1].maximum),
+            (1429., 2858.)
+        );
+        assert!(exact.parts[1].name.contains("Vs Frozen"));
+        assert!(exact.parts[1].dps.is_none());
+        let sparse = evaluate(fragment, 25, &[], Some(&weapon), &[]).unwrap();
+        assert_eq!(sparse.parts.len(), 1);
+        assert!(sparse.parts[0].name.contains("Vs Frozen"));
+        let plasma = evaluate(
+            curve(&id("PlasmaBlast")).unwrap(),
+            40,
+            &[],
+            Some(&weapon),
+            &[],
+        )
+        .unwrap();
+        assert_eq!(plasma.parts.len(), 2);
+        assert_eq!(
+            (plasma.parts[0].minimum, plasma.parts[0].maximum),
+            (15022., 30044.)
+        );
+        assert_eq!(plasma.parts[1].typed_damage.len(), 1);
+        assert_eq!(plasma.parts[1].typed_damage[0].kind, DamageType::Lightning);
+        for omitted in [
+            "CrossbowRequiem",
+            "GravenStakes",
+            "PlayerDefaultCrossbow",
+            "EmergencyReload",
+        ] {
+            assert!(curve(&id(omitted)).is_none());
+        }
     }
 
     #[test]

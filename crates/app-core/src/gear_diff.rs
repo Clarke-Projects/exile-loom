@@ -17,8 +17,8 @@ impl<'a> TryFrom<&'a str> for Slot<'a> {
 }
 
 pub struct Impact {
-    pub player: [calc::Report; 2],
-    pub resources: [calc::recovery::ResourceReport; 2],
+    pub player: [Vec<calc::damage::SkillReport>; 2],
+    pub resources: [Result<calc::recovery::ResourceReport, &'static str>; 2],
     pub resistances: Result<[[calc::requirements::Resistance; 4]; 2], &'static str>,
 }
 
@@ -29,6 +29,7 @@ pub fn compare_slot(
     before: &Value,
     after: &Value,
     slot: Slot<'_>,
+    catalog_root: &std::path::Path,
 ) -> Result<Option<Impact>, String> {
     builds::rolls::verify_model(before).map_err(|e| e.to_string())?;
     builds::rolls::verify_model(after).map_err(|e| e.to_string())?;
@@ -67,11 +68,17 @@ pub fn compare_slot(
             calc::requirements::evaluate(&b, options)?.resistances,
         ])
     })();
+    let player = [before, &candidate].map(|model| {
+        crate::skills::evaluate_snapshot_groups(model, catalog_root, Default::default())
+            .into_iter()
+            .filter(|report| report.actor == calc::damage::Actor::Player)
+            .collect()
+    });
     Ok(Some(Impact {
-        player: [calc::evaluate(&a)?, calc::evaluate(&b)?],
+        player,
         resources: [
-            calc::recovery::evaluate(&a, options)?,
-            calc::recovery::evaluate(&b, options)?,
+            calc::recovery::evaluate(&a, options),
+            calc::recovery::evaluate(&b, options),
         ],
         resistances,
     }))
@@ -81,6 +88,88 @@ pub fn compare_slot(
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn one_slot_player_groups_use_shared_adapter_and_only_source_skills() {
+        let root = catalog::default_release();
+        let store = builds::Store::memory().unwrap();
+        let base = store
+            .create("Source", "Witch", "Infernalist", true)
+            .unwrap();
+        let change = store
+            .gear_options(&base)
+            .unwrap()
+            .into_iter()
+            .find(|f| f.stat == "wand_mod_all_spell_damage_+%_final")
+            .unwrap();
+        let rolled = store
+            .set_roll(&base, &change.slot, &change.modifier, change.field, 52)
+            .unwrap();
+        let volcano = "Metadata/Items/Gems/SkillGemVolcano";
+        let target = builds::gem_picker::Target {
+            group: 0,
+            socket: None,
+        };
+        let target_only = store.edit_gem(&rolled, target, Some(volcano), 20).unwrap();
+        let left = base.model(calc::planned());
+        let target_only = target_only.model(calc::planned());
+        let normal = compare_slot(&left, &target_only, Slot::try_from("main").unwrap(), &root)
+            .unwrap()
+            .unwrap();
+        let [before, after] = &normal.player;
+        assert!(before.iter().chain(after).all(|r| r.group_id != volcano));
+        let fissure = |reports: &[calc::damage::SkillReport]| {
+            reports
+                .iter()
+                .find(|r| r.group_id == "Metadata/Items/Gem/SkillGemEntangle")
+                .unwrap()
+                .parts
+                .iter()
+                .find(|p| p.name == "Fissure")
+                .unwrap()
+                .dps
+                .unwrap()
+        };
+        assert!(fissure(after) < fissure(before));
+        let custom_source = store
+            .create("Source volcano", "Witch", "Infernalist", true)
+            .unwrap();
+        let left_volcano = store
+            .edit_gem(&custom_source, target, Some(volcano), 20)
+            .unwrap()
+            .model(calc::planned());
+        let rolls_only = rolled.model(calc::planned());
+        let custom = compare_slot(
+            &left_volcano,
+            &rolls_only,
+            Slot::try_from("main").unwrap(),
+            &root,
+        )
+        .unwrap()
+        .unwrap();
+        let [a, b] = custom.player;
+        for side in [&a, &b] {
+            assert!(side.iter().all(|r| r.name != "Entangle"));
+            let report = side.iter().find(|r| r.group_id == volcano).unwrap();
+            assert!(
+                report
+                    .parts
+                    .iter()
+                    .any(|p| p.name.contains("Eruption") && p.maximum > 0.)
+            );
+        }
+        let mut invalid = rolls_only.clone();
+        invalid["gems"][0]["lv"] = json!(1000);
+        assert!(
+            compare_slot(
+                &left_volcano,
+                &invalid,
+                Slot::try_from("main").unwrap(),
+                &root
+            )
+            .is_err()
+        );
+    }
 
     #[test]
     fn one_slot_resistance_comparison_keeps_caps_and_inputs_separate() {
@@ -96,11 +185,12 @@ mod tests {
         target["socket_projection"] = json!({"schema":1,"placements":[
             {"slot":"body","item":id,"augment":"Metadata/Items/SoulCores/RuneFireGreater"}
         ]});
+        let root = catalog::default_release();
         let original = base.clone();
         let after = target.clone();
         let off = Slot::try_from("off").unwrap();
-        assert!(compare_slot(&base, &target, off).unwrap().is_none());
-        let report = compare_slot(&base, &target, Slot::try_from("body").unwrap())
+        assert!(compare_slot(&base, &target, off, &root).unwrap().is_none());
+        let report = compare_slot(&base, &target, Slot::try_from("body").unwrap(), &root)
             .unwrap()
             .unwrap();
         let [a, b] = report.resistances.unwrap();
@@ -115,7 +205,7 @@ mod tests {
             .unwrap()
             .remove("augment");
         two["socket_projection"]["placements"][0]["sockets"] = json!([rune, rune]);
-        let both = compare_slot(&base, &two, Slot::try_from("body").unwrap())
+        let both = compare_slot(&base, &two, Slot::try_from("body").unwrap(), &root)
             .unwrap()
             .unwrap();
         let [left, right] = both.resistances.unwrap();

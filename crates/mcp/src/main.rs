@@ -24,7 +24,7 @@ const MODULES: [(&str, Module); 9] = [
     ("reference", Module::Other),
 ];
 
-struct Catalog(BTreeMap<&'static str, Connection>);
+struct Catalog(BTreeMap<&'static str, Connection>, PathBuf);
 impl Catalog {
     fn open(path: &Path) -> catalog::Result<Self> {
         catalog::verify(path)?;
@@ -39,7 +39,7 @@ impl Catalog {
             )?;
             out.insert(name, db);
         }
-        Ok(Self(out))
+        Ok(Self(out, path.to_path_buf()))
     }
     fn lookup(&self, module: &str, mode: &str, value: &str, limit: i64) -> Result<Value, ()> {
         let c = self.0.get(module).ok_or(())?;
@@ -171,7 +171,15 @@ fn tools(lookup: bool, without_calculations: bool, builds: bool) -> Value {
         tool(
             "planned_calculations",
             "Read a native calculation section for the bundled planned profile.",
-            json!({"section":{"type":"string","enum":reports::SECTIONS}}),
+            json!({"section":{"type":"string","enum":reports::SECTIONS},
+            "target":{"type":"object","description":"Optional explicit target Armour and effective resistances for skill_damage hits only; missing defences are unknown.",
+                "additionalProperties":false,"properties":{
+                "armour":{"type":"integer","minimum":0,"maximum":10000000},
+                "fire":{"type":"integer","minimum":-200,"maximum":100},
+                "cold":{"type":"integer","minimum":-200,"maximum":100},
+                "lightning":{"type":"integer","minimum":-200,"maximum":100},
+                "chaos":{"type":"integer","minimum":-200,"maximum":100}
+            }}}),
             json!(["section"]),
         ),
     ];
@@ -329,39 +337,106 @@ impl Server {
                 match name {
                     Some("planned_profile") if a.is_empty() => tool_result(reports::profile()),
                     Some("planned_calculations")
-                        if !self.without_calculations && only(&a, &["section"]) =>
+                        if !self.without_calculations && only(&a, &["section", "target"]) =>
                     {
                         match a
                             .get("section")
                             .and_then(|s| bounded(s, 32))
                             .filter(|n| reports::SECTIONS.contains(n))
                         {
-                            Some(n) => match reports::calculations(n) {
-                                Ok(v) => tool_result(v),
-                                Err(e) => tool_error(e),
-                            },
+                            Some(n) => {
+                                let target = match a.get("target") {
+                                    None => None,
+                                    Some(v) if n == "skill_damage" => {
+                                        let Some(target) =
+                                            serde_json::from_value::<calc::target_hit::Defences>(
+                                                v.clone(),
+                                            )
+                                            .ok()
+                                            .and_then(|d| d.validate().ok())
+                                        else {
+                                            return Some(err(
+                                                id,
+                                                -32602,
+                                                "Invalid target defences.",
+                                            ));
+                                        };
+                                        Some(target)
+                                    }
+                                    Some(_) => {
+                                        return Some(err(
+                                            id,
+                                            -32602,
+                                            "Target defences apply only to skill_damage.",
+                                        ));
+                                    }
+                                };
+                                match reports::calculations(
+                                    n,
+                                    self.catalog.as_ref().map(|catalog| catalog.1.as_path()),
+                                    target,
+                                ) {
+                                    Ok(v) => tool_result(v),
+                                    Err(e) => tool_error(e),
+                                }
+                            }
                             None => return Some(err(id, -32602, "Unknown calculation section.")),
                         }
                     }
-                    Some("catalog_lookup")
-                        if self.catalog.is_some()
-                            && only(&a, &["module", "mode", "value", "limit"]) =>
-                    {
-                        let module = a.get("module").and_then(|v| bounded(v, 32));
-                        let mode = a.get("mode").and_then(|v| bounded(v, 16));
-                        let value = a.get("value").and_then(|v| bounded(v, 160));
-                        let limit = a.get("limit").map_or(Some(5), Value::as_i64);
-                        let (Some(module), Some(mode), Some(value), Some(limit)) =
-                            (module, mode, value, limit)
+                    Some("catalog_lookup") if self.catalog.is_some() => {
+                        if !only(&a, &["module", "mode", "value", "limit"]) {
+                            return Some(err(
+                                id,
+                                -32602,
+                                "catalog_lookup accepts only module, mode, value, and optional limit.",
+                            ));
+                        }
+                        let Some(module) = a
+                            .get("module")
+                            .and_then(|v| bounded(v, 32))
+                            .filter(|m| MODULES.iter().any(|(known, _)| known == m))
                         else {
-                            return Some(err(id, -32602, "Invalid catalog lookup arguments."));
+                            return Some(err(
+                                id,
+                                -32602,
+                                "Choose an allowed catalog module from catalog_lookup's tool schema.",
+                            ));
                         };
-                        if !MODULES.iter().any(|(n, _)| *n == module)
-                            || !["id", "name", "namePrefix"].contains(&mode)
-                            || !(1..=10).contains(&limit)
-                            || (mode == "namePrefix" && value.trim().chars().count() < 3)
-                        {
-                            return Some(err(id, -32602, "Invalid catalog lookup arguments."));
+                        let Some(mode) = a
+                            .get("mode")
+                            .and_then(|v| bounded(v, 16))
+                            .filter(|m| ["id", "name", "namePrefix"].contains(m))
+                        else {
+                            return Some(err(
+                                id,
+                                -32602,
+                                "catalog_lookup mode must be id, name, or namePrefix.",
+                            ));
+                        };
+                        let Some(value) = a.get("value").and_then(|v| bounded(v, 160)) else {
+                            return Some(err(
+                                id,
+                                -32602,
+                                "catalog_lookup value must be nonempty text of at most 160 bytes, without control characters.",
+                            ));
+                        };
+                        let Some(limit) = a
+                            .get("limit")
+                            .map_or(Some(5), Value::as_i64)
+                            .filter(|n| (1..=10).contains(n))
+                        else {
+                            return Some(err(
+                                id,
+                                -32602,
+                                "catalog_lookup limit must be an integer from 1 to 10.",
+                            ));
+                        };
+                        if mode == "namePrefix" && value.trim().chars().count() < 3 {
+                            return Some(err(
+                                id,
+                                -32602,
+                                "catalog_lookup namePrefix needs at least three characters.",
+                            ));
                         }
                         match self
                             .catalog

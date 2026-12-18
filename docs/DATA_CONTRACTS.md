@@ -12,8 +12,7 @@ Each row has a typed ID and points to an origin record (source, revision, locato
 | `item-pools.sqlite` | item base → pool → mod and generation with item-level, eligibility, drop/craft and availability flags; negative and historical rules are first-class |
 | `skill-gems.sqlite` and `support-gems.sqlite` | skill definition, levels, quality, gem/additional requirements, required tags/conditions, support categories and restrictions; granted, Spirit and proxy skills retain typed origins; keep minion templates and action data in `minions.sqlite` |
 | `tree-graph.sqlite` | canonical topology, node IDs, coords, groups, edges and overrides |
-| `tree-small.sqlite`, `tree-notables.sqlite`, `tree-keystones.sqlite` | separate node-content modules for the requested stat, medium and big groups; no edge copies. Preserve generic stat option identity. Classification derives from source traits, not drawn size |
-| `tree-special.sqlite` | mastery, socket, class starts and other structural classes; flags may overlap. Preserve free/notable and special unlock metadata without counting the same node twice |
+| `layouts-*/passives/{attributes,small,notables,keystones,special}.sqlite` | derived presentation partitions from the canonical graph, not separate legal-allocation or stat sources. Preserve generic option identity and raw source traits, classify by traits rather than drawn size, and never duplicate edges |
 | `classes/<class-id>.sqlite` | one per exported class; base attributes, start, ascendancy availability/nodes, per-class overrides and catalog revision. Do not copy graph; only playable classes are selectable for that patch |
 | `rewards.sqlite`, `augments.sqlite`, `filter-vocabulary.sqlite` | separate campaign choice groups, socketables/effects with slot applicability, and versioned filter grammar/vocabulary; filenames are release outputs, not UI-facing inputs |
 | `provenance.sqlite` | field-level source links, record history/aliases/tombstones, verified patch claims and unresolved discrepancies |
@@ -45,6 +44,9 @@ keystones, and special (including class roots, ascendancies, sockets and
 masteries). The five layers contain each positioned node once. They are
 presentation partitions, not independent sources of stats or legal allocation.
 Edges and native allocation continue to use the canonical verified graph.
+In the pinned seed, there are 1,325 rows with `kind = notable` but 1,326 raw
+`isNotable` flags. Crystalline Phylactery (node 17788) is a socket with its
+raw notable trait preserved. It is not a second node or a missing notable.
 
 `cargo xtask verify-layouts data/layouts-73854d1d-v1` validates file integrity,
 then compares the class identities, paired starts, positions, artwork paths and

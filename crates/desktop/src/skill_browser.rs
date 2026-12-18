@@ -12,6 +12,17 @@ use std::{
     rc::Rc,
 };
 
+mod curse_view;
+mod herald_view;
+mod minion_command_view;
+mod remnant_view;
+mod secondary_trigger_view;
+pub(crate) use curse_view::curse_evidence;
+pub(crate) use herald_view::append as herald_evidence;
+pub(crate) use minion_command_view::append as minion_command_evidence;
+pub(crate) use remnant_view::append as remnant_evidence;
+pub(crate) use secondary_trigger_view::append as secondary_trigger_evidence;
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Source {
     Planned,
@@ -166,6 +177,9 @@ pub(super) fn actor(r: &Actor) -> &'static str {
         Actor::Player => "Player",
         Actor::Minion => "Minion",
         Actor::DemonMagus => "Demon Magus",
+        Actor::TriggeredAction => "Triggered action",
+        Actor::ProxyAction => "Proxy action",
+        Actor::CatalogEffect => "Catalog effect",
     }
 }
 pub(super) fn sources(out: &gtk::Box, rows: &[String], caption: &str) {
@@ -182,10 +196,24 @@ pub(super) fn sources(out: &gtk::Box, rows: &[String], caption: &str) {
 }
 pub(super) fn render_part(out: &gtk::Box, p: &PartReport) {
     let b = card("skill-browser-part");
-    if p.dps_kind == Some(calc::damage::DpsKind::BaseDamageOverTime) {
+    if matches!(
+        p.dps_kind,
+        Some(
+            calc::damage::DpsKind::BaseDamageOverTime | calc::damage::DpsKind::ScopedDamageOverTime
+        )
+    ) {
         if let Some(damage) = p.dps {
             b.append(&style(
-                &format!("{} · {:.2} base damage/s", p.name, damage),
+                &format!(
+                    "{} · {:.2} {}",
+                    p.name,
+                    damage,
+                    if p.dps_kind == Some(calc::damage::DpsKind::ScopedDamageOverTime) {
+                        "damage/s while applied"
+                    } else {
+                        "base damage/s"
+                    }
+                ),
                 "skill-browser-result",
             ));
         }
@@ -242,16 +270,12 @@ pub(super) fn render_part(out: &gtk::Box, p: &PartReport) {
     out.append(&b);
 }
 fn for_group<'a>(reports: &'a [SkillReport], g: &Value) -> Vec<&'a SkillReport> {
-    let name = group_name(g);
+    let Some(id) = g["id"].as_str() else {
+        return Vec::new();
+    };
     reports
         .iter()
-        .filter(|r| {
-            if name == "Demon Magus" {
-                matches!(r.actor, Actor::DemonMagus)
-            } else {
-                !matches!(r.actor, Actor::DemonMagus) && r.name == name
-            }
-        })
+        .filter(|report| report.group_id == id)
         .collect()
 }
 fn headline(reports: &[SkillReport], g: &Value, mode: Source) -> Option<String> {
@@ -273,7 +297,9 @@ pub(super) fn damage_headline(r: &SkillReport) -> Option<String> {
         .or_else(|| r.parts.iter().find(|p| matches!(p.kind, Basis::Modeled)))
         .or_else(|| r.parts.first())?;
     Some(if let Some(n) = p.dps {
-        if p.dps_kind == Some(calc::damage::DpsKind::BaseDamageOverTime) {
+        if p.dps_kind == Some(calc::damage::DpsKind::ScopedDamageOverTime) {
+            format!("{} damage/s while applied", crate::build_view::number(n))
+        } else if p.dps_kind == Some(calc::damage::DpsKind::BaseDamageOverTime) {
             format!("{} base damage/s", crate::build_view::number(n))
         } else if matches!(r.actor, Actor::Minion) {
             format!("{} modeled DPS / minion", crate::build_view::number(n))
@@ -284,10 +310,243 @@ pub(super) fn damage_headline(r: &SkillReport) -> Option<String> {
         }
     } else if matches!(p.kind, Basis::BaseReference) {
         format!("{} base hit range", low_high(p.minimum, p.maximum))
+    } else if p.kind == Basis::DraftSubtotal {
+        // A sparse exact-rank curve can leave only an alternate hit. Keep the
+        // stat-set label on the chip so a conditional hit is never headlined
+        // as if it were the ordinary projectile.
+        let component = p.name.strip_suffix(" · weapon-base hit").unwrap_or(&p.name);
+        format!("{component}: {} / hit", low_high(p.minimum, p.maximum))
     } else {
         format!("{} damage / hit", low_high(p.minimum, p.maximum))
     })
 }
+pub(crate) fn minion_condition_preview(
+    out: &gtk::Box,
+    render: impl Fn(&gtk::Box, MinionOptions) + 'static,
+) {
+    let recent = gtk::CheckButton::with_label("You hit recently");
+    recent.set_widget_name("skill-recent-hit");
+    let presence = gtk::CheckButton::with_label("Minions in your Presence");
+    presence.set_widget_name("skill-in-presence");
+    out.append(&crate::overview_layout::Layout::columns(
+        &recent, &presence, 390, 48,
+    ));
+    out.append(&minor(
+        "Conditions change this breakdown only. Gem cards keep their baseline values.",
+    ));
+    let results = vertical(6);
+    render(&results, MinionOptions::default());
+    let (r, p, h) = (
+        recent.downgrade(),
+        presence.downgrade(),
+        results.downgrade(),
+    );
+    let draw = Rc::new(move || {
+        if let (Some(r), Some(p), Some(h)) = (r.upgrade(), p.upgrade(), h.upgrade()) {
+            clear(&h);
+            render(
+                &h,
+                MinionOptions {
+                    recent_player_hit: r.is_active(),
+                    minions_in_presence: p.is_active(),
+                },
+            );
+        }
+    });
+    recent.connect_toggled({
+        let draw = draw.clone();
+        move |_| draw()
+    });
+    presence.connect_toggled(move |_| draw());
+    out.append(&results);
+}
+
+pub(crate) fn timing_evidence(out: &gtk::Box, timing: &[calc::catalog_skill::ActionTiming]) {
+    if timing.is_empty() {
+        return;
+    }
+    let details = vertical(4);
+    let expander = gtk::Expander::new(Some("Action timing evidence"));
+    expander.set_widget_name("skill-action-timing");
+    expander.set_child(Some(&details));
+    details.append(&minor("Listed base timing only. This does not estimate triggers, animation or how often an action lands."));
+    for action in timing {
+        let mut values = Vec::new();
+        if let Some(ms) = action.listed_action_ms {
+            values.push(format!("{:.3} s listed action time", ms / 1000.));
+        }
+        if let Some(ms) = action.cooldown_ms {
+            values.push(format!("{:.3} s base cooldown", ms / 1000.));
+        }
+        if let Some(n) = action.stored_uses {
+            values.push(format!(
+                "{n} stored {}",
+                if n == 1 { "use" } else { "uses" }
+            ));
+        }
+        details.append(&minor(&format!(
+            "{} ({}) · {}",
+            action.name,
+            action.activity.label(),
+            values.join(" · ")
+        )));
+    }
+    out.append(&expander);
+}
+
+pub(crate) struct TargetPreviewHit {
+    pub name: String,
+    pub before: [f64; 2],
+    pub parts: Vec<calc::damage::TypedDamage>,
+}
+
+pub(crate) fn target_preview(out: &gtk::Box, hits: impl IntoIterator<Item = TargetPreviewHit>) {
+    use calc::{skill_modifiers::DamageType, target_hit};
+    let hits: Vec<_> = hits.into_iter().filter(|h| !h.parts.is_empty()).collect();
+    if hits.is_empty() {
+        return;
+    }
+    let body = vertical(4);
+    let expander = gtk::Expander::new(Some("Target defences preview"));
+    expander.set_child(Some(&body));
+    expander.set_widget_name("skill-target-defences");
+    body.append(&minor("Enter the target's Armour and effective resistances. Blank is unknown; enter 0 for none. This previews one pre-critical hit, not DPS. No penetration, armour break or curse effects are inferred."));
+    let grid = gtk::Grid::builder()
+        .column_spacing(8)
+        .row_spacing(4)
+        .build();
+    let mut fields = Vec::new();
+    for kind in DamageType::ALL {
+        if !hits
+            .iter()
+            .any(|h| h.parts.iter().any(|p| p.kind == kind && p.bounds[1] > 0.))
+        {
+            continue;
+        }
+        let title = if kind == DamageType::Physical {
+            "Armour".into()
+        } else {
+            format!("{} resistance (%)", kind.label())
+        };
+        let row = fields.len() as i32;
+        grid.attach(&label(&title), 0, row, 1, 1);
+        let entry = gtk::Entry::new();
+        entry.set_widget_name(&format!(
+            "skill-target-{}",
+            kind.label().to_ascii_lowercase()
+        ));
+        entry.set_placeholder_text(Some("Unknown"));
+        entry.update_property(&[gtk::accessible::Property::Label(&title)]);
+        grid.attach(&entry, 1, row, 1, 1);
+        fields.push((kind, entry));
+    }
+    if fields.is_empty() {
+        return;
+    }
+    body.append(&grid);
+    let kinds = fields.iter().map(|(kind, _)| *kind).collect::<Vec<_>>();
+    let curse = curse_view::Controls::append(&body, &kinds);
+    let read_curse = curse.as_ref().map(curse_view::Controls::read);
+    let result = vertical(3);
+    result.set_widget_name("skill-target-result");
+    result.append(&minor("Enter target defences to preview a hit."));
+    let inputs: Vec<_> = fields.iter().map(|(k, e)| (*k, e.downgrade())).collect();
+    let weak = result.downgrade();
+    let redraw = Rc::new(move || {
+        let Some(result) = weak.upgrade() else { return };
+        clear(&result);
+        let mut target = target_hit::Defences::default();
+        for &(kind, ref input) in &inputs {
+            let Some(input) = input.upgrade() else {
+                continue;
+            };
+            let text = input.text();
+            if text.trim().is_empty() {
+                continue;
+            }
+            if kind == DamageType::Physical {
+                let Ok(armour) = text.trim().parse() else {
+                    result.append(&minor("Enter Armour as a non-negative whole number."));
+                    return;
+                };
+                target.armour = Some(armour);
+            } else {
+                let Ok(resist) = text.trim().parse() else {
+                    result.append(&minor(
+                        "Enter effective resistance as a signed whole percent.",
+                    ));
+                    return;
+                };
+                match kind {
+                    DamageType::Fire => target.fire = Some(resist),
+                    DamageType::Cold => target.cold = Some(resist),
+                    DamageType::Lightning => target.lightning = Some(resist),
+                    DamageType::Chaos => target.chaos = Some(resist),
+                    _ => continue,
+                }
+            }
+        }
+        if let Err(e) = target.validate() {
+            result.append(&minor(e));
+            return;
+        }
+        let mut applied_summary = None;
+        for h in &hits {
+            let (target, applied) = match &read_curse {
+                Some(read) => match read(target, &h.parts) {
+                    Ok(pair) => pair,
+                    Err(e) => {
+                        result.append(&minor(&format!("{}: {e}", h.name)));
+                        continue;
+                    }
+                },
+                None => (target, None),
+            };
+            let text = match target_hit::preview(&h.parts, h.before, target) {
+                Ok(p) => format!(
+                    "{}: {:.2}–{:.2} damage after entered defences{}",
+                    h.name,
+                    p.bounds[0],
+                    p.bounds[1],
+                    if applied.is_some() {
+                        " and one active curse"
+                    } else {
+                        ""
+                    }
+                ),
+                Err(e) => format!("{}: {e}", h.name),
+            };
+            result.append(&minor(&text));
+            if applied.is_some() {
+                applied_summary = applied;
+            }
+        }
+        if let Some(applied) = applied_summary {
+            result.append(&minor(&applied));
+        }
+    });
+    for (_, entry) in fields {
+        let redraw = redraw.clone();
+        entry.connect_changed(move |_| redraw());
+    }
+    if let Some(curse) = &curse {
+        curse.attach(redraw);
+    }
+    body.append(&result);
+    out.append(&expander);
+}
+
+pub(crate) fn target_reports(out: &gtk::Box, parts: &[PartReport]) {
+    target_preview(
+        out,
+        parts.iter().map(|p| TargetPreviewHit {
+            name: p.name.clone(),
+            before: [p.minimum, p.maximum],
+            parts: p.typed_damage.clone(),
+        }),
+    );
+}
+
 fn report_panel(out: &gtk::Box, reports: &[SkillReport], g: &Value) {
     let list = for_group(reports, g);
     if list.is_empty() {
@@ -310,6 +569,7 @@ fn report_panel(out: &gtk::Box, reports: &[SkillReport], g: &Value) {
         for p in &r.parts {
             render_part(out, p);
         }
+        target_reports(out, &r.parts);
         sources(out, &r.sources, "Calculation sources");
     }
 }
@@ -424,58 +684,102 @@ fn chosen_inspector(
     if group["inheritedSockets"].as_bool().unwrap_or_default() {
         panel.append(&minor("The slot layout carries forward earlier recorded sockets; this view did not confirm them again."));
     }
+    if let Some(id) = group["id"].as_str() {
+        let rank = if source.kind == Source::Planned {
+            let exact = for_group(reports, group)
+                .iter()
+                .filter(|report| report.actor != Actor::DemonMagus)
+                .map(|report| report.effective_level)
+                .collect::<std::collections::BTreeSet<_>>();
+            (exact.len() == 1).then(|| exact.first().copied()).flatten()
+        } else {
+            group["lv"].as_u64().filter(|_| {
+                group["recordedOutsideSet"] != true && group["userEditedCapture"] != true
+            })
+        };
+        let event_rank = group["lv"]
+            .as_u64()
+            .filter(|_| group["recordedOutsideSet"] != true && group["userEditedCapture"] != true);
+        herald_evidence(
+            &panel,
+            id,
+            event_rank,
+            &crate::build_view::overview_release(),
+        );
+        secondary_trigger_evidence(
+            &panel,
+            id,
+            event_rank,
+            &crate::build_view::overview_release(),
+        );
+        minion_command_evidence(
+            &panel,
+            id,
+            event_rank,
+            &crate::build_view::overview_release(),
+        );
+        remnant_evidence(
+            &panel,
+            id,
+            rank,
+            array(&group["links"])
+                .iter()
+                .filter(|support| support["unknown"] != true)
+                .filter_map(|support| support["id"].as_str()),
+        );
+    }
     if source.kind == Source::Planned {
         let calc = card("skill-browser-calc");
         let matches = for_group(reports, group);
-        let nonplayer = matches.iter().any(|r| !matches!(r.actor, Actor::Player));
+        let nonplayer = matches
+            .iter()
+            .any(|r| matches!(r.actor, Actor::Minion | Actor::DemonMagus));
+        let modeled_minion = matches
+            .iter()
+            .any(|r| r.actor != Actor::Player && r.parts.iter().any(|p| p.kind == Basis::Modeled));
         calc.append(&title(if nonplayer {
             "Calculated minion damage"
         } else {
             "Skill damage"
         }));
-        if nonplayer {
+        if modeled_minion {
             if group_name(group) == "Demon Magus" {
                 calc.append(&minor("Per-hit and per-cast values only. Magus cadence and sustained DPS are not inferred."));
             }
-            let recent = gtk::CheckButton::with_label("You hit recently");
-            recent.set_widget_name("skill-recent-hit");
-            let presence = gtk::CheckButton::with_label("Minions in your Presence");
-            presence.set_widget_name("skill-in-presence");
-            let conditions = gtk::Box::new(gtk::Orientation::Horizontal, 10);
-            let condition_row =
-                crate::overview_layout::Layout::columns(&recent, &presence, 390, 48);
-            conditions.append(&condition_row);
-            calc.append(&conditions);
-            calc.append(&minor(
-                "Conditions change this breakdown only. Gem cards keep their baseline values.",
-            ));
-            let results = vertical(6);
-            report_panel(&results, reports, group);
-            let (r, p, h) = (
-                recent.downgrade(),
-                presence.downgrade(),
-                results.downgrade(),
-            );
             let (m, g) = (model.clone(), group.clone());
-            let draw: Rc<dyn Fn()> = Rc::new(move || {
-                if let (Some(r), Some(p), Some(h)) = (r.upgrade(), p.upgrade(), h.upgrade()) {
-                    let opts = MinionOptions {
-                        recent_player_hit: r.is_active(),
-                        minions_in_presence: p.is_active(),
-                    };
-                    clear(&h);
-                    let fresh = calc::damage::evaluate(&m, opts);
-                    report_panel(&h, &fresh, &g);
-                }
+            minion_condition_preview(&calc, move |out, options| {
+                let fresh = app_core::skills::evaluate_snapshot_groups(
+                    &m,
+                    &crate::build_view::overview_release(),
+                    options,
+                );
+                report_panel(out, &fresh, &g);
             });
-            recent.connect_toggled({
-                let f = draw.clone();
-                move |_| f()
-            });
-            presence.connect_toggled(move |_| draw());
-            calc.append(&results);
         } else {
             report_panel(&calc, reports, group);
+        }
+        let timing = app_core::skills::snapshot_action_timing(
+            group,
+            reports,
+            &crate::build_view::overview_release(),
+        );
+        timing_evidence(&calc, &timing);
+        if let Some(id) = group["id"].as_str() {
+            let ranks: std::collections::BTreeSet<_> = matches
+                .iter()
+                .filter(|r| r.actor != Actor::DemonMagus)
+                .map(|r| r.effective_level)
+                .collect();
+            let rank = if ranks.is_empty() {
+                group["lv"].as_u64()
+            } else if ranks.len() == 1 {
+                ranks.first().copied()
+            } else {
+                None
+            };
+            if let Some(rank) = rank {
+                curse_evidence(&calc, id, rank);
+            }
         }
         panel.append(&calc);
     } else {
@@ -748,14 +1052,18 @@ fn damage_calculator(model: &Value, reports: &Rc<Vec<SkillReport>>) -> gtk::Box 
         .enumerate()
         .map(|(i, r)| CalcChoice {
             label: format!("{} · {}", r.name, actor(&r.actor)),
-            key: r.name.clone(),
+            key: if r.actor == Actor::DemonMagus {
+                r.name.clone()
+            } else {
+                r.group_id.clone()
+            },
             estimated: r.effective_level,
             index: Some(i),
         })
         .collect::<Vec<_>>();
     for g in array(&model["gems"]) {
         let n = group_name(g);
-        if !choices.iter().any(|c| c.key == n) {
+        if !reports.iter().any(|r| r.group_id == t(g, "id")) {
             choices.push(CalcChoice {
                 label: n.into(),
                 key: t(g, "id").into(),
@@ -1184,101 +1492,6 @@ fn open_gem_picker(
     search.grab_focus();
 }
 
-/// Reviewed detailed reports are optional. Any other recorded gem uses the
-/// same pinned action/level projection as an editable draft, without
-/// borrowing another build's weapon, links, or passive totals.
-fn with_catalog_preview(data: &Value, mut reports: Vec<SkillReport>) -> Vec<SkillReport> {
-    use calc::catalog_skill::{Activity, IntrinsicDamage};
-    let root = crate::build_view::overview_release();
-    let catalog = builds::drafts::Catalog::new(&root);
-    for group in array(&data["gems"]) {
-        let Some(id) = group["id"].as_str() else {
-            continue;
-        };
-        let Some(level) = group["lv"].as_u64().filter(|n| (1..=40).contains(n)) else {
-            continue;
-        };
-        let Some(name) = catalog.gem_label(id, false) else {
-            continue;
-        };
-        if reports.iter().any(|r| r.name == name) {
-            continue;
-        }
-        let Some(detail) = catalog.skill_detail(id) else {
-            continue;
-        };
-        let checked = calc::skill_system::evaluate(calc::skill_system::Input {
-            detail: &detail,
-            base: level,
-            equipment: &[],
-            links: None,
-            passives: &Default::default(),
-        });
-        let parts = checked
-            .parts
-            .into_iter()
-            .filter_map(|row| {
-                if !matches!(row.activity, Activity::Spell | Activity::Attack) {
-                    return None;
-                }
-                let (minimum, maximum, note, dps, dps_kind) = match row.amount {
-                    IntrinsicDamage::Hit { element, low, high } => (
-                        low,
-                        high,
-                        format!("Pinned {element:?} base hit."),
-                        None,
-                        None,
-                    ),
-                    IntrinsicDamage::DamageOverTime {
-                        element,
-                        per_second,
-                    } => (
-                        per_second,
-                        per_second,
-                        format!("Pinned intrinsic {element:?} damage over time."),
-                        Some(per_second),
-                        Some(calc::damage::DpsKind::BaseDamageOverTime),
-                    ),
-                    IntrinsicDamage::BaseContribution { .. } => return None,
-                };
-                let part = if row.component == row.action {
-                    row.action
-                } else {
-                    format!("{} · {}", row.action, row.component)
-                };
-                Some(PartReport {
-                    name: part,
-                    minimum,
-                    maximum,
-                    average: None,
-                    dps,
-                    dps_kind,
-                    rate: None,
-                    rate_kind: None,
-                    mana_per_use: None,
-                    crit_chance: None,
-                    crit_bonus: None,
-                    kind: Basis::BaseReference,
-                    note: Some(note),
-                })
-            })
-            .collect::<Vec<_>>();
-        if !parts.is_empty() {
-            reports.push(SkillReport {
-                name,
-                actor: Actor::Player,
-                effective_level: level,
-                count: None,
-                parts,
-                sources: vec![
-                    "Pinned catalog at recorded base gem level, without linked modifiers.".into(),
-                ],
-            });
-        }
-    }
-    reports
-}
-
 pub(super) fn page(
     data: &Value,
     req: Option<calc::requirements::Report>,
@@ -1308,9 +1521,10 @@ pub(super) fn page(
         .and_then(|e| e.resume);
 
     let model = Rc::new(data.clone());
-    let reports = Rc::new(with_catalog_preview(
+    let reports = Rc::new(app_core::skills::evaluate_snapshot_groups(
         data,
-        calc::damage::evaluate(data, MinionOptions::default()),
+        &crate::build_view::overview_release(),
+        MinionOptions::default(),
     ));
     let req = Rc::new(req);
     let controls = crate::skill_layout::Rows::wrap(true);
@@ -1943,6 +2157,22 @@ mod socket_geometry_tests {
                 cases.push((b, compact, if compact { 22 } else { 24 }));
             }
         }
+        let conditional = "Vs Frozen: 1,429–2,858 / hit";
+        let conditional_art = empty_socket(true, "Conditional skill badge", 21);
+        let conditional_header = gem_header(
+            &conditional_art,
+            "Fragmentation Rounds",
+            "Base level 20",
+            Some(conditional),
+        );
+        let value_label = conditional_header
+            .last_child()
+            .unwrap()
+            .last_child()
+            .unwrap()
+            .downcast::<gtk::Label>()
+            .unwrap();
+        body.append(&conditional_header);
         let draft_button = gtk::Button::new();
         let badge = empty_socket(true, "Empty support socket", 21);
         install_socket_control(&draft_button, &badge, "Empty support\nsocket", false);
@@ -1974,6 +2204,196 @@ mod socket_geometry_tests {
                 assert!(b.height() > edge, "the label really forced a tall row");
             }
         }
+        assert_eq!(conditional_art.width(), conditional_art.height());
+        assert_eq!(value_label.text(), conditional);
+        let (text_width, text_height) = value_label.layout().pixel_size();
+        assert!(text_width <= value_label.width() && text_height <= value_label.height());
+        assert!(!value_label.layout().is_ellipsized());
         w.close();
+    }
+}
+
+#[cfg(test)]
+mod shared_calculation_tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    #[ignore = "requires a local GTK display"]
+    fn native_minion_condition_preview_recalculates_and_restores_verified_baseline() {
+        gtk::init().unwrap();
+        let data = calc::planned();
+        let root = catalog::default_release();
+        let box_ = vertical(4);
+        let results = Rc::new(std::cell::RefCell::new(Vec::<(bool, f64)>::new()));
+        let log = results.clone();
+        minion_condition_preview(&box_, move |out, options| {
+            let reports = app_core::skills::evaluate_snapshot_groups(&data, &root, options);
+            let dps = reports
+                .iter()
+                .find(|r| r.name == "Skeletal Brute")
+                .unwrap()
+                .parts[0]
+                .dps
+                .unwrap();
+            log.borrow_mut().push((options.recent_player_hit, dps));
+            out.append(&minor(&format!("{dps:.2}")));
+        });
+        fn search(w: &gtk::Widget) -> Option<gtk::CheckButton> {
+            if w.widget_name() == "skill-recent-hit" {
+                return w.clone().downcast().ok();
+            }
+            let mut child = w.first_child();
+            while let Some(node) = child {
+                if let Some(check) = search(&node) {
+                    return Some(check);
+                }
+                child = node.next_sibling();
+            }
+            None
+        }
+        let check = search(box_.upcast_ref()).unwrap();
+        check.set_active(true);
+        check.set_active(false);
+        let results = results.borrow();
+        assert_eq!(results.len(), 3);
+        assert!(results[1].0 && results[1].1 > results[0].1);
+        assert_eq!(results[2], results[0]);
+    }
+
+    #[test]
+    #[ignore = "requires a local GTK display"]
+    fn native_target_preview_requires_each_relevant_defence() {
+        use calc::{damage::TypedDamage, skill_modifiers::DamageType};
+        gtk::init().unwrap();
+        let body = vertical(4);
+        target_preview(
+            &body,
+            [TargetPreviewHit {
+                name: "Verified mixed hit".into(),
+                before: [150., 300.],
+                parts: vec![
+                    TypedDamage {
+                        kind: DamageType::Physical,
+                        share_bps: None,
+                        bounds: [100., 200.],
+                    },
+                    TypedDamage {
+                        kind: DamageType::Cold,
+                        share_bps: None,
+                        bounds: [50., 100.],
+                    },
+                ],
+            }],
+        );
+        fn find(w: &gtk::Widget, name: &str) -> Option<gtk::Widget> {
+            if w.widget_name() == name {
+                return Some(w.clone());
+            }
+            let mut child = w.first_child();
+            while let Some(node) = child {
+                if let Some(found) = find(&node, name) {
+                    return Some(found);
+                }
+                child = node.next_sibling();
+            }
+            None
+        }
+        find(body.upcast_ref(), "skill-target-defences")
+            .unwrap()
+            .downcast::<gtk::Expander>()
+            .unwrap()
+            .set_expanded(true);
+        let armour = find(body.upcast_ref(), "skill-target-physical")
+            .unwrap()
+            .downcast::<gtk::Entry>()
+            .unwrap();
+        let cold = find(body.upcast_ref(), "skill-target-cold")
+            .unwrap()
+            .downcast::<gtk::Entry>()
+            .unwrap();
+        let output = find(body.upcast_ref(), "skill-target-result").unwrap();
+        let result = || {
+            output
+                .first_child()
+                .unwrap()
+                .downcast::<gtk::Label>()
+                .unwrap()
+                .text()
+        };
+        armour.set_text("1000");
+        assert!(result().contains("Enter effective resistance"));
+        cold.set_text("50");
+        assert!(result().contains("75.00–183.33"));
+        cold.set_text("");
+        assert!(result().contains("Enter effective resistance"));
+    }
+
+    #[test]
+    #[ignore = "requires a local GTK display"]
+    fn native_action_timing_evidence_never_claims_hit_frequency() {
+        gtk::init().unwrap();
+        let data = json!({"id":"Metadata/Items/Gems/SkillGemFrostBomb","lv":20});
+        let rows =
+            app_core::skills::snapshot_action_timing(&data, &[], &catalog::default_release());
+        let body = vertical(4);
+        timing_evidence(&body, &rows);
+        let expander = body
+            .first_child()
+            .unwrap()
+            .downcast::<gtk::Expander>()
+            .unwrap();
+        expander.set_expanded(true);
+        let details = expander.child().unwrap().downcast::<gtk::Box>().unwrap();
+        let line = details
+            .last_child()
+            .unwrap()
+            .downcast::<gtk::Label>()
+            .unwrap()
+            .text();
+        assert!(line.contains("0.800 s listed action time"), "{line}");
+        assert!(line.contains("6.000 s base cooldown"), "{line}");
+        assert!(line.contains("1 stored use"), "{line}");
+        assert!(!line.contains("DPS") && !line.contains("hits/s"), "{line}");
+    }
+
+    #[test]
+    fn subtotal_headline_names_the_only_supported_alternate() {
+        let equipment = [json!({
+            "name": "Crossbow test", "slot": "main", "category": "Crossbows",
+            "catalog_base_units": true, "craft_exact": true,
+            "properties": {"physical_damage_min": 100, "physical_damage_max": 200},
+            "craft_stats": [["attack_skill_gem_level_+", 5]]
+        })];
+        let report = calc::damage::draft_from_equipment(
+            "Metadata/Items/Gem/SkillGemFragmentationRounds",
+            Some(20),
+            &[],
+            None,
+            &equipment,
+        )
+        .unwrap();
+        assert_eq!(report.effective_level, 25);
+        assert_eq!(report.parts.len(), 1);
+        let headline = damage_headline(&report).unwrap();
+        assert!(headline.starts_with("Vs Frozen: "), "{headline}");
+        assert!(headline.ends_with(" / hit") && !headline.contains("DPS"));
+    }
+
+    #[test]
+    fn same_display_name_never_matches_another_exact_gem() {
+        let mut reports = calc::damage::evaluate(&calc::planned(), MinionOptions::default());
+        let mut other = reports
+            .iter()
+            .find(|r| r.name == "Entangle")
+            .unwrap()
+            .clone();
+        let other_id = "TestOtherGem";
+        other.group_id = other_id.into();
+        reports.push(other);
+        let selected = for_group(&reports, &json!({"id":other_id,"name":"Entangle"}));
+        assert_eq!(selected.len(), 1);
+        assert_eq!(selected[0].group_id, other_id);
+        assert!(for_group(&reports, &json!({"id":"UnknownGem","name":"Entangle"})).is_empty());
     }
 }

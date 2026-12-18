@@ -32,7 +32,10 @@ struct CandidateView {
     withheld: usize,
 }
 fn supported_base(row: &Entry) -> bool {
-    bench::supported_category(&row.category)
+    catalog::player_equipment_name(&row.name)
+        && bench::supported_category(&row.category)
+        && serde_json::from_str::<serde_json::Value>(&row.detail)
+            .is_ok_and(|v| v["state"] == "released")
 }
 fn reason(why: &Exclusion) -> String {
     match why {
@@ -173,6 +176,7 @@ struct View {
     op: gtk::DropDown,
     base_choices: gtk::DropDown,
     load_button: gtk::Button,
+    base_feedback: gtk::Label,
     corrupt: gtk::CheckButton,
     mirror: gtk::CheckButton,
     special: gtk::CheckButton,
@@ -239,11 +243,13 @@ impl View {
         }
     }
     fn find(&self, key: &str) {
-        let rows = catalog::search(&self.release, Module::Bases, key)
-            .unwrap_or_default()
-            .into_iter()
-            .filter(supported_base)
-            .collect::<Vec<_>>();
+        let (rows, error) = match catalog::search(&self.release, Module::Bases, key) {
+            Ok(rows) => (
+                rows.into_iter().filter(supported_base).collect::<Vec<_>>(),
+                None,
+            ),
+            Err(e) => (Vec::new(), Some(e.to_string())),
+        };
         let names = rows
             .iter()
             .map(|r| format!("{} · {}", r.name, r.category))
@@ -254,12 +260,20 @@ impl View {
         )));
         if !names.is_empty() {
             self.base_choices.set_selected(0);
+        } else if !self.reloading.get() {
+            self.base_feedback.set_text(
+                &error
+                    .map(|e| format!("Base search failed: {e}"))
+                    .unwrap_or_else(|| "No eligible ordinary bases match this search.".into()),
+            );
         }
         self.load_button
             .set_sensitive(!self.reloading.get() && !names.is_empty());
     }
     fn pick_pool(self: &Rc<Self>) {
         if self.reloading.replace(true) {
+            self.base_feedback
+                .set_text("A scratch item is already loading.");
             return;
         }
         let Some(row) = self
@@ -269,10 +283,15 @@ impl View {
             .cloned()
         else {
             self.reloading.set(false);
+            self.base_feedback
+                .set_text("Choose an eligible ordinary base first.");
+            self.load_button.set_sensitive(false);
             return;
         };
         let path = self.release.clone();
         let id = row.id;
+        self.base_feedback
+            .set_text(&format!("Opening scratch item: {}…", row.name));
         self.load_button.set_sensitive(false);
         self.status
             .set_text("Verifying native dataset and loading affix records…");
@@ -288,17 +307,25 @@ impl View {
             match recv.try_recv() {
                 Ok(Ok(new)) => {
                     v.reloading.set(false);
-                    v.load_button.set_sensitive(true);
+                    v.load_button.set_sensitive(!v.bases.borrow().is_empty());
+                    let name = new.base_name.clone();
                     v.new_item(new);
+                    v.base_feedback.set_text(&format!(
+                        "Opened scratch item: {name}. Equipment was not changed."
+                    ));
                 }
                 Ok(Err(e)) => {
                     v.reloading.set(false);
-                    v.load_button.set_sensitive(true);
+                    v.load_button.set_sensitive(!v.bases.borrow().is_empty());
                     v.status.set_text(&e);
+                    v.base_feedback
+                        .set_text(&format!("Scratch item not opened: {e}"));
                 }
                 Err(TryRecvError::Disconnected) => {
                     v.reloading.set(false);
-                    v.load_button.set_sensitive(true);
+                    v.load_button.set_sensitive(!v.bases.borrow().is_empty());
+                    v.base_feedback
+                        .set_text("Scratch item not opened: worker stopped.");
                     v.status
                         .set_text("Native crafting worker stopped before loading the pool.");
                 }
@@ -1114,6 +1141,9 @@ fn new_view(release: &Path) -> (gtk::Box, Rc<View>) {
     picker.append(&base_choices);
     picker.append(&load_button);
     root.append(&picker);
+    let base_feedback = label("");
+    base_feedback.set_widget_name("craft-base-action-status");
+    root.append(&base_feedback);
     // Item card: the drop target and the centrepiece of the currency ring.
     // Art, rarity color and state come from the pinned catalog only; nothing
     // here asserts game mechanics.
@@ -1379,6 +1409,7 @@ fn new_view(release: &Path) -> (gtk::Box, Rc<View>) {
         op,
         base_choices,
         load_button,
+        base_feedback,
         corrupt,
         mirror,
         special,
@@ -1814,6 +1845,43 @@ mod gtk_tests {
             }
             win.close();
         }
+    }
+
+    #[test]
+    #[ignore = "requires a local GTK display"]
+    fn native_open_base_reports_scratch_item_without_equipping() {
+        gtk::init().unwrap();
+        let (root, view) = new_view(&catalog::default_release());
+        let win = gtk::Window::builder()
+            .child(&root)
+            .default_width(1180)
+            .default_height(800)
+            .build();
+        crate::build_view::install_theme(&win);
+        win.present();
+        view.find("[DNT]");
+        assert!(!view.load_button.is_sensitive());
+        assert!(view.item.borrow().is_none());
+        assert!(
+            view.base_feedback
+                .text()
+                .contains("No eligible ordinary bases")
+        );
+        view.find("Bone Wand");
+        assert!(view.load_button.is_sensitive());
+        view.load_button.emit_clicked();
+        assert_eq!(
+            view.base_feedback.text(),
+            "Opening scratch item: Bone Wand…"
+        );
+        wait_for(|| !view.reloading.get());
+        assert_eq!(view.pool.borrow().as_ref().unwrap().base_name, "Bone Wand");
+        assert_eq!(
+            view.base_feedback.text(),
+            "Opened scratch item: Bone Wand. Equipment was not changed."
+        );
+        assert!(view.item.borrow().as_ref().unwrap().explicits.is_empty());
+        win.close();
     }
 
     #[test]

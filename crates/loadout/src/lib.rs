@@ -42,6 +42,26 @@ impl Slot {
         Self::Charm2,
         Self::Charm3,
     ];
+    /// Legacy calculation rows have stable slot keys distinct from the save schema.
+    pub fn calculation_key(self) -> &'static str {
+        match self {
+            Self::MainHand => "main",
+            Self::OffHand => "off",
+            Self::Helmet => "head",
+            Self::Body => "body",
+            Self::Gloves => "gloves",
+            Self::Boots => "boots",
+            Self::Belt => "belt",
+            Self::Amulet => "amulet",
+            Self::RingLeft => "ring1",
+            Self::RingRight => "ring2",
+            Self::LifeFlask => "life",
+            Self::ManaFlask => "mana",
+            Self::Charm1 => "charm1",
+            Self::Charm2 => "charm2",
+            Self::Charm3 => "charm3",
+        }
+    }
     pub fn key(self) -> &'static str {
         match self {
             Self::MainHand => "mainHand",
@@ -72,8 +92,19 @@ impl FromStr for Slot {
     }
 }
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum PairedMelee {
+    Axe,
+    Mace,
+    Sword,
+    Claw,
+    Dagger,
+    Flail,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum GearClass {
     OneHandWeapon,
+    PairedMelee(PairedMelee),
     TwoHandWeapon,
     Bow,
     Sceptre,
@@ -96,9 +127,17 @@ impl GearClass {
     /// inference from display substring, localized label or unique category.
     pub fn from_base_category(s: &str) -> Option<Self> {
         Some(match s {
-            "One Hand Axes" | "One Hand Maces" | "One Hand Swords" | "Claws" | "Daggers"
-            | "Flails" | "Spears" | "Wands" => Self::OneHandWeapon,
+            "One Hand Axes" => Self::PairedMelee(PairedMelee::Axe),
+            "One Hand Maces" => Self::PairedMelee(PairedMelee::Mace),
+            "One Hand Swords" => Self::PairedMelee(PairedMelee::Sword),
+            "Claws" => Self::PairedMelee(PairedMelee::Claw),
+            "Daggers" => Self::PairedMelee(PairedMelee::Dagger),
+            "Flails" => Self::PairedMelee(PairedMelee::Flail),
+            "Spears" | "Wands" => Self::OneHandWeapon,
             "Bows" => Self::Bow,
+            // Steam 27491293: WieldableClasses row 22 → ItemClasses row 98
+            // (TrapTool), TwoWeaponSlots = 1. This is eligibility only.
+            "Traps" => Self::TwoHandWeapon,
             "Crossbows" | "Quarterstaves" | "Staves" | "Two Hand Axes" | "Two Hand Maces"
             | "Two Hand Swords" | "Talismans" => Self::TwoHandWeapon,
             "Sceptres" => Self::Sceptre,
@@ -122,11 +161,15 @@ impl GearClass {
         match s {
             Slot::MainHand => matches!(
                 self,
-                Self::OneHandWeapon | Self::TwoHandWeapon | Self::Bow | Self::Sceptre
+                Self::OneHandWeapon
+                    | Self::PairedMelee(_)
+                    | Self::TwoHandWeapon
+                    | Self::Bow
+                    | Self::Sceptre
             ),
             Slot::OffHand => matches!(
                 self,
-                Self::Shield | Self::Focus | Self::Sceptre | Self::Quiver
+                Self::PairedMelee(_) | Self::Shield | Self::Focus | Self::Sceptre | Self::Quiver
             ),
             Slot::Helmet => self == Self::Helmet,
             Slot::Body => self == Self::Body,
@@ -169,12 +212,35 @@ pub enum Compatibility {
     Unverified,
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum LinkedRole {
+    Triggered,
+    Proxy,
+}
+
 /// Adapters must return an exact pinned record and classify unique items by
 /// their confirmed underlying base (never a generic "Mace"/"Shield" display
 /// category). An unsupported or ambiguous item returns None.
 pub trait Resolver {
     fn gear(&self, id: &str) -> Option<GearSpec>;
     fn gem(&self, id: &str) -> Option<GemSpec>;
+    /// Exact rules for an active child gem. A possible-but-unverified link
+    /// stays unavailable, rather than counting as a support or self-cast.
+    fn linked_skill_role(
+        &self,
+        _parent: &GemSpec,
+        _child: &GemSpec,
+        _level: u8,
+    ) -> Option<LinkedRole> {
+        None
+    }
+
+    /// Optional stricter rule for newly saved child links. Existing records
+    /// retain the structural/socket validation above so they can be repaired.
+    fn linked_skill_placement_allowed(&self, _parent: &GemSpec, _child: &GemSpec) -> bool {
+        true
+    }
+
     fn support_categories(&self, _id: &str) -> Vec<String> {
         Vec::new()
     }
@@ -199,10 +265,17 @@ pub struct Draft {
     skills: Vec<SkillGroup>,
 }
 #[derive(Clone, Debug, Eq, PartialEq)]
+pub struct LinkedSkill {
+    pub gem: String,
+    pub level: u8,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub struct SkillGroup {
     gem: String,
     level: Option<u8>,
     supports: Vec<String>,
+    linked_skills: Vec<LinkedSkill>,
 }
 impl SkillGroup {
     pub fn gem(&self) -> &str {
@@ -213,6 +286,9 @@ impl SkillGroup {
     }
     pub fn supports(&self) -> &[String] {
         &self.supports
+    }
+    pub fn linked_skills(&self) -> &[LinkedSkill] {
+        &self.linked_skills
     }
 }
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -233,12 +309,14 @@ pub enum Error {
     UnsupportedOffhand(String),
     TwoHandOffhand,
     DoubleSceptre,
+    MismatchedDualWeapons,
     WrongGemKind(String),
     BadGroup,
     TooManyGroups,
     TooManySupports,
     InvalidGemLevel,
     DuplicateSupport(String),
+    IncompatibleLinkedSkill { parent: String, child: String },
     DuplicateCategory(String),
     IncompatibleSupport { skill: String, support: String },
 }
@@ -260,6 +338,7 @@ impl fmt::Display for Error {
                 f,
                 "Remove the offhand before equipping a two-handed weapon."
             ),
+            MismatchedDualWeapons => write!(f, "Dual wielding requires matching weapon classes."),
             DoubleSceptre => write!(
                 f,
                 "Two-sceptre combinations are not supported in this editor."
@@ -277,6 +356,12 @@ impl fmt::Display for Error {
                 f,
                 "Only one support from category {id} can occupy a skill group."
             ),
+            IncompatibleLinkedSkill { parent, child } => {
+                write!(
+                    f,
+                    "No verified active-skill link from {parent} to {child} at this level."
+                )
+            }
             IncompatibleSupport { skill, support } => {
                 write!(f, "{support} is marked incompatible with {skill}.")
             }
@@ -345,17 +430,77 @@ impl Draft {
                 gem: id.into(),
                 level: None,
                 supports: vec![],
+                linked_skills: vec![],
             });
         } else if next.skills[index].gem != id {
             next.skills[index] = SkillGroup {
                 gem: id.into(),
                 level: None,
                 supports: vec![],
+                linked_skills: vec![],
             };
         }
         next.validate(r)?;
         Ok(next)
     }
+    pub fn set_linked_skill(
+        &self,
+        group: usize,
+        slot: usize,
+        id: &str,
+        level: u8,
+        r: &impl Resolver,
+    ) -> Result<Self, Error> {
+        let mut next = self.clone();
+        let children = &mut next
+            .skills
+            .get_mut(group)
+            .ok_or(Error::BadGroup)?
+            .linked_skills;
+        if slot > children.len() {
+            return Err(Error::BadGroup);
+        }
+        let child = LinkedSkill {
+            gem: id.into(),
+            level,
+        };
+        if slot == children.len() {
+            children.push(child);
+        } else {
+            children[slot] = child;
+        }
+        next.validate(r)?;
+        let parent = gem(next.skills[group].gem(), GemKind::Skill, r)?;
+        let child = gem(id, GemKind::Skill, r)?;
+        if !r.linked_skill_placement_allowed(&parent, &child) {
+            return Err(Error::IncompatibleLinkedSkill {
+                parent: parent.id,
+                child: child.id,
+            });
+        }
+        Ok(next)
+    }
+
+    pub fn remove_linked_skill(
+        &self,
+        group: usize,
+        slot: usize,
+        r: &impl Resolver,
+    ) -> Result<Self, Error> {
+        let mut next = self.clone();
+        let children = &mut next
+            .skills
+            .get_mut(group)
+            .ok_or(Error::BadGroup)?
+            .linked_skills;
+        if slot >= children.len() {
+            return Err(Error::BadGroup);
+        }
+        children.remove(slot);
+        next.validate(r)?;
+        Ok(next)
+    }
+
     pub fn set_gem_level(
         &self,
         index: usize,
@@ -445,6 +590,9 @@ impl Draft {
                 (Some(GearClass::Bow | GearClass::TwoHandWeapon), _) => {
                     return Err(Error::TwoHandOffhand);
                 }
+                (Some(main), off @ GearClass::PairedMelee(_)) if main != off => {
+                    return Err(Error::MismatchedDualWeapons);
+                }
                 _ => {}
             }
         }
@@ -459,8 +607,24 @@ impl Draft {
         let mut diagnostics = Vec::new();
         for (i, g) in self.skills.iter().enumerate() {
             let s = gem(&g.gem, GemKind::Skill, r)?;
-            if g.supports.len() > MAX_LINKS_PER_GROUP {
+            if g.supports.len() + g.linked_skills.len() > MAX_LINKS_PER_GROUP {
                 return Err(Error::TooManySupports);
+            }
+            let mut nested = BTreeSet::new();
+            for entry in &g.linked_skills {
+                if !(1..=20).contains(&entry.level) {
+                    return Err(Error::InvalidGemLevel);
+                }
+                let child = gem(&entry.gem, GemKind::Skill, r)?;
+                if child.id == s.id
+                    || !nested.insert(child.id.clone())
+                    || r.linked_skill_role(&s, &child, entry.level).is_none()
+                {
+                    return Err(Error::IncompatibleLinkedSkill {
+                        parent: s.id.clone(),
+                        child: child.id,
+                    });
+                }
             }
             let mut ids = BTreeSet::new();
             let mut families = BTreeSet::new();
@@ -504,15 +668,29 @@ impl Draft {
             .iter()
             .map(|(s, id)| (s.key(), id.clone()))
             .collect::<BTreeMap<_, _>>();
+        let mut schema = 1;
         let skills = self
             .skills
             .iter()
-            .map(|g| json!({"gem":g.gem,"level":g.level,"supports":g.supports}))
+            .map(|g| {
+                let mut row = json!({"gem":g.gem,"level":g.level,"supports":g.supports});
+                if !g.linked_skills.is_empty() {
+                    schema = 2;
+                    row["linkedSkills"] = json!(
+                        g.linked_skills
+                            .iter()
+                            .map(|s| json!({"gem":s.gem,"level":s.level}))
+                            .collect::<Vec<_>>()
+                    );
+                }
+                row
+            })
             .collect::<Vec<_>>();
-        json!({"schema":1,"gear":gear,"skills":skills})
+        json!({"schema":schema,"gear":gear,"skills":skills})
     }
     pub fn from_json(v: &Value, r: &impl Resolver) -> Result<Self, Error> {
-        if !v.as_object().is_some_and(|o| o.len() == 3) || v["schema"].as_u64() != Some(1) {
+        let schema = v["schema"].as_u64().ok_or(Error::InvalidDocument)?;
+        if !v.as_object().is_some_and(|o| o.len() == 3) || !matches!(schema, 1 | 2) {
             return Err(Error::InvalidDocument);
         }
         let mut gear = BTreeMap::new();
@@ -534,9 +712,12 @@ impl Draft {
         let mut skills = Vec::new();
         for g in groups {
             if !g.as_object().is_some_and(|o| {
-                matches!(o.len(), 2 | 3)
-                    && o.keys()
-                        .all(|k| matches!(k.as_str(), "gem" | "level" | "supports"))
+                o.contains_key("gem")
+                    && o.contains_key("supports")
+                    && o.keys().all(|k| {
+                        matches!(k.as_str(), "gem" | "level" | "supports")
+                            || (schema == 2 && k == "linkedSkills")
+                    })
             }) {
                 return Err(Error::InvalidDocument);
             }
@@ -567,11 +748,42 @@ impl Draft {
                         .ok_or(Error::InvalidGemLevel)?,
                 )
             };
+            let mut linked_skills = Vec::new();
+            if let Some(raw) = g.get("linkedSkills") {
+                let children = raw.as_array().ok_or(Error::InvalidDocument)?;
+                if supports.len() + children.len() > MAX_LINKS_PER_GROUP {
+                    return Err(Error::TooManySupports);
+                }
+                for child in children {
+                    if !child.as_object().is_some_and(|o| {
+                        o.len() == 2 && o.contains_key("gem") && o.contains_key("level")
+                    }) {
+                        return Err(Error::InvalidDocument);
+                    }
+                    let gem = child["gem"]
+                        .as_str()
+                        .filter(|id| id_ok(id))
+                        .ok_or(Error::InvalidId)?;
+                    let level = child["level"]
+                        .as_u64()
+                        .and_then(|n| u8::try_from(n).ok())
+                        .filter(|n| (1..=20).contains(n))
+                        .ok_or(Error::InvalidGemLevel)?;
+                    linked_skills.push(LinkedSkill {
+                        gem: gem.into(),
+                        level,
+                    });
+                }
+            }
             skills.push(SkillGroup {
                 gem: id.into(),
                 level,
                 supports,
+                linked_skills,
             });
+        }
+        if schema == 2 && skills.iter().all(|group| group.linked_skills.is_empty()) {
+            return Err(Error::InvalidDocument);
         }
         let draft = Self { gear, skills };
         draft.validate(r)?;

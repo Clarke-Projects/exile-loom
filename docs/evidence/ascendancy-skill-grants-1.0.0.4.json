@@ -1,0 +1,909 @@
+{
+  "checked_grants": [
+    {
+      "action_ids": [
+        "IntoTheShadowsPlayer"
+      ],
+      "ascendancy_id": "Shadow1",
+      "asset": "2DArt/SkillIcons/AssassinIntoTheShadowsSkill",
+      "effect_id": 176,
+      "gem_id": "Metadata/Items/Gems/SkillGemAscendancyIntoTheShadows",
+      "node_id": "11312",
+      "official_icon": "https://web.poecdn.com/gen/image/WzIxLDE0LHsiayI6IjJEQXJ0L1NraWxsSWNvbnMvQXNzYXNzaW5JbnRvVGhlU2hhZG93c1NraWxsIiwicmVhbG0iOiJwb2UyIn1d/9f3380fcd1/AssassinIntoTheShadowsSkill.png"
+    },
+    {
+      "action_ids": [
+        "IntoTheShadowsPlayer"
+      ],
+      "ascendancy_id": "Shadow1",
+      "asset": "2DArt/SkillIcons/AssassinIntoTheShadowsSkill",
+      "effect_id": 7897,
+      "gem_id": "Metadata/Items/Gems/SkillGemAscendancyIntoTheShadows",
+      "node_id": "11312",
+      "official_icon": "https://web.poecdn.com/gen/image/WzIxLDE0LHsiayI6IjJEQXJ0L1NraWxsSWNvbnMvQXNzYXNzaW5JbnRvVGhlU2hhZG93c1NraWxsIiwicmVhbG0iOiJwb2UyIn1d/9f3380fcd1/AssassinIntoTheShadowsSkill.png"
+    },
+    {
+      "action_ids": [
+        "VirtuousBarrierPlayer"
+      ],
+      "ascendancy_id": "Mercenary3",
+      "asset": "2DArt/SkillIcons/GemBarrier",
+      "effect_id": null,
+      "gem_id": "Metadata/Items/Gems/SkillGemAscendancyVirtuousBarrier",
+      "node_id": "11641",
+      "official_icon": "https://web.poecdn.com/gen/image/WzIxLDE0LHsiayI6IjJEQXJ0L1NraWxsSWNvbnMvR2VtQmFycmllciIsInJlYWxtIjoicG9lMiJ9XQ/b1110f4b01/GemBarrier.png"
+    },
+    {
+      "action_ids": [
+        "ScapegoatPlayer",
+        "CreateShadeScapegoatPlayer"
+      ],
+      "ascendancy_id": "Shadow2",
+      "asset": "2DArt/SkillIcons/InflitratorPerfectCrimeSkill",
+      "effect_id": null,
+      "gem_id": "Metadata/Items/Gems/SkillGemAscendancyScapegoat",
+      "node_id": "1226",
+      "official_icon": "https://web.poecdn.com/gen/image/WzIxLDE0LHsiayI6IjJEQXJ0L1NraWxsSWNvbnMvSW5mbGl0cmF0b3JQZXJmZWN0Q3JpbWVTa2lsbCIsInJlYWxtIjoicG9lMiJ9XQ/6f0508f5e6/InflitratorPerfectCrimeSkill.png"
+    },
+    {
+      "action_ids": [
+        "MeditatePlayer"
+      ],
+      "ascendancy_id": "Monk2",
+      "asset": "2DArt/SkillIcons/MonkInvokerMeditate",
+      "effect_id": null,
+      "gem_id": "Metadata/Items/Gem/SkillGemAscendancyMeditate",
+      "node_id": "12876",
+      "official_icon": "https://web.poecdn.com/gen/image/WzIxLDE0LHsiayI6IjJEQXJ0L1NraWxsSWNvbnMvTW9ua0ludm9rZXJNZWRpdGF0ZSIsInJlYWxtIjoicG9lMiJ9XQ/cbab65c063/MonkInvokerMeditate.png"
+    },
+    {
+      "action_ids": [
+        "ElementalStormPlayer"
+      ],
+      "ascendancy_id": "Sorceress1",
+      "asset": "2DArt/SkillIcons/SorceressElementalStorm",
+      "effect_id": null,
+      "gem_id": "Metadata/Items/Gem/SkillGemAscendancyElementalStorm",
+      "node_id": "12882",
+      "official_icon": "https://web.poecdn.com/gen/image/WzIxLDE0LHsiayI6IjJEQXJ0L1NraWxsSWNvbnMvU29yY2VyZXNzRWxlbWVudGFsU3Rvcm0iLCJyZWFsbSI6InBvZTIifV0/bc7cf79677/SorceressElementalStorm.png"
+    },
+    {
+      "action_ids": [
+        "SummonSandDjinnPlayer",
+        "CommandSandDjinnKnifeThrowPlayer"
+      ],
+      "ascendancy_id": "Sorceress3",
+      "asset": "2DArt/SkillIcons/SorceressSummonSandDjinn",
+      "effect_id": null,
+      "gem_id": "Metadata/Items/Gem/SkillGemAscendancySummonSandDjinn",
+      "node_id": "13289",
+      "official_icon": "https://web.poecdn.com/gen/image/WzIxLDE0LHsiayI6IjJEQXJ0L1NraWxsSWNvbnMvU29yY2VyZXNzU3VtbW9uU2FuZERqaW5uIiwicmVhbG0iOiJwb2UyIn1d/2bd9dde8b4/SorceressSummonSandDjinn.png"
+    },
+    {
+      "action_ids": [
+        "HollowResonancePlayer"
+      ],
+      "ascendancy_id": "Monk1",
+      "asset": "2DArt/SkillIcons/MartialArtistCarrySpectralBellSkill",
+      "effect_id": null,
+      "gem_id": "Metadata/Items/Gem/SkillGemAscendancyHollowResonance",
+      "node_id": "17356",
+      "official_icon": "https://web.poecdn.com/gen/image/WzIxLDE0LHsiayI6IjJEQXJ0L1NraWxsSWNvbnMvTWFydGlhbEFydGlzdENhcnJ5U3BlY3RyYWxCZWxsU2tpbGwiLCJyZWFsbSI6InBvZTIifV0/87e40ff3b2/MartialArtistCarrySpectralBellSkill.png"
+    },
+    {
+      "action_ids": [
+        "SummonInfernalHoundPlayer",
+        "CommandInfernalHoundPlayer"
+      ],
+      "ascendancy_id": "Witch1",
+      "asset": "2DArt/SkillIcons/WitchSummonInfernalFamiliar",
+      "effect_id": null,
+      "gem_id": "Metadata/Items/Gem/SkillGemAscendancySummonInfernalHound",
+      "node_id": "17754",
+      "official_icon": "https://web.poecdn.com/gen/image/WzIxLDE0LHsiayI6IjJEQXJ0L1NraWxsSWNvbnMvV2l0Y2hTdW1tb25JbmZlcm5hbEZhbWlsaWFyIiwicmVhbG0iOiJwb2UyIn1d/6916023a7e/WitchSummonInfernalFamiliar.png"
+    },
+    {
+      "action_ids": [
+        "CovenantOfBeidatPlayer"
+      ],
+      "ascendancy_id": "Witch1",
+      "asset": "2DArt/SkillIcons/ConvenantofBeidat",
+      "effect_id": 60556,
+      "gem_id": "Metadata/Items/Gem/SkillGemAscendancyCovenantOfBeidat",
+      "node_id": "18158",
+      "official_icon": "https://web.poecdn.com/gen/image/WzIxLDE0LHsiayI6IjJEQXJ0L1NraWxsSWNvbnMvQ29udmVuYW50b2ZCZWlkYXQiLCJyZWFsbSI6InBvZTIifV0/183c88468e/ConvenantofBeidat.png"
+    },
+    {
+      "action_ids": [
+        "CovenantOfGhorrPlayer"
+      ],
+      "ascendancy_id": "Witch1",
+      "asset": "2DArt/SkillIcons/ConvenantofGhorr",
+      "effect_id": 14424,
+      "gem_id": "Metadata/Items/Gem/SkillGemAscendancyCovenantOfGhorr",
+      "node_id": "18158",
+      "official_icon": "https://web.poecdn.com/gen/image/WzIxLDE0LHsiayI6IjJEQXJ0L1NraWxsSWNvbnMvQ29udmVuYW50b2ZHaG9yciIsInJlYWxtIjoicG9lMiJ9XQ/d652c94da7/ConvenantofGhorr.png"
+    },
+    {
+      "action_ids": [
+        "CovenantOfKtashPlayer"
+      ],
+      "ascendancy_id": "Witch1",
+      "asset": "2DArt/SkillIcons/ConvenantofKtash",
+      "effect_id": 10155,
+      "gem_id": "Metadata/Items/Gem/SkillGemAscendancyCovenantOfKtash",
+      "node_id": "18158",
+      "official_icon": "https://web.poecdn.com/gen/image/WzIxLDE0LHsiayI6IjJEQXJ0L1NraWxsSWNvbnMvQ29udmVuYW50b2ZLdGFzaCIsInJlYWxtIjoicG9lMiJ9XQ/5643145a25/ConvenantofKtash.png"
+    },
+    {
+      "action_ids": [
+        "HollowFocusPlayer"
+      ],
+      "ascendancy_id": "Monk1",
+      "asset": "2DArt/SkillIcons/MartialArtistSpectralBellSkill",
+      "effect_id": null,
+      "gem_id": "Metadata/Items/Gem/SkillGemAscendancyHollowFocus",
+      "node_id": "19370",
+      "official_icon": "https://web.poecdn.com/gen/image/WzIxLDE0LHsiayI6IjJEQXJ0L1NraWxsSWNvbnMvTWFydGlhbEFydGlzdFNwZWN0cmFsQmVsbFNraWxsIiwicmVhbG0iOiJwb2UyIn1d/f7cbe7917d/MartialArtistSpectralBellSkill.png"
+    },
+    {
+      "action_ids": [
+        "BloodstalkerPlayer",
+        "BloodstalkerProjectilePlayer"
+      ],
+      "ascendancy_id": "Shadow1",
+      "asset": "2DArt/SkillIcons/AssassinBloodstalkerSkill",
+      "effect_id": null,
+      "gem_id": "Metadata/Items/Gems/SkillGemAscendancyBloodstalker",
+      "node_id": "19530",
+      "official_icon": "https://web.poecdn.com/gen/image/WzIxLDE0LHsiayI6IjJEQXJ0L1NraWxsSWNvbnMvQXNzYXNzaW5CbG9vZHN0YWxrZXJTa2lsbCIsInJlYWxtIjoicG9lMiJ9XQ/78e8a2b384/AssassinBloodstalkerSkill.png"
+    },
+    {
+      "action_ids": [
+        "SupportingFirePlayer",
+        "CommandDeathFromAbovePlayer"
+      ],
+      "ascendancy_id": "Mercenary1",
+      "asset": "2DArt/SkillIcons/TacticianDeathFromAboveSkillIcon",
+      "effect_id": null,
+      "gem_id": "Metadata/Items/Gems/SkillGemAscendancySupportingFire",
+      "node_id": "1988",
+      "official_icon": "https://web.poecdn.com/gen/image/WzIxLDE0LHsiayI6IjJEQXJ0L1NraWxsSWNvbnMvVGFjdGljaWFuRGVhdGhGcm9tQWJvdmVTa2lsbEljb24iLCJyZWFsbSI6InBvZTIifV0/ad1fdffa27/TacticianDeathFromAboveSkillIcon.png"
+    },
+    {
+      "action_ids": [
+        "AssassinsMarkPlayer"
+      ],
+      "ascendancy_id": "Shadow1",
+      "asset": "2DArt/SkillIcons/AssassinMarkedForDeathSkill",
+      "effect_id": null,
+      "gem_id": "Metadata/Items/Gems/SkillGemAssassinsMark",
+      "node_id": "20159",
+      "official_icon": "https://web.poecdn.com/gen/image/WzIxLDE0LHsiayI6IjJEQXJ0L1NraWxsSWNvbnMvQXNzYXNzaW5NYXJrZWRGb3JEZWF0aFNraWxsIiwicmVhbG0iOiJwb2UyIn1d/6f4db89d34/AssassinMarkedForDeathSkill.png"
+    },
+    {
+      "action_ids": [
+        "DemonFormPlayer"
+      ],
+      "ascendancy_id": "Witch1",
+      "asset": "2DArt/SkillIcons/WitchTransformDemon",
+      "effect_id": null,
+      "gem_id": "Metadata/Items/Gem/SkillGemAscendancyDemonForm",
+      "node_id": "25239",
+      "official_icon": "https://web.poecdn.com/gen/image/WzIxLDE0LHsiayI6IjJEQXJ0L1NraWxsSWNvbnMvV2l0Y2hUcmFuc2Zvcm1EZW1vbiIsInJlYWxtIjoicG9lMiJ9XQ/d0c0e07c77/WitchTransformDemon.png"
+    },
+    {
+      "action_ids": [
+        "ExsanguinatePlayer"
+      ],
+      "ascendancy_id": "Witch2",
+      "asset": "2DArt/SkillIcons/BloodTendrilsSkill",
+      "effect_id": null,
+      "gem_id": "Metadata/Items/Gems/SkillGemExsanguinate",
+      "node_id": "26282",
+      "official_icon": "https://web.poecdn.com/gen/image/WzIxLDE0LHsiayI6IjJEQXJ0L1NraWxsSWNvbnMvQmxvb2RUZW5kcmlsc1NraWxsIiwicmVhbG0iOiJwb2UyIn1d/3ab672d1ec/BloodTendrilsSkill.png"
+    },
+    {
+      "action_ids": [
+        "TemporalRiftPlayer"
+      ],
+      "ascendancy_id": "Sorceress2",
+      "asset": "2DArt/SkillIcons/SorceressTemporalistTemporalRift",
+      "effect_id": null,
+      "gem_id": "Metadata/Items/Gem/SkillGemAscendancyTemporalRift",
+      "node_id": "26638",
+      "official_icon": "https://web.poecdn.com/gen/image/WzIxLDE0LHsiayI6IjJEQXJ0L1NraWxsSWNvbnMvU29yY2VyZXNzVGVtcG9yYWxpc3RUZW1wb3JhbFJpZnQiLCJyZWFsbSI6InBvZTIifV0/de55803d6e/SorceressTemporalistTemporalRift.png"
+    },
+    {
+      "action_ids": [
+        "ApocalypsePlayer",
+        "ApocalypseColdPlayer",
+        "ApocalypseFirePlayer",
+        "ApocalypseLightningPlayer"
+      ],
+      "ascendancy_id": "Druid2",
+      "asset": "2DArt/SkillIcons/DruidShamanUnleashtheElementsSkill",
+      "effect_id": null,
+      "gem_id": "Metadata/Items/Gems/SkillGemAscendancyApocalypse",
+      "node_id": "28745",
+      "official_icon": "https://web.poecdn.com/gen/image/WzIxLDE0LHsiayI6IjJEQXJ0L1NraWxsSWNvbnMvRHJ1aWRTaGFtYW5VbmxlYXNodGhlRWxlbWVudHNTa2lsbCIsInJlYWxtIjoicG9lMiJ9XQ/bb47c1f930/DruidShamanUnleashtheElementsSkill.png"
+    },
+    {
+      "action_ids": [
+        "RitualSacrificePlayer"
+      ],
+      "ascendancy_id": "Huntress3",
+      "asset": "2DArt/SkillIcons/PrimalistStabCorpseSkillIcon",
+      "effect_id": null,
+      "gem_id": "Metadata/Items/Gem/SkillGemAscendancyRitualSacrifice",
+      "node_id": "30233",
+      "official_icon": "https://web.poecdn.com/gen/image/WzIxLDE0LHsiayI6IjJEQXJ0L1NraWxsSWNvbnMvUHJpbWFsaXN0U3RhYkNvcnBzZVNraWxsSWNvbiIsInJlYWxtIjoicG9lMiJ9XQ/a0700b24f9/PrimalistStabCorpseSkillIcon.png"
+    },
+    {
+      "action_ids": [
+        "WeaponmasterTriggeredBladePillarPlayer"
+      ],
+      "ascendancy_id": "Duelist1",
+      "asset": "2DArt/SkillIcons/BladesoftheBlackguardTriggeredSkill",
+      "effect_id": 19496,
+      "gem_id": "Metadata/Items/Gems/SkillGemWeaponmasterTriggeredBladePillar",
+      "node_id": "30726",
+      "official_icon": "https://web.poecdn.com/gen/image/WzIxLDE0LHsiayI6IjJEQXJ0L1NraWxsSWNvbnMvQmxhZGVzb2Z0aGVCbGFja2d1YXJkVHJpZ2dlcmVkU2tpbGwiLCJyZWFsbSI6InBvZTIifV0/57dca86b26/BladesoftheBlackguardTriggeredSkill.png"
+    },
+    {
+      "action_ids": [
+        "WeaponmasterBloodLossReservationPlayer"
+      ],
+      "ascendancy_id": "Duelist1",
+      "asset": "2DArt/SkillIcons/BloodoftheArenaReservation",
+      "effect_id": 49529,
+      "gem_id": "Metadata/Items/Gems/SkillGemAscendancyBloodOfTheArena",
+      "node_id": "30726",
+      "official_icon": "https://web.poecdn.com/gen/image/WzIxLDE0LHsiayI6IjJEQXJ0L1NraWxsSWNvbnMvQmxvb2RvZnRoZUFyZW5hUmVzZXJ2YXRpb24iLCJyZWFsbSI6InBvZTIifV0/2843c84119/BloodoftheArenaReservation.png"
+    },
+    {
+      "action_ids": [
+        "SandDiskPlayer"
+      ],
+      "ascendancy_id": "Duelist1",
+      "asset": "2DArt/SkillIcons/SandEncrustedReservationSkill",
+      "effect_id": 52303,
+      "gem_id": "Metadata/Items/Gems/SkillGemAscendancySandOfTheSlums",
+      "node_id": "30726",
+      "official_icon": "https://web.poecdn.com/gen/image/WzIxLDE0LHsiayI6IjJEQXJ0L1NraWxsSWNvbnMvU2FuZEVuY3J1c3RlZFJlc2VydmF0aW9uU2tpbGwiLCJyZWFsbSI6InBvZTIifV0/5c8574ab3e/SandEncrustedReservationSkill.png"
+    },
+    {
+      "action_ids": [
+        "VoidIllusionPlayer",
+        "VoidIllusionSpawnPlayer",
+        "ExplodeVoidIllusionPlayer"
+      ],
+      "ascendancy_id": "Monk3",
+      "asset": "2DArt/SkillIcons/MonkVoidIllusion",
+      "effect_id": null,
+      "gem_id": "Metadata/Items/Gem/SkillGemAscendancyVoidIllusion",
+      "node_id": "31116",
+      "official_icon": "https://web.poecdn.com/gen/image/WzIxLDE0LHsiayI6IjJEQXJ0L1NraWxsSWNvbnMvTW9ua1ZvaWRJbGx1c2lvbiIsInJlYWxtIjoicG9lMiJ9XQ/ab9da74c6d/MonkVoidIllusion.png"
+    },
+    {
+      "action_ids": [
+        "SummonWaterDjinnPlayer",
+        "CommandWaterDjinnBubblePlayer"
+      ],
+      "ascendancy_id": "Sorceress3",
+      "asset": "2DArt/SkillIcons/SorceressSummonWaterDjinn",
+      "effect_id": null,
+      "gem_id": "Metadata/Items/Gem/SkillGemAscendancySummonWaterDjinn",
+      "node_id": "32705",
+      "official_icon": "https://web.poecdn.com/gen/image/WzIxLDE0LHsiayI6IjJEQXJ0L1NraWxsSWNvbnMvU29yY2VyZXNzU3VtbW9uV2F0ZXJEamlubiIsInJlYWxtIjoicG9lMiJ9XQ/0e7b0c1e3b/SorceressSummonWaterDjinn.png"
+    },
+    {
+      "action_ids": [
+        "SummonFireDjinnPlayer",
+        "CommandFireDjinnLivingBombPlayer"
+      ],
+      "ascendancy_id": "Sorceress3",
+      "asset": "2DArt/SkillIcons/SorceressSummonFireDjinn",
+      "effect_id": null,
+      "gem_id": "Metadata/Items/Gem/SkillGemAscendancySummonFireDjinn",
+      "node_id": "34207",
+      "official_icon": "https://web.poecdn.com/gen/image/WzIxLDE0LHsiayI6IjJEQXJ0L1NraWxsSWNvbnMvU29yY2VyZXNzU3VtbW9uRmlyZURqaW5uIiwicmVhbG0iOiJwb2UyIn1d/a2d694f94e/SorceressSummonFireDjinn.png"
+    },
+    {
+      "action_ids": [
+        "PyromanticPactPlayer"
+      ],
+      "ascendancy_id": "Witch1",
+      "asset": "2DArt/SkillIcons/PyromanticPactSkill",
+      "effect_id": null,
+      "gem_id": "Metadata/Items/Gem/SkillGemAscendancyPyromanticPact",
+      "node_id": "34419",
+      "official_icon": "https://web.poecdn.com/gen/image/WzIxLDE0LHsiayI6IjJEQXJ0L1NraWxsSWNvbnMvUHlyb21hbnRpY1BhY3RTa2lsbCIsInJlYWxtIjoicG9lMiJ9XQ/0ebec7e957/PyromanticPactSkill.png"
+    },
+    {
+      "action_ids": [
+        "ArchonOfChayulaPlayer",
+        "ArchonOfChayulaTornadoPlayer"
+      ],
+      "ascendancy_id": "Monk3",
+      "asset": "2DArt/SkillIcons/AcolyteOfChayulaSpecialNodeSkill",
+      "effect_id": null,
+      "gem_id": "Metadata/Items/Gems/SkillGemArchonOfChayula",
+      "node_id": "34567",
+      "official_icon": "https://web.poecdn.com/gen/image/WzIxLDE0LHsiayI6IjJEQXJ0L1NraWxsSWNvbnMvQWNvbHl0ZU9mQ2hheXVsYVNwZWNpYWxOb2RlU2tpbGwiLCJyZWFsbSI6InBvZTIifV0/479ff25235/AcolyteOfChayulaSpecialNodeSkill.png"
+    },
+    {
+      "action_ids": [
+        "HeraldOfChayulaPlayer",
+        "HeraldOfChayulaActivePlayer"
+      ],
+      "ascendancy_id": "Monk3",
+      "asset": "2DArt/SkillIcons/HeraldofChayulaSkillIcon",
+      "effect_id": null,
+      "gem_id": "Metadata/Items/Gem/SkillGemHeraldOfChayula",
+      "node_id": "34817",
+      "official_icon": "https://web.poecdn.com/gen/image/WzIxLDE0LHsiayI6IjJEQXJ0L1NraWxsSWNvbnMvSGVyYWxkb2ZDaGF5dWxhU2tpbGxJY29uIiwicmVhbG0iOiJwb2UyIn1d/5c2b117204/HeraldofChayulaSkillIcon.png"
+    },
+    {
+      "action_ids": [
+        "TimeSnapPlayer"
+      ],
+      "ascendancy_id": "Sorceress2",
+      "asset": "2DArt/SkillIcons/SorceressTemporalistReloadCooldown",
+      "effect_id": null,
+      "gem_id": "Metadata/Items/Gem/SkillGemAscendancyTimeSnap",
+      "node_id": "3605",
+      "official_icon": "https://web.poecdn.com/gen/image/WzIxLDE0LHsiayI6IjJEQXJ0L1NraWxsSWNvbnMvU29yY2VyZXNzVGVtcG9yYWxpc3RSZWxvYWRDb29sZG93biIsInJlYWxtIjoicG9lMiJ9XQ/04fca47803/SorceressTemporalistReloadCooldown.png"
+    },
+    {
+      "action_ids": [
+        "CorpseBeetlesPlayer",
+        "CommandCorpseBeetleExplodePlayer"
+      ],
+      "ascendancy_id": "Sorceress3",
+      "asset": "2DArt/SkillIcons/SorceressSandDjinnCorpseBeetles",
+      "effect_id": null,
+      "gem_id": "Metadata/Items/Gem/SkillGemAscendancyCorpseBeetles",
+      "node_id": "36109",
+      "official_icon": "https://web.poecdn.com/gen/image/WzIxLDE0LHsiayI6IjJEQXJ0L1NraWxsSWNvbnMvU29yY2VyZXNzU2FuZERqaW5uQ29ycHNlQmVldGxlcyIsInJlYWxtIjoicG9lMiJ9XQ/b44c934fba/SorceressSandDjinnCorpseBeetles.png"
+    },
+    {
+      "action_ids": [
+        "BloodBoilPlayer"
+      ],
+      "ascendancy_id": "Huntress3",
+      "asset": "2DArt/SkillIcons/PrimalistBloodBoilsSkillIcon",
+      "effect_id": null,
+      "gem_id": "Metadata/Items/Gem/SkillGemAscendancyBloodBoil",
+      "node_id": "37046",
+      "official_icon": "https://web.poecdn.com/gen/image/WzIxLDE0LHsiayI6IjJEQXJ0L1NraWxsSWNvbnMvUHJpbWFsaXN0Qmxvb2RCb2lsc1NraWxsSWNvbiIsInJlYWxtIjoicG9lMiJ9XQ/045e901a65/PrimalistBloodBoilsSkillIcon.png"
+    },
+    {
+      "action_ids": [
+        "AlignFatePlayer"
+      ],
+      "ascendancy_id": "Druid1",
+      "asset": "2DArt/SkillIcons/DruidOracleSpellfluxSkill",
+      "effect_id": null,
+      "gem_id": "Metadata/Items/Gem/SkillGemAscendancyAlignFate",
+      "node_id": "37782",
+      "official_icon": "https://web.poecdn.com/gen/image/WzIxLDE0LHsiayI6IjJEQXJ0L1NraWxsSWNvbnMvRHJ1aWRPcmFjbGVTcGVsbGZsdXhTa2lsbCIsInJlYWxtIjoicG9lMiJ9XQ/5145b78868/DruidOracleSpellfluxSkill.png"
+    },
+    {
+      "action_ids": [
+        "ReleaseDartsPlayer"
+      ],
+      "ascendancy_id": "Shadow2",
+      "asset": "2DArt/SkillIcons/InflitratorReleaseDartsSkill",
+      "effect_id": null,
+      "gem_id": "Metadata/Items/Gems/SkillGemAscendancyDartTraps",
+      "node_id": "38263",
+      "official_icon": "https://web.poecdn.com/gen/image/WzIxLDE0LHsiayI6IjJEQXJ0L1NraWxsSWNvbnMvSW5mbGl0cmF0b3JSZWxlYXNlRGFydHNTa2lsbCIsInJlYWxtIjoicG9lMiJ9XQ/140c0cb081/InflitratorReleaseDartsSkill.png"
+    },
+    {
+      "action_ids": [
+        "SorceryWardPlayer"
+      ],
+      "ascendancy_id": "Mercenary2",
+      "asset": "2DArt/SkillIcons/WitchunterSpellAegis",
+      "effect_id": null,
+      "gem_id": "Metadata/Items/Gem/SkillGemAscendancySorceryWard",
+      "node_id": "38601",
+      "official_icon": "https://web.poecdn.com/gen/image/WzIxLDE0LHsiayI6IjJEQXJ0L1NraWxsSWNvbnMvV2l0Y2h1bnRlclNwZWxsQWVnaXMiLCJyZWFsbSI6InBvZTIifV0/599070d9f1/WitchunterSpellAegis.png"
+    },
+    {
+      "action_ids": [
+        "QueensProcessionReservationPlayer"
+      ],
+      "ascendancy_id": "Huntress3",
+      "asset": "2DArt/SkillIcons/RitualistQueenInTheMistsSkill",
+      "effect_id": null,
+      "gem_id": "Metadata/Items/Gem/SkillGemAscendancyQueensProcession",
+      "node_id": "38813",
+      "official_icon": "https://web.poecdn.com/gen/image/WzIxLDE0LHsiayI6IjJEQXJ0L1NraWxsSWNvbnMvUml0dWFsaXN0UXVlZW5JblRoZU1pc3RzU2tpbGwiLCJyZWFsbSI6InBvZTIifV0/92b05344f4/RitualistQueenInTheMistsSkill.png"
+    },
+    {
+      "action_ids": [
+        "HonourboundBladeEmpowermentPlayer",
+        "HonourboundBladeShockwavePlayer"
+      ],
+      "ascendancy_id": "Duelist2",
+      "asset": "2DArt/SkillIcons/KnightHonourableCombatantSkill",
+      "effect_id": null,
+      "gem_id": "Metadata/Items/Gems/SkillGemHonourboundBlade",
+      "node_id": "39210",
+      "official_icon": "https://web.poecdn.com/gen/image/WzIxLDE0LHsiayI6IjJEQXJ0L1NraWxsSWNvbnMvS25pZ2h0SG9ub3VyYWJsZUNvbWJhdGFudFNraWxsIiwicmVhbG0iOiJwb2UyIn1d/2b99b05eee/KnightHonourableCombatantSkill.png"
+    },
+    {
+      "action_ids": [
+        "AncestralSpiritsPlayer"
+      ],
+      "ascendancy_id": "Warrior2",
+      "asset": "2DArt/SkillIcons/BruteWarbringerDefenders",
+      "effect_id": null,
+      "gem_id": "Metadata/Items/Gem/SkillGemAscendancyAncestralSpirits",
+      "node_id": "39411",
+      "official_icon": "https://web.poecdn.com/gen/image/WzIxLDE0LHsiayI6IjJEQXJ0L1NraWxsSWNvbnMvQnJ1dGVXYXJicmluZ2VyRGVmZW5kZXJzIiwicmVhbG0iOiJwb2UyIn1d/b7df69d37a/BruteWarbringerDefenders.png"
+    },
+    {
+      "action_ids": [
+        "ChayulaCloneBodySwapPlayer"
+      ],
+      "ascendancy_id": "Monk3",
+      "asset": "2DArt/SkillIcons/KeeperoftheFlameTeleport",
+      "effect_id": null,
+      "gem_id": "Metadata/Items/Gems/SkillGemChayulaCloneBodySwap",
+      "node_id": "41076",
+      "official_icon": "https://web.poecdn.com/gen/image/WzIxLDE0LHsiayI6IjJEQXJ0L1NraWxsSWNvbnMvS2VlcGVyb2Z0aGVGbGFtZVRlbGVwb3J0IiwicmVhbG0iOiJwb2UyIn1d/663a6d49c0/KeeperoftheFlameTeleport.png"
+    },
+    {
+      "action_ids": [
+        "VividStampedePlayer"
+      ],
+      "ascendancy_id": "Huntress2",
+      "asset": "2DArt/SkillIcons/WildspeakerVividStagsSkill",
+      "effect_id": null,
+      "gem_id": "Metadata/Items/Gem/SkillGemAscendancyVividStampede",
+      "node_id": "41401",
+      "official_icon": "https://web.poecdn.com/gen/image/WzIxLDE0LHsiayI6IjJEQXJ0L1NraWxsSWNvbnMvV2lsZHNwZWFrZXJWaXZpZFN0YWdzU2tpbGwiLCJyZWFsbSI6InBvZTIifV0/9d7d551582/WildspeakerVividStagsSkill.png"
+    },
+    {
+      "action_ids": [
+        "InevitableAgonyPlayer"
+      ],
+      "ascendancy_id": "Sorceress2",
+      "asset": "2DArt/SkillIcons/TemporalistSynchronisationofPainSkill",
+      "effect_id": null,
+      "gem_id": "Metadata/Items/Gem/SkillGemAscendancyInevitableAgony",
+      "node_id": "42035",
+      "official_icon": "https://web.poecdn.com/gen/image/WzIxLDE0LHsiayI6IjJEQXJ0L1NraWxsSWNvbnMvVGVtcG9yYWxpc3RTeW5jaHJvbmlzYXRpb25vZlBhaW5Ta2lsbCIsInJlYWxtIjoicG9lMiJ9XQ/a39b5cdb03/TemporalistSynchronisationofPainSkill.png"
+    },
+    {
+      "action_ids": [
+        "IzarosPrototypePlayer",
+        "IzarosPrototypePulsePlayer"
+      ],
+      "ascendancy_id": "Shadow2",
+      "asset": "2DArt/SkillIcons/InflitratorIzarosPrototypeSkill",
+      "effect_id": 42117,
+      "gem_id": "Metadata/Items/Gems/SkillGemIzarosPrototype",
+      "node_id": "42151",
+      "official_icon": "https://web.poecdn.com/gen/image/WzIxLDE0LHsiayI6IjJEQXJ0L1NraWxsSWNvbnMvSW5mbGl0cmF0b3JJemFyb3NQcm90b3R5cGVTa2lsbCIsInJlYWxtIjoicG9lMiJ9XQ/ecd4ebadf3/InflitratorIzarosPrototypeSkill.png"
+    },
+    {
+      "action_ids": [
+        "CadigansMasterworkPlayer"
+      ],
+      "ascendancy_id": "Shadow2",
+      "asset": "2DArt/SkillIcons/InflitratorVerisiumSentry",
+      "effect_id": 54955,
+      "gem_id": "Metadata/Items/Gem/SkillGemAscendancyCadigansMasterwork",
+      "node_id": "42151",
+      "official_icon": "https://web.poecdn.com/gen/image/WzIxLDE0LHsiayI6IjJEQXJ0L1NraWxsSWNvbnMvSW5mbGl0cmF0b3JWZXJpc2l1bVNlbnRyeSIsInJlYWxtIjoicG9lMiJ9XQ/9ed3140dbf/InflitratorVerisiumSentry.png"
+    },
+    {
+      "action_ids": [
+        "PrimalBountyPlayer"
+      ],
+      "ascendancy_id": "Huntress2",
+      "asset": "2DArt/SkillIcons/WildspeakerOwlFeathersSkill",
+      "effect_id": null,
+      "gem_id": "Metadata/Items/Gem/SkillGemPrimalBounty",
+      "node_id": "46070",
+      "official_icon": "https://web.poecdn.com/gen/image/WzIxLDE0LHsiayI6IjJEQXJ0L1NraWxsSWNvbnMvV2lsZHNwZWFrZXJPd2xGZWF0aGVyc1NraWxsIiwicmVhbG0iOiJwb2UyIn1d/108305e9e5/WildspeakerOwlFeathersSkill.png"
+    },
+    {
+      "action_ids": [
+        "ManifestWeaponPlayer"
+      ],
+      "ascendancy_id": "Warrior3",
+      "asset": "2DArt/SkillIcons/SmithOfKitavaCreateWeaponSkillIcon",
+      "effect_id": null,
+      "gem_id": "Metadata/Items/Gem/SkillGemAscendancyManifestWeapon",
+      "node_id": "47184",
+      "official_icon": "https://web.poecdn.com/gen/image/WzIxLDE0LHsiayI6IjJEQXJ0L1NraWxsSWNvbnMvU21pdGhPZktpdGF2YUNyZWF0ZVdlYXBvblNraWxsSWNvbiIsInJlYWxtIjoicG9lMiJ9XQ/bfcbf4bffd/SmithOfKitavaCreateWeaponSkillIcon.png"
+    },
+    {
+      "action_ids": [
+        "IntoTheBreachPlayer"
+      ],
+      "ascendancy_id": "Monk3",
+      "asset": "2DArt/SkillIcons/MonkBreachWalk",
+      "effect_id": null,
+      "gem_id": "Metadata/Items/Gem/SkillGemAscendancyIntoTheBreach",
+      "node_id": "50098",
+      "official_icon": "https://web.poecdn.com/gen/image/WzIxLDE0LHsiayI6IjJEQXJ0L1NraWxsSWNvbnMvTW9ua0JyZWFjaFdhbGsiLCJyZWFsbSI6InBvZTIifV0/0448439393/MonkBreachWalk.png"
+    },
+    {
+      "action_ids": [
+        "ElementalExpressionTriggeredPlayer"
+      ],
+      "ascendancy_id": "Monk2",
+      "asset": "2DArt/SkillIcons/MonkInvokerWildStrike",
+      "effect_id": null,
+      "gem_id": "Metadata/Items/Gem/SkillGemAscendancyElementalExpression",
+      "node_id": "52448",
+      "official_icon": "https://web.poecdn.com/gen/image/WzIxLDE0LHsiayI6IjJEQXJ0L1NraWxsSWNvbnMvTW9ua0ludm9rZXJXaWxkU3RyaWtlIiwicmVhbG0iOiJwb2UyIn1d/560e4952fd/MonkInvokerWildStrike.png"
+    },
+    {
+      "action_ids": [
+        "LeechBearerPlayer",
+        "LeechBearerActivePlayer"
+      ],
+      "ascendancy_id": "Witch2",
+      "asset": "2DArt/SkillIcons/BloodMageLeechBearer",
+      "effect_id": null,
+      "gem_id": "Metadata/Items/Gems/SkillGemLeechBearer",
+      "node_id": "52703",
+      "official_icon": "https://web.poecdn.com/gen/image/WzIxLDE0LHsiayI6IjJEQXJ0L1NraWxsSWNvbnMvQmxvb2RNYWdlTGVlY2hCZWFyZXIiLCJyZWFsbSI6InBvZTIifV0/6571009add/BloodMageLeechBearer.png"
+    },
+    {
+      "action_ids": [
+        "ExplosiveConcoctionPlayer"
+      ],
+      "ascendancy_id": "Ranger3",
+      "asset": "2DArt/SkillIcons/RangerBrewConcoctionFireSkill",
+      "effect_id": 38004,
+      "gem_id": "Metadata/Items/Gem/SkillGemAscendancyExplosiveConcoction",
+      "node_id": "57141",
+      "official_icon": "https://web.poecdn.com/gen/image/WzIxLDE0LHsiayI6IjJEQXJ0L1NraWxsSWNvbnMvUmFuZ2VyQnJld0NvbmNvY3Rpb25GaXJlU2tpbGwiLCJyZWFsbSI6InBvZTIifV0/f1fc1c34e4/RangerBrewConcoctionFireSkill.png"
+    },
+    {
+      "action_ids": [
+        "ShatteringConcoctionPlayer"
+      ],
+      "ascendancy_id": "Ranger3",
+      "asset": "2DArt/SkillIcons/RangerBrewConcoctionColdSkill",
+      "effect_id": 18940,
+      "gem_id": "Metadata/Items/Gem/SkillGemAscendancyShatteringConcoction",
+      "node_id": "57141",
+      "official_icon": "https://web.poecdn.com/gen/image/WzIxLDE0LHsiayI6IjJEQXJ0L1NraWxsSWNvbnMvUmFuZ2VyQnJld0NvbmNvY3Rpb25Db2xkU2tpbGwiLCJyZWFsbSI6InBvZTIifV0/b3d14383b1/RangerBrewConcoctionColdSkill.png"
+    },
+    {
+      "action_ids": [
+        "FulminatingConcoctionPlayer"
+      ],
+      "ascendancy_id": "Ranger3",
+      "asset": "2DArt/SkillIcons/RangerBrewConcoctionLightningSkill",
+      "effect_id": 56618,
+      "gem_id": "Metadata/Items/Gem/SkillGemAscendancyFulminatingConcoction",
+      "node_id": "57141",
+      "official_icon": "https://web.poecdn.com/gen/image/WzIxLDE0LHsiayI6IjJEQXJ0L1NraWxsSWNvbnMvUmFuZ2VyQnJld0NvbmNvY3Rpb25MaWdodG5pbmdTa2lsbCIsInJlYWxtIjoicG9lMiJ9XQ/b585eb322f/RangerBrewConcoctionLightningSkill.png"
+    },
+    {
+      "action_ids": [
+        "AcidicConcoctionPlayer"
+      ],
+      "ascendancy_id": "Ranger3",
+      "asset": "2DArt/SkillIcons/RangerBrewConcoctionPoisonSkill",
+      "effect_id": 58379,
+      "gem_id": "Metadata/Items/Gem/SkillGemAscendancyPoisonousConcoction",
+      "node_id": "57141",
+      "official_icon": "https://web.poecdn.com/gen/image/WzIxLDE0LHsiayI6IjJEQXJ0L1NraWxsSWNvbnMvUmFuZ2VyQnJld0NvbmNvY3Rpb25Qb2lzb25Ta2lsbCIsInJlYWxtIjoicG9lMiJ9XQ/a42255a78a/RangerBrewConcoctionPoisonSkill.png"
+    },
+    {
+      "action_ids": [
+        "BleedingConcoctionPlayer"
+      ],
+      "ascendancy_id": "Ranger3",
+      "asset": "2DArt/SkillIcons/RangerBrewConcoctionBleedSkill",
+      "effect_id": 9710,
+      "gem_id": "Metadata/Items/Gem/SkillGemAscendancyBleedingConcoction",
+      "node_id": "57141",
+      "official_icon": "https://web.poecdn.com/gen/image/WzIxLDE0LHsiayI6IjJEQXJ0L1NraWxsSWNvbnMvUmFuZ2VyQnJld0NvbmNvY3Rpb25CbGVlZFNraWxsIiwicmVhbG0iOiJwb2UyIn1d/14f95689d2/RangerBrewConcoctionBleedSkill.png"
+    },
+    {
+      "action_ids": [
+        "TimeFreezePlayer"
+      ],
+      "ascendancy_id": "Sorceress2",
+      "asset": "2DArt/SkillIcons/SorceressTemporalistTimeStop",
+      "effect_id": null,
+      "gem_id": "Metadata/Items/Gem/SkillGemAscendancyTimeFreeze",
+      "node_id": "58747",
+      "official_icon": "https://web.poecdn.com/gen/image/WzIxLDE0LHsiayI6IjJEQXJ0L1NraWxsSWNvbnMvU29yY2VyZXNzVGVtcG9yYWxpc3RUaW1lU3RvcCIsInJlYWxtIjoicG9lMiJ9XQ/0420b28213/SorceressTemporalistTimeStop.png"
+    },
+    {
+      "action_ids": [
+        "TemperWeaponPlayer",
+        "TemperWeaponCombustionPlayer"
+      ],
+      "ascendancy_id": "Warrior3",
+      "asset": "2DArt/SkillIcons/SmithOfKitavaImbueWeaponSkillIcon",
+      "effect_id": null,
+      "gem_id": "Metadata/Items/Gem/SkillGemAscendancyTemperWeapon",
+      "node_id": "60298",
+      "official_icon": "https://web.poecdn.com/gen/image/WzIxLDE0LHsiayI6IjJEQXJ0L1NraWxsSWNvbnMvU21pdGhPZktpdGF2YUltYnVlV2VhcG9uU2tpbGxJY29uIiwicmVhbG0iOiJwb2UyIn1d/584dd3911d/SmithOfKitavaImbueWeaponSkillIcon.png"
+    },
+    {
+      "action_ids": [
+        "EncaseInJadePlayer"
+      ],
+      "ascendancy_id": "Warrior2",
+      "asset": "2DArt/SkillIcons/BruteWarbringerEncasedJade",
+      "effect_id": null,
+      "gem_id": "Metadata/Items/Gem/SkillGemAscendancyEncasedInJade",
+      "node_id": "6127",
+      "official_icon": "https://web.poecdn.com/gen/image/WzIxLDE0LHsiayI6IjJEQXJ0L1NraWxsSWNvbnMvQnJ1dGVXYXJicmluZ2VyRW5jYXNlZEphZGUiLCJyZWFsbSI6InBvZTIifV0/3bc44682af/BruteWarbringerEncasedJade.png"
+    },
+    {
+      "action_ids": [
+        "WildProtectorPlayer"
+      ],
+      "ascendancy_id": "Huntress2",
+      "asset": "2DArt/SkillIcons/WildspeakerBearSkill",
+      "effect_id": null,
+      "gem_id": "Metadata/Items/Gem/SkillGemWildProtector",
+      "node_id": "62743",
+      "official_icon": "https://web.poecdn.com/gen/image/WzIxLDE0LHsiayI6IjJEQXJ0L1NraWxsSWNvbnMvV2lsZHNwZWFrZXJCZWFyU2tpbGwiLCJyZWFsbSI6InBvZTIifV0/501bf0e55d/WildspeakerBearSkill.png"
+    },
+    {
+      "action_ids": [
+        "RedbladeForgePlayer",
+        "RedbladeForgeFlarePlayer",
+        "RedbladeForgeEruptionPlayer"
+      ],
+      "ascendancy_id": "Duelist1",
+      "asset": "2DArt/SkillIcons/RedbladeForgeSkill",
+      "effect_id": 19007,
+      "gem_id": "Metadata/Items/Gem/SkillGemAscendancyRedbladeForge",
+      "node_id": "635",
+      "official_icon": "https://web.poecdn.com/gen/image/WzIxLDE0LHsiayI6IjJEQXJ0L1NraWxsSWNvbnMvUmVkYmxhZGVGb3JnZVNraWxsIiwicmVhbG0iOiJwb2UyIn1d/1f83ff878d/RedbladeForgeSkill.png"
+    },
+    {
+      "action_ids": [
+        "MutewindTempestPlayer",
+        "MutewindTempestSnowballPlayer"
+      ],
+      "ascendancy_id": "Duelist1",
+      "asset": "2DArt/SkillIcons/TempestoftheMutewind",
+      "effect_id": 19993,
+      "gem_id": "Metadata/Items/Gems/SkillGemTempestOfTheMutewind",
+      "node_id": "635",
+      "official_icon": "https://web.poecdn.com/gen/image/WzIxLDE0LHsiayI6IjJEQXJ0L1NraWxsSWNvbnMvVGVtcGVzdG9mdGhlTXV0ZXdpbmQiLCJyZWFsbSI6InBvZTIifV0/b057182794/TempestoftheMutewind.png"
+    },
+    {
+      "action_ids": [
+        "BrinerotConduitPlayer",
+        "BrinerotLivingLightningPlayer",
+        "BrinerotLivingLightningZapPlayer",
+        "BrinerotArcingLightningPlayer"
+      ],
+      "ascendancy_id": "Duelist1",
+      "asset": "2DArt/SkillIcons/ConduitofBrinerot",
+      "effect_id": 20051,
+      "gem_id": "Metadata/Items/Gems/SkillGemBrinerotConduit",
+      "node_id": "635",
+      "official_icon": "https://web.poecdn.com/gen/image/WzIxLDE0LHsiayI6IjJEQXJ0L1NraWxsSWNvbnMvQ29uZHVpdG9mQnJpbmVyb3QiLCJyZWFsbSI6InBvZTIifV0/1ec97bfcc4/ConduitofBrinerot.png"
+    },
+    {
+      "action_ids": [
+        "UnboundAvatarPlayer"
+      ],
+      "ascendancy_id": "Monk2",
+      "asset": "2DArt/SkillIcons/MonkInvokerUnboundAvatar",
+      "effect_id": null,
+      "gem_id": "Metadata/Items/Gem/SkillGemAscendancyUnboundAvatar",
+      "node_id": "64031",
+      "official_icon": "https://web.poecdn.com/gen/image/WzIxLDE0LHsiayI6IjJEQXJ0L1NraWxsSWNvbnMvTW9ua0ludm9rZXJVbmJvdW5kQXZhdGFyIiwicmVhbG0iOiJwb2UyIn1d/61e9c0ebb5/MonkInvokerUnboundAvatar.png"
+    },
+    {
+      "action_ids": [
+        "DominatePlayer",
+        "SummonDominatedSpectrePlayer"
+      ],
+      "ascendancy_id": "Witch2",
+      "asset": "2DArt/SkillIcons/BloodmageDomination",
+      "effect_id": null,
+      "gem_id": "Metadata/Items/Gems/SkillGemDominate",
+      "node_id": "65518",
+      "official_icon": "https://web.poecdn.com/gen/image/WzIxLDE0LHsiayI6IjJEQXJ0L1NraWxsSWNvbnMvQmxvb2RtYWdlRG9taW5hdGlvbiIsInJlYWxtIjoicG9lMiJ9XQ/3ab5dbf519/BloodmageDomination.png"
+    },
+    {
+      "action_ids": [
+        "MountedChargePlayer"
+      ],
+      "ascendancy_id": "Duelist2",
+      "asset": "2DArt/SkillIcons/KnightChariotChargeSkill",
+      "effect_id": null,
+      "gem_id": "Metadata/Items/Gem/SkillGemMountedCharge",
+      "node_id": "7040",
+      "official_icon": "https://web.poecdn.com/gen/image/WzIxLDE0LHsiayI6IjJEQXJ0L1NraWxsSWNvbnMvS25pZ2h0Q2hhcmlvdENoYXJnZVNraWxsIiwicmVhbG0iOiJwb2UyIn1d/3de6a7ed0c/KnightChariotChargeSkill.png"
+    },
+    {
+      "action_ids": [
+        "LifeRemnantsPlayer"
+      ],
+      "ascendancy_id": "Witch2",
+      "asset": "2DArt/SkillIcons/BloodChannel",
+      "effect_id": null,
+      "gem_id": "Metadata/Items/Gem/SkillGemAscendancyLifeRemnants",
+      "node_id": "8415",
+      "official_icon": "https://web.poecdn.com/gen/image/WzIxLDE0LHsiayI6IjJEQXJ0L1NraWxsSWNvbnMvQmxvb2RDaGFubmVsIiwicmVhbG0iOiJwb2UyIn1d/e1168cc6f7/BloodChannel.png"
+    }
+  ],
+  "schema": 1,
+  "source_sha256": {
+    "rep-skill_gems.min.json": "f123f38a9aad62c1836d90b57a8b0290ff047dd8169fca370e5a7618d936f1a8",
+    "skill-gems.sqlite": "c803d4317e5f9eb8d001bfd52ca00e765b2844f370105ebd7a95f288fbf91478",
+    "tree-graph.sqlite": "76c17f9577acf4b5c17a2815cb42a9bdc6f5a24d13e80479403cac44a7d36709"
+  },
+  "unresolved": [
+    {
+      "ascendancy_id": "Sorceress3",
+      "effect_id": null,
+      "node_id": "10561",
+      "reason": "missing indexed asset"
+    },
+    {
+      "ascendancy_id": "Witch1",
+      "effect_id": null,
+      "node_id": "13174",
+      "reason": "missing indexed asset"
+    },
+    {
+      "ascendancy_id": "Sorceress3",
+      "effect_id": null,
+      "node_id": "14131",
+      "reason": "missing indexed asset"
+    },
+    {
+      "ascendancy_id": "Shadow2",
+      "effect_id": 53147,
+      "node_id": "15622",
+      "reason": "ambiguous indexed asset"
+    },
+    {
+      "ascendancy_id": "Shadow2",
+      "effect_id": 51605,
+      "node_id": "15622",
+      "reason": "ambiguous indexed asset"
+    },
+    {
+      "ascendancy_id": "Shadow2",
+      "effect_id": 9043,
+      "node_id": "15622",
+      "reason": "ambiguous indexed asset"
+    },
+    {
+      "ascendancy_id": "Shadow2",
+      "effect_id": 53928,
+      "node_id": "15622",
+      "reason": "ambiguous indexed asset"
+    },
+    {
+      "ascendancy_id": "Monk1",
+      "effect_id": null,
+      "node_id": "1739",
+      "reason": "missing indexed asset"
+    },
+    {
+      "ascendancy_id": "Monk3",
+      "effect_id": null,
+      "node_id": "18826",
+      "reason": "missing indexed asset"
+    },
+    {
+      "ascendancy_id": "Warrior3",
+      "effect_id": null,
+      "node_id": "22541",
+      "reason": "missing indexed asset"
+    },
+    {
+      "ascendancy_id": "Sorceress3",
+      "effect_id": null,
+      "node_id": "23265",
+      "reason": "missing indexed asset"
+    },
+    {
+      "ascendancy_id": "Sorceress3",
+      "effect_id": null,
+      "node_id": "25653",
+      "reason": "missing indexed asset"
+    },
+    {
+      "ascendancy_id": "Sorceress3",
+      "effect_id": null,
+      "node_id": "25683",
+      "reason": "missing indexed asset"
+    },
+    {
+      "ascendancy_id": "Duelist2",
+      "effect_id": 20710,
+      "node_id": "36189",
+      "reason": "missing indexed asset"
+    },
+    {
+      "ascendancy_id": "Duelist2",
+      "effect_id": 21650,
+      "node_id": "36189",
+      "reason": "missing indexed asset"
+    },
+    {
+      "ascendancy_id": "Duelist2",
+      "effect_id": 44073,
+      "node_id": "36189",
+      "reason": "missing indexed asset"
+    },
+    {
+      "ascendancy_id": "Duelist2",
+      "effect_id": 55212,
+      "node_id": "36189",
+      "reason": "missing indexed asset"
+    },
+    {
+      "ascendancy_id": "Duelist2",
+      "effect_id": 4106,
+      "node_id": "36189",
+      "reason": "missing indexed asset"
+    },
+    {
+      "ascendancy_id": "Druid1",
+      "effect_id": null,
+      "node_id": "4197",
+      "reason": "missing indexed asset"
+    },
+    {
+      "ascendancy_id": "Sorceress3",
+      "effect_id": null,
+      "node_id": "43426",
+      "reason": "missing indexed asset"
+    },
+    {
+      "ascendancy_id": "Sorceress3",
+      "effect_id": null,
+      "node_id": "45602",
+      "reason": "missing indexed asset"
+    },
+    {
+      "ascendancy_id": "Duelist2",
+      "effect_id": null,
+      "node_id": "52006",
+      "reason": "missing indexed asset"
+    },
+    {
+      "ascendancy_id": "Ranger1",
+      "effect_id": null,
+      "node_id": "5817",
+      "reason": "missing indexed asset"
+    },
+    {
+      "ascendancy_id": "Ranger1",
+      "effect_id": null,
+      "node_id": "59913",
+      "reason": "missing indexed asset"
+    },
+    {
+      "ascendancy_id": "Sorceress3",
+      "effect_id": null,
+      "node_id": "64591",
+      "reason": "missing indexed asset"
+    },
+    {
+      "ascendancy_id": "Huntress1",
+      "effect_id": null,
+      "node_id": "7979",
+      "reason": "ambiguous indexed asset"
+    }
+  ]
+}

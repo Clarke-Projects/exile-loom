@@ -60,6 +60,81 @@ fn expression(seq: &Value, tags: &BTreeSet<&str>) -> Option<bool> {
     }
     Some(stack.into_iter().any(|b| b))
 }
+fn active_row(detail: &Value) -> Option<&Value> {
+    if detail["state"] != "released" {
+        return None;
+    }
+    let mut list = detail["effects"]
+        .as_array()?
+        .iter()
+        .filter(|row| row["types"].is_array());
+    let one = list.next()?;
+    list.next().is_none().then_some(one)
+}
+
+fn host_rule(parent: &Value) -> Option<(&Value, loadout::LinkedRole)> {
+    use loadout::LinkedRole;
+    if !active_row(parent)?["types"]
+        .as_array()?
+        .iter()
+        .any(|tag| tag == "Meta")
+    {
+        return None;
+    }
+    let mut effects = parent["effects"]
+        .as_array()?
+        .iter()
+        .filter_map(|row| row.get("supportRules").filter(|v| v.is_object()));
+    let rule = effects.next()?;
+    if effects.next().is_some() {
+        return None;
+    }
+    let added = rule["added_types"].as_array()?;
+    let role = match (
+        added.iter().any(|t| t == "Triggered"),
+        added
+            .iter()
+            .any(|t| t == "UsedByProxy" || t == "UsedByTotem"),
+    ) {
+        (true, false) => LinkedRole::Triggered,
+        (false, true) => LinkedRole::Proxy,
+        _ => return None,
+    };
+    Some((rule, role))
+}
+
+pub(crate) fn linked_skill_host(parent: &Value) -> Option<loadout::LinkedRole> {
+    host_rule(parent).map(|(_, role)| role)
+}
+
+/// One unambiguous active host and one linking effect from the native data.
+/// This authorizes one layer of skill sockets, not nested controllers or DPS.
+pub(crate) fn linked_skill_role(parent: &Value, child: &Value) -> Option<loadout::LinkedRole> {
+    let (rule, role) = host_rule(parent)?;
+    let tags = active_row(child)?["types"]
+        .as_array()?
+        .iter()
+        .map(Value::as_str)
+        .collect::<Option<BTreeSet<_>>>()?;
+    if [
+        "Meta",
+        "HasReservation",
+        "InbuiltTrigger",
+        "Triggered",
+        "UsedByProxy",
+        "UsedByTotem",
+    ]
+    .into_iter()
+    .any(|tag| tags.contains(tag))
+    {
+        return None;
+    }
+    let allowed =
+        !rule["allowed_types"].as_array()?.is_empty() && expression(&rule["allowed_types"], &tags)?;
+    let blocked = expression(&rule["excluded_types"], &tags)?;
+    (allowed && !blocked).then_some(role)
+}
+
 pub(crate) fn type_compatibility(skill: &Value, support: &Value) -> Option<bool> {
     if skill["refOnly"] == true || support["refOnly"] == true {
         return None;

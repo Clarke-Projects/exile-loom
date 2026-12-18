@@ -398,6 +398,128 @@ mod tests {
 
     #[test]
     #[ignore = "requires a local GTK display"]
+    fn native_resource_socket_editor_updates_mana_and_reservation_across_classes() {
+        use crate::workspace_view::{draft_character, draft_overview};
+        const BRUTE: &str = "Metadata/Items/Gems/SkillGemSkeletalBrute";
+        const BODY: &str = "Metadata/Items/Armours/BodyArmours/FourBodyInt8Endgame";
+        const HELMET: &str = "Metadata/Items/Armours/Helmets/FourHelmetInt8Endgame";
+        const SCEPTRE: &str = "Metadata/Items/Weapons/OneHandWeapons/Sceptres/FourSceptre8";
+        gtk::init().unwrap();
+        let db = Rc::new(Store::memory().unwrap());
+        let release = catalog::default_release();
+        let win = gtk::Window::builder()
+            .default_width(850)
+            .default_height(720)
+            .build();
+        crate::build_view::install_theme(&win);
+        win.present();
+        let select = |ctrl: &Controller, slot: Slot, name: &str| {
+            present(&win, ctrl.clone(), slot, Rc::new(|| {}));
+            let dlg = gtk::Window::list_toplevels()
+                .into_iter()
+                .find(|window| {
+                    window.widget_name() == "draft-item-socket-editor" && window.is_visible()
+                })
+                .unwrap();
+            let dropdown = |id| find(&dlg, id).unwrap().downcast::<gtk::DropDown>().unwrap();
+            dropdown("draft-item-socket-count").set_selected(2); // one recorded socket
+            let choice = dropdown("draft-item-socket-position-0");
+            let model = choice.model().unwrap();
+            let option = (0..model.n_items())
+                .find(|&i| {
+                    model
+                        .item(i)
+                        .and_downcast::<gtk::StringObject>()
+                        .is_some_and(|s| s.string().starts_with(name))
+                })
+                .unwrap();
+            choice.set_selected(option);
+            find(&dlg, "draft-item-socket-save")
+                .unwrap()
+                .downcast::<gtk::Button>()
+                .unwrap()
+                .emit_clicked();
+            assert!(!dlg.is_visible());
+        };
+        fn shows(w: &gtk::Widget, literal: &str) -> bool {
+            if w.downcast_ref::<gtk::Label>()
+                .is_some_and(|label| label.label() == literal)
+            {
+                return true;
+            }
+            let mut child = w.first_child();
+            while let Some(w) = child {
+                if shows(&w, literal) {
+                    return true;
+                }
+                child = w.next_sibling();
+            }
+            false
+        }
+        for class in ["Sorceress", "Monk"] {
+            let build = db.create(class, class, "", false).unwrap();
+            let ctrl = Controller::open(&build, &release, db.clone(), Rc::new(|_| {})).unwrap();
+            ctrl.edit(|w, c| {
+                w.level = Some(90);
+                w.equip_base(Slot::Body, Some(BODY), c)?;
+                w.equip_base(Slot::Helmet, Some(HELMET), c)?;
+                w.equip_base(Slot::OffHand, Some(SCEPTRE), c)?;
+                w.place_skill(0, BRUTE, c)?;
+                w.set_planned_gem_level(0, Some(20), c)?;
+                w.record_reservation(1, BRUTE, Some(2), c)?;
+                Ok(())
+            })
+            .unwrap();
+            let (before, budget) = draft_character(&build, &ctrl, Some(1)).unwrap();
+            assert_eq!(budget.known_reserved, Some(96.));
+            select(&ctrl, Slot::Body, "Greater Inspiration Rune");
+            select(&ctrl, Slot::Helmet, "Idol of Ralakesh");
+            let (after, budget) = draft_character(&build, &ctrl, Some(1)).unwrap();
+            assert_eq!(after.known_mana, before.known_mana);
+            assert_eq!(
+                after.known_mana_regen,
+                Some(
+                    ((0.04 * before.known_mana.unwrap() as f64 * 1.18 + 1e-8) * 10.).round() / 10.
+                )
+            );
+            assert_eq!(budget.known_reserved, Some(88.));
+            assert_eq!(budget.available, Some(12.));
+            select(&ctrl, Slot::OffHand, "Rabbit Idol");
+            let (rabbit_sheet, rabbit_budget) = draft_character(&build, &ctrl, Some(1)).unwrap();
+            assert_eq!(rabbit_sheet.spirit_pool, Some(115.));
+            assert_eq!(rabbit_budget.known_reserved, Some(88.));
+            assert_eq!(rabbit_budget.available, Some(27.));
+            assert!(
+                rabbit_sheet
+                    .sources
+                    .iter()
+                    .any(|source| source.contains("+15% local Spirit · Rabbit Idol · socket 1"))
+            );
+
+            let sheet = draft_overview::known_sheet(&build, &ctrl);
+            assert!(shows(
+                sheet.upcast_ref(),
+                &format!("{:.1}/s", after.known_mana_regen.unwrap())
+            ));
+            assert!(shows(sheet.upcast_ref(), "115"));
+            assert!(shows(sheet.upcast_ref(), "27"));
+            let bytes = db.export_backup(build.id).unwrap();
+            let fresh = Store::memory().unwrap();
+            let restored = fresh.import_backup_at(&bytes, &release).unwrap();
+            assert_eq!(
+                fresh
+                    .load_workspace(restored.id, &release)
+                    .unwrap()
+                    .unwrap()
+                    .1,
+                ctrl.snapshot()
+            );
+        }
+        win.close();
+    }
+
+    #[test]
+    #[ignore = "requires a local GTK display"]
     fn native_fresh_item_socket_editor_saves_exact_ordinary_augment() {
         gtk::init().unwrap();
         let db = Rc::new(Store::memory().unwrap());

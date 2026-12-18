@@ -7,5 +7,12 @@ publish = false
 
 [dependencies]
 builds = { path = "../builds" }
+catalog = { path = "../catalog" }
+passives = { path = "../passives" }
 calc = { path = "../calc" }
+loadout = { path = "../loadout" }
 serde_json.workspace = true
+
+[dev-dependencies]
+crafting = { path = "../crafting" }
+loadout = { path = "../loadout" }

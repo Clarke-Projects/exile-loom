@@ -1,0 +1,102 @@
+[
+  {
+    "id": "10242",
+    "name": "Life Recoup",
+    "stats": [
+      "4% of Damage taken [Recoup|Recouped] as Life"
+    ]
+  },
+  {
+    "id": "13542",
+    "name": "Loose Flesh",
+    "stats": [
+      "20% of [ElementalDamage|Elemental Damage] taken [Recoup|Recouped] as Life"
+    ]
+  },
+  {
+    "id": "18101",
+    "name": "Recoup Speed",
+    "stats": [
+      "8% increased speed of [Recoup] Effects"
+    ]
+  },
+  {
+    "id": "20388",
+    "name": "Regenerative Flesh",
+    "stats": [
+      "8% of Damage taken [Recoup|Recouped] as Life",
+      "[Minion|Minions] [Recoup] 15% of Damage taken as Life"
+    ]
+  },
+  {
+    "id": "21540",
+    "name": "Life Recoup",
+    "stats": [
+      "4% of Damage taken [Recoup|Recouped] as Life"
+    ]
+  },
+  {
+    "id": "27658",
+    "name": "Life Recoup",
+    "stats": [
+      "4% of Damage taken [Recoup|Recouped] as Life"
+    ]
+  },
+  {
+    "id": "32128",
+    "name": "Flow of Time",
+    "stats": [
+      "20% increased speed of [Recoup] Effects"
+    ]
+  },
+  {
+    "id": "38111",
+    "name": "Pliable Flesh",
+    "stats": [
+      "8% of Damage taken [Recoup|Recouped] as Life",
+      "25% increased speed of [Recoup] Effects"
+    ]
+  },
+  {
+    "id": "57110",
+    "name": "Infused Flesh",
+    "stats": [
+      "10% of Damage taken [Recoup|Recouped] as Life"
+    ]
+  },
+  {
+    "id": "59438",
+    "name": "Flow of Life",
+    "stats": [
+      "10% of Damage taken [Recoup|Recouped] as Life"
+    ]
+  },
+  {
+    "id": "59603",
+    "name": "Life Recoup",
+    "stats": [
+      "4% of Damage taken [Recoup|Recouped] as Life"
+    ]
+  },
+  {
+    "id": "6079",
+    "name": "Life Recoup",
+    "stats": [
+      "4% of Damage taken [Recoup|Recouped] as Life"
+    ]
+  },
+  {
+    "id": "61615",
+    "name": "Recoup Speed",
+    "stats": [
+      "8% increased speed of [Recoup] Effects"
+    ]
+  },
+  {
+    "id": "62159",
+    "name": "Life Recoup",
+    "stats": [
+      "4% of Damage taken [Recoup|Recouped] as Life"
+    ]
+  }
+]

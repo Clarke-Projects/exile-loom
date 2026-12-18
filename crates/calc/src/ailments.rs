@@ -24,7 +24,8 @@ pub fn entangle(b: &Value) -> Result<Report, &'static str> {
     }
     let seed = super::planned();
     let tree = b["tree"].as_array().ok_or("Missing passive tree")?;
-    let gear = b["items"].as_array().ok_or("Missing equipment")?;
+    let equipment = crate::skill_system::GearContext::from_snapshot(b)?;
+    let gear = equipment.wearer_rows();
     let pinned_items = seed["items"].as_array().ok_or("Missing pinned items")?;
     for (a, o) in gear.iter().zip(pinned_items) {
         if a["id"] != o["id"] || a["slot"] != o["slot"] || a["sockets"] != o["sockets"] {
