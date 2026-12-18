@@ -75,6 +75,30 @@ const RULES: &[(&str, &str, Timing)] = &[
     ),
 ];
 
+static VERIFIED_PROJECTILES: std::sync::LazyLock<serde_json::Value> =
+    std::sync::LazyLock::new(|| {
+        serde_json::from_str(include_str!("repeatable-projectile-data.json"))
+            .expect("pinned repeatable projectile contracts")
+    });
+
+fn pinned_projectile(gem: &str, rank: u64) -> Option<(&'static str, Timing, [f64; 2])> {
+    let contract = VERIFIED_PROJECTILES["contracts"]
+        .as_array()?
+        .iter()
+        .find(|row| row["gem"] == gem && row["first_target_only"] == true)?;
+    let index = usize::try_from(rank.checked_sub(1)?).ok()?;
+    let range = contract["cold_range"].get(index)?;
+    Some((
+        contract["action"].as_str()?,
+        Timing::Spell {
+            component: contract["component"].as_str()?,
+            ms: contract["cast_ms"].as_f64()?,
+            crit: contract["base_crit_pct"].as_f64()?,
+        },
+        [range.get(0)?.as_f64()?, range.get(1)?.as_f64()?],
+    ))
+}
+
 fn hit_only_or_ordinary_cast_link(name: &str) -> bool {
     matches!(
         name,
@@ -101,9 +125,15 @@ pub(crate) fn evaluate(
     if input.detail["state"] != "released" {
         return None;
     }
-    let (_, action_id, timing) = RULES.iter().find(|(gem, _, _)| *gem == gem_id)?;
+    let projectile = pinned_projectile(gem_id, report.rank.effective);
+    let (action_id, timing) = if let Some((action, timing, _)) = &projectile {
+        (*action, timing)
+    } else {
+        let (_, action, timing) = RULES.iter().find(|(gem, _, _)| *gem == gem_id)?;
+        (*action, timing)
+    };
     let catalog = catalog_skill::evaluate(input.detail, report.rank.effective).ok()?;
-    let action = catalog.actions.iter().find(|a| a.id == *action_id)?;
+    let action = catalog.actions.iter().find(|a| a.id == action_id)?;
     if !action.has_exact_level || action.cooldown_ms.is_some() || action.stored_uses.is_some() {
         return None;
     }
@@ -154,13 +184,26 @@ pub(crate) fn evaluate(
             if matching.next().is_some() {
                 return None;
             }
+            if let Some((_, _, bounds)) = projectile.as_ref()
+                && !matches!(
+                    part.amount,
+                    IntrinsicDamage::Hit { element: crate::catalog_skill::DamageType::Cold, low, high }
+                        if [low, high] == *bounds
+                )
+            {
+                return None;
+            }
             let [low, high] = total_typed(&part.typed_damage);
             let scale = IntrinsicSpellScale::from_inputs(input);
             let (speed, crit_weight) = scale.repeatable_inputs(*crit, input.passives)?;
             (
                 (low + high) / 2. * crit_weight,
                 1000. / ms * speed,
-                "RePoE 1.0.0.4 / PoB2 v0.26.0: verified cast time and normal direct-hit stat set.",
+                if projectile.is_some() {
+                    "RePoE 1.0.0.4 / PoB2 v0.26.0: first target hit by the primary projectile only; terrain explosions and later pierced targets excluded."
+                } else {
+                    "RePoE 1.0.0.4 / PoB2 v0.26.0: verified cast time and normal direct-hit stat set."
+                },
             )
         }
         Timing::Attack {
@@ -251,6 +294,37 @@ mod tests {
         skill_system::{GearContext, Input, evaluate_group},
     };
     use serde_json::json;
+
+    #[test]
+    fn pinned_primary_projectile_ignores_terrain_and_refuses_changed_damage_data() {
+        let mut detail = json!({"state":"released","tags":["spell","cold","projectile"],"effects":[{
+            "id":"FrostboltPlayer","name":"Frostbolt","types":["Spell","Hit","Projectile","Cold"],
+            "castMs":800,"levels":{"20":{"effects":[
+                {"set":"Projectile","lines":["Deals 144 to 216 Cold Damage"]},
+                {"set":"Explosion","lines":["Deals 230 to 344 Cold Damage"]}
+            ]}}
+        }]});
+        let calculate = |detail: &serde_json::Value| {
+            evaluate_group(
+                "Metadata/Items/Gems/SkillGemFrostbolt",
+                Input {
+                    detail,
+                    base: 20,
+                    equipment: GearContext::from_recorded(&[]),
+                    links: Some(&[]),
+                    passives: &HitModifiers::default(),
+                },
+            )
+            .catalog
+            .repeatable
+        };
+        let result = calculate(&detail).unwrap();
+        assert!((result.dps - 252.).abs() < 1e-8);
+        assert!(result.source.contains("first target"));
+        detail["effects"][0]["levels"]["20"]["effects"][0]["lines"][0] =
+            json!("Deals 145 to 216 Cold Damage");
+        assert!(calculate(&detail).is_none());
+    }
 
     #[test]
     fn exact_repeatable_spell_uses_crit_and_rate_without_secondary_hits() {

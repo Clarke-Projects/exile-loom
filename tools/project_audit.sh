@@ -76,6 +76,10 @@ source_integrity() {
     python3 tools/export_meta_events.py \
         --catalog "$PWD/data/poe2-1.0.0.4-native-seed-v1" \
         --pob-archive "$PWD/../My build/skill-editor/pob-skill-sources.tar.gz" \
+        --repoe-archive "$PWD/../My build/poe2-data/source_snapshot.tar.gz" --check &&
+    python3 tools/export_repeatable_projectile.py \
+        --catalog "$PWD/data/poe2-1.0.0.4-native-seed-v1" \
+        --pob-archive "$PWD/../My build/skill-editor/pob-skill-sources.tar.gz" \
         --repoe-archive "$PWD/../My build/poe2-data/source_snapshot.tar.gz" --check
 }
 run git-diff git diff --check HEAD
