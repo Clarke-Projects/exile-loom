@@ -42,25 +42,24 @@ fn project(
     let child = row["child"]
         .as_str()
         .ok_or("Missing exact totem attack ID.")?;
-    if let Some(detail) = detail {
-        let actions = crate::catalog_skill::evaluate(detail, rank)?;
-        if detail["state"] != "released"
-            || actions.actions.len() != 2
-            || !actions
-                .actions
-                .iter()
-                .any(|a| a.id == owner && a.has_type("SummonsTotem"))
-            || !actions.actions.iter().any(|a| {
-                a.id == child
-                    && ["UsedByTotem", "UsedByProxy", "Attack", "Hit"]
-                        .iter()
-                        .all(|flag| a.has_type(flag))
-            })
-        {
-            return Err(
-                "The selected catalog row does not verify that this totem owns the checked hit.",
-            );
-        }
+    let detail = detail.ok_or("The selected totem has no verified active catalog row.")?;
+    let actions = crate::catalog_skill::evaluate(detail, rank)?;
+    if detail["state"] != "released"
+        || actions.actions.len() != 2
+        || !actions
+            .actions
+            .iter()
+            .any(|a| a.id == owner && a.has_type("SummonsTotem"))
+        || !actions.actions.iter().any(|a| {
+            a.id == child
+                && ["UsedByTotem", "UsedByProxy", "Attack", "Hit"]
+                    .iter()
+                    .all(|flag| a.has_type(flag))
+        })
+    {
+        return Err(
+            "The selected catalog row does not verify that this totem owns the checked hit.",
+        );
     }
     let weapon = main
         .filter(|item| {
@@ -168,7 +167,11 @@ mod tests {
             "properties":{"physical_damage_min":100,"physical_damage_max":200},
             "craft_exact":true, "craft_stats":[["attack_damage_+%",900],["local_physical_damage_+%",100]]});
         let gear = [weapon.clone()];
-        let r = evaluate(SIEGE, 20, None, &[], Some(&weapon), &gear)
+        let detail = json!({"state":"released", "effects":[
+            {"id":"SiegeBallistaPlayer", "types":["SummonsTotem"]},
+            {"id":"SiegeBallistaProjectilePlayer", "types":["UsedByTotem","UsedByProxy","Attack","Hit"]}
+        ]});
+        let r = evaluate(SIEGE, 20, Some(&detail), &[], Some(&weapon), &gear)
             .unwrap()
             .unwrap();
         assert_eq!(r.actor, Actor::ProxyAction);
@@ -184,11 +187,21 @@ mod tests {
         assert_eq!(r.parts[1].minimum, 348.);
         assert_eq!(r.parts[1].typed_damage[0].kind, DamageType::Fire);
         assert_eq!(r.parts[1].typed_damage[0].share_bps, Some(10_000));
-        assert!(evaluate(SIEGE, 20, None, &[], None, &[]).unwrap().is_err());
+        assert_eq!(
+            evaluate(SIEGE, 20, None, &[], Some(&weapon), &gear)
+                .unwrap()
+                .unwrap_err(),
+            "The selected totem has no verified active catalog row."
+        );
+        assert!(
+            evaluate(SIEGE, 20, Some(&detail), &[], None, &[])
+                .unwrap()
+                .is_err()
+        );
         assert!(evaluate(SIEGE, 20, Some(&json!({"state":"released","effects":[{"id":"Unrelated","types":["Spell","Hit"]}]})), &[], Some(&weapon), &gear).unwrap().is_err());
         let dual = [json!({"slot":"off","category":"One Hand Maces"})];
         assert!(
-            evaluate(SIEGE, 20, None, &[], Some(&weapon), &dual)
+            evaluate(SIEGE, 20, Some(&detail), &[], Some(&weapon), &dual)
                 .unwrap()
                 .is_err()
         );
