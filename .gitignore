@@ -31,3 +31,6 @@ __pycache__/
 
 # Staged public data-release artifacts (tools/stage-data-release.sh)
 dist/
+
+# Nested source-checkout clones used for install testing (never stage these)
+exile-loom/
