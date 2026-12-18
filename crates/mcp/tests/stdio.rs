@@ -326,6 +326,50 @@ fn explicit_target_defences_leave_skill_baseline_untouched() {
 
 #[test]
 #[ignore = "uses the local project-built catalog release"]
+fn catalog_lookup_returns_field_specific_error_reasons() {
+    let mut c = Client::launch(true);
+    assert!(c.initialize("2025-11-25")["result"].is_object());
+    c.ready();
+    for (i, (args, reason)) in [
+        (
+            json!({"module":"unsupported","mode":"name", "value":"Entangle"}),
+            "allowed catalog module",
+        ),
+        (
+            json!({"module":"skills","mode":"fuzzy","value":"Entangle"}),
+            "mode must be",
+        ),
+        (
+            json!({"module":"skills","mode":"name"}),
+            "value must be nonempty",
+        ),
+        (
+            json!({"module":"skills","mode":"namePrefix","value":"En"}),
+            "at least three characters",
+        ),
+        (
+            json!({"module":"skills","mode":"name","value":"Entangle","limit":11}),
+            "integer from 1 to 10",
+        ),
+        (
+            json!({"module":"skills","mode":"name","value":"Entangle","other":true}),
+            "accepts only",
+        ),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let r = c.call(i as i64 + 2, "catalog_lookup", args);
+        assert_eq!(r["error"]["code"], -32602, "{r}");
+        assert!(
+            r["error"]["message"].as_str().unwrap().contains(reason),
+            "{r}"
+        );
+    }
+}
+
+#[test]
+#[ignore = "uses the local project-built catalog release"]
 fn verified_catalog_exact_and_prefix() {
     let mut c = Client::launch(true);
     assert!(c.initialize("2025-11-25")["result"].is_object());

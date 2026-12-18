@@ -531,7 +531,7 @@ pub fn page(
     hero.append(&styled("LOCAL BUILD LIBRARY", "kicker"));
     hero.append(&heading("Builds"));
     hero.append(&styled(
-        "Open, create, or import a build. You can also add the bundled Demon Magus example.",
+        "Open, create, or import a build. Demon Magus is the bundled example.",
         "planner-note",
     ));
     b.append(&hero);

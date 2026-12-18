@@ -301,25 +301,60 @@ impl Server {
                             None => return Some(err(id, -32602, "Unknown calculation section.")),
                         }
                     }
-                    Some("catalog_lookup")
-                        if self.catalog.is_some()
-                            && only(&a, &["module", "mode", "value", "limit"]) =>
-                    {
-                        let module = a.get("module").and_then(|v| bounded(v, 32));
-                        let mode = a.get("mode").and_then(|v| bounded(v, 16));
-                        let value = a.get("value").and_then(|v| bounded(v, 160));
-                        let limit = a.get("limit").map_or(Some(5), Value::as_i64);
-                        let (Some(module), Some(mode), Some(value), Some(limit)) =
-                            (module, mode, value, limit)
+                    Some("catalog_lookup") if self.catalog.is_some() => {
+                        if !only(&a, &["module", "mode", "value", "limit"]) {
+                            return Some(err(
+                                id,
+                                -32602,
+                                "catalog_lookup accepts only module, mode, value, and optional limit.",
+                            ));
+                        }
+                        let Some(module) = a
+                            .get("module")
+                            .and_then(|v| bounded(v, 32))
+                            .filter(|m| MODULES.iter().any(|(known, _)| known == m))
                         else {
-                            return Some(err(id, -32602, "Invalid catalog lookup arguments."));
+                            return Some(err(
+                                id,
+                                -32602,
+                                "Choose an allowed catalog module from catalog_lookup's tool schema.",
+                            ));
                         };
-                        if !MODULES.iter().any(|(n, _)| *n == module)
-                            || !["id", "name", "namePrefix"].contains(&mode)
-                            || !(1..=10).contains(&limit)
-                            || (mode == "namePrefix" && value.trim().chars().count() < 3)
-                        {
-                            return Some(err(id, -32602, "Invalid catalog lookup arguments."));
+                        let Some(mode) = a
+                            .get("mode")
+                            .and_then(|v| bounded(v, 16))
+                            .filter(|m| ["id", "name", "namePrefix"].contains(m))
+                        else {
+                            return Some(err(
+                                id,
+                                -32602,
+                                "catalog_lookup mode must be id, name, or namePrefix.",
+                            ));
+                        };
+                        let Some(value) = a.get("value").and_then(|v| bounded(v, 160)) else {
+                            return Some(err(
+                                id,
+                                -32602,
+                                "catalog_lookup value must be nonempty text of at most 160 bytes, without control characters.",
+                            ));
+                        };
+                        let Some(limit) = a
+                            .get("limit")
+                            .map_or(Some(5), Value::as_i64)
+                            .filter(|n| (1..=10).contains(n))
+                        else {
+                            return Some(err(
+                                id,
+                                -32602,
+                                "catalog_lookup limit must be an integer from 1 to 10.",
+                            ));
+                        };
+                        if mode == "namePrefix" && value.trim().chars().count() < 3 {
+                            return Some(err(
+                                id,
+                                -32602,
+                                "catalog_lookup namePrefix needs at least three characters.",
+                            ));
                         }
                         match self
                             .catalog

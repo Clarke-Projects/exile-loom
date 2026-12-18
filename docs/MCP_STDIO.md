@@ -24,9 +24,14 @@ directory, not untrusted files downloaded from elsewhere.
 
 - `planned_profile`: the fixed bundled planned equipment, skills, passive allocation
   and instill. Not the current character, editable profile library, or live game.
-- `planned_calculations`: one section at a time: `entangle`, `recovery`, `minions`,
+- `planned_calculations`: one section at a time: `entangle`, `skill_damage`, `recovery`, `minions`,
   `requirements`, `defences`, `freeze`, `thrashing_vines`, or `thunderstorm`. The endpoint uses the same native evaluators; Magus is per hit/cast
-  only. The tool does not infer a campaign penalty or gem unlocks.
+  only. The tool does not infer a campaign penalty or gem unlocks. With a
+  verified catalog, `skill_damage` uses the native action projection and reports
+  scoped hit bounds, supported rate metrics, and listed base timing. An optional
+  `target` object accepts entered `armour`, `fire`, `cold`, `lightning`, and
+  `chaos` defences for a separate pre-critical hit preview. Unentered values
+  remain unknown; baseline results and DPS are unchanged.
 - `catalog_lookup`: one allowlisted module with exact literal ID/name or a
   case-insensitive name prefix of at least three characters. Max ten rows;
   exact lookups include bounded detail, prefix returns identification only.
