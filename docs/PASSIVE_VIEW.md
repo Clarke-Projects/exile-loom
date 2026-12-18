@@ -6,9 +6,9 @@ On the canvas, click an eligible adjacent node to allocate. Click an allocated, 
 
 Edits are saved to the same build and feed its calculated views. Published guide evidence, original snapshots, in-game captures, and other builds stay untouched. An incomplete imported tree can start a local route on the same saved build without replacing its source evidence. Weapon-set allocations remain in **Weapon routes**. Archive or temporary read-only views cannot write.
 
-- Scroll to zoom around the pointer; drag to pan. Click the minimap to reposition, and use its cyan outline to see the viewport.
+- Scroll to zoom around the pointer; drag to pan. Click the minimap to reposition, and use its cyan outline to see the viewport. Tab to **Passive tree map** (or click the map) for the HTML navigation keys: arrows pan 66 logical pixels; **+**/**=** and **−** zoom around the center; **/** focuses passive search. These keys move only the view, and do not capture text typed in the search field.
 - **Whole tree**, **Main tree** and **Allocated only** filter the graph without mutating the plan. **Fit allocation** is unavailable for an empty plan. **Class start** jumps to the graph's actual class root.
-- **Center hub** fits the in-game frame and portrait. Click a reward socket on its rim, or use **Reward sockets** in the inspector. Thirteen screenshot-verified sockets show the game’s reward and every option on hover or click. They start unrecorded; a screenshot highlight is not a saved choice. On a local character build, use **Save reward choice** to change the checklist explicitly, or manually match a remaining unknown socket to the name shown by the game. Viewing or matching never records a claim or spends points. Scoped, display-only effects are still identified as unmodeled. The bundled build shows the ring but does not record character claims.
+- **Center hub** fits the in-game frame and portrait. Click a reward socket on its rim, or use **Reward sockets** in the inspector. The 16 fixed socket bindings in the packaged evidence show their reward options on hover or click. They start unrecorded; a screenshot highlight is not a saved choice. **Save reward choice** records the selection in the local build’s checklist without spending passive points. The built-in plan can have a separate local checklist; expected source data and in-game claims remain unchanged. Imported references and archived builds are read-only. Scoped effects that are not integrated remain explicitly identified.
 - Search by name, stat text or game ID. Enter opens the best match; activate a result to inspect it. The inspector reports the exact game ID, allocation state, ascendancy ID if applicable, and pinned passive lines.
 - At closer zoom levels, the canvas uses the original active/inactive icon atlas and matching frames. The inspector also uses the exact atlas rectangle. Missing art uses a neutral graph marker rather than borrowed artwork.
 
@@ -46,3 +46,14 @@ All drawing uses the pinned official graph and original covered sprites. The
 caches preserve exact sprite pixels and avoid decoding the full atlas each frame.
 Other class/ascendancy portraits, special jewel mechanics, every passive stat,
 and full ornament/orbit styles are not implied by the graph view.
+
+
+## EL-06 control and evidence scope (14e89f9 baseline)
+
+| Workflow | Current native scope |
+|---|---|
+| Class/ascendancy navigation and inspector | Class start uses the checked graph; search opens exact IDs; pinned ascendancy choices store one explicit selected effect and do not guess a new root. Special jewel mechanics and an absent unique Abyssal Lich graph start remain unverified. |
+| Route editing, preview, reset, undo/redo, export/import | Existing native controls and fixtures. Keyboard camera navigation does not call the route save handler or change allocation. |
+| Tree Diff | Read-only explicit same-class route comparison; not an HTML overlay. |
+| Hub markers and campaign | Sixteen verified marker/reward links and exclusive options where applicable; viewing never marks a claim. This change adds no marker match, campaign points, artwork or source-data edits. |
+| Rendering and performance | Existing viewport clipping and portrait-cache receipts remain relevant. The change reuses the camera/redraw path and adds no rendering work per frame. The stricter whole-app 1080p/Deck 16.7 ms p95 acceptance test is separate, not certified by the keyboard replay. |

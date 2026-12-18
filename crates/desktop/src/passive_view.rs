@@ -77,6 +77,14 @@ impl Projection {
         )
     }
 }
+fn centered_zoom(v: View, w: i32, h: i32, extent: f64, factor: f64) -> View {
+    let base = Projection::new(View { zoom: 1., ..v }, w, h, extent).z;
+    View {
+        zoom: (v.zoom * factor).clamp(0.009 / base, 0.83 / base),
+        ..v
+    }
+}
+
 fn hub_camera(width: f64, w: i32, h: i32, extent: f64) -> View {
     let v = View {
         x: 0.,
@@ -979,6 +987,13 @@ fn page_inner(
         shell.append(&toolbar);
     }
     let area = TreeCanvas::new();
+    area.set_widget_name("passive-tree-canvas");
+    area.update_property(&[
+        gtk::accessible::Property::Label("Passive tree map"),
+        gtk::accessible::Property::Description(
+            "Arrow keys pan; + and − zoom; / focuses passive search.",
+        ),
+    ]);
     if inline {
         area.set_size_request(250, 435);
         area.set_overflow(gtk::Overflow::Hidden);
@@ -999,6 +1014,7 @@ fn page_inner(
     // `round(z*1000)%` format as the web planner plus the key colours. Real
     // widgets keep the text crisp, selectable-free and accessible.
     let zoom_label = gtk::Label::new(Some("100%"));
+    zoom_label.set_widget_name("passive-tree-zoom");
     let legend = gtk::Box::new(gtk::Orientation::Horizontal, 10);
     legend.set_halign(gtk::Align::Start);
     legend.set_valign(gtk::Align::Start);
@@ -1939,29 +1955,79 @@ fn page_inner(
         });
     }
     area.add_controller(drag);
-    // Keyboard undo/redo on a focused tree. Pointer modifiers come from
-    // the click event itself, even when search still has keyboard focus.
+    // Canvas-local shortcuts mirror the HTML map without consuming text
+    // entry or assistive shortcuts on adjacent controls.
     {
         let keys = gtk::EventControllerKey::new();
-        {
+        keys.connect_key_pressed({
             let (un, re) = (undo_cell.clone(), redo_cell.clone());
-            keys.connect_key_pressed(move |_, key, _, mods| {
-                let shift = mods.contains(gtk::gdk::ModifierType::SHIFT_MASK);
-                if mods.contains(gtk::gdk::ModifierType::CONTROL_MASK) {
-                    // HTML undo/redo contract: Ctrl+Z undo, Ctrl+Y or
-                    // Ctrl+Shift+Z redo.
+            let (view, area, query, redraw, hover) = (
+                view.clone(),
+                area.downgrade(),
+                query.downgrade(),
+                redraw.clone(),
+                hub_hover.clone(),
+            );
+            move |_, key, _, mods| {
+                use gtk::gdk::{Key, ModifierType as Mod};
+                use gtk::glib::Propagation::{Proceed, Stop};
+                let Some(a) = area.upgrade().filter(|a| a.has_focus()) else {
+                    return Proceed;
+                };
+                if mods
+                    .intersects(Mod::ALT_MASK | Mod::SUPER_MASK | Mod::META_MASK | Mod::HYPER_MASK)
+                {
+                    return Proceed;
+                }
+                if mods.contains(Mod::CONTROL_MASK) {
+                    let shift = mods.contains(Mod::SHIFT_MASK);
                     let acted = match key {
-                        gtk::gdk::Key::z if !shift => un.borrow().clone().map(|f| f()),
-                        gtk::gdk::Key::z | gtk::gdk::Key::y => re.borrow().clone().map(|f| f()),
+                        Key::z | Key::Z if !shift => un.borrow().clone().map(|f| f()),
+                        Key::z | Key::Z | Key::y | Key::Y => re.borrow().clone().map(|f| f()),
                         _ => None,
                     };
-                    if acted.is_some() {
-                        return gtk::glib::Propagation::Stop;
-                    }
+                    return if acted.is_some() { Stop } else { Proceed };
                 }
-                gtk::glib::Propagation::Proceed
-            });
-        }
+                if key == Key::slash {
+                    return if query.upgrade().is_some_and(|q| q.grab_focus()) {
+                        Stop
+                    } else {
+                        Proceed
+                    };
+                }
+                let (w, h) = (a.width(), a.height());
+                if w <= 0 || h <= 0 {
+                    return Proceed;
+                }
+                let current = view.get();
+                let next = match key {
+                    Key::plus | Key::equal | Key::KP_Add => {
+                        centered_zoom(current, w, h, extent, 1.25)
+                    }
+                    Key::minus | Key::KP_Subtract => centered_zoom(current, w, h, extent, 0.8),
+                    key => {
+                        let amount = 66. / Projection::new(current, w, h, extent).z;
+                        let (dx, dy) = match key {
+                            Key::Left => (-amount, 0.),
+                            Key::Right => (amount, 0.),
+                            Key::Up => (0., -amount),
+                            Key::Down => (0., amount),
+                            _ => return Proceed,
+                        };
+                        View {
+                            x: current.x + dx,
+                            y: current.y + dy,
+                            ..current
+                        }
+                    }
+                };
+                hover.set(None);
+                a.set_cursor_from_name(None);
+                view.set(next);
+                redraw();
+                Stop
+            }
+        });
         area.add_controller(keys);
     }
     let mark_cell: DeferredAction<dyn Fn(usize)> = Rc::new(RefCell::new(None));
@@ -2139,6 +2205,7 @@ fn page_inner(
             let Some(a) = area.upgrade() else {
                 return;
             };
+            a.grab_focus();
             let p = Projection::new(view.get(), a.width(), a.height(), extent);
             if filter.get() == Filter::Whole
                 && !marked_only.get()
@@ -2314,24 +2381,13 @@ fn page_inner(
             let Some(a) = area_z.upgrade() else {
                 return;
             };
-            let v = view_z.get();
-            let base = Projection::new(
-                View {
-                    x: 0.,
-                    y: 0.,
-                    zoom: 1.,
-                },
+            view_z.set(centered_zoom(
+                view_z.get(),
                 a.width(),
                 a.height(),
                 extent,
-            )
-            .z;
-            let z = (v.zoom * mult).clamp(0.009 / base, 0.83 / base);
-            view_z.set(View {
-                x: v.x,
-                y: v.y,
-                zoom: z,
-            });
+                mult,
+            ));
             redraw_z();
         });
         let (zin, zout) = (zoom_centered.clone(), zoom_centered);
@@ -3587,6 +3643,133 @@ mod gtk_tests {
                 .iter()
                 .any(|w| w.is::<gtk::SpinButton>())
         );
+        win.close();
+    }
+
+    #[test]
+    #[ignore = "requires the isolated KWin Wayland input fixture"]
+    fn native_passive_canvas_keyboard_pan_zoom_and_search_leave_build_unchanged() {
+        gtk::init().unwrap();
+        let db = catalog::default_release();
+        let build = builds::Store::memory().unwrap();
+        let row = build
+            .create("Canvas input QA", "Witch", "Infernalist", false)
+            .unwrap();
+        let record = row.model(calc::planned());
+        let before = build.export_backup(row.id).unwrap();
+        let store = Rc::new(build);
+        let saves = Rc::new(Cell::new(0));
+        let page = page_editable(
+            &db,
+            &record,
+            Some(PassiveEdit {
+                state: RouteState::default(),
+                save: {
+                    let saves = saves.clone();
+                    Rc::new(move |_| {
+                        saves.set(saves.get() + 1);
+                        Ok(())
+                    })
+                },
+            }),
+        );
+        let win = gtk::Window::builder()
+            .child(&page)
+            .default_width(1230)
+            .default_height(770)
+            .build();
+        crate::build_view::install_theme(&win);
+        win.fullscreen();
+        win.present();
+        let all = widgets(page.upcast_ref());
+        let canvas = all
+            .iter()
+            .find_map(|widget| widget.downcast_ref::<TreeCanvas>())
+            .unwrap();
+        let search = all
+            .iter()
+            .find(|widget| widget.widget_name() == "passive-node-search")
+            .and_then(|w| w.downcast_ref::<gtk::SearchEntry>())
+            .unwrap();
+        let zoom = all
+            .iter()
+            .find(|widget| widget.widget_name() == "passive-tree-zoom")
+            .and_then(|w| w.downcast_ref::<gtk::Label>())
+            .unwrap();
+        let injector =
+            std::env::var_os("EXILE_CANVAS_QA_INPUT").expect("private native input fixture");
+        let ctx = gtk::glib::MainContext::default();
+        let until = |check: &dyn Fn() -> bool| {
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(8);
+            loop {
+                while ctx.iteration(false) {}
+                if check() {
+                    break;
+                }
+                assert!(
+                    std::time::Instant::now() < deadline,
+                    "timed out waiting for real Wayland canvas input"
+                );
+                std::thread::sleep(std::time::Duration::from_millis(12));
+            }
+        };
+        until(&|| canvas.is_mapped() && win.is_fullscreen() && canvas.width() > 0);
+        let send = |args: &[&str]| {
+            assert!(
+                std::process::Command::new(&injector)
+                    .args(args)
+                    .status()
+                    .unwrap()
+                    .success()
+            );
+        };
+        let key = |number| send(&["key", number]);
+        let pixels = || {
+            use gtk::subclass::prelude::{ObjectSubclassIsExt, WidgetImpl};
+            let snapshot = gtk::Snapshot::new();
+            canvas.imp().snapshot(&snapshot);
+            win.renderer()
+                .unwrap()
+                .render_texture(&snapshot.to_node().unwrap(), None)
+                .save_to_png_bytes()
+        };
+        assert!(search.grab_focus());
+        assert!(!canvas.has_focus());
+        let original_zoom = zoom.text();
+        let bounds = canvas.compute_bounds(&win).unwrap();
+        send(&[
+            "click",
+            &(bounds.x() + 4.).to_string(),
+            &(bounds.y() + 4.).to_string(),
+        ]);
+        until(&|| canvas.has_focus());
+        let original = pixels();
+        // Linux input keycodes: Right then Down must move the rendered scene
+        // without changing zoom; KP_Add/KP_Subtract rescale then restore.
+        key("106");
+        until(&|| pixels() != original);
+        let right = pixels();
+        key("108");
+        until(&|| pixels() != right);
+        assert_eq!(zoom.text(), original_zoom);
+        key("78");
+        until(&|| zoom.text() != original_zoom);
+        let larger = zoom.text().trim_end_matches('%').parse::<u32>().unwrap();
+        assert!(larger > original_zoom.trim_end_matches('%').parse::<u32>().unwrap());
+        key("74");
+        until(&|| zoom.text() == original_zoom);
+        key("53");
+        until(&|| !canvas.has_focus());
+        // A printable character now goes to the passive search, not the map.
+        key("4");
+        until(&|| search.text() == "3");
+        let after_search = zoom.text();
+        key("13");
+        until(&|| search.text() == "3=");
+        assert_eq!(zoom.text(), after_search);
+        assert_eq!(saves.get(), 0);
+        assert!(store.load_campaign(row.id).unwrap().is_none());
+        assert_eq!(store.export_backup(row.id).unwrap(), before);
         win.close();
     }
 
