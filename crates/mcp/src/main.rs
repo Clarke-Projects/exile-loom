@@ -470,13 +470,14 @@ impl Server {
                             return Some(err(
                                 id,
                                 -32602,
-                                "validate_filter accepts only: target, text.",
+                                "validate_filter accepts only: target, text, ops.",
                             ));
                         }
-                        let target = a["target"].as_str().unwrap_or_default();
-                        let base = a["text"].as_str().unwrap_or_default();
-                        let text = if a["ops"].as_array().is_some_and(|v| !v.is_empty()) {
-                            match builds::filter_proposals::apply_filter_ops(base, &a["ops"]) {
+                        let target = a.get("target").and_then(Value::as_str).unwrap_or_default();
+                        let base = a.get("text").and_then(Value::as_str).unwrap_or_default();
+                        let ops = a.get("ops").cloned().unwrap_or(Value::Null);
+                        let text = if ops.as_array().is_some_and(|v| !v.is_empty()) {
+                            match builds::filter_proposals::apply_filter_ops(base, &ops) {
                                 Ok(t) => t,
                                 Err(e) => return Some(tool_error(&e)),
                             }
@@ -527,12 +528,14 @@ impl Server {
                             builds::filter_proposals::inbox_dir(self.builds_db.as_ref().unwrap());
                         match builds::filter_proposals::get(
                             &dir,
-                            a["proposal_id"].as_str().unwrap_or_default(),
+                            a.get("proposal_id")
+                                .and_then(Value::as_str)
+                                .unwrap_or_default(),
                         ) {
                             Ok(Some(doc)) => tool_result(json!({"proposal": doc})),
                             Ok(None) => tool_error(&format!(
                                 "Proposal \"{}\" does not exist.",
-                                a["proposal_id"].as_str().unwrap_or("")
+                                a.get("proposal_id").and_then(Value::as_str).unwrap_or("")
                             )),
                             Err(e) => tool_error(&e),
                         }
