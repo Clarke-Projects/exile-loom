@@ -399,10 +399,14 @@ fn check(port: u16) -> Result<Probe, String> {
             if t["annotations"]["readOnlyHint"] != true {
                 // The proposal tools are the single approved exception:
                 // they write only to the owner's proposal inbox, never
-                // into a build, and applying stays owner-gated (or
-                // owner-controlled via the auto-approve setting). Every
-                // other write-enabled tool is still refused.
-                if !matches!(name, "propose_build" | "propose_build_edits") {
+                // into a build or a filter file, and applying stays
+                // owner-gated (or owner-controlled via the auto-approve
+                // setting for builds). Every other write-enabled tool is
+                // still refused.
+                if !matches!(
+                    name,
+                    "propose_build" | "propose_build_edits" | "propose_filter"
+                ) {
                     return Err("Unexpected write-enabled tool.".into());
                 }
             }
