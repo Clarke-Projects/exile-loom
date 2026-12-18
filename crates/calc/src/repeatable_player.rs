@@ -12,6 +12,7 @@ pub struct Output {
     pub average: f64,
     pub per_second: f64,
     pub dps: f64,
+    pub scope: Option<&'static str>,
     pub action_id: &'static str,
     pub source: &'static str,
     pub attack: bool,
@@ -108,6 +109,45 @@ fn pinned_projectile(gem: &str, rank: u64) -> Option<(&'static str, Timing, [f64
     ))
 }
 
+static VERIFIED_UNINFUSED: std::sync::LazyLock<serde_json::Value> =
+    std::sync::LazyLock::new(|| {
+        let v: serde_json::Value = serde_json::from_str(include_str!("uninfused-hit-data.json"))
+            .expect("pinned ordinary uninfused hit contracts");
+        assert_eq!(v["schema"], 1);
+        v
+    });
+
+struct Uninfused {
+    action: &'static str,
+    timing: Timing,
+    bounds: [f64; 2],
+    element: crate::catalog_skill::DamageType,
+    scope: &'static str,
+}
+
+fn pinned_uninfused(gem: &str, rank: u64) -> Option<Uninfused> {
+    use crate::catalog_skill::DamageType;
+    let row = VERIFIED_UNINFUSED["contracts"].get(gem)?;
+    let index = usize::try_from(rank.checked_sub(1)?).ok()?;
+    let range = row["ranks"].get(index)?;
+    Some(Uninfused {
+        action: row["action"].as_str()?,
+        timing: Timing::Spell {
+            component: row["component"].as_str()?,
+            ms: row["cast_ms"].as_f64()?,
+            crit: row["crit"].as_f64()?,
+        },
+        bounds: [range.get(0)?.as_f64()?, range.get(1)?.as_f64()?],
+        scope: row["scope"].as_str()?,
+        element: match row["element"].as_str()? {
+            "Cold" => DamageType::Cold,
+            "Fire" => DamageType::Fire,
+            "Lightning" => DamageType::Lightning,
+            _ => return None,
+        },
+    })
+}
+
 fn hit_only_or_ordinary_cast_link(name: &str) -> bool {
     matches!(
         name,
@@ -135,7 +175,10 @@ pub(crate) fn evaluate(
         return None;
     }
     let projectile = pinned_projectile(gem_id, report.rank.effective);
-    let (action_id, timing) = if let Some((action, timing, _)) = &projectile {
+    let uninfused = pinned_uninfused(gem_id, report.rank.effective);
+    let (action_id, timing) = if let Some(uninfused) = &uninfused {
+        (uninfused.action, &uninfused.timing)
+    } else if let Some((action, timing, _)) = &projectile {
         (*action, timing)
     } else {
         let (_, action, timing) = RULES.iter().find(|(gem, _, _)| *gem == gem_id)?;
@@ -202,13 +245,22 @@ pub(crate) fn evaluate(
             {
                 return None;
             }
+            if let Some(rule) = &uninfused
+                && (!action.has_type("ConsumesInfusion")
+                    || !matches!(part.amount, IntrinsicDamage::Hit { element, low, high }
+                        if element == rule.element && [low, high] == rule.bounds))
+            {
+                return None;
+            }
             let [low, high] = total_typed(&part.typed_damage);
             let scale = IntrinsicSpellScale::from_inputs(input);
             let (speed, crit_weight) = scale.repeatable_inputs(*crit, input.passives)?;
             (
                 (low + high) / 2. * crit_weight,
                 1000. / ms * speed,
-                if projectile.is_some() {
+                if uninfused.is_some() {
+                    "RePoE 1.0.0.4 / PoB2 v0.26.0: normal uninfused source. Infusions, secondary hits, chains, radius overlap and alternate origins excluded."
+                } else if projectile.is_some() {
                     "RePoE 1.0.0.4 / PoB2 v0.26.0: first target hit by the primary projectile only; terrain explosions and later pierced targets excluded."
                 } else {
                     "RePoE 1.0.0.4 / PoB2 v0.26.0: verified cast time and normal direct-hit stat set."
@@ -292,6 +344,7 @@ pub(crate) fn evaluate(
         per_second,
         dps: average * per_second,
         action_id,
+        scope: uninfused.map(|u| u.scope),
         source,
         attack: is_attack,
     })

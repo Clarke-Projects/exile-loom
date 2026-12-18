@@ -1072,6 +1072,74 @@ mod shared_calculation_tests {
     }
 
     #[test]
+    fn exact_uninfused_first_hits_match_snapshot_without_adding_alternates() {
+        let root = catalog::default_release();
+        let data = builds::drafts::Catalog::new(&root);
+        let mut snapshot = calc::planned();
+        snapshot["tree"] = json!([]);
+        let gear = snapshot_skill_equipment(calc::checked_snapshot_equipment(&snapshot).unwrap());
+        for (name, id, dps, set) in [
+            (
+                "Arc",
+                "Metadata/Items/Gems/SkillGemArc",
+                305.20,
+                "ArcPlayer",
+            ),
+            (
+                "Ice Nova",
+                "Metadata/Items/Gems/SkillGemIceNova",
+                183.12,
+                "IceNovaPlayer",
+            ),
+            (
+                "Fireball",
+                "Metadata/Items/Gem/SkillGemFireball",
+                296.4791666666667,
+                "Projectile",
+            ),
+        ] {
+            let detail = data.skill_detail(id).unwrap();
+            let passives = Default::default();
+            let run = |detail, equipment, links| {
+                calc::skill_system::evaluate_group(
+                    id,
+                    calc::skill_system::Input {
+                        detail,
+                        base: 20,
+                        equipment: calc::skill_system::GearContext::from_recorded(equipment),
+                        links,
+                        passives: &passives,
+                    },
+                )
+            };
+            let baseline = run(&detail, &[], Some(&[])).catalog.repeatable.unwrap();
+            assert!((baseline.dps - dps).abs() < 1e-8, "{name}: {baseline:?}");
+            assert!(baseline.scope.unwrap().starts_with("Uninfused"));
+            let mut absent = detail.clone();
+            absent["effects"][0]["levels"]["20"]["effects"]
+                .as_array_mut()
+                .unwrap()
+                .retain(|part| part["set"] != set);
+            assert!(run(&absent, &[], Some(&[])).catalog.repeatable.is_none());
+            let mut cooldown = detail.clone();
+            cooldown["effects"][0]["levels"]["20"]["cooldown"] = json!(1000);
+            assert!(run(&cooldown, &[], Some(&[])).catalog.repeatable.is_none());
+            assert!(run(&detail, &[], None).catalog.repeatable.is_none());
+
+            snapshot["gems"] = json!([{"id":id,"name":name,"lv":20,"links":[]}]);
+            let rows = evaluate_snapshot_groups(&snapshot, &root, Default::default());
+            let row = rows.iter().find(|r| r.group_id == id).unwrap();
+            let draft = run(&detail, &gear, Some(&[])).catalog.repeatable;
+            assert_eq!(row.repeatable, draft);
+            assert!(
+                row.parts
+                    .iter()
+                    .all(|p| p.dps_kind.is_none() && p.dps.is_none())
+            );
+        }
+    }
+
+    #[test]
     fn repeatable_projection_survives_snapshot_adapter_and_keeps_alternate_hit_inert() {
         let root = catalog::default_release();
         let data = builds::drafts::Catalog::new(&root);

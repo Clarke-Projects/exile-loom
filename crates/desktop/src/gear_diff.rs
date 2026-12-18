@@ -177,6 +177,7 @@ fn impact(before: &Value, after: &Value, slot: &str) -> Result<Option<Impact>, S
     )
 }
 const REPEATABLE_DPS: &str = "repeatable hit DPS subtotal";
+const UNINFUSED_DPS: &str = "uninfused scoped hit DPS subtotal";
 type SkillValues<'a> = BTreeMap<(&'a str, &'a str, &'static str), (&'a str, f64, u8, bool)>;
 
 fn skill_values(reports: &[calc::damage::SkillReport]) -> SkillValues<'_> {
@@ -203,7 +204,15 @@ fn skill_values(reports: &[calc::damage::SkillReport]) -> SkillValues<'_> {
             && let Some(dps) = report.repeatable
         {
             values.insert(
-                (id, dps.action_id, REPEATABLE_DPS),
+                (
+                    id,
+                    dps.action_id,
+                    if dps.scope.is_some() {
+                        UNINFUSED_DPS
+                    } else {
+                        REPEATABLE_DPS
+                    },
+                ),
                 (name, dps.dps, 2, false),
             );
         }
@@ -271,7 +280,11 @@ fn append_impact(box_: &gtk::Box, v: &Impact) {
         };
         let title = [
             name,
-            if metric == REPEATABLE_DPS { "" } else { action },
+            if matches!(metric, REPEATABLE_DPS | UNINFUSED_DPS) {
+                ""
+            } else {
+                action
+            },
             metric,
         ]
         .into_iter()

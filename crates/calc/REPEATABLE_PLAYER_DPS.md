@@ -27,3 +27,20 @@ The checked subtotal is carried separately from component hit/DoT values
 through the planned snapshot and draft reports. Gear Diff keys it by exact
 action and skill ID on both sides, changes only the selected source slot, and
 does not add it to another metric. The MCP response schema is unchanged.
+
+## Ordinary uninfused hit components
+
+The same evaluator accepts these explicit **uninfused baseline** contracts
+from RePoE, native catalogue, and independently reviewed PoB2 act_int.lua:
+
+| Skill | Exactly one modeled hit | Base cast | Rank-20 base roll / crit |
+|---|---|---:|---|
+| Arc | Initial selected target, excluding chains | 1.10 s | 31–585 Lightning / 9% |
+| Ice Nova | Self-centred normal nova, never a Frostbolt-origin cast | 1.00 s | 131–196 Cold / 12% |
+| Fireball | Normal primary projectile component, no explosion or firebolts added | 1.20 s | 266–399 Fire / 7% |
+
+These are before mitigation, no alternate origin or radius/overlap inference.
+No automatic infusion state or encounter uptime is inferred. The shared
+scope is visible in the card/inspector and stays separate in Gear Diff.
+The mandatory source replay verifies the exact normal stat set, alternatives,
+timing, crit and every one of the 120 rank rows, not display-name matches.

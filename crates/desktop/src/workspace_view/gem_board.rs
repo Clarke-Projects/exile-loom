@@ -3499,6 +3499,54 @@ mod tests {
 
     #[test]
     #[ignore = "requires a local GTK display"]
+    fn native_uninfused_gem_cards_label_only_the_pinned_base_hit() {
+        gtk::init().unwrap();
+        let db = Rc::new(Store::memory().unwrap());
+        let release = catalog::default_release();
+        let sorc = db
+            .create("Normal spell hits", "Sorceress", "Stormweaver", false)
+            .unwrap();
+        let ctrl = Controller::open(&sorc, &release, db, Rc::new(|_| {})).unwrap();
+        ctrl.edit(|w, r| {
+            for (slot, gem) in [
+                (0, "Metadata/Items/Gems/SkillGemArc"),
+                (1, "Metadata/Items/Gems/SkillGemIceNova"),
+                (2, "Metadata/Items/Gem/SkillGemFireball"),
+            ] {
+                w.place_skill(slot, gem, r)?;
+                w.set_planned_gem_level(slot, Some(20), r)?;
+            }
+            Ok(())
+        })
+        .unwrap();
+        let board = gem_board(ctrl);
+        for (slot, scope, dps) in [
+            (0, "Uninfused Arc · initial target only", "305.20"),
+            (1, "Uninfused Ice Nova · self-centred hit only", "183.12"),
+            (
+                2,
+                "Uninfused Fireball · primary projectile hit only",
+                "296.48",
+            ),
+        ] {
+            let row = find(
+                board.upcast_ref(),
+                &format!("repeatable-player-hit-dps-{slot}"),
+            )
+            .unwrap()
+            .downcast::<gtk::Label>()
+            .unwrap()
+            .text();
+            assert!(
+                row.contains(&format!("{dps} hit DPS subtotal · {scope}"))
+                    && row.contains("alternate origins excluded"),
+                "{row}"
+            );
+        }
+    }
+
+    #[test]
+    #[ignore = "requires a local GTK display"]
     fn native_repeatable_player_hit_dps_uses_real_attack_spell_and_active_weapon() {
         gtk::init().unwrap();
         let db = Rc::new(Store::memory().unwrap());

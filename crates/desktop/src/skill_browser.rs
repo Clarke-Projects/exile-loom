@@ -390,7 +390,11 @@ fn headline(reports: &[SkillReport], g: &Value, mode: Source) -> Option<String> 
     damage_headline(r)
 }
 pub(super) fn repeatable_headline(r: calc::repeatable_player::Output) -> String {
-    format!("{:.2} hit DPS subtotal", r.dps)
+    if let Some(scope) = r.scope {
+        format!("{:.2} hit DPS subtotal · {scope}", r.dps)
+    } else {
+        format!("{:.2} hit DPS subtotal", r.dps)
+    }
 }
 pub(super) fn render_repeatable(
     out: &gtk::Box,
@@ -398,9 +402,9 @@ pub(super) fn render_repeatable(
     name: &str,
 ) {
     let block = minor(&format!(
-        "{:.2} hit DPS subtotal · {:.2} mean hit × {:.4} {} per second. Before mitigation; one landed hit per use. {} No overlap, secondary hits, damage over time or encounter uptime.
+        "{} · {:.2} mean hit × {:.4} {} per second. Before mitigation; one landed hit per use. {} No overlap, secondary hits, damage over time or encounter uptime.
 {}",
-        result.dps, result.average, result.per_second,
+        repeatable_headline(result), result.average, result.per_second,
         if result.attack { "attacks" } else { "casts" },
         if result.attack { "Noncritical weapon-hit contribution." } else { "Normal direct hit with modeled critical strikes; unsupported area/conditional effects excluded." },
         result.source
