@@ -435,7 +435,7 @@ fn summary(
                 ));
                 damage = projected
                     .repeatable
-                    .map(|r| format!("{:.2} hit DPS subtotal", r.dps))
+                    .map(ui::repeatable_headline)
                     .or_else(|| report.as_ref().ok().and_then(ui::damage_headline));
                 let scope = note(coverage.caption());
                 scope.set_widget_name("skill-calculation-coverage");
@@ -915,16 +915,7 @@ fn skill_result(
         }
     }
     if let Some(result) = projected.repeatable {
-        let block = note(&format!(
-            "{:.2} hit DPS subtotal · {:.2} mean hit × {:.4} {} per second. Before mitigation; one landed hit per use. {} No overlap, secondary hits, damage over time or encounter uptime.
-{}",
-            result.dps, result.average, result.per_second,
-            if result.attack { "attacks" } else { "casts" },
-            if result.attack { "Noncritical weapon-hit contribution." } else { "Normal direct hit with modeled critical strikes; unsupported area/conditional effects excluded." },
-            result.source
-        ));
-        block.set_widget_name(&format!("repeatable-player-hit-dps-{index}"));
-        out.append(&block);
+        ui::render_repeatable(&out, result, &format!("repeatable-player-hit-dps-{index}"));
     }
     ui::timing_evidence(&out, &projected.action_timing);
     out.append(&skill_numbers(index, detail, level, &projected.resources));

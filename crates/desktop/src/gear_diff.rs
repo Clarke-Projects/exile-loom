@@ -176,6 +176,7 @@ fn impact(before: &Value, after: &Value, slot: &str) -> Result<Option<Impact>, S
         &crate::build_view::overview_release(),
     )
 }
+const REPEATABLE_DPS: &str = "repeatable hit DPS subtotal";
 type SkillValues<'a> = BTreeMap<(&'a str, &'a str, &'static str), (&'a str, f64, u8, bool)>;
 
 fn skill_values(reports: &[calc::damage::SkillReport]) -> SkillValues<'_> {
@@ -198,6 +199,14 @@ fn skill_values(reports: &[calc::damage::SkillReport]) -> SkillValues<'_> {
             (id, "", "effective level"),
             (name, report.effective_level as f64, 0, false),
         );
+        if report.actor == calc::damage::Actor::Player
+            && let Some(dps) = report.repeatable
+        {
+            values.insert(
+                (id, dps.action_id, REPEATABLE_DPS),
+                (name, dps.dps, 2, false),
+            );
+        }
         for part in &report.parts {
             let action = part.name.as_str();
             if action.is_empty() || report.parts.iter().filter(|p| p.name == action).count() != 1 {
@@ -260,11 +269,15 @@ fn append_impact(box_: &gtk::Box, v: &Impact) {
         let Some(&(name, _, digits, invert)) = p.or(q) else {
             continue;
         };
-        let title = [name, action, metric]
-            .into_iter()
-            .filter(|s| !s.is_empty())
-            .collect::<Vec<_>>()
-            .join(" ");
+        let title = [
+            name,
+            if metric == REPEATABLE_DPS { "" } else { action },
+            metric,
+        ]
+        .into_iter()
+        .filter(|s| !s.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ");
         impact_value(
             &grid,
             &title,
@@ -1531,6 +1544,44 @@ mod tests {
             delta.resources[0].as_ref().unwrap().spirit_total,
             delta.resources[1].as_ref().unwrap().spirit_total
         );
+    }
+
+    #[test]
+    fn compared_main_slot_preserves_scoped_spell_dps_without_merging_alternate_hits() {
+        let mut from = calc::planned();
+        let id = "Metadata/Items/Gems/SkillGemComet";
+        from["gems"] = serde_json::json!([{"id":id,"name":"Comet","lv":10,"links":[]}]);
+        let store = builds::Store::memory().unwrap();
+        let copy = store
+            .create("Diff DPS", "Witch", "Infernalist", true)
+            .unwrap();
+        let modifier = store
+            .gear_options(&copy)
+            .unwrap()
+            .into_iter()
+            .find(|f| f.stat == "wand_mod_all_spell_damage_+%_final")
+            .unwrap();
+        let to = store
+            .set_roll(
+                &copy,
+                &modifier.slot,
+                &modifier.modifier,
+                modifier.field,
+                52,
+            )
+            .unwrap()
+            .model(calc::planned());
+        let delta = impact(&from, &to, "main").unwrap().unwrap();
+        let [a, b] = delta.player.each_ref().map(|reports| skill_values(reports));
+        let key = (id, "CometPlayer", REPEATABLE_DPS);
+        assert!(a[&key].1 > b[&key].1);
+        assert_eq!(
+            a.keys()
+                .filter(|&&(_, _, value)| value.contains("DPS"))
+                .count(),
+            1
+        );
+        assert_eq!(b.keys().filter(|&&(key, _, _)| key != id).count(), 0);
     }
 
     #[test]

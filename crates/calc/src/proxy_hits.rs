@@ -147,6 +147,7 @@ fn project(
         name: name.into(),
         actor: Actor::ProxyAction,
         effective_level: rank,
+        repeatable: None,
         count: None,
         parts,
         sources,

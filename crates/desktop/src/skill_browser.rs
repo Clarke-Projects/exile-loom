@@ -289,7 +289,29 @@ fn headline(reports: &[SkillReport], g: &Value, mode: Source) -> Option<String> 
     let r = rs.first()?;
     damage_headline(r)
 }
+pub(super) fn repeatable_headline(r: calc::repeatable_player::Output) -> String {
+    format!("{:.2} hit DPS subtotal", r.dps)
+}
+pub(super) fn render_repeatable(
+    out: &gtk::Box,
+    result: calc::repeatable_player::Output,
+    name: &str,
+) {
+    let block = minor(&format!(
+        "{:.2} hit DPS subtotal · {:.2} mean hit × {:.4} {} per second. Before mitigation; one landed hit per use. {} No overlap, secondary hits, damage over time or encounter uptime.
+{}",
+        result.dps, result.average, result.per_second,
+        if result.attack { "attacks" } else { "casts" },
+        if result.attack { "Noncritical weapon-hit contribution." } else { "Normal direct hit with modeled critical strikes; unsupported area/conditional effects excluded." },
+        result.source
+    ));
+    block.set_widget_name(name);
+    out.append(&block);
+}
 pub(super) fn damage_headline(r: &SkillReport) -> Option<String> {
+    if let Some(result) = r.repeatable {
+        return Some(repeatable_headline(result));
+    }
     if let Some(total) = r.minion_roster_dps() {
         return Some(format!(
             "{} modeled DPS · {} minions",
@@ -591,6 +613,9 @@ fn report_panel(out: &gtk::Box, reports: &[SkillReport], g: &Value) {
         ));
         for p in &r.parts {
             render_part(out, p);
+        }
+        if let Some(dps) = r.repeatable {
+            render_repeatable(out, dps, "repeatable-player-hit-dps");
         }
         render_minion_roster(out, r);
         target_reports(out, &r.parts);
@@ -1184,6 +1209,9 @@ fn damage_calculator(model: &Value, reports: &Rc<Vec<SkillReport>>) -> gtk::Box 
                 render_part(&e, p);
                 if p.dps_kind == Some(calc::damage::DpsKind::PerMinionAction) {
                     render_minion_roster(&e, r);
+                }
+                if let Some(dps) = r.repeatable {
+                    render_repeatable(&e, dps, "repeatable-player-hit-dps");
                 }
                 sources(&e, &r.sources, "Calculation sources");
             }
@@ -2354,6 +2382,47 @@ mod shared_calculation_tests {
         assert!(result().contains("75.00–183.33"));
         cold.set_text("");
         assert!(result().contains("Enter effective resistance"));
+    }
+
+    #[test]
+    #[ignore = "requires a local GTK display"]
+    fn native_snapshot_repeatable_dps_renders_one_detail_and_uses_shared_headline() {
+        gtk::init().unwrap();
+        let mut planned = calc::planned();
+        let id = "Metadata/Items/Gems/SkillGemComet";
+        planned["gems"] = json!([{"id":id,"name":"Comet","lv":10,"links":[]}]);
+        let reports = app_core::skills::evaluate_snapshot_groups(
+            &planned,
+            &catalog::default_release(),
+            Default::default(),
+        );
+        let value = reports
+            .iter()
+            .find(|r| r.group_id == id)
+            .unwrap()
+            .repeatable
+            .unwrap();
+        let view = page(&planned, None, None, None);
+        fn count(w: &gtk::Widget, label: &str, counts: &mut (usize, usize)) {
+            if let Some(text) = w.downcast_ref::<gtk::Label>() {
+                if text.text() == label {
+                    counts.0 += 1;
+                }
+                if w.widget_name() == "repeatable-player-hit-dps" {
+                    assert!(text.text().contains("one landed hit per use"));
+                    counts.1 += 1;
+                }
+            }
+            let mut next = w.first_child();
+            while let Some(node) = next {
+                count(&node, label, counts);
+                next = node.next_sibling();
+            }
+        }
+        let mut counts = (0, 0);
+        count(view.upcast_ref(), &repeatable_headline(value), &mut counts);
+        assert!(counts.0 >= 1, "{counts:?}");
+        assert_eq!(counts.1, 1, "{counts:?}");
     }
 
     #[test]

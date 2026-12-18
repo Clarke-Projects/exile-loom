@@ -87,6 +87,7 @@ pub fn base_impact(gem: &str, detail: &Value, rank: u64) -> Option<CommandProjec
             name: name.into(),
             actor: Actor::Minion,
             effective_level: rank,
+            repeatable: None,
             count: None,
             parts: vec![part],
             sources: vec![

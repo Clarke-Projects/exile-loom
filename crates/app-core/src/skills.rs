@@ -393,6 +393,7 @@ fn catalog_groups(
             options,
         );
         let coverage = result.coverage();
+        let repeatable = result.catalog.repeatable;
         let mut group_reports = if !result.prefers_catalog() {
             let Ok(report) = result.damage else { continue };
             vec![report]
@@ -496,6 +497,7 @@ fn catalog_groups(
                         name: name.clone(),
                         actor: row.scope,
                         effective_level: checked.rank.effective,
+                        repeatable: None,
                         count: None,
                         parts: vec![result],
                         sources: sources.clone(),
@@ -504,6 +506,12 @@ fn catalog_groups(
             }
             by_scope
         };
+        if let Some(player) = group_reports
+            .iter_mut()
+            .find(|r| r.actor == calc::damage::Actor::Player)
+        {
+            player.repeatable = repeatable;
+        }
         if verified_links.is_none() && !array(&group["links"]).is_empty() {
             for report in &mut group_reports {
                 report
@@ -821,6 +829,42 @@ mod shared_calculation_tests {
         snapshot["items"][0]["stats"][0][1] = json!(999);
         assert!(catalog_groups(&snapshot, vec![], &root, Default::default()).is_empty());
     }
+    #[test]
+    fn repeatable_projection_survives_snapshot_adapter_and_keeps_alternate_hit_inert() {
+        let root = catalog::default_release();
+        let data = builds::drafts::Catalog::new(&root);
+        let id = "Metadata/Items/Gems/SkillGemComet";
+        let detail = data.skill_detail(id).unwrap();
+        let mut snapshot = calc::planned();
+        snapshot["gems"] = json!([{"id":id,"name":"Comet","lv":10,"links":[]}]);
+        snapshot["tree"] = json!([]);
+        let gear = snapshot_skill_equipment(calc::checked_snapshot_equipment(&snapshot).unwrap());
+        let draft_shaped = calc::skill_system::evaluate_group(
+            id,
+            calc::skill_system::Input {
+                detail: &detail,
+                base: 10,
+                equipment: calc::skill_system::GearContext::from_recorded(&gear),
+                links: Some(&[]),
+                passives: &Default::default(),
+            },
+        );
+        let result = evaluate_snapshot_groups(&snapshot, &root, Default::default());
+        let report = result.iter().find(|r| r.group_id == id).unwrap();
+        assert_eq!(report.repeatable, draft_shaped.catalog.repeatable);
+        let rate = report.repeatable.unwrap();
+        assert_eq!(rate.action_id, "CometPlayer");
+        assert!(rate.dps > 0.);
+        assert!(report.parts.len() > 1);
+        assert!(
+            report
+                .parts
+                .iter()
+                .all(|p| p.dps_kind.is_none() && p.dps.is_none())
+        );
+        assert!(result.iter().filter(|r| r.repeatable.is_some()).count() == 1);
+    }
+
     #[test]
     fn exact_snapshot_replays_the_advanced_spell_through_the_shared_group() {
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))

@@ -12,6 +12,7 @@ pub struct Output {
     pub average: f64,
     pub per_second: f64,
     pub dps: f64,
+    pub action_id: &'static str,
     pub source: &'static str,
     pub attack: bool,
 }
@@ -282,6 +283,7 @@ pub(crate) fn evaluate(
         average,
         per_second,
         dps: average * per_second,
+        action_id,
         source,
         attack: is_attack,
     })

@@ -358,6 +358,9 @@ impl Coverage {
 impl GroupReport {
     pub fn coverage(&self) -> Coverage {
         use crate::damage::Basis;
+        if self.catalog.repeatable.is_some() {
+            return Coverage::ScopedCalculation;
+        }
         if !self.prefers_catalog()
             && let Ok(damage) = &self.damage
             && damage
@@ -439,6 +442,11 @@ pub fn evaluate_group_with_options(
     }
     catalog.repeatable =
         crate::repeatable_player::evaluate(skill_id, &input, &catalog, damage.as_ref().ok());
+    if let Ok(scored) = &mut damage
+        && scored.actor == crate::damage::Actor::Player
+    {
+        scored.repeatable = catalog.repeatable;
+    }
     GroupReport { catalog, damage }
 }
 

@@ -552,6 +552,7 @@ pub(super) fn evaluate_with_rank(
         name: name.into(),
         actor: Actor::Player,
         effective_level: level,
+        repeatable: None,
         count: None,
         parts,
         sources,

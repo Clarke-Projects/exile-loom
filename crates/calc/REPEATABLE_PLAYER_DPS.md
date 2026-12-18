@@ -22,3 +22,8 @@ accuracy, duration, trigger or overlapping hits are inferred.
 - Sources: pinned PoB2 skill tables pob/src/Data/Skills/{act_str,act_int}.lua
   and exact release action/stat sets in the installed catalog. Numeric verified
   links only; unreviewed support or weapon rate means no rate result, not zero.
+
+The checked subtotal is carried separately from component hit/DoT values
+through the planned snapshot and draft reports. Gear Diff keys it by exact
+action and skill ID on both sides, changes only the selected source slot, and
+does not add it to another metric. The MCP response schema is unchanged.

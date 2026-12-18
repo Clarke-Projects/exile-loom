@@ -93,6 +93,7 @@ pub fn observed_hit(
         name: "Arcane Wave".into(),
         actor: Actor::TriggeredAction,
         effective_level: rank,
+        repeatable: None,
         count: None,
         parts: vec![hit],
         sources: vec![
