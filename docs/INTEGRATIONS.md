@@ -49,8 +49,11 @@ Initial tools: `list_builds`, `get_build`, `get_catalog_record`, `calculate_buil
   import have separate handlers. The latter two produce read-only references
   and do not infer missing rolls. Identical source bytes show a duplicate notice
   without changing the active build. Older imports without a saved hash cannot
-  be matched by byte identity. Direct live Mobalytics/Maxroll/PoE Vault URL
-  adapters are not claimed.
+  be matched by byte identity. A canonical public Maxroll PoB 2 share URL can
+  be fetched via its own explicit PoB dialog button, using the fixed anonymous
+  endpoint documented by tagged PoB2. This does not support Maxroll guide URLs
+  or native planner URLs. Direct Mobalytics and PoE Vault URL adapters are not
+  claimed; use their publisher-exported local `.build` or PoB code.
 - Codex ships a patch-note review ledger, manual official historical index
   discovery, and read-only catalog candidate inspection. Coverage gaps remain
   explicit; nothing updates the active rules from prose.

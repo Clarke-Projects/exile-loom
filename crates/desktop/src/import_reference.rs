@@ -124,6 +124,16 @@ pub fn import_pob(
     fallback_name: &str,
     store: &builds::Store,
 ) -> Result<builds::ReferenceImport, Box<dyn std::error::Error>> {
+    import_pob_reference(release, bytes, fallback_name, store, None)
+}
+
+pub fn import_pob_reference(
+    release: &Path,
+    bytes: &[u8],
+    fallback_name: &str,
+    store: &builds::Store,
+    origin: Option<&imports::maxroll::ShareLink>,
+) -> Result<builds::ReferenceImport, Box<dyn std::error::Error>> {
     let lookup = Lookup::new(release)?;
     let data = imports::parse_pob(bytes, &lookup)?;
     let class = data
@@ -197,12 +207,16 @@ pub fn import_pob(
             }
         }
     }
-    let model = json!({"schema":1,"kind":"external-reference","source_format":"pob2","catalog":"1.0.0.4",
+    let mut model = json!({"schema":1,"kind":"external-reference","source_format":"pob2","catalog":"1.0.0.4",
       "tree_revision":"73854d1d3484e99dac5a4f82f3b6e0ab9ee45c18","level":null,"items":[],"gems":[],
       "tree":ids.into_iter().map(|id|json!({"id":id.to_string()})).collect::<Vec<_>>(),
       "reference":{"title":name,"source":"Imported Path of Building 2 reference","description":raw["notes"],
         "planning_level":data.level,"passives":passives},
       "import_record":raw});
+    if let Some(link) = origin {
+        model["reference"]["source"] = json!("Imported Maxroll public PoB 2 reference");
+        model["reference"]["source_url"] = json!(link.url());
+    }
     store.create_reference(&name, class, asc, model, bytes)
 }
 pub fn read_pob_file(p: &Path) -> Result<Vec<u8>, Box<dyn std::error::Error>> {
@@ -382,6 +396,9 @@ pub fn overview(data: &Value) -> gtk::Box {
     )));
     if let Some(source) = r["source"].as_str() {
         b.append(&tag(source));
+    }
+    if let Some(url) = r["source_url"].as_str() {
+        b.append(&tag(url));
     }
     if let Some(level) = r["planning_level"].as_u64() {
         b.append(&tag(&format!(

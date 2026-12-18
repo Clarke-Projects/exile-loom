@@ -27,3 +27,18 @@ The output `PobBuild::to_json()` shape has schema 1 and format `pob2`:
 Encoded input is limited to 2 MiB; raw and inflated XML are limited to 4 MiB. The parser bounds XML depth, event count, attributes, and text; requires a single well-formed document with no duplicate section/attribute definitions where ambiguity matters; and rejects DTDs, custom entities, processing instructions, mixed compression members, and truncated or trailing compressed bytes. The predefined XML entities and numeric character references are decoded as text only.
 
 Offline tests include a synthetic code/XML fixture transcribed from the documented v0.26.0 schema, not a supplied player build. They verify the same output through local raw XML and padded/unpadded URL-safe zlib codes, exact reference retention, and rejected malformed/oversized inputs.
+
+### Optional public Maxroll PoB 2 share URL
+
+The GTK PoB import dialog accepts a separate explicit **Fetch Maxroll link**
+action for canonical `https://maxroll.gg/poe2/pob/{id}` share URLs only.
+[Pinned PoB2 v0.26.0 BuildSiteTools.lua](https://github.com/PathOfBuildingCommunity/PathOfBuilding-PoE2/blob/v0.26.0/src/Modules/BuildSiteTools.lua#L35)
+documents the fixed public download route. The fetch is anonymous, read-only,
+does not follow redirects or use saved cookies or credentials, and runs off the
+UI thread. The response must be HTTP 200 plain text, at most 2 MiB, and pass the
+same strict PoB code parser as a local import. The saved reference records its
+canonical source URL without changing the active build. Equal source bytes
+leave any existing reference untouched. Closing the dialog prevents import;
+the bounded request can finish independently. Offline imports and app startup
+never need the network. Maxroll guide URLs and native planner formats are not
+covered by this adapter.

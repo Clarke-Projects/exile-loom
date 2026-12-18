@@ -128,14 +128,18 @@ fn pob_import(
     window.add_css_class("planner-app");
     let body = content();
     body.append(&heading("Import from Path of Building 2"));
-    body.append(&label("Paste the exported build code or open a local XML or code file. This preserves the source as reference evidence and allows a separate local Passive Tree. Web links are not fetched."));
+    body.append(&label("Open a local PoB 2 file, paste an export code, or paste a public Maxroll PoB 2 share link and choose Fetch Maxroll link. Imports are references only and do not equip anything."));
     let editor = gtk::TextView::builder()
         .monospace(true)
         .wrap_mode(gtk::WrapMode::Char)
         .accepts_tab(false)
         .build();
-    editor.update_property(&[gtk::accessible::Property::Label("PoB 2 export code")]);
+    editor.update_property(&[gtk::accessible::Property::Label(
+        "PoB 2 export code or Maxroll share link",
+    )]);
     let input = scrolled(&editor);
+    // This text view wraps even very long export-code tokens.
+    input.set_policy(gtk::PolicyType::Never, gtk::PolicyType::Automatic);
     input.set_min_content_height(120);
     body.append(&input);
     let note = styled("", "build-error");
@@ -144,18 +148,31 @@ fn pob_import(
     let file = gtk::Button::with_label("Open XML / code file");
     let paste = gtk::Button::with_label("Import pasted code");
     paste.add_css_class("suggested-action");
+    let maxroll = gtk::Button::with_label("Fetch Maxroll link");
     let cancel = gtk::Button::with_label("Cancel");
-    for w in [&file, &paste, &cancel] {
+    for w in [&file, &paste, &maxroll, &cancel] {
         actions.append(w);
     }
     body.append(&actions);
     window.set_child(Some(&body));
-    let accept: Rc<dyn Fn(Vec<u8>, String)> = {
+    type AcceptPob = dyn Fn(Vec<u8>, String, Option<imports::maxroll::ShareLink>);
+    let accept: Rc<AcceptPob> = {
         let w = window.downgrade();
         let release = release.to_owned();
         let note = note.clone();
-        Rc::new(move |bytes, name| {
-            match crate::import_reference::import_pob(&release, &bytes, &name, &store) {
+        Rc::new(move |bytes, name, origin| {
+            let result = if let Some(link) = origin.as_ref() {
+                crate::import_reference::import_pob_reference(
+                    &release,
+                    &bytes,
+                    &name,
+                    &store,
+                    Some(link),
+                )
+            } else {
+                crate::import_reference::import_pob(&release, &bytes, &name, &store)
+            };
+            match result {
                 Ok(result) => {
                     report_reference_import(result, &status, &refresh);
                     if let Some(w) = w.upgrade() {
@@ -190,10 +207,73 @@ fn pob_import(
     }
     {
         let accept = accept.clone();
+        let editor = editor.clone();
         paste.connect_clicked(move |_| {
             let b = editor.buffer();
             let text = b.text(&b.start_iter(), &b.end_iter(), true);
-            accept(text.as_bytes().to_vec(), "PoB 2 reference".into());
+            accept(text.as_bytes().to_vec(), "PoB 2 reference".into(), None);
+        });
+    }
+    {
+        let w = window.downgrade();
+        let accept = accept.clone();
+        let note = note.clone();
+        let actions = [file.downgrade(), paste.downgrade(), maxroll.downgrade()];
+        maxroll.connect_clicked(move |_| {
+            let b = editor.buffer();
+            let text = b.text(&b.start_iter(), &b.end_iter(), true);
+            let link = match imports::maxroll::ShareLink::parse(&text) {
+                Ok(link) => link,
+                Err(e) => {
+                    note.set_text(&e.to_string());
+                    return;
+                }
+            };
+            for button in actions.iter().filter_map(|button| button.upgrade()) {
+                button.set_sensitive(false);
+            }
+            note.set_text("Fetching the public Maxroll PoB 2 code…");
+            let (send, receive) = std::sync::mpsc::sync_channel(1);
+            let link_to_fetch = link.clone();
+            if std::thread::Builder::new()
+                .name("maxroll-pob-fetch".into())
+                .spawn(move || {
+                    let _ = send.send(link_to_fetch.fetch());
+                })
+                .is_err()
+            {
+                for button in actions.iter().filter_map(|button| button.upgrade()) {
+                    button.set_sensitive(true);
+                }
+                note.set_text("Could not start the Maxroll download.");
+                return;
+            }
+            let (w, note, accept, actions) =
+                (w.clone(), note.clone(), accept.clone(), actions.clone());
+            gtk::glib::timeout_add_local(std::time::Duration::from_millis(100), move || {
+                if w.upgrade().is_none_or(|window| !window.is_visible()) {
+                    return gtk::glib::ControlFlow::Break;
+                }
+                let result = match receive.try_recv() {
+                    Ok(result) => result.map_err(|e| e.to_string()),
+                    Err(std::sync::mpsc::TryRecvError::Empty) => {
+                        return gtk::glib::ControlFlow::Continue;
+                    }
+                    Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                        Err("The Maxroll download did not finish.".to_string())
+                    }
+                };
+                for button in actions.iter().filter_map(|button| button.upgrade()) {
+                    button.set_sensitive(true);
+                }
+                match result {
+                    Ok(bytes) => {
+                        accept(bytes, "Maxroll PoB 2 reference".into(), Some(link.clone()))
+                    }
+                    Err(e) => note.set_text(&e),
+                }
+                gtk::glib::ControlFlow::Break
+            });
         });
     }
     {
@@ -228,6 +308,7 @@ fn pob_import(
                                 .and_then(|e| e.to_str())
                                 .unwrap_or("PoB 2 reference")
                                 .into(),
+                            None,
                         ),
                         Err(e) => note.set_text(&e.to_string()),
                     },
@@ -1304,6 +1385,92 @@ mod tests {
         }
         assert_eq!(refreshes.get(), 1);
     }
+    #[test]
+    #[ignore = "requires isolated GTK and an explicitly supplied public Maxroll PoB2 share URL"]
+    fn native_maxroll_link_is_explicit_and_never_activates_or_equips() {
+        gtk::init().unwrap();
+        let host = gtk::ApplicationWindow::builder()
+            .title("Maxroll QA")
+            .build();
+        crate::build_view::install_theme(&host);
+        let store = Rc::new(Store::memory().unwrap());
+        let build = store.create("Synthetic owner", "Witch", "", false).unwrap();
+        store.select(build.id).unwrap();
+        let initial = store.export_backup(build.id).unwrap();
+        let release = catalog::default_release();
+        let status = gtk::Label::new(None);
+        let url = std::env::var("EXILE_MAXROLL_QA_URL").unwrap();
+        let link = imports::maxroll::ShareLink::parse(&url).unwrap();
+        let ctx = gtk::glib::MainContext::default();
+        for duplicate in [false, true] {
+            pob_import(
+                &host,
+                &release,
+                store.clone(),
+                status.clone(),
+                Rc::new(|| {}),
+            );
+            let dialog = gtk::Window::list_toplevels()
+                .into_iter()
+                .filter_map(|w| w.downcast::<gtk::Window>().ok())
+                .find(|w| {
+                    w.is_visible() && w.title().as_deref() == Some("Import a PoB 2 reference")
+                })
+                .unwrap();
+            let editor = find(dialog.upcast_ref(), |w| w.is::<gtk::TextView>())
+                .and_downcast::<gtk::TextView>()
+                .unwrap();
+            let button = |label| {
+                find(dialog.upcast_ref(), |w| {
+                    w.downcast_ref::<gtk::Button>()
+                        .is_some_and(|b| b.label().as_deref() == Some(label))
+                })
+                .and_downcast::<gtk::Button>()
+                .unwrap()
+            };
+            editor.buffer().set_text(&url);
+            button("Import pasted code").emit_clicked();
+            assert!(dialog.is_visible());
+            assert_eq!(store.list().unwrap().len(), if duplicate { 3 } else { 2 });
+            button("Fetch Maxroll link").emit_clicked();
+            assert!(!button("Fetch Maxroll link").is_sensitive());
+            for _ in 0..300 {
+                while ctx.iteration(false) {}
+                if !dialog.is_visible() {
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(50));
+            }
+            assert!(!dialog.is_visible(), "explicit fetch did not complete");
+            let expected = if duplicate {
+                "These exact bytes were already imported"
+            } else {
+                " as a reference."
+            };
+            assert!(status.text().contains(expected), "{}", status.text());
+            assert_eq!(store.active().unwrap(), build.id);
+            assert_eq!(store.export_backup(build.id).unwrap(), initial);
+            let all = store.list().unwrap();
+            assert_eq!(all.len(), 3); // bundled, editable owner, imported reference
+            let reference = all.iter().find(|r| r.is_reference()).unwrap();
+            let model = reference.model(calc::planned());
+            assert_eq!(
+                model["reference"]["source"],
+                "Imported Maxroll public PoB 2 reference"
+            );
+            assert_eq!(model["reference"]["source_url"], link.url());
+            assert_eq!(model["items"], serde_json::json!([]));
+            assert_eq!(model["gems"], serde_json::json!([]));
+            assert!(calc::evaluate(&model).is_err());
+            assert!(
+                store
+                    .load_workspace(reference.id, &release)
+                    .unwrap()
+                    .is_none()
+            );
+        }
+    }
+
     #[test]
     #[ignore = "requires an isolated native GTK display"]
     fn native_build_deletion_requires_confirmation_and_preserves_selection() {

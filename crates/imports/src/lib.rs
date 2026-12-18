@@ -494,3 +494,5 @@ impl ReferenceBuild {
 
 mod pob;
 pub use pob::{MAX_POB_XML_BYTES, PobBuild, parse_pob};
+
+pub mod maxroll;
