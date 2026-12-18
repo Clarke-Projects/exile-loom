@@ -1126,6 +1126,71 @@ fn observed_energy_preview() -> gtk::Expander {
     section
 }
 
+fn observed_ailment_energy_preview(
+    rank: u64,
+    profile: calc::meta_energy::EventProfile,
+) -> gtk::Expander {
+    use calc::meta_energy::{AilmentEvent, parse_observed_energy};
+    let section = gtk::Expander::new(Some("Energy from one observed Ailment"));
+    section.set_widget_name("meta-ailment-energy");
+    let body = vertical(4);
+    section.set_child(Some(&body));
+    body.append(&note(&format!(
+        "Base gem rank {rank}: {}% increased Energy gained. No quality, support modifiers, rounding or frequency applied.",
+        profile.increased_energy
+    )));
+    if let Some(cap) = profile.manual_base_cap {
+        body.append(&note(&format!(
+            "Manual invocation · base stored Energy cap {cap}. This is not the cost to invoke."
+        )));
+    }
+    body.append(&note("Select one event your skill hit caused while this Meta gem was active. The enemy's Power must already be known."));
+    let action = gtk::DropDown::from_strings(&[
+        "Select observed event…",
+        "Froze one enemy",
+        "Shocked one enemy",
+    ]);
+    action.set_widget_name("meta-ailment-event");
+    let input = gtk::Entry::new();
+    input.set_widget_name("meta-ailment-power");
+    input.set_placeholder_text(Some("Observed enemy Power"));
+    input.set_input_purpose(gtk::InputPurpose::Number);
+    input.update_property(&[gtk::accessible::Property::Label("Observed enemy Power")]);
+    let status = note("No Energy calculated without an event and its enemy Power.");
+    status.set_widget_name("meta-ailment-result");
+    body.append(&action);
+    body.append(&input);
+    body.append(&status);
+    let redraw = Rc::new({
+        let action = action.downgrade();
+        let input = input.downgrade();
+        let status = status.downgrade();
+        move || {
+            let Some((action, (input, status))) =
+                action.upgrade().zip(input.upgrade().zip(status.upgrade()))
+            else {
+                return;
+            };
+            let event = match action.selected() {
+                1 => Some(AilmentEvent::Freeze),
+                2 => Some(AilmentEvent::Shock),
+                _ => None,
+            };
+            let value = event
+                .zip(parse_observed_energy(input.text().as_str()))
+                .and_then(|(event, power)| profile.energy_before_rounding(event, power));
+            status.set_text(&value.map_or_else(
+                || "No Energy calculated without an event and positive enemy Power.".into(),
+                |value| format!("{value:.4} Energy before rounding from this one event. No trigger or DPS inferred."),
+            ));
+        }
+    });
+    let event_changed = redraw.clone();
+    action.connect_selected_notify(move |_| event_changed());
+    input.connect_changed(move |_| redraw());
+    section
+}
+
 fn linked_skill_panel(
     ctrl: &Controller,
     group_index: usize,
@@ -1165,6 +1230,15 @@ fn linked_skill_panel(
         panel.append(&row);
         if energy.automatic_at_threshold {
             panel.append(&observed_energy_preview());
+        }
+        if let Some((rank, profile)) = group.level().map(u64::from).and_then(|rank| {
+            let parent = catalog.skill_detail(group.gem())?;
+            Some((
+                rank,
+                calc::meta_energy::ailment_event_profile(group.gem(), &parent, rank)?,
+            ))
+        }) {
+            panel.append(&observed_ailment_energy_preview(rank, profile));
         }
     }
     for (slot, child) in group.linked_skills().iter().enumerate() {
@@ -2437,6 +2511,78 @@ mod tests {
                 .is_empty()
         );
         win.close();
+    }
+
+    #[test]
+    #[ignore = "requires a local GTK display"]
+    fn native_meta_observed_ailment_requires_a_valid_child_and_explicit_event() {
+        gtk::init().unwrap();
+        let db = Rc::new(Store::memory().unwrap());
+        let release = catalog::default_release();
+        for (parent, freeze, shock) in [
+            (
+                "Metadata/Items/Gems/SkillGemCastOnElementalAilment",
+                "39.2500",
+                "3.9250",
+            ),
+            (
+                "Metadata/Items/Gem/SkillGemElementalInvocation",
+                "42.0000",
+                "4.2000",
+            ),
+        ] {
+            let build = db.create(parent, "Witch", "", false).unwrap();
+            let ctrl = Controller::open(&build, &release, db.clone(), Rc::new(|_| {})).unwrap();
+            ctrl.edit(|w, c| {
+                w.place_skill(0, parent, c)?;
+                w.set_planned_gem_level(0, Some(20), c)
+            })
+            .unwrap();
+            let unlinked = gem_board(ctrl.clone());
+            assert!(find(unlinked.upcast_ref(), "meta-ailment-energy").is_none());
+            ctrl.edit(|w, c| {
+                w.loadout = w.loadout.set_linked_skill(
+                    0,
+                    0,
+                    "Metadata/Items/Gem/SkillGemFireball",
+                    20,
+                    c,
+                )?;
+                Ok(())
+            })
+            .unwrap();
+            let base = db.load_workspace(build.id, &release).unwrap().unwrap().1;
+            let board = gem_board(ctrl);
+            find(board.upcast_ref(), "meta-ailment-energy")
+                .unwrap_or_else(|| panic!("missing ailment Energy preview for {parent}"))
+                .downcast::<gtk::Expander>()
+                .unwrap()
+                .set_expanded(true);
+            let result = find(board.upcast_ref(), "meta-ailment-result")
+                .unwrap()
+                .downcast::<gtk::Label>()
+                .unwrap();
+            let event = find(board.upcast_ref(), "meta-ailment-event")
+                .unwrap()
+                .downcast::<gtk::DropDown>()
+                .unwrap();
+            let power = find(board.upcast_ref(), "meta-ailment-power")
+                .unwrap()
+                .downcast::<gtk::Entry>()
+                .unwrap();
+            power.set_text("2.5");
+            assert!(result.text().contains("No Energy calculated"));
+            event.set_selected(1);
+            assert!(result.text().contains(freeze), "{}", result.text());
+            event.set_selected(2);
+            assert!(result.text().contains(shock), "{}", result.text());
+            power.set_text("NaN");
+            assert!(result.text().contains("No Energy calculated"));
+            assert_eq!(
+                base,
+                db.load_workspace(build.id, &release).unwrap().unwrap().1
+            );
+        }
     }
 
     #[test]
