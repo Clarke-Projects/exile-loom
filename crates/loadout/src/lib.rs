@@ -745,6 +745,9 @@ impl Draft {
                 linked_skills,
             });
         }
+        if schema == 2 && skills.iter().all(|group| group.linked_skills.is_empty()) {
+            return Err(Error::InvalidDocument);
+        }
         let draft = Self { gear, skills };
         draft.validate(r)?;
         Ok(draft)
