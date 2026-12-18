@@ -14,7 +14,7 @@ pub fn evaluate_snapshot_groups(
 ) -> Vec<SkillReport> {
     catalog_groups(
         data,
-        calc::damage::evaluate_except_player_entangle(data, options),
+        calc::damage::evaluate_actor_groups(data, options),
         root,
     )
 }
@@ -34,9 +34,8 @@ fn snapshot_skill_equipment(items: Vec<Value>) -> Vec<Value> {
         .collect::<Vec<_>>()
 }
 
-/// Keep the independently reviewed advanced reports until their mechanics
-/// are available to both representations. Ordinary groups consume the exact
-/// same level/link/gear/passive calculator as the draft editor.
+/// Player groups consume the same level/link/gear/passive calculator as
+/// the draft editor. Non-player actors retain separate reports.
 fn catalog_groups(
     data: &Value,
     mut reports: Vec<SkillReport>,
@@ -293,5 +292,88 @@ mod shared_calculation_tests {
             ]
         }));
         assert_eq!(dps(&snapshot), without);
+    }
+    #[test]
+    fn reviewed_player_spells_match_reference_and_keep_overgrown_separate() {
+        use calc::spell_parts::PlayerSpell::{ThrashingVines, Thunderstorm};
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../data/poe2-1.0.0.4-native-seed-v1");
+        let snapshot = calc::planned();
+        let reports = evaluate_snapshot_groups(&snapshot, &root, Default::default());
+        for (oracle, id) in [
+            (ThrashingVines, "Metadata/Items/Gem/SkillGemThrashingVines"),
+            (Thunderstorm, "Metadata/Items/Gems/SkillGemThunderstorm"),
+        ] {
+            let expected = calc::spell_parts::evaluate(&snapshot, oracle).unwrap();
+            let report = reports
+                .iter()
+                .find(|r| r.group_id == id && r.actor == Actor::Player)
+                .unwrap();
+            let base = &report.parts[0];
+            assert_eq!(report.effective_level, expected.effective_level);
+            assert_eq!(
+                [base.minimum, base.maximum],
+                [expected.normal.total.low, expected.normal.total.high],
+                "{id} {report:#?}"
+            );
+            assert!((base.average.unwrap() - expected.normal.expected_average).abs() < 1e-8);
+            assert_eq!(base.mana_per_use, Some(expected.mana_per_use as f64));
+            assert!(
+                report
+                    .parts
+                    .iter()
+                    .all(|p| p.dps.is_none() && p.rate.is_none())
+            );
+            if let Some(overgrown) = expected.overgrown {
+                let part = &report.parts[1];
+                assert_eq!(
+                    [part.minimum, part.maximum],
+                    [overgrown.total.low, overgrown.total.high]
+                );
+                assert!(part.mana_per_use.is_none());
+            }
+        }
+    }
+    #[test]
+    fn reviewed_player_spell_changes_follow_inputs_not_character_class() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../data/poe2-1.0.0.4-native-seed-v1");
+        let mut snapshot = calc::planned();
+        let id = "Metadata/Items/Gems/SkillGemThunderstorm";
+        let report = |data: &Value| {
+            evaluate_snapshot_groups(data, &root, Default::default())
+                .into_iter()
+                .find(|r| r.group_id == id && r.actor == Actor::Player)
+                .unwrap()
+        };
+        let expected = report(&snapshot);
+        snapshot["character_class"] = json!("Sorceress");
+        snapshot["ascendancy"] = json!("Stormweaver");
+        let after = report(&snapshot);
+        assert_eq!(expected.parts[0].average, after.parts[0].average);
+        assert_eq!(expected.parts[0].mana_per_use, after.parts[0].mana_per_use);
+        snapshot["tree"]
+            .as_array_mut()
+            .unwrap()
+            .retain(|n| n["id"] != "49363");
+        let no_wildsurge = report(&snapshot);
+        assert!(no_wildsurge.parts[0].average.unwrap() < after.parts[0].average.unwrap());
+        assert!(no_wildsurge.parts[0].mana_per_use.unwrap() > after.parts[0].mana_per_use.unwrap());
+        let group = snapshot["gems"]
+            .as_array_mut()
+            .unwrap()
+            .iter_mut()
+            .find(|g| g["id"] == id)
+            .unwrap();
+        let first = group["links"][0].clone();
+        group["links"].as_array_mut().unwrap().push(first);
+        let invalid = report(&snapshot);
+        assert!(invalid.parts[0].mana_per_use.is_none());
+        assert!(
+            invalid
+                .sources
+                .iter()
+                .any(|s| s.contains("Unverified support links"))
+        );
     }
 }

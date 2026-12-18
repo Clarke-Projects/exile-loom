@@ -11,6 +11,8 @@ pub struct HitModifiers {
     cast_speed: f64,
     plant: f64,
     area: f64,
+    critical_chance: f64,
+    critical_bonus: f64,
     mana_efficiency: f64,
     extra_physical: f64,
     wildsurge: bool,
@@ -80,7 +82,13 @@ impl HitModifiers {
                     "Damage" => &mut out.global,
                     "Spell Damage" => &mut out.spell,
                     "Damage with Plant Skills" => &mut out.plant,
-                    "Area Damage" => &mut out.area,
+                    "Area Damage" | "Spell Area Damage" => &mut out.area,
+                    "Critical Hit Chance" | "Critical Hit Chance for Spells" => {
+                        &mut out.critical_chance
+                    }
+                    "Critical Damage Bonus" | "Critical Spell Damage Bonus" => {
+                        &mut out.critical_bonus
+                    }
                     "Mana Cost Efficiency" => &mut out.mana_efficiency,
                     "Cast Speed" => &mut out.cast_speed,
                     "Attack Damage" => &mut out.attack,
@@ -101,6 +109,14 @@ impl HitModifiers {
 
     pub fn sources(&self) -> &[String] {
         &self.sources
+    }
+
+    pub(crate) fn critical_chance(&self) -> f64 {
+        self.critical_chance
+    }
+
+    pub(crate) fn critical_bonus(&self) -> f64 {
+        self.critical_bonus
     }
 
     pub(crate) fn cast_speed(&self) -> f64 {

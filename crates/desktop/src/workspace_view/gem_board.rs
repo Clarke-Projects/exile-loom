@@ -1810,7 +1810,9 @@ mod tests {
             let ctrl = Controller::open(&build, &release, db.clone(), Rc::new(|_| {})).unwrap();
             ctrl.edit(|w, c| {
                 w.place_skill(0, "Metadata/Items/Gem/SkillGemEntangle", c)?;
-                w.place_skill(1, "Metadata/Items/Gems/SkillGemBladePlunge", c)
+                w.place_skill(1, "Metadata/Items/Gems/SkillGemBladePlunge", c)?;
+                w.place_skill(2, "Metadata/Items/Gem/SkillGemThrashingVines", c)?;
+                w.place_skill(3, "Metadata/Items/Gems/SkillGemThunderstorm", c)
             })
             .unwrap();
             gem_board(ctrl)
@@ -1829,6 +1831,7 @@ mod tests {
             }
         }
         let mut expected = Vec::new();
+        let mut expected_advanced = Vec::new();
         for board in [&shadow, &witch, &sorceress] {
             let grid = find(board.upcast_ref(), "skill-groups").unwrap();
             assert!(grid.is::<crate::skill_layout::Rows>());
@@ -1873,6 +1876,41 @@ mod tests {
                 )
                 .is_some()
             );
+            let each_spell = |slot: usize, text: &str| {
+                let gem = find(board.upcast_ref(), &format!("draft-main-gem-{slot}"))
+                    .unwrap()
+                    .downcast::<gtk::Button>()
+                    .unwrap();
+                gem.emit_clicked();
+                assert_eq!(
+                    inspector.visible_child_name().as_deref(),
+                    Some(slot.to_string().as_str())
+                );
+                let mut values = Vec::new();
+                labels(&inspector.visible_child().unwrap(), &mut values);
+                assert!(
+                    values.iter().any(|label| label.contains(text)),
+                    "{values:?}"
+                );
+                assert!(
+                    values.iter().any(|label| label.contains("mana/use")),
+                    "{values:?}"
+                );
+                assert!(
+                    !values.iter().any(|label| label.contains("tooltip DPS")),
+                    "{values:?}"
+                );
+                values
+            };
+            let advanced = [
+                each_spell(2, "Vine hit · Overgrown"),
+                each_spell(3, "Lightning impact"),
+            ];
+            if expected_advanced.is_empty() {
+                expected_advanced.extend(advanced);
+            } else {
+                assert_eq!(expected_advanced, advanced);
+            }
         }
     }
 
