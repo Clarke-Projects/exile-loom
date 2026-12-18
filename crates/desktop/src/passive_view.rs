@@ -3699,7 +3699,7 @@ mod gtk_tests {
         let injector =
             std::env::var_os("EXILE_CANVAS_QA_INPUT").expect("private native input fixture");
         let ctx = gtk::glib::MainContext::default();
-        let until = |check: &dyn Fn() -> bool| {
+        let until = |step: &str, check: &dyn Fn() -> bool| {
             let deadline = std::time::Instant::now() + std::time::Duration::from_secs(8);
             loop {
                 while ctx.iteration(false) {}
@@ -3708,12 +3708,14 @@ mod gtk_tests {
                 }
                 assert!(
                     std::time::Instant::now() < deadline,
-                    "timed out waiting for real Wayland canvas input"
+                    "timed out waiting for real Wayland canvas input: {step}"
                 );
                 std::thread::sleep(std::time::Duration::from_millis(12));
             }
         };
-        until(&|| canvas.is_mapped() && win.is_fullscreen() && canvas.width() > 0);
+        until("active fullscreen viewport", &|| {
+            canvas.is_mapped() && win.is_fullscreen() && win.is_active() && canvas.width() > 0
+        });
         let send = |args: &[&str]| {
             assert!(
                 std::process::Command::new(&injector)
@@ -3730,7 +3732,7 @@ mod gtk_tests {
             canvas.imp().snapshot(&snapshot);
             win.renderer()
                 .unwrap()
-                .render_texture(&snapshot.to_node().unwrap(), None)
+                .render_texture(snapshot.to_node().unwrap(), None)
                 .save_to_png_bytes()
         };
         assert!(search.grab_focus());
@@ -3742,30 +3744,30 @@ mod gtk_tests {
             &(bounds.x() + 4.).to_string(),
             &(bounds.y() + 4.).to_string(),
         ]);
-        until(&|| canvas.has_focus());
+        until("pointer focuses canvas", &|| canvas.has_focus());
         let original = pixels();
         // Linux input keycodes: Right then Down must move the rendered scene
         // without changing zoom; KP_Add/KP_Subtract rescale then restore.
         key("106");
-        until(&|| pixels() != original);
+        until("Right pans the rendered scene", &|| pixels() != original);
         let right = pixels();
         key("108");
-        until(&|| pixels() != right);
+        until("Down pans the rendered scene", &|| pixels() != right);
         assert_eq!(zoom.text(), original_zoom);
         key("78");
-        until(&|| zoom.text() != original_zoom);
+        until("keypad zoom in", &|| zoom.text() != original_zoom);
         let larger = zoom.text().trim_end_matches('%').parse::<u32>().unwrap();
         assert!(larger > original_zoom.trim_end_matches('%').parse::<u32>().unwrap());
         key("74");
-        until(&|| zoom.text() == original_zoom);
+        until("keypad zoom out", &|| zoom.text() == original_zoom);
         key("53");
-        until(&|| !canvas.has_focus());
+        until("slash focuses search", &|| !canvas.has_focus());
         // A printable character now goes to the passive search, not the map.
         key("4");
-        until(&|| search.text() == "3");
+        until("search receives 3", &|| search.text() == "3");
         let after_search = zoom.text();
         key("13");
-        until(&|| search.text() == "3=");
+        until("search receives equals", &|| search.text() == "3=");
         assert_eq!(zoom.text(), after_search);
         assert_eq!(saves.get(), 0);
         assert!(store.load_campaign(row.id).unwrap().is_none());
