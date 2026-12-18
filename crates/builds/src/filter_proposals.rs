@@ -408,7 +408,14 @@ fn apply_approved_filter(doc: &Value) -> Result<Value, String> {
         ));
     }
     let current = std::fs::read(&path).map_err(|e| format!("Cannot read the target: {e}"))?;
-    let backup = path.with_extension("bak");
+    // Append ".bak" to the FULL name — with_extension would replace
+    // ".filter" and misplace the backup the docs promise (<target>.bak).
+    let backup = path.with_file_name(format!(
+        "{}.bak",
+        path.file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("filter")
+    ));
     std::fs::write(&backup, &current).map_err(|e| format!("Cannot keep the .bak backup: {e}"))?;
     write_atomic(&path, text.as_bytes())
         .map_err(|e| format!("Cannot swap the filter text: {e}"))?;
@@ -582,7 +589,7 @@ mod tests {
         let summary = apply_filter(&dir, &id).unwrap();
         assert_eq!(summary["previous_bytes"], json!(original.len()));
         assert_eq!(std::fs::read_to_string(&target).unwrap(), sample_filter());
-        let bak = std::fs::read_to_string(dir.join("live.bak")).unwrap();
+        let bak = std::fs::read_to_string(dir.join("live.filter.bak")).unwrap();
         assert_eq!(bak, original);
         let stored = get(&dir, &id).unwrap().unwrap();
         assert_eq!(stored["status"], json!("applied"));
