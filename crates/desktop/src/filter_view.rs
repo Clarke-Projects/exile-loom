@@ -772,6 +772,90 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "requires a local GTK display"]
+    fn native_loot_filter_rule_conditions_apply() {
+        gtk::init().unwrap();
+        fn widgets(w: &gtk::Widget) -> Vec<gtk::Widget> {
+            let mut out = vec![w.clone()];
+            let mut child = w.first_child();
+            while let Some(c) = child {
+                out.extend(widgets(&c));
+                child = c.next_sibling();
+            }
+            out
+        }
+        fn named(all: &[gtk::Widget], name: &str) -> gtk::Widget {
+            all.iter()
+                .find(|w| w.widget_name() == name)
+                .unwrap_or_else(|| panic!("missing widget {name}"))
+                .clone()
+        }
+        fn button(all: &[gtk::Widget], label: &str) -> gtk::Button {
+            all.iter()
+                .filter_map(|w| w.downcast_ref::<gtk::Button>())
+                .find(|b| b.label().as_deref() == Some(label))
+                .unwrap_or_else(|| panic!("missing button {label}"))
+                .clone()
+        }
+        let win = gtk::ApplicationWindow::builder()
+            .default_width(1076)
+            .default_height(766)
+            .build();
+        let view = page(
+            &win,
+            &catalog::default_release(),
+            Rc::new(RefCell::new(Value::Null)),
+        );
+        win.set_child(Some(&view));
+        win.present();
+        let all = widgets(view.upcast_ref());
+        let source = all
+            .iter()
+            .filter_map(|w| w.downcast_ref::<gtk::TextView>())
+            .next()
+            .unwrap()
+            .clone();
+        source
+            .buffer()
+            .set_text("Show\n    BaseType == \"Clasped Sceptre\"\n    Rarity Normal\nHide\n");
+        // Opening the Rule tools tab selects the first rule.
+        button(&all, "Rule tools").emit_clicked();
+        let vis = named(&all, "filter-rule-visibility")
+            .downcast::<gtk::DropDown>()
+            .unwrap();
+        vis.set_selected(2); // Hide
+        let bt_mode = named(&all, "filter-rule-basetype-mode")
+            .downcast::<gtk::DropDown>()
+            .unwrap();
+        bt_mode.set_selected(1); // Set
+        let bt_entry = named(&all, "filter-rule-basetype")
+            .downcast::<gtk::Entry>()
+            .unwrap();
+        bt_entry.set_text("Bone Wand");
+        named(&all, "filter-rule-apply-conditions");
+        button(&all, "Apply rule conditions").emit_clicked();
+        let text = buffer_text(&source);
+        let doc = filters::Document::parse(&text);
+        assert_eq!(doc.blocks().len(), 2);
+        assert_eq!(doc.blocks()[0].action, filters::Action::Hide);
+        assert!(text.starts_with("Hide\n"));
+        assert!(text.contains("BaseType == \"Bone Wand\""));
+        assert!(text.contains("Rarity Normal"));
+        // An empty BaseType in Set mode is refused with a reason, atomically.
+        let bt_mode = named(&all, "filter-rule-basetype-mode")
+            .downcast::<gtk::DropDown>()
+            .unwrap();
+        bt_mode.set_selected(1);
+        let bt_entry = named(&all, "filter-rule-basetype")
+            .downcast::<gtk::Entry>()
+            .unwrap();
+        bt_entry.set_text("");
+        button(&all, "Apply rule conditions").emit_clicked();
+        assert_eq!(buffer_text(&source), text);
+        win.close();
+    }
+
+    #[test]
     fn canonical_no_unique_duplicates_or_flasks() {
         let names = catalog::base_names(&catalog::default_release()).unwrap();
         let t = targets(&calc::planned(), &names);
