@@ -3604,7 +3604,7 @@ mod tests {
                 each_spell(4, "Requires consuming a Fire Infusion", true),
                 each_spell(5, "Explosion", false),
                 each_spell(6, "Eruption", true),
-                each_spell(7, "Damage Over Time", false),
+                each_spell(7, "16.50 Chaos damage/s while applied", false),
                 each_spell(8, "modeled DPS / minion", false),
             ];
             assert!(
@@ -3624,6 +3624,13 @@ mod tests {
                 advanced[4]
             );
             assert!(!advanced[4].iter().any(|line| line.starts_with("Hidden · ")));
+            assert!(advanced[5].iter().any(|line| {
+                line.contains("4.00 s (4.00 s base)")
+                    && line.contains("66.00 total per full application")
+            }));
+            assert!(advanced[5].iter().any(|line| {
+                line.contains("Projectile (spell): 8.00–16.00 base Chaos damage/hit")
+            }));
             if expected_advanced.is_empty() {
                 expected_advanced.extend(advanced);
             } else {
