@@ -262,6 +262,7 @@ mod tests {
         let mut proxy_rows = 0;
         let mut scoped_trigger_only = 0;
         let mut command_rank_rows = 0;
+        let mut herald_scenario_pairs = 0;
         let mut totals = [0; 6];
         let mut projection_classes = [0u32; 4];
         let mut evaluated = 0u32;
@@ -281,6 +282,7 @@ mod tests {
             let mut by_rank: [Vec<u64>; 4] = Default::default();
             let mut timing = std::collections::BTreeSet::new();
             let mut observed_trigger_ranks = Vec::new();
+            let mut herald_scenario_ranks = Vec::new();
             let mut command_actions = std::collections::BTreeMap::<_, Vec<u64>>::new();
             let mut action_coverage = std::collections::BTreeMap::<String, ActionEvidence>::new();
             for base in u64::from(min)..=20 {
@@ -357,6 +359,12 @@ mod tests {
                         .push(base);
                     command_rank_rows += 1;
                 }
+                if calc::heralds::supported(&row.id) {
+                    assert!(calc::heralds::record(&row.id, &detail, base).is_some());
+                    assert!(group.catalog.parts.is_empty(), "{}@{base}", row.id);
+                    herald_scenario_ranks.push(base);
+                    herald_scenario_pairs += 1;
+                }
                 let exact = calc::catalog_skill::evaluate(&detail, base).unwrap();
                 let mut seen_actions = BTreeSet::new();
                 for action in exact.actions {
@@ -425,6 +433,7 @@ mod tests {
                     "recordedOnlyRanks": by_rank[3],
                     "timedActionIds": timing,
                     "observedTriggerRanks": observed_trigger_ranks,
+                    "heraldScenarioRanks": herald_scenario_ranks,
                     "minionCommandBaseReferences": commands,
                     "sourceActions": actions,
                     "hasPinnedWeaponRow": attack,
@@ -465,6 +474,8 @@ mod tests {
         // ordinary damage, player hits, or sustained DPS coverage.
         eprintln!("minion_command_base_reference_pairs={command_rank_rows}");
         assert!(command_rank_rows > 0);
+        eprintln!("herald_scenario_pairs={herald_scenario_pairs}");
+        assert!(herald_scenario_pairs > 0);
         // An explicitly observed secondary effect must not satisfy the
         // ordinary/always-active display count or vanish from the coverage audit.
         assert_eq!(scoped_trigger_only, 1);
