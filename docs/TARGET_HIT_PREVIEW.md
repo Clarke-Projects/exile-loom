@@ -21,5 +21,8 @@ Pinned PoB2 v0.26.0 source:
 - [Monster Physical reduction cap, Misc](https://github.com/PathOfBuildingCommunity/PathOfBuilding-PoE2/blob/v0.26.0/src/Data/Misc.lua#L380-L392)
 - [Effective resistance multiplier, CalcOffence](https://github.com/PathOfBuildingCommunity/PathOfBuilding-PoE2/blob/v0.26.0/src/Modules/CalcOffence.lua#L4400-L4406)
 
-MCP accepts an optional target object on planned_calculations(skill_damage)
-with the same inputs and returns a separate targetPreview per part.
+The native preview can separately apply one explicitly active base-rank
+curse to entered pre-curse defences (see [Curse evidence and
+scenarios](CURSE_PREVIEW.md)). The separate MCP target object on
+planned_calculations(skill_damage) only takes effective defences and returns
+a targetPreview per part; it has no curse controls.

@@ -1,5 +1,7 @@
 use super::*;
-use calc::{curse_preview as curses, skill_modifiers::DamageType, target_hit::Defences};
+use calc::{
+    curse_preview as curses, damage::TypedDamage, skill_modifiers::DamageType, target_hit::Defences,
+};
 
 pub(crate) fn curse_evidence(out: &gtk::Box, gem: &str, rank: u64) {
     let Some(e) = u8::try_from(rank)
@@ -41,6 +43,7 @@ pub(super) struct Controls {
     curse: gtk::DropDown,
     rank: gtk::Entry,
     enemy: gtk::Entry,
+    standalone_armour: gtk::CheckButton,
 }
 
 impl Controls {
@@ -52,7 +55,7 @@ impl Controls {
         let section = gtk::Expander::new(Some("One active curse (optional)"));
         section.set_widget_name("skill-target-curse");
         let fields = vertical(4);
-        fields.append(&minor("If you explicitly choose an active curse, enter pre-curse resistance as the value to reduce directly. Enter its exact rank. No caps, reduced curse effect, stacking, application delay, or uptime are estimated."));
+        fields.append(&minor("Choose an active curse and enter its exact rank. Enter resistance or Total Armour before the curse. The preview does not model stacking, reduced curse effect, application delay, or uptime."));
         let choices = std::iter::once("None".to_owned())
             .chain(options.iter().map(|r| r.name.to_owned()))
             .collect::<Vec<_>>();
@@ -89,6 +92,25 @@ impl Controls {
             }
         });
         fields.append(&row);
+        let standalone_armour = gtk::CheckButton::with_label(
+            "No other Armour Break, Armour Ignore, or Armour-altering effect applies",
+        );
+        standalone_armour.set_widget_name("skill-target-curse-standalone-armour");
+        standalone_armour.set_visible(false);
+        let weak = standalone_armour.downgrade();
+        let kind_options = options.clone();
+        curse.connect_selected_notify(move |drop| {
+            if let Some(confirm) = weak.upgrade() {
+                let armour_effect = drop
+                    .selected()
+                    .checked_sub(1)
+                    .and_then(|i| kind_options.get(i as usize))
+                    .and_then(|choice| curses::effect(&choice.gem, 1).ok())
+                    .is_some_and(|effect| effect.flat_armour_ignored().is_some());
+                confirm.set_visible(armour_effect);
+            }
+        });
+        fields.append(&standalone_armour);
         section.set_child(Some(&fields));
         body.append(&section);
         Some(Self {
@@ -96,6 +118,7 @@ impl Controls {
             curse,
             rank,
             enemy,
+            standalone_armour,
         })
     }
 
@@ -104,17 +127,21 @@ impl Controls {
         self.curse.connect_selected_notify(move |_| f());
         let f = refresh.clone();
         self.rank.connect_changed(move |_| f());
-        self.enemy.connect_changed(move |_| refresh());
+        let f = refresh.clone();
+        self.enemy.connect_changed(move |_| f());
+        self.standalone_armour.connect_toggled(move |_| refresh());
     }
 
     pub(super) fn read(
         &self,
-    ) -> impl Fn(Defences) -> Result<(Defences, Option<String>), &'static str> + use<> {
+    ) -> impl Fn(Defences, &[TypedDamage]) -> Result<(Defences, Option<String>), &'static str> + use<>
+    {
         let choices = self.choices.clone();
         let curse = self.curse.downgrade();
         let rank = self.rank.downgrade();
         let enemy = self.enemy.downgrade();
-        move |before| {
+        let standalone_armour = self.standalone_armour.downgrade();
+        move |before, parts| {
             let (Some(c), Some(r), Some(enemy)) =
                 (curse.upgrade(), rank.upgrade(), enemy.upgrade())
             else {
@@ -127,6 +154,15 @@ impl Controls {
             else {
                 return Ok((before, None));
             };
+            // The picker is built from the union of displayed damage types.
+            // Another panel hit can be unaffected (e.g. cold alongside Physical).
+            let scope = curses::effect(&chosen.gem, 1)?;
+            if parts
+                .iter()
+                .all(|part| part.bounds[1] <= 0. || !scope.applies(part.kind))
+            {
+                return Ok((before, None));
+            }
             let rank = r
                 .text()
                 .trim()
@@ -144,12 +180,30 @@ impl Controls {
                 )
             };
             let effect = curses::effect(&chosen.gem, rank)?;
-            let target = curses::apply(before, effect, enemy_level)?;
+            let armour_basis = if standalone_armour.upgrade().is_some_and(|c| c.is_active()) {
+                curses::ArmourBasis::NoOtherArmourEffect
+            } else {
+                curses::ArmourBasis::UnconfirmedOrOverlapping
+            };
+            let target = curses::apply(before, effect, enemy_level, armour_basis)?;
+            let change = if let Some(amount) = effect.flat_armour_ignored() {
+                let (Some(prior), Some(after)) = (before.armour, target.armour) else {
+                    return Err("Missing Total Armour for this curse.");
+                };
+                format!(
+                    "ignores up to {amount} Total Armour for this Physical hit ({prior} → {after}). Not Armour Break."
+                )
+            } else {
+                let reduction = effect
+                    .resistance_reduction()
+                    .ok_or("Missing verified target effect for this curse.")?;
+                format!("−{reduction} percentage points to applicable entered resistance.")
+            };
             Ok((
                 target,
                 Some(format!(
-                    "{} rank {rank}: −{} percentage points to applicable entered resistance. Base effect only, assumed active for this hit.",
-                    chosen.name, effect.reduction,
+                    "{} rank {rank}: {change} Base effect only, assumed active for this hit.",
+                    chosen.name
                 )),
             ))
         }
@@ -159,7 +213,6 @@ impl Controls {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use calc::damage::TypedDamage;
 
     fn find(w: &gtk::Widget, name: &str) -> Option<gtk::Widget> {
         if w.widget_name() == name {
@@ -275,6 +328,106 @@ mod tests {
         let info = vertical(2);
         curse_evidence(&info, "Metadata/Items/Gems/SkillGemVulnerability", 20);
         assert!(find(info.upcast_ref(), "skill-curse-evidence").is_some());
+        win.close();
+    }
+    #[test]
+    #[ignore = "requires a local GTK display"]
+    fn native_target_vulnerability_requires_standalone_armour_and_keeps_cold_separate() {
+        gtk::init().unwrap();
+        let body = vertical(4);
+        super::super::target_preview(
+            &body,
+            [
+                super::super::TargetPreviewHit {
+                    name: "One mixed hit".into(),
+                    before: [200.; 2],
+                    parts: [DamageType::Physical, DamageType::Cold]
+                        .into_iter()
+                        .map(|kind| TypedDamage {
+                            kind,
+                            share_bps: None,
+                            bounds: [100.; 2],
+                        })
+                        .collect(),
+                },
+                super::super::TargetPreviewHit {
+                    name: "Cold-only hit".into(),
+                    before: [100.; 2],
+                    parts: vec![TypedDamage {
+                        kind: DamageType::Cold,
+                        share_bps: None,
+                        bounds: [100.; 2],
+                    }],
+                },
+            ],
+        );
+        let win = gtk::Window::builder()
+            .child(&body)
+            .default_width(620)
+            .default_height(610)
+            .build();
+        crate::build_view::install_theme(&win);
+        win.present();
+        let lookup =
+            |name| find(body.upcast_ref(), name).unwrap_or_else(|| panic!("missing {name}"));
+        for name in ["skill-target-defences", "skill-target-curse"] {
+            lookup(name)
+                .downcast::<gtk::Expander>()
+                .unwrap()
+                .set_expanded(true);
+        }
+        let input = |name| lookup(name).downcast::<gtk::Entry>().unwrap();
+        let result = || {
+            lookup("skill-target-result")
+                .first_child()
+                .and_downcast::<gtk::Label>()
+                .unwrap()
+                .text()
+        };
+        input("skill-target-cold").set_text("25");
+        input("skill-target-physical").set_text("20210");
+        assert!(result().contains("100.00–100.00"));
+        let curse = lookup("skill-target-active-curse")
+            .downcast::<gtk::DropDown>()
+            .unwrap();
+        let choices = curse
+            .model()
+            .unwrap()
+            .downcast::<gtk::StringList>()
+            .unwrap();
+        let vulnerability = (0..choices.n_items())
+            .find(|i| choices.string(*i).is_some_and(|s| s == "Vulnerability"))
+            .unwrap();
+        curse.set_selected(vulnerability);
+        assert!(result().contains("Enter an exact curse rank"));
+        input("skill-target-curse-rank").set_text("20");
+        assert!(result().contains("Confirm no other Armour Break"));
+        let confirm = lookup("skill-target-curse-standalone-armour")
+            .downcast::<gtk::CheckButton>()
+            .unwrap();
+        assert!(confirm.is_visible());
+        confirm.set_active(true);
+        assert!(result().contains("125.00–125.00"));
+        input("skill-target-physical").set_text("5000");
+        assert!(result().contains("175.00–175.00"));
+        input("skill-target-physical").set_text("");
+        assert!(result().contains("Enter pre-curse Total Armour"));
+        let cold = lookup("skill-target-result")
+            .first_child()
+            .unwrap()
+            .next_sibling()
+            .and_downcast::<gtk::Label>()
+            .unwrap()
+            .text();
+        assert_eq!(
+            cold.as_str(),
+            "Cold-only hit: 75.00–75.00 damage after entered defences"
+        );
+        input("skill-target-physical").set_text("20210");
+        confirm.set_active(false);
+        assert!(result().contains("Confirm no other Armour Break"));
+        curse.set_selected(0);
+        assert!(result().contains("100.00–100.00"));
         win.close();
     }
 }

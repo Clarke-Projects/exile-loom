@@ -488,17 +488,18 @@ pub(crate) fn target_preview(out: &gtk::Box, hits: impl IntoIterator<Item = Targ
             result.append(&minor(e));
             return;
         }
-        let (target, applied) = match &read_curse {
-            Some(read) => match read(target) {
-                Ok(pair) => pair,
-                Err(e) => {
-                    result.append(&minor(e));
-                    return;
-                }
-            },
-            None => (target, None),
-        };
+        let mut applied_summary = None;
         for h in &hits {
+            let (target, applied) = match &read_curse {
+                Some(read) => match read(target, &h.parts) {
+                    Ok(pair) => pair,
+                    Err(e) => {
+                        result.append(&minor(&format!("{}: {e}", h.name)));
+                        continue;
+                    }
+                },
+                None => (target, None),
+            };
             let text = match target_hit::preview(&h.parts, h.before, target) {
                 Ok(p) => format!(
                     "{}: {:.2}–{:.2} damage after entered defences{}",
@@ -514,8 +515,11 @@ pub(crate) fn target_preview(out: &gtk::Box, hits: impl IntoIterator<Item = Targ
                 Err(e) => format!("{}: {e}", h.name),
             };
             result.append(&minor(&text));
+            if applied.is_some() {
+                applied_summary = applied;
+            }
         }
-        if let Some(applied) = applied {
+        if let Some(applied) = applied_summary {
             result.append(&minor(&applied));
         }
     });
