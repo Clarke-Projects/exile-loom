@@ -1774,7 +1774,18 @@ mod gtk_tests {
         .unwrap();
         let read = |key| {
             let outer = known_sheet(&build, &ctrl);
-            stat_value(outer.upcast_ref(), key)
+            if key == "spirit-available" {
+                let row = find::<gtk::Box>(outer.upcast_ref(), |w| {
+                    w.widget_name() == "overview-spirit-available"
+                })
+                .expect("native Spirit availability row");
+                find::<gtk::Label>(row.upcast_ref(), |w| w.has_css_class("overview-stat-value"))
+                    .expect("native Spirit availability value")
+                    .label()
+                    .to_string()
+            } else {
+                stat_value(outer.upcast_ref(), key)
+            }
         };
         let report = calculate_build(&db, &release, build.id, ActiveWeaponSet::II).unwrap();
         assert_eq!(read("spirit-available"), "—");
