@@ -120,7 +120,26 @@ fn ro_uri(path: &Path) -> Result<String> {
     Ok(uri)
 }
 pub fn default_release() -> PathBuf {
-    Path::new(ROOT).join("data").join(DATASET)
+    let pinned = Path::new(ROOT).join("data").join(DATASET);
+    if pinned.is_dir() {
+        return pinned;
+    }
+    // Staged installs (prefix layouts, Flatpak /app) ship the dataset
+    // beside or above the executable. Walk up from the exe so an
+    // installed binary is not bound to the build machine's compile-time
+    // root; the pinned path stays the honest fallback for error reports.
+    if let Ok(exe) = std::env::current_exe() {
+        let mut dir = exe.parent().map(Path::to_path_buf);
+        for _ in 0..4 {
+            let Some(d) = dir else { break };
+            let candidate = d.join("data").join(DATASET);
+            if candidate.is_dir() {
+                return candidate;
+            }
+            dir = d.parent().map(Path::to_path_buf);
+        }
+    }
+    pinned
 }
 
 pub fn build_data(base: &Path, tree: &Path, release: &Path) -> Result<()> {
