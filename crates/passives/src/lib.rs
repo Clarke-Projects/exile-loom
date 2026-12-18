@@ -1095,6 +1095,7 @@ mod tests {
     #[test]
     fn guarded_routes_and_refunds() {
         let table = Tree {
+            class_ascendancies: Default::default(),
             nodes: vec![
                 n(
                     10,
@@ -1219,6 +1220,7 @@ mod tests {
     /// 3-point chains reach 14, so the planner has real alternatives to find.
     fn diamond() -> Tree {
         Tree {
+            class_ascendancies: Default::default(),
             nodes: vec![
                 n(
                     10,

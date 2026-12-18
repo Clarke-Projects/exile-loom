@@ -76,6 +76,7 @@ mod tests {
     #[test]
     fn exact_delta_preserves_unknown_and_rejects_mixed_pins() {
         let tree = Tree {
+            class_ascendancies: Default::default(),
             nodes: vec![],
             edges: vec![],
         };

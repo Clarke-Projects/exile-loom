@@ -543,7 +543,11 @@ fn project_layout(data: Tree, active: Option<&str>, centers: &mut BTreeMap<u64, 
         .into_iter()
         .filter_map(|(a, b)| Some((remap[a]?, remap[b]?)))
         .collect();
-    Tree { nodes, edges }
+    Tree {
+        nodes,
+        edges,
+        class_ascendancies: data.class_ascendancies,
+    }
 }
 #[cfg(test)]
 pub fn page_editable(release: &Path, build: &Value, edit: Option<PassiveEdit>) -> gtk::Box {
@@ -4092,7 +4096,15 @@ fn native_ascendancy_hub_layout_matches_the_html_anchor() {
             })
         })
         .count();
+    let identities = original.class_ascendancies.clone();
     let visual = project_layout(original, asc.as_deref(), &mut groups);
+    assert_eq!(visual.class_ascendancies, identities);
+    assert_eq!(
+        RouteGraph::with_ascendancy(&visual, "Witch", "Infernalist")
+            .unwrap()
+            .ascendancy_root(),
+        Some("32699")
+    );
     let anchor = visual.nodes.iter().find(|n| n.id == "32699").unwrap();
     assert!(anchor.x.abs() < 0.1);
     assert!((anchor.y + 1320.).abs() < 0.1);

@@ -18,33 +18,44 @@ impl AscendancyGraph {
         class: &str,
         choice: &str,
     ) -> Result<Self, Error> {
-        let starts: Vec<_> = data
-            .nodes
-            .iter()
-            .zip(raw)
-            .filter(|(n, r)| {
-                r["isAscendancyStart"] == true
-                    && n.ascendancy.as_deref().is_some_and(|id| {
-                        id.strip_prefix(class).is_some_and(|suffix| {
-                            !suffix.is_empty() && suffix.as_bytes().iter().all(u8::is_ascii_digit)
-                        }) && (id == choice
-                            || n.name == choice
-                            // Pinned Witch class metadata names Witch3 "Lich";
-                            // its exact legacy start row still says Necromancer.
-                            || (class == "Witch"
-                                && choice == "Lich"
-                                && id == "Witch3"
-                                && n.id == "23710"
-                                && n.name == "Necromancer"
-                                && r["ascendancyId"] == "Witch3"
-                                && r["skill"] == 23710))
-                    })
+        let owned = data.class_ascendancies.get(class).ok_or(Error::Start)?;
+        let canonical = owned
+            .get(choice)
+            .or_else(|| owned.values().find(|id| *id == choice));
+        let candidates = || {
+            data.nodes.iter().zip(raw).filter(|(node, row)| {
+                row["isAscendancyStart"] == true
+                    && node
+                        .ascendancy
+                        .as_ref()
+                        .is_some_and(|id| owned.values().any(|v| v == id))
             })
-            .map(|(n, _)| n)
-            .collect();
-        let &[start] = starts.as_slice() else {
-            return Err(Error::Start);
         };
+        // Resolve canonical labels and exact IDs before historic start text.
+        // Old exact labels select only a uniquely owned ID, never one of two roots.
+        let id = if let Some(id) = canonical {
+            id
+        } else {
+            let mut rows = candidates().filter(|(node, _)| node.name == choice);
+            let id = rows
+                .next()
+                .and_then(|(node, _)| node.ascendancy.as_ref())
+                .ok_or(Error::Start)?;
+            if rows.next().is_some() {
+                return Err(Error::Start);
+            }
+            id
+        };
+        let mut starts = candidates().filter(|(node, _)| node.ascendancy.as_ref() == Some(id));
+        let (start, start_raw) = starts.next().ok_or(Error::Start)?;
+        if starts.next().is_some()
+            || start_raw["ascendancyId"].as_str() != Some(id)
+            || !start_raw["skill"]
+                .as_u64()
+                .is_some_and(|n| n.to_string() == start.id)
+        {
+            return Err(Error::Start);
+        }
         let mut adjacency: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
         let mut variants = BTreeMap::new();
         let mut free = BTreeSet::new();
@@ -142,6 +153,119 @@ mod tests {
     use super::*;
     use crate::{RouteGraph, RouteState};
     use serde_json::json;
+
+    #[test]
+    fn every_advertised_ascendancy_has_one_verified_root_or_fails_closed() {
+        let release = catalog::default_release();
+        catalog::verify(&release).unwrap();
+        let data = catalog::tree(&release).unwrap();
+        let advertised: BTreeMap<String, Vec<String>> =
+            serde_json::from_str(include_str!("../../../assets/preview/classes.json")).unwrap();
+        let known_roots = BTreeMap::from([
+            ("Witch1", "32699"),
+            ("Witch2", "59822"),
+            ("Witch3", "23710"),
+            ("Ranger1", "46990"),
+            ("Ranger3", "1583"),
+            ("Duelist1", "62386"),
+            ("Duelist2", "39383"),
+            ("Shadow1", "5162"),
+            ("Shadow2", "45406"),
+            ("Warrior1", "32534"),
+            ("Warrior2", "33812"),
+            ("Warrior3", "5852"),
+            ("Sorceress1", "40721"),
+            ("Sorceress2", "22147"),
+            ("Sorceress3", "8305"),
+            ("Huntress1", "41736"),
+            ("Huntress2", "63493"),
+            ("Huntress3", "36365"),
+            ("Mercenary1", "36252"),
+            ("Mercenary2", "7120"),
+            ("Mercenary3", "55536"),
+            ("Monk1", "11495"),
+            ("Monk2", "9994"),
+            ("Monk3", "74"),
+            ("Druid1", "42761"),
+            ("Druid2", "35535"),
+        ]);
+        let mut verified = BTreeSet::new();
+        let mut unavailable = vec![];
+        for (class, names) in advertised {
+            let metadata = &data.class_ascendancies[&class];
+            assert_eq!(
+                names.iter().collect::<BTreeSet<_>>(),
+                metadata.keys().collect()
+            );
+            for label in names {
+                let id = &metadata[&label];
+                let named = RouteGraph::with_ascendancy(&data, &class, &label);
+                let exact = RouteGraph::with_ascendancy(&data, &class, id);
+                let Some(&root) = known_roots.get(id.as_str()) else {
+                    assert!(matches!(named, Err(Error::Start)));
+                    assert!(matches!(exact, Err(Error::Start)));
+                    unavailable.push((class.clone(), label.clone(), id.clone()));
+                    continue;
+                };
+                verified.insert(id.clone());
+                let (named, exact) = (named.unwrap(), exact.unwrap());
+                assert_eq!(named.ascendancy_root(), Some(root));
+                assert_eq!(exact.ascendancy_root(), Some(root));
+                let old_name = &data.nodes.iter().find(|row| row.id == root).unwrap().name;
+                let historical = RouteGraph::with_ascendancy(&data, &class, old_name).unwrap();
+                assert_eq!(historical.ascendancy_root(), Some(root));
+                let state = RouteState::default();
+                let frontier = named.allocatable_frontier(&state);
+                assert!(!frontier.is_empty(), "{id} has no verified route");
+                assert_eq!(frontier, exact.allocatable_frontier(&state));
+                assert_eq!(frontier, historical.allocatable_frontier(&state));
+                let target = frontier.first().unwrap();
+                let next = named.toggle(&state, target).unwrap();
+                assert!(next.ascendancy.contains(target));
+                assert!(next.allocated.is_empty());
+                assert_eq!(next, exact.toggle(&state, target).unwrap());
+                assert_eq!(next, historical.toggle(&state, target).unwrap());
+            }
+        }
+        assert_eq!(
+            verified.iter().map(String::as_str).collect::<BTreeSet<_>>(),
+            known_roots.keys().copied().collect()
+        );
+        assert_eq!(
+            unavailable,
+            [("Witch".into(), "Abyssal Lich".into(), "Witch3b".into())]
+        );
+    }
+
+    #[test]
+    fn exact_metadata_never_falls_through_to_a_foreign_or_duplicate_start() {
+        let mut data = catalog::tree(&catalog::default_release()).unwrap();
+        assert!(RouteGraph::with_ascendancy(&data, "Witch", "Brute").is_err());
+        assert!(RouteGraph::with_ascendancy(&data, "Warrior", "Master of the Elements").is_err());
+        assert!(RouteGraph::with_ascendancy(&data, "Witch", "Warrior2").is_err());
+        let index = data.nodes.iter().position(|row| row.id == "33812").unwrap();
+        let mut duplicate = data.nodes[index].clone();
+        duplicate.id = "999999".into();
+        duplicate.name = "Unexpected second start".into();
+        let mut raw: Value = serde_json::from_str(&duplicate.raw).unwrap();
+        raw["skill"] = json!(999999);
+        duplicate.raw = raw.to_string();
+        data.nodes.push(duplicate);
+        for spelling in ["Warbringer", "Warrior2", "Brute"] {
+            assert!(matches!(
+                RouteGraph::with_ascendancy(&data, "Warrior", spelling),
+                Err(Error::Start)
+            ));
+        }
+        data.nodes.pop();
+        let mut edited: Value = serde_json::from_str(&data.nodes[index].raw).unwrap();
+        edited["ascendancyId"] = json!("Monk2");
+        data.nodes[index].raw = edited.to_string();
+        assert!(matches!(
+            RouteGraph::with_ascendancy(&data, "Warrior", "Warbringer"),
+            Err(Error::Start)
+        ));
+    }
 
     #[test]
     fn canonical_lich_matches_the_exact_legacy_witch_start_and_route() {

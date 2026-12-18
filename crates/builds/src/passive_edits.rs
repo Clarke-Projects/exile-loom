@@ -254,6 +254,56 @@ mod variant_tests {
     use super::*;
 
     #[test]
+    fn native_backup_roundtrip_keeps_canonical_labels_for_historical_starts() {
+        let release = catalog::default_release();
+        let data = catalog::tree(&release).unwrap();
+        let originals = Store::memory().unwrap();
+        let destination = Store::memory().unwrap();
+        let untouched = destination
+            .create("Other build", "Witch", "Infernalist", false)
+            .unwrap();
+        destination.select(untouched.id).unwrap();
+        for (class, label, id, root) in [
+            ("Witch", "Lich", "Witch3", "23710"),
+            ("Warrior", "Warbringer", "Warrior2", "33812"),
+            ("Mercenary", "Gemling Legionnaire", "Mercenary3", "55536"),
+            ("Monk", "Invoker", "Monk2", "9994"),
+        ] {
+            let source = originals
+                .create("Canonical route QA", class, label, false)
+                .unwrap();
+            let graph = RouteGraph::with_ascendancy(&data, class, id).unwrap();
+            assert_eq!(graph.ascendancy_root(), Some(root));
+            let state = RouteState::default();
+            let node = graph
+                .allocatable_frontier(&state)
+                .into_iter()
+                .next()
+                .unwrap();
+            let route = graph.toggle(&state, &node).unwrap();
+            originals
+                .save_route_at(source.id, 0, &route.to_json(), &release)
+                .unwrap();
+            let backup = originals.export_backup(source.id).unwrap();
+            let imported = destination.import_backup_at(&backup, &release).unwrap();
+            assert_eq!(
+                (imported.class.as_str(), imported.ascendancy.as_str()),
+                (class, label)
+            );
+            assert_eq!(
+                destination
+                    .passive_plan(&imported, &release, &Value::Null)
+                    .unwrap()
+                    .1,
+                route
+            );
+            assert_eq!(originals.export_backup(source.id).unwrap(), backup);
+            assert_eq!(destination.active().unwrap(), untouched.id);
+            assert!(destination.load_route(untouched.id).unwrap().is_none());
+        }
+    }
+
+    #[test]
     fn saved_explicit_ascendancy_variant_survives_reopen_and_refund() {
         let release = catalog::default_release();
         let data = catalog::tree(&release).unwrap();

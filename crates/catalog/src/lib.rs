@@ -414,10 +414,13 @@ pub struct Node {
     pub raw: String,
     pub ascendancy: Option<String>,
 }
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Default)]
 pub struct Tree {
     pub nodes: Vec<Node>,
     pub edges: Vec<(usize, usize)>,
+    /// Canonical display labels → exact ascendancy IDs, keyed by class.
+    /// These are owned by the class-index export, not by painted start labels.
+    pub class_ascendancies: BTreeMap<String, BTreeMap<String, String>>,
 }
 /// Exact English base names used by the local filter and guide tools.
 pub fn base_names(release: &Path) -> Result<BTreeSet<String>> {
@@ -804,6 +807,38 @@ pub fn class_attributes(release: &Path, class: &str) -> Result<[i64; 3]> {
         v["base_int"].as_i64().ok_or("Missing class Intelligence")?,
     ])
 }
+fn canonical_ascendancies(raw: &str, class: &str) -> Result<BTreeMap<String, String>> {
+    let source: Value = serde_json::from_str(raw)?;
+    if source["name"] != class {
+        return Err("Class index and its source disagree.".into());
+    }
+    let mut ids = BTreeSet::new();
+    let mut choices = BTreeMap::new();
+    for row in source["ascendancies"]
+        .as_array()
+        .ok_or("Missing class ascendancy metadata.")?
+    {
+        let id = row["id"]
+            .as_str()
+            .filter(|id| !id.is_empty())
+            .ok_or("Invalid ascendancy ID.")?;
+        if !ids.insert(id) {
+            return Err("Repeated ascendancy ID in class metadata.".into());
+        }
+        // The source includes reserved, unnamed class slots; they are not choices.
+        if row.get("name").is_none_or(Value::is_null) {
+            continue;
+        }
+        let name = row["name"]
+            .as_str()
+            .filter(|name| !name.is_empty())
+            .ok_or("Invalid ascendancy name.")?;
+        if choices.insert(name.to_owned(), id.to_owned()).is_some() {
+            return Err("Repeated canonical ascendancy name in class metadata.".into());
+        }
+    }
+    Ok(choices)
+}
 /// Resolve an ascendancy against this class' actual pinned metadata.
 pub fn ascendancy_id(release: &Path, class: &str, name: &str) -> Result<Option<String>> {
     if name.is_empty() {
@@ -813,14 +848,7 @@ pub fn ascendancy_id(release: &Path, class: &str, name: &str) -> Result<Option<S
     let raw: String = c.query_row("SELECT raw FROM class_index WHERE name=?1", [class], |r| {
         r.get(0)
     })?;
-    let d: Value = serde_json::from_str(&raw)?;
-    Ok(d["ascendancies"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .find(|r| r["name"] == name)
-        .and_then(|r| r["id"].as_str())
-        .map(str::to_owned))
+    Ok(canonical_ascendancies(&raw, class)?.remove(name))
 }
 /// Exact group centres used to draw same-orbit edges in the pinned export.
 pub fn passive_orbit_centres(release: &Path) -> Result<BTreeMap<u64, [f64; 2]>> {
@@ -868,7 +896,22 @@ pub fn tree(release: &Path) -> Result<Tree> {
         .into_iter()
         .filter_map(|(a, b)| Some((*ids.get(a.as_str())?, *ids.get(b.as_str())?)))
         .collect();
-    Ok(Tree { nodes, edges })
+    let mut q = c.prepare("SELECT name,raw FROM class_index ORDER BY name")?;
+    let mut class_ascendancies = BTreeMap::new();
+    let mut ids = BTreeSet::new();
+    for row in q.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))? {
+        let (class, raw) = row?;
+        let choices = canonical_ascendancies(&raw, &class)?;
+        if choices.values().any(|id| !ids.insert(id.clone())) {
+            return Err("The same ascendancy ID is declared by different classes.".into());
+        }
+        class_ascendancies.insert(class, choices);
+    }
+    Ok(Tree {
+        nodes,
+        edges,
+        class_ascendancies,
+    })
 }
 
 pub fn pool_candidates(
