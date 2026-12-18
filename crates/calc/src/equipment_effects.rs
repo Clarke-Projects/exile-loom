@@ -146,3 +146,59 @@ pub fn route_minion(owner: Owner, code: &str) -> Route {
     };
     Route::Apply { kind, when }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn exact_spirit_header_local_roll_and_amulet_global_affix_are_separate() {
+        let mut fixture = crate::planned();
+        fixture["tree"] = json!([]);
+        let gear = fixture["items"].as_array().unwrap();
+        let amulet = gear.iter().position(|row| row["slot"] == "amulet").unwrap();
+        let sceptre = gear.iter().position(|row| row["slot"] == "off").unwrap();
+        assert_eq!(gear[sceptre]["properties"]["spirit"], 100);
+        assert!(gear[amulet]["properties"]["spirit"].is_null());
+        let affix = gear[amulet]["stats"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .position(|row| row[0] == "base_spirit_from_equipment")
+            .unwrap();
+        let local = gear[sceptre]["stats"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .position(|row| row[0] == "local_spirit_+%")
+            .unwrap();
+        assert_eq!(gear[amulet]["stats"][affix][1], 50);
+        assert_eq!(gear[sceptre]["stats"][local][1], 38);
+        let total = |build: &serde_json::Value| {
+            crate::recovery::evaluate(build, Default::default())
+                .unwrap()
+                .spirit_total
+        };
+        let baseline = total(&fixture);
+        let mut no_affix = fixture.clone();
+        no_affix["items"][amulet]["stats"][affix][1] = json!(0);
+        assert_eq!(baseline - total(&no_affix), 50.);
+        let mut no_local = fixture.clone();
+        no_local["items"][sceptre]["stats"][local][1] = json!(0);
+        assert_eq!(baseline - total(&no_local), 38.);
+        no_local["items"][amulet]["stats"][affix][1] = json!(0);
+        assert_eq!(baseline - total(&no_local), 88.);
+        let mut changed_base = fixture.clone();
+        changed_base["items"][sceptre]["properties"]["spirit"] = json!(150);
+        assert_eq!(total(&changed_base) - baseline, 69.);
+        assert_eq!(
+            route_minion(Owner::Minion, "base_spirit_from_equipment"),
+            Route::Unavailable(Unavailable::ActorResource)
+        );
+        assert_eq!(
+            route_minion(Owner::Minion, "local_spirit_+%"),
+            Route::Unavailable(Unavailable::UnverifiedEffect)
+        );
+    }
+}

@@ -45,3 +45,25 @@ are separate evidence and cannot enter the numeric stat route. Unknown
 condition/local/rank/resource projections are explicitly unavailable, not
 zero-valued verified modifiers. No new player/minion totals are shown for
 Necromantic Talisman until an entire checked transfer is possible.
+
+### Intrinsic Spirit header is not a transferable global affix
+
+Pinned PoB2 v0.26.0 [Item.lua, lines 2600–2603](https://raw.githubusercontent.com/PathOfBuildingCommunity/PathOfBuilding-PoE2/v0.26.0/src/Classes/Item.lua#L2600-L2603)
+builds the Spirit header from intrinsic Spirit and local rolls. [CalcSetup.lua,
+lines 1664–1665](https://raw.githubusercontent.com/PathOfBuildingCommunity/PathOfBuilding-PoE2/v0.26.0/src/Modules/CalcSetup.lua#L1664-L1665)
+adds that header to the character independently of its earlier ownership
+redirect for the amulet modifier list. Therefore a future T8 implementation
+must not move an item's property/header by the same rule as a global affix.
+An unverified or already-final captured header is not an implicit mod and must
+not be scaled again.
+
+The pinned planned fixture distinguishes all three sources: Clasped Sceptre
+100 base and 38% local, versus Lunar Amulet's exact +50 global stat with **no**
+Spirit header. The regression suppresses global scaling and isolates changes:
+zeroing the amulet stat removes exactly 50; zeroing the sceptre local roll
+removes exactly 38; zeroing both removes 88; changing only the sceptre's
+base from 100 to 150 adds exactly 69. These are native ordinary resource calculations,
+not a claim that transferred Spirit can be used by a minion. Fractional local-header
+rounding is separate: PoB rounds 110 × 1.38 to 152; the current native helper floors
+it to 151. This structural test deliberately uses integer products, without changing
+the rounding rule or claiming in-game parity for that fractional case.
