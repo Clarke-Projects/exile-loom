@@ -8,9 +8,15 @@ finish-args:
   - --socket=wayland
   - --socket=fallback-x11
   - --device=dri
-  # NOTE: no --share=network on purpose — the app's MCP server binds to
-  # 127.0.0.1 only. If the sandbox turns out to block the loopback bind,
-  # add --share=network and re-test; until then keep the surface minimal.
+  # Network: REQUIRED for the local MCP workflow. Without it flatpak gives
+  # the app an isolated network namespace — the MCP server can bind
+  # 127.0.0.1:8765 inside the sandbox but host-side agents can never reach
+  # it (verified empirically 2026-12-18: BIND_OK inside, connection refused
+  # from the host). With --share=network the sandbox shares the host netns,
+  # so 127.0.0.1:8765 works both ways. The server still binds loopback only,
+  # so the MCP port stays unreachable from other machines — same posture as
+  # the native install.
+  - --share=network
 
 # The package installs prebuilt, checksum-verified artifacts staged into
 # files/ by tools/stage-flatpak-files.sh (binaries built with the repo's
