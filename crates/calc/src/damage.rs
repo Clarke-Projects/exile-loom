@@ -981,22 +981,18 @@ fn draft_calculation(
         let (scaling, gear_sources) =
             weapon_attacks::AttackScaling::from_inputs(passive_hits, equipment);
         let physical = passive_hits.physical_attack_multiplier();
-        let modeled: &[&str] = if effects.rank.is_some_and(|rank| {
-            rank.sources
-                .iter()
-                .any(|s| s.starts_with("Physical Mastery:"))
-        }) {
-            &[PHYSICAL_MASTERY]
-        } else {
-            &[]
-        };
         let report = if let Some(rank) = effects.rank {
+            let modeled = rank
+                .applied_supports
+                .iter()
+                .map(String::as_str)
+                .collect::<Vec<_>>();
             weapon_attacks::evaluate_with_rank(
                 attack,
                 rank.effective,
                 rank.sources.iter().cloned().chain(gear_sources).collect(),
                 supports,
-                modeled,
+                &modeled,
                 main_hand,
                 equipment,
                 scaling,
@@ -1046,9 +1042,9 @@ fn draft_calculation(
         (
             rank.effective,
             rank.sources.clone(),
-            rank.sources
+            rank.applied_supports
                 .iter()
-                .any(|s| s.starts_with("Physical Mastery:")),
+                .any(|id| id == PHYSICAL_MASTERY),
         )
     } else {
         let (gear_levels, gear_sources) = entangle_gear_levels(equipment);
@@ -1111,7 +1107,13 @@ fn draft_calculation(
     if considered {
         r.sources.push("Considered Casting: supported spells deal 35% more damage and have 15% less cast speed.".into());
     }
-    let mut included = recognized.to_vec();
+    let mut included = recognized
+        .into_iter()
+        .filter(|&id| id != PHYSICAL_MASTERY || mastery)
+        .collect::<Vec<_>>();
+    if let Some(rank) = effects.rank {
+        included.extend(rank.applied_supports.iter().map(String::as_str));
+    }
     included.extend(additional.modeled_links.iter().map(String::as_str));
     note_sources(&mut r, supports, &included);
     r.sources.append(&mut additional.sources);
@@ -1626,10 +1628,73 @@ pub fn evaluate_actor_groups(b: &Value, options: minions::MinionOptions) -> Vec<
 mod tests {
     use super::*;
     #[test]
+    fn weapon_rank_support_accounting_uses_id_not_display_text() {
+        use crate::skill_resources::Support;
+        use crate::skill_system::{GearContext, Input, evaluate_group};
+        use serde_json::json;
+
+        let detail = json!({"state":"released", "tags":["physical"]});
+        let support = json!({"state":"released","effects":[{
+            "supportRules":{}, "always":["+1 to Level of Supported Physical Skills"]
+        }]});
+        let wrong_rule = json!({"state":"released","effects":[{
+            "supportRules":{}, "always":["Unverified gem rule"]
+        }]});
+        let weapon = json!({"slot":"main", "category":"Two Hand Maces", "catalog_base_units":true,
+            "properties":{"physical_damage_min":100,"physical_damage_max":200}});
+        let equipment = [weapon];
+        let passives = HitModifiers::default();
+        let projection = |name, exact| {
+            let links = [Support {
+                id: PHYSICAL_MASTERY,
+                name,
+                detail: Some(exact),
+            }];
+            evaluate_group(
+                "Metadata/Items/Gems/SkillGemSunder",
+                Input {
+                    detail: &detail,
+                    base: 20,
+                    equipment: GearContext::from_recorded(&equipment),
+                    links: Some(&links),
+                    passives: &passives,
+                },
+            )
+            .damage
+            .unwrap()
+        };
+        let english = projection("Physical Mastery", &support);
+        let translated = projection("Physische Meisterschaft", &support);
+        assert_eq!(translated.effective_level, 21);
+        assert_eq!(translated.parts[0].minimum, english.parts[0].minimum);
+        assert!(
+            translated
+                .sources
+                .iter()
+                .any(|source| source.starts_with("Physische Meisterschaft:"))
+        );
+        assert!(
+            !translated
+                .sources
+                .iter()
+                .any(|source| source.contains("Unmodeled linked support"))
+        );
+        let unverified = projection("Physical Mastery", &wrong_rule);
+        assert_eq!(unverified.effective_level, 20);
+        assert!(
+            unverified
+                .sources
+                .iter()
+                .any(|source| source.contains("Unmodeled linked support"))
+        );
+    }
+
+    #[test]
     fn area_support_uses_component_scope_not_the_whole_spell() {
         let rank = crate::skill_system::SkillRank {
             effective: 20,
             sources: Vec::new(),
+            applied_supports: Vec::new(),
         };
         let passives = HitModifiers::default();
         let plain = || DraftEffects {
@@ -1658,6 +1723,7 @@ mod tests {
         let rank = crate::skill_system::SkillRank {
             effective: 1,
             sources: Vec::new(),
+            applied_supports: Vec::new(),
         };
         let empty = HitModifiers::default();
         let base = draft_with_build_effects(

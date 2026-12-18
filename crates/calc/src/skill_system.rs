@@ -122,6 +122,9 @@ pub struct Input<'a> {
 pub struct SkillRank {
     pub effective: u64,
     pub sources: Vec<String>,
+    /// Exact linked support IDs that contributed to this rank. Presentation
+    /// strings are never used to decide whether a modifier has been applied.
+    pub(crate) applied_supports: Vec<String>,
 }
 
 #[derive(Debug)]
@@ -234,6 +237,7 @@ pub fn rank(input: &Input<'_>) -> SkillRank {
             return SkillRank {
                 effective: input.base,
                 sources: vec!["Ambiguous equipment slot; level modifiers not applied.".into()],
+                applied_supports: Vec::new(),
             };
         }
         let name = item["name"].as_str().unwrap_or("Equipped item");
@@ -262,6 +266,7 @@ pub fn rank(input: &Input<'_>) -> SkillRank {
         }
     }
     let mut seen = std::collections::BTreeSet::new();
+    let mut applied_supports = Vec::new();
     for link in input
         .links
         .into_iter()
@@ -270,12 +275,14 @@ pub fn rank(input: &Input<'_>) -> SkillRank {
     {
         if let Some(line) = mastery(link, has) {
             ext = ext.saturating_add(1);
+            applied_supports.push(link.id.to_owned());
             sources.push(line);
         }
     }
     SkillRank {
         effective: input.base.saturating_add(ext),
         sources,
+        applied_supports,
     }
 }
 
