@@ -169,11 +169,83 @@ fn item_spirit(v: &Value) -> Option<(u64, &'static str)> {
 use app_core::gear_diff::{Impact, Slot, compare_slot};
 
 fn impact(before: &Value, after: &Value, slot: &str) -> Result<Option<Impact>, String> {
-    compare_slot(before, after, Slot::try_from(slot)?)
+    compare_slot(
+        before,
+        after,
+        Slot::try_from(slot)?,
+        &crate::build_view::overview_release(),
+    )
 }
+type SkillValues<'a> = BTreeMap<(&'a str, &'a str, &'static str), (&'a str, f64, u8, bool)>;
+
+fn skill_values(reports: &[calc::damage::SkillReport]) -> SkillValues<'_> {
+    use calc::damage::{Basis, DpsKind, RateKind};
+    let mut values = BTreeMap::new();
+    for report in reports {
+        // An exact group ID must identify a single player report. A display name
+        // alone cannot establish identity or make two action quantities comparable.
+        if reports
+            .iter()
+            .filter(|r| r.group_id == report.group_id)
+            .count()
+            != 1
+        {
+            continue;
+        }
+        let id = report.group_id.as_str();
+        let name = report.name.as_str();
+        values.insert(
+            (id, "", "effective level"),
+            (name, report.effective_level as f64, 0, false),
+        );
+        for part in &report.parts {
+            let action = part.name.as_str();
+            if action.is_empty() || report.parts.iter().filter(|p| p.name == action).count() != 1 {
+                continue;
+            }
+            if let Some((kind, dps)) = part.dps_kind.zip(part.dps) {
+                let metric = match kind {
+                    DpsKind::Tooltip => "tooltip DPS",
+                    DpsKind::ScopedDamageOverTime => "damage/s while applied",
+                    DpsKind::BaseDamageOverTime => "base damage/s while applied",
+                    DpsKind::PerMinionAction => continue,
+                };
+                values.insert((id, action, metric), (name, dps, 2, false));
+            } else {
+                let (min_label, max_label) = match part.kind {
+                    Basis::Modeled => ("minimum hit", "maximum hit"),
+                    Basis::DraftSubtotal => (
+                        "minimum verified hit subtotal",
+                        "maximum verified hit subtotal",
+                    ),
+                    Basis::BaseReference => (
+                        "minimum base hit or contribution",
+                        "maximum base hit or contribution",
+                    ),
+                };
+                values.insert((id, action, min_label), (name, part.minimum, 2, false));
+                values.insert((id, action, max_label), (name, part.maximum, 2, false));
+            }
+            if part.rate_kind == Some(RateKind::CastsPerSecond)
+                && let Some((cost, rate)) = part.mana_per_use.zip(part.rate)
+            {
+                values.insert(
+                    (id, action, "held cast mana/s"),
+                    (name, cost * rate, 2, true),
+                );
+            }
+        }
+    }
+    values
+}
+
 fn append_impact(box_: &gtk::Box, v: &Impact) {
-    let [a, b] = &v.player;
-    let [x, y] = &v.resources;
+    let [a, b] = v.player.each_ref().map(|reports| skill_values(reports));
+    let skill_keys = a
+        .keys()
+        .chain(b.keys())
+        .copied()
+        .collect::<std::collections::BTreeSet<_>>();
     let grid = gtk::FlowBox::builder()
         .selection_mode(gtk::SelectionMode::None)
         .homogeneous(true)
@@ -182,74 +254,79 @@ fn append_impact(box_: &gtk::Box, v: &Impact) {
         .column_spacing(6)
         .row_spacing(6)
         .build();
-    for (title, p, q, digits, invert) in [
-        (
-            "Entangle effective level",
-            a.effective as f64,
-            b.effective as f64,
-            0,
-            false,
-        ),
-        ("Entangle Fissure tooltip DPS", a.dps, b.dps, 2, false),
-        (
-            "Entangle held cast mana/s",
-            a.mana_per_second,
-            b.mana_per_second,
-            2,
-            true,
-        ),
-        ("Maximum Mana", x.maximum_mana, y.maximum_mana, 0, false),
-        (
-            "Mana regen/s · lower bound",
-            x.mana_regen[0],
-            y.mana_regen[0],
-            1,
-            false,
-        ),
-        (
-            "Energy Shield · lower bound",
-            x.maximum_es[0],
-            y.maximum_es[0],
-            0,
-            false,
-        ),
-        (
-            "ES recharge/s · lower bound",
-            x.es_recharge[0],
-            y.es_recharge[0],
-            1,
-            false,
-        ),
-        ("Maximum Spirit", x.spirit_total, y.spirit_total, 0, false),
-        (
-            "Unreserved Spirit",
-            x.spirit_unreserved,
-            y.spirit_unreserved,
-            0,
-            false,
-        ),
-    ] {
-        let c = crate::vertical(4);
-        c.add_css_class("diff-item");
-        c.append(&styled_diff(title, "diff-muted"));
-        c.append(&styled_diff(
-            &format!("{p:.digits$} → {q:.digits$}"),
-            "diff-item-name",
+    for key @ (_, action, metric) in skill_keys {
+        let p = a.get(&key);
+        let q = b.get(&key);
+        let Some(&(name, _, digits, invert)) = p.or(q) else {
+            continue;
+        };
+        let title = [name, action, metric]
+            .into_iter()
+            .filter(|s| !s.is_empty())
+            .collect::<Vec<_>>()
+            .join(" ");
+        impact_value(
+            &grid,
+            &title,
+            p.map(|x| x.1),
+            q.map(|x| x.1),
+            digits,
+            invert,
+        );
+    }
+    if a.is_empty() && b.is_empty() {
+        box_.append(&styled_diff(
+            "No verified player skill result for this source.",
+            "diff-notice",
         ));
-        let d = q - p;
-        if d.abs() >= 0.5 * 10f64.powi(-(digits as i32)) {
-            c.append(&styled_diff(
-                &format!("{d:+.digits$}"),
-                if (d > 0.) ^ invert {
-                    "diff-up"
-                } else {
-                    "diff-down"
-                },
-            ));
-        } else {
-            c.append(&styled_diff("Unchanged", "diff-muted"));
+    }
+    match &v.resources {
+        [Ok(x), Ok(y)] => {
+            for (title, p, q, digits, invert) in [
+                ("Maximum Mana", x.maximum_mana, y.maximum_mana, 0, false),
+                (
+                    "Mana regen/s · lower bound",
+                    x.mana_regen[0],
+                    y.mana_regen[0],
+                    1,
+                    false,
+                ),
+                (
+                    "Energy Shield · lower bound",
+                    x.maximum_es[0],
+                    y.maximum_es[0],
+                    0,
+                    false,
+                ),
+                (
+                    "ES recharge/s · lower bound",
+                    x.es_recharge[0],
+                    y.es_recharge[0],
+                    1,
+                    false,
+                ),
+                ("Maximum Spirit", x.spirit_total, y.spirit_total, 0, false),
+                (
+                    "Unreserved Spirit",
+                    x.spirit_unreserved,
+                    y.spirit_unreserved,
+                    0,
+                    false,
+                ),
+            ] {
+                impact_value(&grid, title, Some(p), Some(q), digits, invert);
+            }
         }
-        grid.insert(&c, -1);
+        states => {
+            for (side, state) in ["Source", "After swap"].into_iter().zip(states) {
+                if let Err(e) = state {
+                    box_.append(&styled_diff(
+                        &format!("{side} resources unavailable: {e}"),
+                        "diff-notice",
+                    ));
+                }
+            }
+        }
     }
     box_.append(&grid);
     match &v.resistances {
@@ -286,7 +363,41 @@ fn append_impact(box_: &gtk::Box, v: &Impact) {
             "diff-notice",
         )),
     }
-    box_.append(&styled_diff("Only the selected slot changed; all other source gear, skills and passives stayed fixed. Presence, minion-only and low-life effects are not covered here.","diff-muted"));
+    box_.append(&styled_diff("Only the selected slot changed; all other source gear, skills and passives stayed fixed. Only verified player skill metrics are shown. Base values and partial subtotals are not full DPS; minion and triggered actions are not compared.","diff-muted"));
+}
+
+fn impact_value(
+    grid: &gtk::FlowBox,
+    title: &str,
+    p: Option<f64>,
+    q: Option<f64>,
+    digits: u8,
+    invert: bool,
+) {
+    let digits = usize::from(digits);
+    let c = crate::vertical(4);
+    c.add_css_class("diff-item");
+    c.append(&styled_diff(title, "diff-muted"));
+    let fmt = |v: Option<f64>| v.map_or_else(|| "Unavailable".into(), |n| format!("{n:.digits$}"));
+    c.append(&styled_diff(
+        &format!("{} → {}", fmt(p), fmt(q)),
+        "diff-item-name",
+    ));
+    if let Some(d) = p.zip(q).map(|(p, q)| q - p) {
+        if d.abs() >= 0.5 * 10f64.powi(-(digits as i32)) {
+            c.append(&styled_diff(
+                &format!("{d:+.digits$}"),
+                if (d > 0.) ^ invert {
+                    "diff-up"
+                } else {
+                    "diff-down"
+                },
+            ));
+        } else {
+            c.append(&styled_diff("Unchanged", "diff-muted"));
+        }
+    }
+    grid.insert(&c, -1);
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -1307,6 +1418,39 @@ mod tests {
                 .unwrap()
                 .set_active(true)
         };
+        let store = builds::Store::memory().unwrap();
+        let copy = store
+            .create("Edited native copy", "Witch", "Infernalist", true)
+            .unwrap();
+        let roll = store
+            .gear_options(&copy)
+            .unwrap()
+            .into_iter()
+            .find(|r| r.stat == "wand_mod_all_spell_damage_+%_final")
+            .unwrap();
+        let changed = store
+            .set_roll(&copy, &roll.slot, &roll.modifier, roll.field, 52)
+            .unwrap();
+        let one_slot = page_with_source(
+            &before,
+            &changed.model(calc::planned()),
+            Some(after.clone()),
+        );
+        find(one_slot.upcast_ref(), "diff-from")
+            .unwrap()
+            .downcast::<gtk::DropDown>()
+            .unwrap()
+            .set_selected(3);
+        find(one_slot.upcast_ref(), "diff-to")
+            .unwrap()
+            .downcast::<gtk::DropDown>()
+            .unwrap()
+            .set_selected(0);
+        assert!(has_label(
+            one_slot.upcast_ref(),
+            "Entangle Fissure tooltip DPS"
+        ));
+        assert!(has_label(one_slot.upcast_ref(), "Entangle effective level"));
         click("diff-slot-off");
         assert!(has_label(page, "Woe Bane"));
         assert!(has_label(page, "Displayed Spirit: 167"));
@@ -1370,10 +1514,22 @@ mod tests {
         assert!(impact(&capture, &edited, "main").is_err());
         assert!(impact(&base, &edited, "off").unwrap().is_none());
         let delta = impact(&base, &edited, "main").unwrap().unwrap();
-        assert!(delta.player[1].dps < delta.player[0].dps);
+        let dps = |reports: &[calc::damage::SkillReport]| {
+            reports
+                .iter()
+                .find(|r| r.name == "Entangle")
+                .unwrap()
+                .parts
+                .iter()
+                .find(|p| p.name == "Fissure")
+                .unwrap()
+                .dps
+                .unwrap()
+        };
+        assert!(dps(&delta.player[1]) < dps(&delta.player[0]));
         assert_eq!(
-            delta.resources[0].spirit_total,
-            delta.resources[1].spirit_total
+            delta.resources[0].as_ref().unwrap().spirit_total,
+            delta.resources[1].as_ref().unwrap().spirit_total
         );
     }
 
