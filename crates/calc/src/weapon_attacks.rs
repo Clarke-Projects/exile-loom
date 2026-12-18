@@ -627,7 +627,7 @@ mod tests {
                 .unwrap_err()
                 .contains("active set")
         );
-        assert!(skill(ActiveWeaponSet::II, &[main.clone()]).is_err());
+        assert!(skill(ActiveWeaponSet::II, std::slice::from_ref(&main)).is_err());
         let mut wrong_off = off.clone();
         wrong_off["category"] = json!("One Hand Maces");
         assert!(skill(ActiveWeaponSet::II, &[main.clone(), wrong_off]).is_err());
