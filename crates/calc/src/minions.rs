@@ -163,6 +163,7 @@ struct Mods {
     defence: defence::Modifiers,
     minion_levels: f64,
     inc: f64,
+    spell_inc: f64,
     if_hit: f64,
     attack: f64,
     cast: f64,
@@ -184,6 +185,7 @@ impl Default for Mods {
             defence: defence::Modifiers::default(),
             minion_levels: 0.,
             inc: 0.,
+            spell_inc: 0.,
             if_hit: 0.,
             attack: 0.,
             cast: 0.,
@@ -228,79 +230,62 @@ fn pct(line: &str, suffix: &str) -> Option<(f64, bool)> {
 }
 fn add(m: &mut Mods, code: &str, v: f64, label: &str, src: &str, o: MinionOptions) {
     m.defence.item(code, v, label, src, o.minions_in_presence);
-    let target = match code {
-        "minion_damage_+%" => &mut m.inc,
-        "minion_damage_+%_if_enemy_hit_recently" => &mut m.if_hit,
-        "minion_attack_speed_+%" => &mut m.attack,
-        "minion_cast_speed_+%" => &mut m.cast,
-        "minion_attack_and_cast_speed_+%" => {
-            m.attack += v;
+    let route =
+        crate::equipment_effects::route_minion(crate::equipment_effects::Owner::Wearer, code);
+    apply_routed(m, route, v, label, src, o);
+}
+
+fn apply_routed(
+    m: &mut Mods,
+    route: crate::equipment_effects::Route,
+    value: f64,
+    label: &str,
+    source: &str,
+    options: MinionOptions,
+) -> bool {
+    use crate::equipment_effects::{Condition, Kind, Route};
+    let Route::Apply { kind, when } = route else {
+        return false;
+    };
+    if when == Condition::InWearerPresence && !options.minions_in_presence {
+        return false;
+    }
+    let out = match kind {
+        Kind::Damage if when == Condition::WearerHitRecently => &mut m.if_hit,
+        Kind::Damage => &mut m.inc,
+        Kind::SpellDamage => &mut m.spell_inc,
+        Kind::PhysicalDamage => &mut m.typed_inc[0],
+        Kind::AttackSpeed => &mut m.attack,
+        Kind::CastSpeed => &mut m.cast,
+        Kind::AttackAndCastSpeed => {
+            m.attack += value;
             &mut m.cast
         }
-        "minion_skill_gem_level_+" => &mut m.minion_levels,
-        "minion_physical_damage_%_to_gain_as_cold" => &mut m.physical_gain[1],
-        "minion_critical_strike_chance_+%" => &mut m.crit,
-        "minion_critical_strike_multiplier_+" => &mut m.bonus,
-        "allies_in_presence_damage_+%" | "you_and_allies_in_presence_damage_+%"
-            if o.minions_in_presence =>
-        {
-            &mut m.inc
-        }
-        "allies_in_presence_attack_speed_+%" | "you_and_allies_in_presence_attack_speed_+%"
-            if o.minions_in_presence =>
-        {
-            &mut m.attack
-        }
-        "allies_in_presence_cast_speed_+%" | "you_and_allies_in_presence_cast_speed_+%"
-            if o.minions_in_presence =>
-        {
-            &mut m.cast
-        }
-        "allies_in_presence_critical_strike_chance_+%"
-        | "you_and_allies_in_presence_critical_strike_chance_+%"
-            if o.minions_in_presence =>
-        {
-            &mut m.crit
-        }
-        "allies_in_presence_critical_strike_multiplier_+"
-        | "you_and_allies_in_presence_critical_strike_multiplier_+"
-            if o.minions_in_presence =>
-        {
-            &mut m.bonus
-        }
-        _ => {
-            if let Some(code) = code.strip_prefix("player_and_minion_global_").or_else(|| {
-                o.minions_in_presence
-                    .then(|| code.strip_prefix("allies_in_presence_"))
-                    .flatten()
-            }) {
-                let is_attack = code.starts_with("attack_");
-                let rest = code.strip_prefix("attack_").unwrap_or(code);
-                if let Some((end, t)) = rest.split_once("_added_")
-                    && let Some(i) = t
-                        .strip_suffix("_damage")
-                        .and_then(|t| TYPES.iter().position(|x| *x == t))
-                    && matches!(end, "minimum" | "maximum")
-                {
-                    let group = if is_attack {
-                        &mut m.added_attack
-                    } else {
-                        &mut m.added_any
-                    };
-                    group[i][usize::from(end == "maximum")] += v;
-                    m.sources.push(format!("{src}: {label}"));
-                }
-            }
-            return;
+        Kind::CritChance => &mut m.crit,
+        Kind::CritBonus => &mut m.bonus,
+        Kind::MinionGemLevel => &mut m.minion_levels,
+        Kind::PhysicalAsCold => &mut m.physical_gain[1],
+        Kind::Added {
+            kind,
+            upper,
+            attacks_only,
+        } => {
+            let group = if attacks_only {
+                &mut m.added_attack
+            } else {
+                &mut m.added_any
+            };
+            &mut group[kind][usize::from(upper)]
         }
     };
-    *target += v;
-    let condition = if code == "minion_damage_+%_if_enemy_hit_recently" && !o.recent_player_hit {
+    *out += value;
+    let suffix = if when == Condition::WearerHitRecently && !options.recent_player_hit {
         " (conditional, not active)"
     } else {
         ""
     };
-    m.sources.push(format!("{src}: {label}{condition}"));
+    m.sources.push(format!("{source}: {label}{suffix}"));
+    true
 }
 fn passive(m: &mut Mods, raw: &str, src: &str, o: MinionOptions) {
     let line = raw.replace('’', "'");
@@ -514,7 +499,11 @@ fn hit(
             })
             / 100.;
         let f = (1.
-            + (m.inc + if o.recent_player_hit { m.if_hit } else { 0. } + m.typed_inc[i]) / 100.)
+            + (m.inc
+                + if attack { 0. } else { m.spell_inc }
+                + if o.recent_player_hit { m.if_hit } else { 0. }
+                + m.typed_inc[i])
+                / 100.)
             .max(0.)
             * more
             * m.type_more[i];
@@ -948,6 +937,84 @@ mod tests {
         assert_eq!([h.minimum, h.maximum], [lo, hi]);
         assert_eq!(h.average.map(|x| decimal(x, 2)), average);
     }
+    #[test]
+    fn exact_minion_recipient_routes_owned_stats_without_wearer_leakage() {
+        use crate::equipment_effects::{Owner, Route, Unavailable, route_minion};
+        use serde_json::json;
+        let curve = json!([100., 200.]);
+        let options = MinionOptions::default();
+        let stats = [
+            ("damage_+%", 10.),
+            ("spell_damage_+%", 40.),
+            ("physical_damage_+%", 50.),
+            ("base_cast_speed_+%", 24.),
+            ("base_critical_strike_multiplier_+", 25.),
+        ];
+        let project = |owner| {
+            let mut mods = Mods::default();
+            for (code, value) in stats {
+                let routed = route_minion(owner, code);
+                assert_eq!(
+                    apply_routed(&mut mods, routed, value, code, "Exact fixture", options),
+                    owner == Owner::Minion
+                );
+            }
+            mods
+        };
+        let before = project(Owner::Wearer);
+        let inside = project(Owner::Minion);
+        let after = project(Owner::Wearer);
+        for (main, attack, expected) in [
+            ("physical", true, (160., 320., Some(270.))),
+            ("cold", false, (150., 300., Some(253.125))),
+        ] {
+            let h = hit(&curve, &before, options, main, Some(10.), attack).unwrap();
+            assert_eq!((h.minimum, h.maximum, h.average), (100., 200., Some(165.)));
+            let h = hit(&curve, &inside, options, main, Some(10.), attack).unwrap();
+            assert_eq!((h.minimum, h.maximum, h.average), expected);
+            assert_eq!(h.crit_bonus, Some(125.));
+            let h = hit(&curve, &after, options, main, Some(10.), attack).unwrap();
+            assert_eq!((h.minimum, h.maximum, h.average), (100., 200., Some(165.)));
+        }
+        assert_eq!(
+            (inside.attack, inside.cast, inside.minion_levels),
+            (0., 24., 0.)
+        );
+        assert_eq!(inside.sources.len(), stats.len());
+        // Conditions and nested grant/rank data cannot be silently re-scoped by
+        // applying the existing wearer parser to an already minion-owned stat.
+        for (code, why) in [
+            ("base_maximum_mana", Unavailable::ActorResource),
+            ("base_spirit_from_equipment", Unavailable::ActorResource),
+            ("spell_skill_gem_level_+", Unavailable::PlayerGemRank),
+            ("minion_skill_gem_level_+", Unavailable::PlayerGemRank),
+            (
+                "minion_damage_+%_if_enemy_hit_recently",
+                Unavailable::UnverifiedEffect,
+            ),
+            (
+                "wand_mod_all_spell_damage_+%_final",
+                Unavailable::UnverifiedEffect,
+            ),
+            ("unreviewed_stat", Unavailable::UnverifiedEffect),
+        ] {
+            let route = route_minion(Owner::Minion, code);
+            assert_eq!(route, Route::Unavailable(why));
+            let mut omitted = Mods::default();
+            assert!(!apply_routed(
+                &mut omitted,
+                route,
+                901.,
+                code,
+                "Exact fixture",
+                options
+            ));
+            assert!(omitted.sources.is_empty());
+            let h = hit(&curve, &omitted, options, "physical", Some(10.), true).unwrap();
+            assert_eq!((h.minimum, h.maximum, h.average), (100., 200., Some(165.)));
+        }
+    }
+
     #[test]
     fn exact_canonical_browser_basic_and_magus() {
         let r = evaluate(&crate::planned(), MinionOptions::default()).unwrap();

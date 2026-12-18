@@ -405,6 +405,7 @@ pub mod ailments;
 
 pub mod draft_sheet;
 pub mod energy_shield;
+pub mod equipment_effects;
 
 pub mod target_hit;
 

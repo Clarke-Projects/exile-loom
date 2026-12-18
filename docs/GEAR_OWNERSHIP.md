@@ -19,3 +19,29 @@ The official tree pin `73854d1d3484e99dac5a4f82f3b6e0ab9ee45c18` supplies keysto
 | Reservation, granted and instilled effects, conditional effects | **Open**: resolve independent provenance, characterize behavior from source and in-game/PoB evidence, and reject unsupported recipients instead of inventing results. |
 
 The redirect remains **disabled**. The report explicitly identifies it as unmodeled, not as a verified partial transfer.
+
+## Checked recipient-effect projection
+
+The ordinary minion damage paths (normalized native groups, exact bound Spectre
+and legacy recorded minions) now consume one typed recipient router. For
+wearer-owned equipment it recognizes only the same proven explicit minion,
+shared global and wearer-Presence modifiers; a wearer-controlled condition is
+not reused for an already-minion-owned modifier. Source traces remain tied to
+the original code and item.
+
+The same arithmetic has a neutral owned-minion fixture: base 100–200, base
+10% crit, +10% generic damage, +40% spell damage, +50% physical damage,
++24% cast speed and +25 Crit Damage Bonus. It checks physical basic attack
+160–320 (270 crit-weighted mean), cold spell 150–300 (253.125 mean), and
+restoration to 100–200 (165 mean) with ordinary wearer ownership. Cast speed
+does not become attack speed. This is a recipient arithmetic test, not a
+claim that the UI applied an amulet transfer.
+
+Exact item stat IDs are applied directly; the router does not construct
+minion-prefixed codes or infer ownership. Recipient Mana, Life and Spirit
+are not projected by the hit calculation. Player gem-rank properties are
+not transferred into a minion-action rank. Direct item skills/instills
+are separate evidence and cannot enter the numeric stat route. Unknown
+condition/local/rank/resource projections are explicitly unavailable, not
+zero-valued verified modifiers. No new player/minion totals are shown for
+Necromantic Talisman until an entire checked transfer is possible.
