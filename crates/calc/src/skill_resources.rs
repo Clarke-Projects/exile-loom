@@ -39,6 +39,7 @@ pub struct Report {
     pub unavailable_cost: Vec<String>,
     pub unavailable_reservation: Vec<String>,
     pub sources: Vec<String>,
+    pub isolated_ward_addition: Option<crate::ward_cost::WardAddition>,
 }
 
 #[derive(Default)]
@@ -263,6 +264,7 @@ fn mana_flask_charge_cost(effect: &Value) -> Option<u16> {
 pub fn evaluate(detail: &Value, level: Option<u64>, links: Option<&[Support<'_>]>) -> Report {
     let mut report = Report::default();
     let mods = support_mods(&mut report, links);
+    report.isolated_ward_addition = crate::ward_cost::isolated_addition(detail, level, links);
     let key = level
         .filter(|x| (1..=40).contains(x))
         .map(|l| l.to_string());

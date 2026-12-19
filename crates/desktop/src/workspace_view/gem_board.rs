@@ -353,7 +353,10 @@ fn summary(
             }
             let prefers_catalog = result.prefers_catalog();
             let coverage = result.coverage();
-            let projected = result.catalog;
+            let mut projected = result.catalog;
+            if shown_level.is_none() {
+                projected.resources.isolated_ward_addition = None;
+            }
             if shown_level.is_some() {
                 ui::curse_evidence(&panel, &skill, projected.rank.effective);
                 remnant_rank = links_verified.then_some(projected.rank.effective);
@@ -719,10 +722,19 @@ fn skill_numbers(
     }
     if ward_supplied {
         let scope = note(
-            "Runic Ward is separate from Mana and Spirit. Base action costs only; extra spends, cost modifiers, recovery and ability to cast are not calculated. Zero base cost does not prove a free action.",
+            "Runic Ward is separate from Mana and Spirit. Base action costs only; total cost, recovery and ability to cast are not calculated. Zero base cost does not prove a free action.",
         );
         scope.set_widget_name(&format!("draft-gem-ward-scope-{index}"));
         source.append(&scope);
+    }
+    if let Some(ward) = &resources.isolated_ward_addition {
+        let projection = note(&format!(
+            "{} · +{} Runic Ward/use from {} ({}% of {} Life and {} Mana, rounded separately). Linked base costs only · PoB v0.26.0; excludes character modifiers.",
+            ward.action, ward.extra, ward.support, ward.percent, ward.life, ward.mana
+        ));
+        projection.set_widget_name(&format!("draft-gem-ward-addition-{index}"));
+        source.append(&projection);
+        displayed = true;
     }
     for (topic, excluded) in [
         ("Cost effects not included", &resources.unavailable_cost),
@@ -3838,6 +3850,66 @@ mod tests {
                 .unwrap();
             assert!(unavailable.text().contains("active set"));
         }
+    }
+
+    #[test]
+    #[ignore = "requires a local GTK display"]
+    fn native_isolated_linked_ward_only_reports_one_legal_direct_action() {
+        gtk::init().unwrap();
+        let release = catalog::default_release();
+        let store = Rc::new(Store::memory().unwrap());
+        let build = store.create("Ward link QA", "Witch", "", false).unwrap();
+        let ctrl = Controller::open(&build, &release, store, Rc::new(|_| {})).unwrap();
+        let skill = "Metadata/Items/Gem/SkillGemFireball";
+        let support = "Metadata/Items/Gems/SupportGemRunicExtraction";
+        ctrl.edit(|w, c| {
+            w.level = Some(90);
+            w.place_skill(0, skill, c)?;
+            w.set_planned_gem_level(0, None, c)?;
+            w.loadout = w.loadout.add_support(0, support, c)?;
+            Ok(())
+        })
+        .unwrap();
+        let unknown_level = gem_board(ctrl.clone());
+        assert!(find(unknown_level.upcast_ref(), "draft-gem-ward-addition-0").is_none());
+        ctrl.edit(|w, c| w.set_planned_gem_level(0, Some(20), c))
+            .unwrap();
+        let view = gem_board(ctrl.clone());
+        let addition = find(view.upcast_ref(), "draft-gem-ward-addition-0")
+            .unwrap()
+            .downcast::<gtk::Label>()
+            .unwrap();
+        assert!(
+            addition
+                .text()
+                .contains("Fireball · +21 Runic Ward/use from Runic Extraction")
+        );
+        let frozen = "Metadata/Items/Gems/SupportGemScouringFlame";
+        ctrl.edit(|w, c| {
+            w.loadout = w.loadout.add_support(0, frozen, c)?;
+            Ok(())
+        })
+        .unwrap();
+        let view = gem_board(ctrl);
+        assert!(find(view.upcast_ref(), "draft-gem-ward-addition-0").is_none());
+
+        // Real two-action gem: the on-hit child is not an eligible parent.
+        let catalog = Catalog::new(&release);
+        let invalid = "Metadata/Items/Gem/SkillGemAncestralCry";
+        let skill = catalog.skill_detail(invalid).unwrap();
+        let detail = catalog.support_detail(support).unwrap();
+        let report = calc::skill_resources::evaluate(
+            &skill,
+            Some(20),
+            Some(&[calc::skill_resources::Support {
+                id: support,
+                name: "Runic Extraction",
+                detail: Some(&detail),
+            }]),
+        );
+        assert!(report.isolated_ward_addition.is_none());
+        let view = skill_numbers(0, &skill, 20, &report);
+        assert!(find(view.upcast_ref(), "draft-gem-ward-addition-0").is_none());
     }
 
     #[test]

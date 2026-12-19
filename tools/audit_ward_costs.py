@@ -119,6 +119,23 @@ def check(catalog: Path, repoe: Path, pob: Path) -> dict[str, Any]:
                         "pob_rank_rows_verified": ranks_checked,
                         "rank_20": ranks.get("20"), "static_base_only": static,
                     })
+    # Positive/negative identities used to distinguish an evidenced link
+    # from a merely similar display name or a paid child of the wrong owner.
+    for gem_id, action, required, prohibited, cost in (
+        ("Metadata/Items/Gems/SkillGemTriskelionCascade", "TriskelionCascadePlayer",
+         "EmpowersOtherSkill", "IndeterminateEmpowermentAmount", {"Ward": 155}),
+        ("Metadata/Items/Gem/SkillGemAncestralCry", "AncestralCryPlayer",
+         "EmpowersOtherSkill", "IndeterminateEmpowermentAmount", {"Mana": 44}),
+        ("Metadata/Items/Gem/SkillGemFireball", "FireballPlayer",
+         "Hit", "Triggered", {"Mana": 104}),
+    ):
+        assert action in gems[gem_id]["grants_skills"]
+        fixture = skills[action]
+        flags = fixture["active_skill"]["types"]
+        assert required in flags and prohibited not in flags
+        assert fixture["per_level"]["20"]["costs"] == cost
+    assert "IndeterminateEmpowermentAmount" in skills["RainOfBladesPlayer"]["active_skill"]["types"]
+    assert "EmpowersOtherSkill" not in skills["EntanglePlayer"]["active_skill"]["types"]
     assert observed_golden == RANK_GOLDENS
     assert missing_actions == POB_MISSING_ACTIONS
     assert sum(entry["rank_rows"] for entry in inventory) == 960
