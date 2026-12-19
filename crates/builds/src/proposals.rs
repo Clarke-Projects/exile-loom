@@ -1097,6 +1097,68 @@ mod tests {
     }
 
     #[test]
+    fn native_planned_gems_use_the_existing_revision_checked_workspace_transaction() {
+        let (store, db) = temp_store("v11-planned-gem-fixture");
+        let release = release();
+        let cat = drafts::Catalog::new(&release);
+        let build = store.create("Gem fixture", "Ranger", "", false).unwrap();
+        let other = store.create("Gem fixture", "Ranger", "", false).unwrap();
+        let mut next = drafts::Workspace::default();
+        const ENTANGLE: &str = "Metadata/Items/Gem/SkillGemEntangle";
+        const PLUNGE: &str = "Metadata/Items/Gems/SkillGemBladePlunge";
+        const HEFT: &str = "Metadata/Items/Gem/SupportGemHeft";
+
+        next.place_skill(0, ENTANGLE, &cat).unwrap();
+        next.set_planned_gem_level(0, Some(5), &cat).unwrap();
+        next.loadout = next.loadout.add_support(0, HEFT, &cat).unwrap();
+        assert!(
+            !next
+                .loadout
+                .validate(&cat)
+                .unwrap()
+                .iter()
+                .any(|d| d.group == 0 && d.support == HEFT)
+        );
+        assert!(next.place_skill(1, ENTANGLE, &cat).is_err());
+        assert!(next.loadout.add_support(0, HEFT, &cat).is_err());
+        next.place_skill(1, PLUNGE, &cat).unwrap();
+        assert_eq!(next.loadout.groups()[1].level(), Some(5));
+        assert!(next.set_planned_gem_level(1, Some(4), &cat).is_err());
+
+        let write = |expected| {
+            let tx = rusqlite::Transaction::new_unchecked(
+                &store.db,
+                rusqlite::TransactionBehavior::Immediate,
+            )
+            .unwrap();
+            let saved =
+                store.save_build_edit_on(&tx, build.id, Some((&next, expected)), None, &release)?;
+            tx.commit()?;
+            Ok::<_, Box<dyn std::error::Error>>(saved)
+        };
+        assert_eq!(write(0).unwrap(), (Some(1), None));
+        assert!(write(0).is_err());
+        drop(store);
+
+        let reopened = Store::open(&db).unwrap();
+        let (rev, saved) = reopened
+            .load_workspace(build.id, &release)
+            .unwrap()
+            .unwrap();
+        assert_eq!(rev, 1);
+        assert_eq!(saved.to_json(), next.to_json());
+        assert!(reopened.load_route(build.id).unwrap().is_none());
+        assert!(
+            reopened
+                .load_workspace(other.id, &release)
+                .unwrap()
+                .is_none()
+        );
+        drop(reopened);
+        fs::remove_dir_all(db.parent().unwrap()).unwrap();
+    }
+
+    #[test]
     fn late_route_failure_rolls_back_mixed_edit_and_new_build() {
         let (store, db) = temp_store("late-route-write");
         let release = release();
