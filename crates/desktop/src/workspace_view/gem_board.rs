@@ -667,13 +667,22 @@ fn skill_numbers(
     let key = level.to_string();
     let mut displayed = false;
     let mut caption_used = false;
+    let mut ward_supplied = false;
     for action in &resources.actions {
         displayed = true;
         list.append(&label(&action.name));
         let display_cost_summary = !caption_used;
         for cost in &action.costs {
             let text = resource_cost_label(cost);
-            if display_cost_summary {
+            if matches!(cost.key.as_str(), "Ward" | "WardPerMinute" | "WardPercent") {
+                ward_supplied = true;
+                let caption = note(&format!("{} · {text}", action.name));
+                if !caption_used {
+                    caption.set_widget_name(&format!("draft-gem-base-cost-{index}"));
+                    caption_used = true;
+                }
+                source.append(&caption);
+            } else if display_cost_summary {
                 // Both upfront Mana and Mana/min belong to one channelled
                 // action. Neither unit should be hidden in the expander.
                 let caption = note(&text);
@@ -707,6 +716,13 @@ fn skill_numbers(
             }
             list.append(&note("Not counted as active automatically."));
         }
+    }
+    if ward_supplied {
+        let scope = note(
+            "Runic Ward is separate from Mana and Spirit. Base action costs only; extra spends, cost modifiers, recovery and ability to cast are not calculated. Zero base cost does not prove a free action.",
+        );
+        scope.set_widget_name(&format!("draft-gem-ward-scope-{index}"));
+        source.append(&scope);
     }
     for (topic, excluded) in [
         ("Cost effects not included", &resources.unavailable_cost),
@@ -894,6 +910,8 @@ fn resource_cost_label(cost: &calc::skill_resources::Cost) -> String {
     let p = if percent { "%" } else { "" };
     if rate {
         format!("Base cost: {value}{p} {unit}/min ({:.2}{p}/s)", value / 60.)
+    } else if key == "Ward" {
+        format!("Base cost: {value} Runic Ward/use")
     } else {
         format!("Base cost: {value}{p} {unit}")
     }
@@ -3819,6 +3837,79 @@ mod tests {
                 .downcast::<gtk::Label>()
                 .unwrap();
             assert!(unavailable.text().contains("active set"));
+        }
+    }
+
+    #[test]
+    #[ignore = "requires a local GTK display"]
+    fn native_ward_cost_keeps_exact_owner_rate_and_spend_separate() {
+        gtk::init().unwrap();
+        let release = catalog::default_release();
+        let catalog = Catalog::new(&release);
+        fn labels(w: &gtk::Widget, output: &mut Vec<String>) {
+            if let Some(expander) = w.downcast_ref::<gtk::Expander>()
+                && let Some(content) = expander.child()
+            {
+                labels(&content, output);
+                return;
+            }
+            if let Some(l) = w.downcast_ref::<gtk::Label>() {
+                output.push(l.text().into());
+            }
+            let mut child = w.first_child();
+            while let Some(next) = child {
+                child = next.next_sibling();
+                labels(&next, output);
+            }
+        }
+        for (skill, expected) in [
+            ("Skyfall", vec!["135 Runic Ward/use"]),
+            (
+                "RunicReprieve",
+                vec!["780 Runic Ward/min (13.00/s)", "Requires at least 20%"],
+            ),
+            (
+                "RainOfBlades",
+                vec!["59 Runic Ward/use", "27 Runic Ward/use"],
+            ),
+            (
+                "HollowShell",
+                vec!["13 Runic Ward/use", "Pulse spends 100%"],
+            ),
+            (
+                "AnimusSplinters",
+                vec![
+                    "0 Runic Ward/use",
+                    "Zero base cost does not prove a free action",
+                ],
+            ),
+        ] {
+            let id = format!("Metadata/Items/Gems/SkillGem{skill}");
+            let detail = catalog.skill_detail(&id).unwrap();
+            let report = calc::skill_resources::evaluate(&detail, Some(20), Some(&[]));
+            let view = skill_numbers(0, &detail, 20, &report);
+            assert!(find(view.upcast_ref(), "draft-gem-ward-scope-0").is_some());
+            let mut shown = vec![];
+            labels(view.upcast_ref(), &mut shown);
+            for wanted in expected {
+                assert!(
+                    shown.iter().any(|text| text.contains(wanted)),
+                    "{skill}: {shown:?}"
+                );
+            }
+            for action in &report.actions {
+                for cost in action
+                    .costs
+                    .iter()
+                    .filter(|cost| cost.key.starts_with("Ward"))
+                {
+                    assert!(
+                        shown.iter().any(|text| text
+                            == &format!("{} · {}", action.name, resource_cost_label(cost)))
+                    );
+                    assert!(cost.mana_with_supports.is_none());
+                }
+            }
         }
     }
 
