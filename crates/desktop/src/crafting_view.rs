@@ -150,6 +150,24 @@ fn rarity_color(rarity: Rarity) -> &'static str {
 }
 /// Drag-icon texture from a pinned catalog art binding. Mirrors the
 /// catalog_art scope validation so arbitrary paths are never opened.
+/// (prefixes, suffixes, unclassified) for an item's explicits against the
+/// pool's full affix set — display only; never a mechanics claim.
+fn side_counts(pool: &Pool, item: &Item) -> (usize, usize, usize) {
+    let all = pool
+        .all_affixes()
+        .map(|a| (a.id.as_str(), a.side))
+        .collect::<std::collections::BTreeMap<_, _>>();
+    let mut c = (0usize, 0usize, 0usize);
+    for row in &item.explicits {
+        match all.get(row.id.as_str()).copied() {
+            Some(bench::Side::Prefix) => c.0 += 1,
+            Some(bench::Side::Suffix) => c.1 += 1,
+            _ => c.2 += 1,
+        }
+    }
+    c
+}
+
 fn orb_texture(binding: &str, size: i32) -> Option<gtk::gdk::Texture> {
     let rel = crate::catalog_art::relative_path(binding)?;
     // asset_root() applies the same DEMON_CATALOG_ART_DIR override and
@@ -739,22 +757,50 @@ impl View {
             return;
         };
         self.update_item_card(Some(pool), Some(item));
-        let names = pool
-            .natural_affixes()
-            .map(|a| (&a.id, &a.text))
+        // Side and title resolve against EVERY pool affix, not only the
+        // positively eligible ones: recorded or crafted affixes that are
+        // currently ineligible still have a native side and text, and the
+        // owner review of 2026-12-19 asked for exactly those added
+        // prefixes/suffixes to be visible in this info window.
+        let all_affixes = pool
+            .all_affixes()
+            .map(|a| (a.id.as_str(), (a.text.as_str(), a.side)))
             .collect::<std::collections::BTreeMap<_, _>>();
+        let last_added = self
+            .recipe
+            .borrow()
+            .as_ref()
+            .and_then(|r| r.steps.last())
+            .and_then(|s| s.added.as_ref())
+            .map(|a| a.id.clone());
         for row in &item.explicits {
-            let title = names.get(&row.id).map(|s| s.as_str()).unwrap_or(&row.id);
             let selected = self.selected_removal.borrow().as_deref() == Some(row.id.as_str());
-            self.existing_list.append(&label(&format!(
-                "{title} · exact values {:?}{}",
-                row.rolls,
+            let added = last_added.as_deref() == Some(row.id.as_str());
+            let marks = format!(
+                "{}{}",
                 if selected && self.supports_removal() {
                     " · selected removal"
                 } else {
                     ""
-                }
-            )));
+                },
+                if added { " · added by last orb" } else { "" }
+            );
+            match all_affixes.get(row.id.as_str()).copied() {
+                Some((text, bench::Side::Prefix)) => self.existing_list.append(&label(&format!(
+                    "Prefix · {text} · exact values {:?}{marks}",
+                    row.rolls
+                ))),
+                Some((text, bench::Side::Suffix)) => self.existing_list.append(&label(&format!(
+                    "Suffix · {text} · exact values {:?}{marks}",
+                    row.rolls
+                ))),
+                // Not in this base's pool at all: show the raw id honestly
+                // instead of guessing a side.
+                _ => self.existing_list.append(&label(&format!(
+                    "{} · exact values {:?} · side unknown — not in this base's pool{marks}",
+                    row.id, row.rolls
+                ))),
+            }
         }
         self.selection.set_text(&format!(
             "{} · ilvl {} · {:?} · {} existing explicit{}",
@@ -821,19 +867,17 @@ impl View {
         };
         let mut counts = [0usize; 2];
         for row in &item.explicits {
-            if let Some(known) = pool.natural_affixes().find(|f| f.id == row.id) {
-                let i = if known.side == bench::Side::Prefix {
-                    0
-                } else {
-                    1
-                };
+            // Same all-affix resolution as the list rows: an ineligible but
+            // pool-known affix still counts toward its native side.
+            if let Some((_, side)) = all_affixes.get(row.id.as_str()).copied() {
+                let i = if side == bench::Side::Prefix { 0 } else { 1 };
                 counts[i] += 1;
             }
         }
         match checked {
             Ok(p) => {
                 let next = if self.supports_removal() && !p.removal {
-                    " · choose a recorded modifier on the left first".into()
+                    " · choose a recorded modifier on the right first".into()
                 } else if p.withheld > 0 {
                     format!(" · {} unknown repeat branches withheld", p.withheld)
                 } else {
@@ -1198,7 +1242,7 @@ impl View {
         if let Some(entry) = rows.iter().find(|r| r.name == pool.base_name)
             && let Ok(detail) = serde_json::from_str::<serde_json::Value>(&entry.detail)
             && let Some(art) = detail["art"].as_str()
-            && let Some(pic) = crate::catalog_art::picture_scaled(art, &pool.base_name, 88, 88)
+            && let Some(pic) = crate::catalog_art::picture_scaled(art, &pool.base_name, 72, 72)
         {
             self.card_art.append(&pic);
         }
@@ -1222,13 +1266,22 @@ impl View {
         } else {
             format!(" · {}", flags.join(" · "))
         };
+        let (pre, suf, unk) = side_counts(pool, item);
+        let sides = if item.explicits.is_empty() {
+            String::new()
+        } else if unk == 0 {
+            format!(" ({pre}P / {suf}S)")
+        } else {
+            format!(" ({pre}P / {suf}S / {unk} unclassified)")
+        };
         self.card_meta.set_text(&format!(
-            "ilvl {} · {:?} · {} explicit{}{}",
+            "ilvl {} · {:?} · {} explicit{}{}{}",
             item.item_level,
             item.rarity,
             item.explicits.len(),
             if item.explicits.len() == 1 { "" } else { "s" },
-            flags
+            flags,
+            sides
         ));
         self.card_hint.set_text(
             "Drop a currency orb here to use it, or click a tile to inspect its outcomes.",
@@ -1362,27 +1415,27 @@ fn new_view(release: &Path) -> (gtk::Box, Rc<View>) {
     card.set_hexpand(true);
     let card_art = vertical(0);
     card_art.set_valign(gtk::Align::Center);
-    let card_text = vertical(5);
+    let card_text = vertical(4);
     card_text.set_valign(gtk::Align::Center);
-    // Bounded text column: keeps the centered art+text group compact inside
-    // the wide ring centre; the hint wraps to two lines instead of stretching
-    // the body to its natural one-line width.
-    card_text.set_width_request(280);
+    // Narrow tall item slot (stash reference): the bounded text column
+    // keeps art + title + meta + hint stacked inside the 1x2 slot beside
+    // the shelves instead of stretching a wide ring centre.
+    card_text.set_width_request(140);
     let card_title = label("");
     card_title.add_css_class("title-2");
     card_title.set_wrap(true);
     card_title.set_xalign(0.5);
-    card_title.set_max_width_chars(24);
+    card_title.set_max_width_chars(16);
     let card_meta = label("");
     card_meta.add_css_class("dim-label");
     card_meta.set_wrap(true);
     card_meta.set_xalign(0.5);
-    card_meta.set_max_width_chars(34);
+    card_meta.set_max_width_chars(20);
     let card_hint = label("");
     card_hint.add_css_class("dim-label");
     card_hint.set_wrap(true);
     card_hint.set_xalign(0.5);
-    card_hint.set_max_width_chars(40);
+    card_hint.set_max_width_chars(22);
     card_text.append(&card_title);
     card_text.append(&card_meta);
     card_text.append(&card_hint);
@@ -1391,7 +1444,7 @@ fn new_view(release: &Path) -> (gtk::Box, Rc<View>) {
     // place it at the start, no matter the halign).
     let card_center = gtk::CenterBox::new();
     card_center.set_hexpand(true);
-    let card_body = gtk::Box::new(gtk::Orientation::Horizontal, 14);
+    let card_body = gtk::Box::new(gtk::Orientation::Vertical, 6);
     card_body.set_valign(gtk::Align::Center);
     card_body.append(&card_art);
     card_body.append(&card_text);
@@ -1418,24 +1471,24 @@ fn new_view(release: &Path) -> (gtk::Box, Rc<View>) {
     let corrupt = gtk::CheckButton::with_label("Corrupted");
     let mirror = gtk::CheckButton::with_label("Mirrored");
     let special = gtk::CheckButton::with_label("Special / unverified state");
-    // Currency ring around the item card, stash-screen style: Regal centers
-    // above the card, working orbs down the left, the rules-only hazard
-    // column down the right. Rule-backed orbs are draggable; hazard orbs
-    // stay click-to-inspect.
+    // Currency shelves beside the item slot, PoE2 currency-stash style
+    // (owner reference 2026-12-19): uniform recessed slot cells in two
+    // shelves, the item card in a tall 1x2 slot right of them. Rule-backed
+    // orbs are draggable; hazard orbs stay click-to-inspect.
     let ring = gtk::Grid::new();
     ring.set_widget_name("craft-currency-tiles");
-    ring.set_column_spacing(10);
-    ring.set_row_spacing(10);
+    ring.set_column_spacing(6);
+    ring.set_row_spacing(6);
     ring.set_margin_top(2);
     ring.set_hexpand(true);
-    ring.attach(&card, 1, 1, 3, 3);
+    ring.attach(&card, 5, 0, 1, 2);
     // Item state panel, vertical on the right: level, rarity, state flags
     // and the scratch-file actions stack top-to-bottom instead of crowding
     // a horizontal strip under the shelves.
     let stats_panel = vertical(8);
     stats_panel.set_widget_name("craft-stats-panel");
     stats_panel.add_css_class("craft-stats-panel");
-    stats_panel.set_width_request(200);
+    stats_panel.set_width_request(180);
     stats_panel.set_valign(gtk::Align::Start);
     let stats_heading = label("Item state");
     stats_heading.add_css_class("title-4");
@@ -1602,7 +1655,9 @@ fn new_view(release: &Path) -> (gtk::Box, Rc<View>) {
     // A wide workbench keeps the two editors side-by-side; narrow
     // windows stack them once both measured minima cannot fit. A single
     // workbench viewport keeps all controls reachable even when stacked.
-    let layout = crate::overview_layout::Layout::columns(&left, &right, 890, 38);
+    // Owner review 2026-12-19: the scrollable stats pane (existing exact
+    // affixes) belongs on the RIGHT — outcomes left, stats right.
+    let layout = crate::overview_layout::Layout::columns(&right, &left, 890, 38);
     layout.set_widget_name("craft-workbench-columns");
     let viewport = scrolled(&layout);
     viewport.set_widget_name("craft-workbench-viewport");
@@ -1930,9 +1985,9 @@ fn new_view(release: &Path) -> (gtk::Box, Rc<View>) {
         css.load_from_data(
             ".craft-drop-ok { outline: 3px solid #57e389; outline-offset: 2px; }\n\
              .craft-drop-bad { outline: 3px solid #ff7b72; outline-offset: 2px; }\n\
-             #craft-item-card { background: rgba(255,255,255,0.045); border: 1px solid rgba(255,255,255,0.13); border-radius: 14px; padding: 14px 16px; }\n\
+             #craft-item-card { background: #171a28; border: 1px solid #4a4470; border-radius: 6px; box-shadow: inset 0 2px 8px rgba(15,12,36,0.65); padding: 10px 8px; }\n\
              .craft-stats-panel { background: rgba(255,255,255,0.03); border: 1px solid rgba(255,255,255,0.08); border-radius: 10px; padding: 10px 12px; }\n\
-             #craft-currency-tiles button { min-width: 104px; min-height: 86px; padding: 7px 6px; border-radius: 12px; }\n\
+             #craft-currency-tiles { background: linear-gradient(180deg, #241e17, #1b1611); border: 2px solid #6d5a3a; outline: 1px solid #453a26; outline-offset: 2px; border-radius: 10px; padding: 12px; }\n#craft-currency-tiles button.craft-slot { background: #14161d; border: 1px solid #57482f; border-radius: 5px; box-shadow: inset 0 2px 6px rgba(0,0,0,0.55); min-width: 80px; min-height: 80px; padding: 4px 3px; }\n#craft-currency-tiles button.craft-slot:hover { border-color: #8a744c; }\n\
              #craft-currency-tiles button.suggested-action { outline: 2px solid #57e389; outline-offset: -2px; }\n\
              .craft-feedback-success { border-left: 3px solid #57e389; padding: 4px 8px; background-color: alpha(#57e389, 0.12); }
 \
@@ -1961,23 +2016,26 @@ fn new_view(release: &Path) -> (gtk::Box, Rc<View>) {
     v.refresh();
     (root, v)
 }
-/// Builds one shelf tile per planner currency and attaches it to its ring
-/// slot: top row (0-2), left column (3-5), right hazard column (6-8). Art,
-/// names and descriptions come from the pinned catalog; hazard orbs stay
-/// click-to-inspect only.
+/// Builds one shelf tile per planner currency and attaches it to its
+/// stash-shelf slot: rule orbs on the top shelf (idx 0-4), hazard orbs on
+/// the bottom shelf (idx 5-8). Art, names and descriptions come from the
+/// pinned catalog; hazard orbs stay click-to-inspect only.
 fn build_tiles(v: &Rc<View>, ring: &gtk::Grid) {
-    // Ring slot per TILES idx: symmetric 4+1+4 — Regal (idx 1) centers
-    // above the card, left column 0/2/3/4, right hazard-side column 5-8.
+    // Stash-shelf slots per TILES idx (owner reference 2026-12-19): a
+    // uniform 5-wide shelf of recessed cells — rule-backed orbs on the top
+    // shelf (idx 0-4), hazard orbs on the bottom shelf (idx 5-8; the empty
+    // tenth cell keeps the stash-like irregular edge). The item card fills
+    // the tall 1x2 slot right of the shelves (attached in new_view).
     const RING_POS: [(i32, i32); 9] = [
         (0, 0),
+        (1, 0),
         (2, 0),
-        (0, 1),
-        (0, 2),
-        (0, 3),
+        (3, 0),
         (4, 0),
-        (4, 1),
-        (4, 2),
-        (4, 3),
+        (0, 1),
+        (1, 1),
+        (2, 1),
+        (3, 1),
     ];
     for spec in TILES {
         let detail = catalog::search(&v.release, Module::Bases, spec.full)
@@ -2012,14 +2070,15 @@ fn build_tiles(v: &Rc<View>, ring: &gtk::Grid) {
         };
         let tile = gtk::Button::new();
         tile.set_widget_name(&format!("craft-tile-{}", spec.idx));
+        tile.add_css_class("craft-slot");
         tile.set_tooltip_text(Some(&tip));
         tile.set_hexpand(false);
         tile.set_halign(gtk::Align::Center);
         tile.set_valign(gtk::Align::Center);
-        let col = vertical(5);
+        let col = vertical(4);
         match art
             .as_deref()
-            .and_then(|a| crate::catalog_art::picture_scaled(a, spec.full, 50, 50))
+            .and_then(|a| crate::catalog_art::picture_scaled(a, spec.full, 58, 58))
         {
             Some(pic) => col.append(&pic),
             None => {
@@ -2029,6 +2088,7 @@ fn build_tiles(v: &Rc<View>, ring: &gtk::Grid) {
             }
         }
         let name = label(spec.label);
+        name.add_css_class("dim-label");
         col.append(&name);
         tile.set_child(Some(&col));
         {
@@ -2103,6 +2163,73 @@ mod gtk_tests {
     }
     #[test]
     #[ignore = "requires a local GTK display"]
+    fn native_craft_info_window_labels_added_affix_side() {
+        gtk::init().unwrap();
+        let (root, view) = new_view(&catalog::default_release());
+        let win = gtk::Window::builder()
+            .child(&root)
+            .default_width(1180)
+            .default_height(800)
+            .build();
+        crate::build_view::install_theme(&win);
+        win.present();
+        // Owner review 2026-12-19: the info window must label every affix
+        // with its native side and mark the one added by the last orb.
+        view.item_level.set_value(84.);
+        view.rarity.set_selected(2); // Normal.
+        view.op.set_selected(2); // Transmutation.
+        view.load_button.emit_clicked();
+        wait_for(|| view.item.borrow().is_some() && view.cached.borrow().is_some());
+        view.result_query.set_text("mod:MoreSpellDamageOnWeapon8");
+        view.result_query.emit_by_name::<()>("search-changed", &[]);
+        let row = view
+            .candidates
+            .row_at_index(0)
+            .expect("known allowed more-spell modifier");
+        view.candidates.select_row(Some(&row));
+        view.use_max.emit_clicked();
+        view.apply.emit_clicked();
+        wait_for(|| view.existing_list.row_at_index(0).is_some());
+        let added_id = "mod:MoreSpellDamageOnWeapon8";
+        let (expected_side, expected_sides) = {
+            let pool = view.pool.borrow();
+            let pool = pool.as_ref().expect("pool loaded");
+            let affix = pool
+                .all_affixes()
+                .find(|a| a.id == added_id)
+                .expect("transmuted affix is in the pool");
+            if affix.side == bench::Side::Prefix {
+                ("Prefix ·", "(1P / 0S)")
+            } else {
+                ("Suffix ·", "(0P / 1S)")
+            }
+        };
+        let text = view
+            .existing_list
+            .row_at_index(0)
+            .expect("info window lists the affix")
+            .child()
+            .and_then(|w| w.downcast::<gtk::Label>().ok())
+            .map(|l| l.text())
+            .unwrap_or_default();
+        assert!(
+            text.starts_with(expected_side),
+            "row lacks the native side label: {text:?}"
+        );
+        assert!(
+            text.contains("added by last orb"),
+            "row lacks the added-by-last-orb mark: {text:?}"
+        );
+        let meta = view.card_meta.text();
+        assert!(
+            meta.contains("1 explicit") && meta.contains(expected_sides),
+            "card meta lacks side counts: {meta:?}"
+        );
+        win.close();
+    }
+
+    #[test]
+    #[ignore = "requires a local GTK display"]
     fn native_craft_workbench_keeps_both_panes_inside_viewport() {
         gtk::init().unwrap();
         for (width, height) in [(1500, 1000), (1076, 766), (810, 720)] {
@@ -2129,11 +2256,13 @@ mod gtk_tests {
                 );
             }
             if width == 810 {
-                assert!(bb.y() >= ab.y() + ab.height(), "narrow panes stack");
+                // Stats pane (a = craft-existing-pane) stacks BELOW the
+                // outcomes pane after the 2026-12-19 right-side placement.
+                assert!(ab.y() >= bb.y() + bb.height(), "narrow panes stack");
             } else {
                 assert!(
-                    bb.x() >= ab.x() + ab.width(),
-                    "wide panes are separate columns"
+                    ab.x() >= bb.x() + bb.width(),
+                    "stats pane sits right of outcomes"
                 );
             }
             win.close();

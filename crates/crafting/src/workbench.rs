@@ -624,6 +624,13 @@ impl Pool {
             .filter(|v| v.eligible == Eligibility::Positive)
             .map(|v| &v.affix)
     }
+    /// Every pool affix regardless of eligibility. Display lookups (side,
+    /// title) must resolve recorded or crafted affixes that are currently
+    /// ineligible for new additions; eligibility never changes an affix's
+    /// native side or text.
+    pub fn all_affixes(&self) -> impl Iterator<Item = &Affix> {
+        self.entries.values().map(|v| &v.affix)
+    }
 }
 fn roll_valid(rows: &Option<Vec<RollBound>>, values: &[i64]) -> bool {
     rows.as_ref().is_some_and(|a| {
