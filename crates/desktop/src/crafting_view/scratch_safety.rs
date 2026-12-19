@@ -261,7 +261,8 @@ impl View {
                 );
             }
         }
-        feedback(&self.status, Feedback::Success, &self.status.text());
+        // The replacement succeeded; the selected operation still has its own
+        // independent status, including a refusal on the newly loaded item.
         self.keep_baseline();
     }
 }

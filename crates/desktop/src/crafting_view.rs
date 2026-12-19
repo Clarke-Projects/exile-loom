@@ -2261,7 +2261,7 @@ mod gtk_tests {
         assert!(view.history.borrow().is_empty());
         assert!(view.redo_stack.borrow().is_empty());
         assert!(view.base_feedback.has_css_class("craft-feedback-success"));
-        assert!(view.status.has_css_class("craft-feedback-success"));
+        assert!(!view.status.has_css_class("craft-feedback-success"));
         win.close();
     }
 
@@ -2638,11 +2638,21 @@ mod gtk_tests {
         view.review_cancel.emit_clicked();
         assert_eq!(view.recipe_document().unwrap(), doc);
         assert_eq!(view.history.borrow().len(), history_before);
+        view.op.set_selected(1); // Select Regal, as in the actual file-chooser repro.
         view.open_recipe(view.start_request().unwrap(), good.clone());
         wait_for(|| !view.reloading.get() && view.review_bar.is_visible());
         view.confirm_replacement();
         assert_eq!(view.recipe_document().unwrap(), doc);
         assert!(view.change.text().contains("Replayed 2 exact steps"));
+        assert!(view.base_feedback.text().contains("Opened checked recipe"));
+        assert!(view.base_feedback.has_css_class("craft-feedback-success"));
+        assert!(!view.base_feedback.has_css_class("craft-feedback-refused"));
+        assert_eq!(view.op.selected(), 1, "Regal is still selected");
+        assert!(view.status.text().starts_with("Operation blocked:"));
+        assert!(view.status.text().contains("Requires Magic; selected Rare"));
+        assert!(view.status.has_css_class("craft-feedback-refused"));
+        assert!(!view.status.has_css_class("craft-feedback-success"));
+        assert!(!view.apply.is_sensitive());
 
         let (another_view, another) = new_view(&catalog::default_release());
         assert!(another.item.borrow().is_none());
