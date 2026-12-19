@@ -4,7 +4,7 @@ use super::*;
 struct Pending {
     source: String,
     next: String,
-    targets: Option<BTreeSet<String>>,
+    targets: Option<BTreeMap<String, BTreeSet<&'static str>>>,
 }
 
 fn review_text(name: &'static str) -> (gtk::TextView, gtk::ScrolledWindow) {
@@ -47,6 +47,12 @@ pub(super) fn mount(
     let status = label("Preview a change first. The filter draft has not been edited.");
     status.set_widget_name("build-filter-overlay-status");
     page.append(&status);
+    let (reasons, reason_area) = review_text("Build target reasons");
+    reasons.set_wrap_mode(gtk::WrapMode::WordChar);
+    reason_area.set_vexpand(false);
+    reason_area.set_min_content_height(72);
+    page.append(&label("Why these bases"));
+    page.append(&reason_area);
     let (before, left) = review_text("Current managed block");
     let (after, right) = review_text("Proposed managed block");
     page.append(&label("Current managed block"));
@@ -64,15 +70,27 @@ pub(super) fn mount(
         Rc::new(move |removal: bool| {
             staged.borrow_mut().take();
             confirm.set_sensitive(false);
+            reasons.buffer().set_text("");
             before.buffer().set_text("");
             after.buffer().set_text("");
             let src = source();
             let result = (|| {
                 let (bom, old, rest) = split_overlay(&src)?;
                 before.buffer().set_text(old.unwrap_or("(none)"));
-                let bases = (!removal).then(|| targets(&active.borrow(), &names));
+                let bases = (!removal).then(|| target_slots(&active.borrow(), &names));
                 let next = match &bases {
-                    Some(bases) => derive(&src, bases)?,
+                    Some(bases) => {
+                        let description = bases
+                            .iter()
+                            .map(|(name, slots)| {
+                                let slots = slots.iter().copied().collect::<Vec<_>>().join(", ");
+                                format!("{name} · {slots}: exact base in the active build")
+                            })
+                            .collect::<Vec<_>>()
+                            .join("\n");
+                        reasons.buffer().set_text(&description);
+                        derive(&src, &bases.keys().cloned().collect())?
+                    }
                     None if old.is_some() => format!("{bom}{rest}"),
                     None => return Err("There is no managed build overlay to remove."),
                 };
@@ -130,9 +148,9 @@ pub(super) fn mount(
         };
         button.set_sensitive(false);
         if source() != pending.source
-            || pending
-                .targets
-                .is_some_and(|targets_before| targets(&active.borrow(), &names) != targets_before)
+            || pending.targets.is_some_and(|targets_before| {
+                target_slots(&active.borrow(), &names) != targets_before
+            })
         {
             status.set_text("The draft or build targets changed. Preview again before applying.");
             return;
