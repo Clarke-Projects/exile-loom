@@ -13,6 +13,9 @@ use std::rc::Rc;
 use std::sync::mpsc::{self, TryRecvError};
 use std::time::Duration;
 
+mod scratch_safety;
+use scratch_safety::{Feedback, Prepared, Request, Review, feedback};
+
 #[derive(Clone)]
 enum ResultRow {
     Allowed(Affix),
@@ -184,6 +187,10 @@ struct View {
     base_choices: gtk::DropDown,
     load_button: gtk::Button,
     base_feedback: gtk::Label,
+    review: Review,
+    review_bar: gtk::Box,
+    review_note: gtk::Label,
+    review_cancel: gtk::Button,
     corrupt: gtk::CheckButton,
     mirror: gtk::CheckButton,
     special: gtk::CheckButton,
@@ -218,6 +225,7 @@ struct View {
 }
 impl View {
     fn checkpoint(&self, before: Item) {
+        self.scratch_changed();
         let frame = ScratchFrame {
             item: before,
             recipe: self.recipe.borrow().clone(),
@@ -287,143 +295,85 @@ impl View {
         if !names.is_empty() {
             self.base_choices.set_selected(0);
         } else if !self.reloading.get() {
-            self.base_feedback.set_text(
-                &error
-                    .map(|e| format!("Base search failed: {e}"))
-                    .unwrap_or_else(|| "No eligible ordinary bases match this search.".into()),
-            );
+            let message = error
+                .map(|e| format!("Base search failed: {e}"))
+                .unwrap_or_else(|| "No eligible ordinary bases match this search.".into());
+            feedback(&self.base_feedback, Feedback::Refused, &message);
         }
         self.load_button
             .set_sensitive(!self.reloading.get() && !names.is_empty());
     }
     fn pick_pool(self: &Rc<Self>) {
-        if self.reloading.replace(true) {
-            self.base_feedback
-                .set_text("A scratch item is already loading.");
+        let Some(request) = self.start_request() else {
+            feedback(
+                &self.base_feedback,
+                Feedback::Busy,
+                "A scratch item is already loading.",
+            );
             return;
-        }
+        };
         let Some(row) = self
             .bases
             .borrow()
             .get(self.base_choices.selected() as usize)
             .cloned()
         else {
-            self.reloading.set(false);
-            self.base_feedback
-                .set_text("Choose an eligible ordinary base first.");
+            feedback(
+                &self.base_feedback,
+                Feedback::Refused,
+                "Choose an eligible ordinary base first.",
+            );
             self.load_button.set_sensitive(false);
             return;
         };
-        let path = self.release.clone();
-        let id = row.id;
-        self.base_feedback
-            .set_text(&format!("Opening scratch item: {}…", row.name));
-        self.load_button.set_sensitive(false);
-        self.status
-            .set_text("Verifying native dataset and loading affix records…");
-        let (sender, recv) = mpsc::channel();
-        std::thread::spawn(move || {
-            let _ = sender.send(Pool::load(&path, &id).map_err(|e| e.to_string()));
-        });
-        let weak = Rc::downgrade(self);
-        gtk::glib::timeout_add_local(Duration::from_millis(40), move || {
-            let Some(v) = weak.upgrade() else {
-                return gtk::glib::ControlFlow::Break;
-            };
-            match recv.try_recv() {
-                Ok(Ok(new)) => {
-                    v.reloading.set(false);
-                    v.load_button.set_sensitive(!v.bases.borrow().is_empty());
-                    let name = new.base_name.clone();
-                    v.new_item(new);
-                    v.base_feedback.set_text(&format!(
-                        "Opened scratch item: {name}. Equipment was not changed."
-                    ));
-                }
-                Ok(Err(e)) => {
-                    v.reloading.set(false);
-                    v.load_button.set_sensitive(!v.bases.borrow().is_empty());
-                    v.status.set_text(&e);
-                    v.base_feedback
-                        .set_text(&format!("Scratch item not opened: {e}"));
-                }
-                Err(TryRecvError::Disconnected) => {
-                    v.reloading.set(false);
-                    v.load_button.set_sensitive(!v.bases.borrow().is_empty());
-                    v.base_feedback
-                        .set_text("Scratch item not opened: worker stopped.");
-                    v.status
-                        .set_text("Native crafting worker stopped before loading the pool.");
-                }
-                Err(TryRecvError::Empty) => return gtk::glib::ControlFlow::Continue,
-            }
-            gtk::glib::ControlFlow::Break
-        });
-    }
-    fn new_item(&self, pool: Pool) {
-        let r = self.rarity();
-        let selected = Item::ordinary(
-            &pool.base_id,
+        let release = self.release.clone();
+        let item = Item::ordinary(
+            &row.id,
             self.item_level.value_as_int() as u16,
-            r,
+            self.rarity(),
             Vec::new(),
         );
+        feedback(
+            &self.base_feedback,
+            Feedback::Busy,
+            &format!("Opening scratch item: {}…", row.name),
+        );
+        self.load_replacement(
+            request,
+            "Verifying native dataset and loading affix records…",
+            move || {
+                let pool = Pool::load(&release, &row.id).map_err(|e| e.to_string())?;
+                Ok(Prepared::Base(pool, item))
+            },
+        );
+    }
+
+    fn new_item(&self, pool: Pool, item: Item) {
         self.reset_history();
         self.selected_removal.take();
         self.change
             .set_text("New isolated scratch item; no existing affixes recorded.");
         self.pool.replace(Some(pool));
-        self.item.replace(Some(selected));
+        self.item.replace(Some(item));
         self.sync_controls_from_item();
         self.rebuild_existing_picker();
         self.refresh();
     }
-    fn load_saved(self: &Rc<Self>, path: PathBuf) {
-        if self.reloading.replace(true) {
-            return;
-        }
+
+    fn load_saved(self: &Rc<Self>, request: Request, path: PathBuf) {
         let release = self.release.clone();
-        let (sender, recv) = mpsc::channel();
-        std::thread::spawn(move || {
-            let item =
-                bench::portable::read(&path).and_then(|v| bench::portable::validate(&v, &release));
-            let _ = sender.send(item.map_err(|e| e.to_string()));
-        });
-        self.load_button.set_sensitive(false);
-        self.status
-            .set_text("Verifying saved item against its native pool…");
-        let weak = Rc::downgrade(self);
-        gtk::glib::timeout_add_local(Duration::from_millis(40), move || {
-            let Some(v) = weak.upgrade() else {
-                return gtk::glib::ControlFlow::Break;
-            };
-            let result = match recv.try_recv() {
-                Ok(r) => r,
-                Err(TryRecvError::Disconnected) => {
-                    Err("Saved-item worker did not finish.".to_owned())
-                }
-                Err(TryRecvError::Empty) => return gtk::glib::ControlFlow::Continue,
-            };
-            v.reloading.set(false);
-            v.load_button.set_sensitive(true);
-            match result {
-                Ok((item, pool)) => {
-                    v.reset_history();
-                    v.selected_removal.take();
-                    v.change.set_text("Restored exact ordinary rolls from a saved item. No build or game gear changed.");
-                    v.pool.replace(Some(pool));
-                    v.item.replace(Some(item));
-                    v.sync_controls_from_item();
-                    v.rebuild_existing_picker();
-                    v.refresh();
-                }
-                Err(e) => v.status.set_text(&format!(
-                    "Saved item not opened: {e}. Scratch was left unchanged."
-                )),
-            }
-            gtk::glib::ControlFlow::Break
-        });
+        self.load_replacement(
+            request,
+            "Verifying saved item against its native pool…",
+            move || {
+                let (item, pool) = bench::portable::read(&path)
+                    .and_then(|v| bench::portable::validate(&v, &release))
+                    .map_err(|e| e.to_string())?;
+                Ok(Prepared::Saved(pool, item))
+            },
+        );
     }
+
     fn save_scratch(self: &Rc<Self>, parent: Option<&gtk::Window>) {
         if self.reloading.get() {
             return;
@@ -439,10 +389,14 @@ impl View {
         let v = match result {
             Ok(v) => v,
             Err(e) => {
-                self.status.set_text(&e);
+                feedback(&self.status, Feedback::Refused, &e);
                 return;
             }
         };
+        let Some(saved) = self.item.borrow().clone() else {
+            return;
+        };
+        let revision = self.scratch_revision();
         let dialog = gtk::FileDialog::builder()
             .title("Save exact scratch item as a new file")
             .initial_name("demon-magus-item.json")
@@ -456,14 +410,17 @@ impl View {
                 return;
             };
             let Some(path) = file.path() else {
-                view.status.set_text("Choose a local file.");
+                feedback(&view.status, Feedback::Refused, "Choose a local file.");
                 return;
             };
             match bench::portable::write_new(&path, &v) {
-                Ok(()) => view
-                    .status
-                    .set_text("Saved an exact scratch item; nothing equipped."),
-                Err(e) => view.status.set_text(&format!(
+                Ok(()) => {
+                    if revision == view.scratch_revision() {
+                        view.keep_item_baseline(saved);
+                    }
+                    feedback(&view.status, Feedback::Success, "Saved an exact scratch item; nothing equipped.");
+                }
+                Err(e) => feedback(&view.status, Feedback::Refused, &format!(
                     "Item not saved: {e}. Use a new filename; existing files are not overwritten."
                 )),
             }
@@ -488,10 +445,11 @@ impl View {
         let doc = match self.recipe_document() {
             Ok(doc) => doc,
             Err(e) => {
-                self.status.set_text(&e);
+                feedback(&self.status, Feedback::Refused, &e);
                 return;
             }
         };
+        let revision = self.scratch_revision();
         let dialog = gtk::FileDialog::builder()
             .title("Save checked ordinary recipe")
             .initial_name("exile-loom-recipe.json")
@@ -501,61 +459,41 @@ impl View {
             let Some(view) = weak.upgrade() else { return };
             let Ok(file) = out else { return };
             let Some(path) = file.path() else {
-                view.status.set_text("Choose a local file.");
+                feedback(&view.status, Feedback::Refused, "Choose a local file.");
                 return;
             };
             match bench::portable::write_new(&path, &doc) {
-                Ok(()) => view
-                    .status
-                    .set_text("Saved an exact replayable recipe; nothing equipped."),
-                Err(e) => view.status.set_text(&format!(
-                    "Recipe not saved: {e}. Existing files are not overwritten."
-                )),
+                Ok(()) => {
+                    if revision == view.scratch_revision() {
+                        view.keep_baseline();
+                    }
+                    feedback(
+                        &view.status,
+                        Feedback::Success,
+                        "Saved an exact replayable recipe; nothing equipped.",
+                    );
+                }
+                Err(e) => feedback(
+                    &view.status,
+                    Feedback::Refused,
+                    &format!("Recipe not saved: {e}. Existing files are not overwritten."),
+                ),
             }
         });
     }
 
-    fn open_recipe(self: &Rc<Self>, path: PathBuf) {
-        if self.reloading.replace(true) {
-            return;
-        }
+    fn open_recipe(self: &Rc<Self>, request: Request, path: PathBuf) {
         let release = self.release.clone();
-        let (sender, recv) = mpsc::channel();
-        std::thread::spawn(move || {
-            let result = bench::portable::read(&path)
-                .and_then(|v| bench::recipe::validate(&v, &release))
-                .map_err(|e| e.to_string());
-            let _ = sender.send(result);
-        });
-        self.load_button.set_sensitive(false);
-        self.save_recipe_button.set_sensitive(false);
-        self.status
-            .set_text("Replaying each checked recipe step on a separate scratch copy…");
-        let weak = Rc::downgrade(self);
-        gtk::glib::timeout_add_local(Duration::from_millis(40), move || {
-            let Some(v) = weak.upgrade() else {
-                return gtk::glib::ControlFlow::Break;
-            };
-            let result = match recv.try_recv() {
-                Ok(r) => r,
-                Err(TryRecvError::Disconnected) => Err("Recipe worker did not finish.".to_owned()),
-                Err(TryRecvError::Empty) => return gtk::glib::ControlFlow::Continue,
-            };
-            v.reloading.set(false);
-            v.load_button.set_sensitive(!v.bases.borrow().is_empty());
-            v.save_recipe_button
-                .set_sensitive(v.recipe.borrow().is_some());
-            match result {
-                Ok(replayed) => v.restore_recipe(replayed),
-                Err(e) => {
-                    v.sync_controls_from_item();
-                    v.status.set_text(&format!(
-                        "Recipe not opened: {e}. Scratch was left unchanged."
-                    ));
-                }
-            }
-            gtk::glib::ControlFlow::Break
-        });
+        self.load_replacement(
+            request,
+            "Replaying each checked recipe step on a separate scratch copy…",
+            move || {
+                let checked = bench::portable::read(&path)
+                    .and_then(|v| bench::recipe::validate(&v, &release))
+                    .map_err(|e| e.to_string())?;
+                Ok(Prepared::Recipe(Box::new(checked)))
+            },
+        );
     }
     fn restore_recipe(&self, mut replayed: bench::recipe::Replayed) {
         let Some(final_item) = replayed.frames.pop() else {
@@ -710,7 +648,7 @@ impl View {
         let vals = match Self::rolls(&self.manual_fields) {
             Ok(v) => v,
             Err(e) => {
-                self.status.set_text(e);
+                feedback(&self.status, Feedback::Refused, e);
                 return;
             }
         };
@@ -746,7 +684,7 @@ impl View {
                 self.log_history(&logged);
                 self.refresh();
             }
-            Err(e) => self.status.set_text(&e.to_string()),
+            Err(e) => feedback(&self.status, Feedback::Refused, &e.to_string()),
         }
     }
     fn remove_existing(&self) {
@@ -773,6 +711,7 @@ impl View {
         self.refresh();
     }
     fn refresh(&self) {
+        feedback(&self.status, Feedback::Ready, "");
         clear(&self.existing_list);
         self.remove.set_sensitive(false);
         self.choose_remove.set_sensitive(false);
@@ -913,7 +852,11 @@ impl View {
             }
             Err(e) => {
                 self.cached.take();
-                self.status.set_text(&format!("Operation blocked: {e}"));
+                feedback(
+                    &self.status,
+                    Feedback::Refused,
+                    &format!("Operation blocked: {e}"),
+                );
                 self.status_detail.set_text("");
             }
         }
@@ -1121,7 +1064,7 @@ impl View {
             let values = match Self::rolls(&self.input_fields) {
                 Ok(v) => v,
                 Err(e) => {
-                    self.status.set_text(e);
+                    feedback(&self.status, Feedback::Refused, e);
                     return;
                 }
             };
@@ -1205,7 +1148,7 @@ impl View {
                 }
                 self.refresh();
             }
-            Err(e) => self.status.set_text(&e.to_string()),
+            Err(e) => feedback(&self.status, Feedback::Refused, &e.to_string()),
         }
     }
     fn apply_op_index(&self, idx: u32) {
@@ -1331,6 +1274,7 @@ impl View {
             self.redo_stack.borrow_mut().push(next);
             return;
         };
+        self.scratch_changed();
         self.history.borrow_mut().push(ScratchFrame {
             item: current,
             recipe: self.recipe.take(),
@@ -1348,6 +1292,7 @@ impl View {
         }
         let prev = self.history.borrow_mut().pop();
         if let Some(prev) = prev {
+            self.scratch_changed();
             let current = self.item.borrow().clone();
             if let Some(current) = current {
                 self.redo_stack.borrow_mut().push(ScratchFrame {
@@ -1390,6 +1335,24 @@ fn new_view(release: &Path) -> (gtk::Box, Rc<View>) {
     let base_feedback = label("");
     base_feedback.set_widget_name("craft-base-action-status");
     root.append(&base_feedback);
+    let review_bar = vertical(4);
+    review_bar.set_widget_name("craft-replacement-review");
+    review_bar.add_css_class("craft-feedback-refused");
+    let review_note = label("");
+    review_note.set_wrap(true);
+    let review_actions = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+    let review_cancel = gtk::Button::with_label("Cancel");
+    review_cancel.set_widget_name("craft-replacement-cancel");
+    let review_apply = gtk::Button::with_label("Replace scratch");
+    review_apply.set_widget_name("craft-replacement-confirm");
+    review_apply.add_css_class("destructive-action");
+    review_actions.append(&review_cancel);
+    review_actions.append(&review_apply);
+    review_bar.append(&review_note);
+    review_bar.append(&review_actions);
+    review_bar.set_visible(false);
+    root.append(&review_bar);
+
     // Item card: the drop target and the centrepiece of the currency ring.
     // Art, rarity color and state come from the pinned catalog only; nothing
     // here asserts game mechanics.
@@ -1673,6 +1636,10 @@ fn new_view(release: &Path) -> (gtk::Box, Rc<View>) {
         base_choices,
         load_button,
         base_feedback,
+        review: Review::default(),
+        review_bar,
+        review_note,
+        review_cancel,
         corrupt,
         mirror,
         special,
@@ -1714,6 +1681,25 @@ fn new_view(release: &Path) -> (gtk::Box, Rc<View>) {
                 }
             });
         }};
+    }
+    bind!(v.review_cancel, connect_clicked, |v: &Rc<View>, _| v
+        .cancel_replacement());
+    bind!(review_apply, connect_clicked, |v: &Rc<View>, _| v
+        .confirm_replacement());
+    {
+        let weak = Rc::downgrade(&v);
+        let keys = gtk::EventControllerKey::new();
+        keys.connect_key_pressed(move |_, key, _, _| {
+            if key == gtk::gdk::Key::Escape
+                && let Some(view) = weak.upgrade()
+                && view.review_bar.is_visible()
+            {
+                view.cancel_replacement();
+                return gtk::glib::Propagation::Stop;
+            }
+            gtk::glib::Propagation::Proceed
+        });
+        root.add_controller(keys);
     }
     bind!(
         filter,
@@ -1778,6 +1764,10 @@ fn new_view(release: &Path) -> (gtk::Box, Rc<View>) {
     {
         let w = Rc::downgrade(&v);
         load_saved.connect_clicked(move |b| {
+            let Some(view) = w.upgrade() else { return };
+            let Some(request) = view.start_request() else {
+                return;
+            };
             let parent = b.root().and_then(|r| r.downcast::<gtk::Window>().ok());
             let dialog = gtk::FileDialog::builder()
                 .title("Open a saved exact scratch item")
@@ -1794,9 +1784,9 @@ fn new_view(release: &Path) -> (gtk::Box, Rc<View>) {
                         return;
                     };
                     if let Some(path) = file.path() {
-                        v.load_saved(path);
+                        v.load_saved(request, path);
                     } else {
-                        v.status.set_text("Choose a local file.");
+                        feedback(&v.status, Feedback::Refused, "Choose a local file.");
                     }
                 },
             );
@@ -1814,6 +1804,10 @@ fn new_view(release: &Path) -> (gtk::Box, Rc<View>) {
     {
         let weak = Rc::downgrade(&v);
         open_recipe.connect_clicked(move |b| {
+            let Some(view) = weak.upgrade() else { return };
+            let Some(request) = view.start_request() else {
+                return;
+            };
             let parent = b.root().and_then(|r| r.downcast::<gtk::Window>().ok());
             let dialog = gtk::FileDialog::builder()
                 .title("Open a checked ordinary recipe")
@@ -1826,9 +1820,9 @@ fn new_view(release: &Path) -> (gtk::Box, Rc<View>) {
                     let Some(v) = weak.upgrade() else { return };
                     let Ok(file) = result else { return };
                     if let Some(path) = file.path() {
-                        v.open_recipe(path);
+                        v.open_recipe(request, path);
                     } else {
-                        v.status.set_text("Choose a local recipe file.");
+                        feedback(&v.status, Feedback::Refused, "Choose a local recipe file.");
                     }
                 },
             );
@@ -1940,6 +1934,12 @@ fn new_view(release: &Path) -> (gtk::Box, Rc<View>) {
              .craft-stats-panel { background: rgba(255,255,255,0.03); border: 1px solid rgba(255,255,255,0.08); border-radius: 10px; padding: 10px 12px; }\n\
              #craft-currency-tiles button { min-width: 104px; min-height: 86px; padding: 7px 6px; border-radius: 12px; }\n\
              #craft-currency-tiles button.suggested-action { outline: 2px solid #57e389; outline-offset: -2px; }\n\
+             .craft-feedback-success { border-left: 3px solid #57e389; padding: 4px 8px; background-color: alpha(#57e389, 0.12); }
+\
+             .craft-feedback-refused { border-left: 3px solid #ffbe6f; padding: 4px 8px; background-color: alpha(#ffbe6f, 0.13); }
+\
+             .craft-feedback-busy { border-left: 3px solid #62a0ea; padding: 4px 8px; }
+\
              #craft-status-detail { font-size: smaller; }\n\
              #craft-candidates row { padding: 4px 8px; }\n",
         );
@@ -2179,6 +2179,94 @@ mod gtk_tests {
 
     #[test]
     #[ignore = "requires a local GTK display"]
+    fn native_craft_inline_replacement_cancel_stale_and_confirm() {
+        gtk::init().unwrap();
+        let (root, view) = new_view(&catalog::default_release());
+        let win = gtk::Window::builder()
+            .child(&root)
+            .default_width(1180)
+            .default_height(800)
+            .build();
+        crate::build_view::install_theme(&win);
+        win.present();
+        view.load_button.emit_clicked();
+        wait_for(|| !view.reloading.get() && view.item.borrow().is_some());
+        assert!(view.base_feedback.has_css_class("craft-feedback-success"));
+        view.item_level.set_value(89.);
+        let before = view.item.borrow().clone();
+        let undo_before = view.history.borrow().len();
+        assert_eq!(undo_before, 1);
+        view.find("Gibberish base that cannot exist");
+        assert!(!view.load_button.is_sensitive());
+        assert!(view.base_feedback.has_css_class("craft-feedback-refused"));
+        view.find("Clasped Sceptre");
+        assert!(view.load_button.is_sensitive());
+        assert_eq!(
+            *view.item.borrow(),
+            before,
+            "selecting a base is not opening one"
+        );
+        let clicks = |name| {
+            let widgets = widgets(root.upcast_ref());
+            widgets
+                .into_iter()
+                .find(|widget| widget.widget_name() == name)
+                .unwrap()
+                .downcast::<gtk::Button>()
+                .unwrap()
+                .emit_clicked();
+        };
+        let open = || {
+            view.load_button.emit_clicked();
+            wait_for(|| !view.reloading.get() && view.review_bar.is_visible());
+        };
+        open();
+        assert!(view.review_note.text().contains("Clasped Sceptre"));
+        assert_eq!(*view.item.borrow(), before);
+        assert!(
+            view.review_cancel.has_focus(),
+            "Cancel is the safe keyboard target"
+        );
+        clicks("craft-replacement-cancel");
+        assert!(!view.review_bar.is_visible());
+        assert_eq!(*view.item.borrow(), before);
+        assert_eq!(view.history.borrow().len(), undo_before);
+
+        open();
+        view.item_level.set_value(90.);
+        let newer = view.item.borrow().clone();
+        clicks("craft-replacement-confirm");
+        assert!(!view.review_bar.is_visible());
+        assert!(view.base_feedback.has_css_class("craft-feedback-refused"));
+        assert_eq!(*view.item.borrow(), newer);
+
+        let stale_dialog = view.start_request().unwrap();
+        view.item_level.set_value(91.);
+        let latest = view.item.borrow().clone();
+        view.load_saved(
+            stale_dialog,
+            std::path::PathBuf::from("stale-chooser-must-not-open"),
+        );
+        assert!(!view.reloading.get());
+        assert_eq!(*view.item.borrow(), latest);
+
+        open();
+        clicks("craft-replacement-confirm");
+        let item = view.item.borrow().clone().unwrap();
+        assert_eq!(item.item_level, 91);
+        assert_eq!(
+            view.pool.borrow().as_ref().unwrap().base_name,
+            "Clasped Sceptre"
+        );
+        assert!(view.history.borrow().is_empty());
+        assert!(view.redo_stack.borrow().is_empty());
+        assert!(view.base_feedback.has_css_class("craft-feedback-success"));
+        assert!(view.status.has_css_class("craft-feedback-success"));
+        win.close();
+    }
+
+    #[test]
+    #[ignore = "requires a local GTK display"]
     fn native_workbench_transmute_annul_and_restore() {
         gtk::init().unwrap();
         let (root, view) = new_view(&catalog::default_release());
@@ -2225,15 +2313,23 @@ mod gtk_tests {
         assert!(view.apply.is_sensitive());
         view.apply.emit_clicked();
         assert!(view.item.borrow().as_ref().unwrap().explicits.is_empty());
-        view.load_saved(path.clone());
+        view.load_saved(view.start_request().unwrap(), path.clone());
         wait_for(|| !view.reloading.get());
+        assert!(view.review_bar.is_visible());
+        let pending_undo = view.history.borrow().len();
+        view.review_cancel.emit_clicked();
+        assert!(view.item.borrow().as_ref().unwrap().explicits.is_empty());
+        assert_eq!(view.history.borrow().len(), pending_undo);
+        view.load_saved(view.start_request().unwrap(), path);
+        wait_for(|| !view.reloading.get() && view.review_bar.is_visible());
+        view.confirm_replacement();
         assert_eq!(view.item.borrow().as_ref().unwrap(), &magic);
         assert!(view.history.borrow().is_empty());
         let mut bad = doc;
         bad["item"]["explicits"][0]["rolls"][0] = 101.into();
         let path = dir.join("bad.json");
         bench::portable::write_new(&path, &bad).unwrap();
-        view.load_saved(path);
+        view.load_saved(view.start_request().unwrap(), path);
         wait_for(|| !view.reloading.get());
         assert!(view.status.text().contains("left unchanged"));
         assert_eq!(view.item.borrow().as_ref().unwrap(), &magic);
@@ -2530,15 +2626,27 @@ mod gtk_tests {
         let mut invalid = doc.clone();
         invalid["steps"][1]["added"]["rolls"][0] = serde_json::json!(999_999);
         bench::portable::write_new(&bad, &invalid).unwrap();
-        view.open_recipe(bad.clone());
+        view.open_recipe(view.start_request().unwrap(), bad.clone());
         wait_for(|| !view.reloading.get());
         assert!(view.status.text().contains("Scratch was left unchanged"));
         assert_eq!(view.item.borrow().as_ref(), Some(&current));
         assert_eq!(view.recipe_document().unwrap(), doc);
+        assert!(view.status.has_css_class("craft-feedback-refused"));
+        let history_before = view.history.borrow().len();
+        view.open_recipe(view.start_request().unwrap(), good.clone());
+        wait_for(|| !view.reloading.get() && view.review_bar.is_visible());
+        view.review_cancel.emit_clicked();
+        assert_eq!(view.recipe_document().unwrap(), doc);
+        assert_eq!(view.history.borrow().len(), history_before);
+        view.open_recipe(view.start_request().unwrap(), good.clone());
+        wait_for(|| !view.reloading.get() && view.review_bar.is_visible());
+        view.confirm_replacement();
+        assert_eq!(view.recipe_document().unwrap(), doc);
+        assert!(view.change.text().contains("Replayed 2 exact steps"));
 
         let (another_view, another) = new_view(&catalog::default_release());
         assert!(another.item.borrow().is_none());
-        another.open_recipe(good.clone());
+        another.open_recipe(another.start_request().unwrap(), good.clone());
         wait_for(|| !another.reloading.get());
         assert_eq!(another.item.borrow().as_ref(), Some(&current));
         assert_eq!(another.recipe_document().unwrap(), doc);
