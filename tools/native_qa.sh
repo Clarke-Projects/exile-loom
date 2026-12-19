@@ -25,7 +25,7 @@ export DISPLAY=":$(cat "$tmp/display")" GDK_BACKEND=x11 GSK_RENDERER=cairo XDG_C
 run(){
   local debug="fatal-warnings"
   case "$1" in
-    native_passive_*|native_builtin_passives_*|native_campaign_hub_*|native_overview_campaign_*|native_class_hub_*|native_workbench_*|native_craft_*|native_open_base_*|native_lazy_codex_and_crafting_*)
+    native_passive_*|native_builtin_passives_*|native_campaign_hub_*|native_overview_campaign_*|native_class_hub_*|native_workbench_*|native_craft_*|native_open_base_*|native_lazy_codex_and_crafting_*|native_f3_openbase_*)
       # Xvfb/Cairo can emit a duplicate-frame Gdk warning while a real tree
       # canvas or a heavy art layout (the crafting currency board) is updating.
       # This warning is reproducible on older releases and with gtk4-demo;

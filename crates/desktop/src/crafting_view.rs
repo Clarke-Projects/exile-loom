@@ -2856,7 +2856,7 @@ mod gtk_tests {
             seen[*idx as usize] = true;
             assert_eq!(
                 *hazard,
-                matches!(idx, 6 | 7 | 8),
+                matches!(idx, 6..=8),
                 "hazard flag must match op {idx} ({name})"
             );
         }
