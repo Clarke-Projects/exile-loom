@@ -10,8 +10,9 @@
 #   2. The repo path passed to build-bundle is ~/.local/share/flatpak/repo
 #      (the directory that CONTAINS objects/), not ~/.local/share/flatpak.
 #
-# Prerequisite: a staged install (./tools/install.sh) — the bundle packages
-# the prebuilt release binaries, dataset, and artwork from that layout.
+# From source on a clean clone: tools/ensure-fresh-install.sh builds the
+# app (via tools/install.sh) automatically when the staged prefix is
+# missing or older than this checkout — no manual install step needed.
 set -euo pipefail
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -26,6 +27,11 @@ command -v flatpak-builder >/dev/null || {
   echo "flatpak-builder is required (e.g. sudo pacman -S flatpak-builder)." >&2
   exit 1
 }
+
+# 0. Guarantee a staged install current with this checkout (builds from
+#    source when missing or stale — same shared helper as the AppImage
+#    script, so both packaging paths behave identically).
+bash "${HERE}/tools/ensure-fresh-install.sh"
 
 # 1. Stage binaries + dataset + artwork + desktop/metainfo/icon.
 bash "${HERE}/tools/stage-flatpak-files.sh"

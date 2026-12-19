@@ -1,16 +1,19 @@
 #!/usr/bin/env bash
-# Build a distributable Exile Loom AppImage from a staged install prefix.
+# Build a distributable Exile Loom AppImage — from source on a clean clone.
 #
 # Usage: ./tools/make-appimage.sh [PREFIX] [OUTPUT]
 #   PREFIX  staged install to package (default: ~/.local/share/exile-loom,
-#           what tools/install.sh produces — run it first so the binaries
-#           are current with this checkout).
+#           what tools/install.sh produces). When it is missing, or its
+#           binaries predate this checkout, tools/ensure-fresh-install.sh
+#           rebuilds from source automatically — one command, no manual
+#           install step.
 #   OUTPUT  destination .AppImage (default: dist/ExileLoom-x86_64.AppImage).
 #
 # linuxdeploy + appimagetool are fetched on first use into
 # ${APPIMAGE_TOOLS:-$HOME/.cache/exile-appimage-tools} from the upstream
-# GitHub releases (no published checksums upstream — pin a review if your
-# policy needs one).
+# GitHub releases and verified against tools/appimage-tools.sha256 — the
+# exact tool binaries the shipped artifacts were built with (upstream
+# publishes no checksums and tracks "latest", so drift fails loudly).
 #
 # Layout note: the dataset and artwork live at the AppImage root
 # (/data, /assets) because catalog::default_release and
@@ -23,12 +26,16 @@ PREFIX="${1:-${XDG_DATA_HOME:-$HOME/.local/share}/exile-loom}"
 OUT="${2:-$ROOT/dist/ExileLoom-x86_64.AppImage}"
 TOOLS="${APPIMAGE_TOOLS:-$HOME/.cache/exile-appimage-tools}"
 
+# One command from source: build/install when the staged prefix is missing
+# or older than the checkout (shared helper; the Flatpak bundle script
+# uses the same one).
+bash "$ROOT/tools/ensure-fresh-install.sh" "$PREFIX"
 [ -x "$PREFIX/target/release/desktop" ] || {
-  echo "No staged install at $PREFIX — run ./tools/install.sh first." >&2; exit 1; }
+  echo "ensure-fresh-install did not produce $PREFIX/target/release/desktop." >&2; exit 1; }
 [ -d "$PREFIX/data/poe2-1.0.0.4-native-seed-v1" ] || {
   echo "Staged install has no dataset ($PREFIX/data)." >&2; exit 1; }
 
-# Official app icon (installed.sh-style lookup: APP_ID-named file first).
+# Official app icon (install.sh-style lookup: APP_ID-named file first).
 ICON="$ROOT/assets/branding/io.github.demonmagus.Planner.svg"
 [ -f "$ICON" ] || ICON="$ROOT/assets/branding/planner.svg"
 
@@ -39,6 +46,30 @@ fetch() { # $1 filename, $2 url
   echo "Fetching $1 ..."
   curl -sL --fail -o "$f.tmp" "$2" && chmod +x "$f.tmp" && mv "$f.tmp" "$f"
 }
+
+# Verify the tool binaries against the repo pin file — cached or freshly
+# fetched. A mismatch means upstream "latest" moved (or the cache was
+# altered): fail loudly, review, then update the pin deliberately.
+PIN="$ROOT/tools/appimage-tools.sha256"
+verify_tool() { # $1 = tool filename under $TOOLS
+  local f="$TOOLS/$1" want got
+  { [ -f "$f" ] && [ -f "$PIN" ]; } || return 0
+  want=$(awk -v k="$1" '$2 == k { print $1 }' "$PIN")
+  [ -n "$want" ] || return 0
+  got=$(sha256sum "$f" | cut -d' ' -f1)
+  if [ "$got" = "$want" ]; then
+    echo "  $1: pinned checksum OK"
+    return 0
+  fi
+  echo "Checksum mismatch for $1:" >&2
+  echo "  pinned: $want" >&2
+  echo "  found:  $got" >&2
+  echo "Upstream 'latest' moved or the cache was altered. Review the upstream" >&2
+  echo "release, then update tools/appimage-tools.sha256 deliberately." >&2
+  exit 1
+}
+verify_tool linuxdeploy.AppImage
+verify_tool appimagetool.AppImage
 if [ ! -x "$TOOLS/linuxdeploy-sq/AppRun" ]; then
   fetch linuxdeploy.AppImage \
     https://github.com/linuxdeploy/linuxdeploy/releases/latest/download/linuxdeploy-x86_64.AppImage
