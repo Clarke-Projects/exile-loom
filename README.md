@@ -58,6 +58,8 @@ cd exile-loom
 
 Then launch **Exile Loom** from the application launcher.
 
+**One menu entry by design.** When several formats are installed side by side, the app launcher shows a single "Exile Loom" entry: `install.sh` removes the legacy AppImage menu duplicate (`exile-loom.desktop`) so the repository install stays the canonical launcher, and the Flatpak export shares the app's identity (`io.github.demonmagus.Planner`), so per XDG rules it is superseded by the native entry — uninstalling the native install makes the Flatpak entry surface automatically. AppImages and Flatpaks installed through Shelly remain managed and launchable from there.
+
 **AppImage — no build required.** A single file bundling the app, the MCP server, and the checksum-verified dataset. Download `ExileLoom-x86_64.AppImage` from the [releases page](https://github.com/Clarke-Projects/exile-loom/releases), then:
 
 ```sh

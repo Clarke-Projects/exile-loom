@@ -88,11 +88,24 @@ fi
 echo "Verifying installed app loads its dataset (--smoke) ..."
 "$PREFIX/target/$PROFILE/desktop" --smoke
 
-# 5. Desktop entry + icon (replaces any earlier registration of APP_ID).
+# 5. Desktop entry + icon (replaces any earlier registration of APP_ID,
+#    and clears the legacy AppImage menu duplicate — see below).
 if [ "$DESKTOP" -eq 1 ]; then
   APPS_DIR="${XDG_DATA_HOME:-$HOME/.local/share}/applications"
   ICON_DIR="${XDG_DATA_HOME:-$HOME/.local/share}/icons/hicolor/scalable/apps"
   mkdir -p "$APPS_DIR"
+  # XDG keeps one menu entry per desktop-file id. Legacy AppImage installs
+  # (e.g. via Shelly) may have left an extra "Exile Loom" entry under a
+  # different id (exile-loom.desktop), producing indistinguishable
+  # duplicates in the app starter next to the canonical entry. Remove that
+  # known legacy registration so this install stays the single canonical
+  # launcher. The AppImage binary itself is left untouched (Shelly manages
+  # it); the guard only removes a file that actually references an AppImage.
+  LEGACY_APPIMAGE_DESKTOP="$APPS_DIR/exile-loom.desktop"
+  if [ -f "$LEGACY_APPIMAGE_DESKTOP" ] && grep -q "AppImage" "$LEGACY_APPIMAGE_DESKTOP" 2>/dev/null; then
+    rm -f "$LEGACY_APPIMAGE_DESKTOP"
+    echo "Removed legacy AppImage menu entry: $LEGACY_APPIMAGE_DESKTOP"
+  fi
   # Prefer a repository icon; otherwise keep an already-installed one.
   REPO_ICON=$(find "$ROOT/assets" "$ROOT/docs" -name "${APP_ID}.svg" -print -quit 2>/dev/null || true)
   if [ -z "$REPO_ICON" ]; then
