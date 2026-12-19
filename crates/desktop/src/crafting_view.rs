@@ -59,68 +59,62 @@ fn erase(widget: &gtk::Box) {
 /// Tile order mirrors the currency dropdown indices (0-8). Orb names, artwork
 /// and descriptions are looked up in the pinned catalog at build time; this
 /// table is presentation only and asserts no game mechanics.
-struct TileSpec {
-    idx: u32,
-    label: &'static str,
-    full: &'static str,
-    hazard: bool,
-}
-const TILES: &[TileSpec] = &[
-    TileSpec {
-        idx: 0,
-        label: "Exalted",
-        full: "Exalted Orb",
-        hazard: false,
-    },
-    TileSpec {
-        idx: 1,
-        label: "Regal",
-        full: "Regal Orb",
-        hazard: false,
-    },
-    TileSpec {
-        idx: 2,
-        label: "Transmute",
-        full: "Orb of Transmutation",
-        hazard: false,
-    },
-    TileSpec {
-        idx: 3,
-        label: "Augment",
-        full: "Orb of Augmentation",
-        hazard: false,
-    },
-    TileSpec {
-        idx: 4,
-        label: "Annul",
-        full: "Orb of Annulment",
-        hazard: false,
-    },
-    TileSpec {
-        idx: 5,
-        label: "Chaos",
-        full: "Chaos Orb",
-        hazard: false,
-    },
-    TileSpec {
-        idx: 6,
-        label: "Vaal",
-        full: "Vaal Orb",
-        hazard: true,
-    },
-    TileSpec {
-        idx: 7,
-        label: "Chance",
-        full: "Orb of Chance",
-        hazard: true,
-    },
-    TileSpec {
-        idx: 8,
-        label: "Architect",
-        full: "Architect's Orb",
-        hazard: true,
-    },
+/// Dense board rosters (owner design spec 2026-12-19, "Dichtes
+/// Währungsbrett"). MATRIX rows are the five branch base orbs with their
+/// simulated planner op index — the Regular matrix column is the only
+/// simulated tier (the planner engine models base orbs). RIGHT lists
+/// further crafting currencies (catalog name, caption, simulated op
+/// index if any, hazard flag). SHARDS are rules-only display pills.
+/// Every name is a pinned-catalog currency entry.
+const MATRIX: [(&str, u32); 5] = [
+    ("Orb of Transmutation", 2),
+    ("Orb of Augmentation", 3),
+    ("Regal Orb", 1),
+    ("Exalted Orb", 0),
+    ("Chaos Orb", 5),
 ];
+const RIGHT: [(&str, &str, Option<u32>, bool); 19] = [
+    ("Orb of Alchemy", "Alchemy", None, false),
+    ("Orb of Chance", "Chance", Some(7), true),
+    ("Orb of Annulment", "Annulment", Some(4), false),
+    ("Vaal Orb", "Vaal", Some(6), true),
+    ("Divine Orb", "Divine", None, false),
+    ("Fracturing Orb", "Fracturing", None, false),
+    ("Mirror of Kalandra", "Mirror", None, false),
+    ("Hinekora's Lock", "Lock", None, false),
+    ("Blacksmith's Whetstone", "Whetstone", None, false),
+    ("Arcanist's Etcher", "Etcher", None, false),
+    ("Armourer's Scrap", "Scrap", None, false),
+    ("Glassblower's Bauble", "Bauble", None, false),
+    ("Gemcutter's Prism", "Prism", None, false),
+    ("Artificer's Orb", "Artificer's", None, false),
+    ("Lesser Jeweller's Orb", "Jr Jeweller's", None, false),
+    ("Greater Jeweller's Orb", "Gr Jeweller's", None, false),
+    ("Perfect Jeweller's Orb", "Pf Jeweller's", None, false),
+    ("Scroll of Wisdom", "Wisdom", None, false),
+    ("Architect's Orb", "Architect", Some(8), true),
+];
+const SHARDS: [(&str, &str); 4] = [
+    ("Transmutation Shard", "Transmute"),
+    ("Regal Shard", "Regal"),
+    ("Chance Shard", "Chance"),
+    ("Artificer's Shard", "Artificer"),
+];
+/// Display name of the planner currency behind an op index (drop-target
+/// feedback). Covers the nine simulated board slots.
+fn op_name(idx: u32) -> &'static str {
+    for (name, op) in MATRIX {
+        if op == idx {
+            return name;
+        }
+    }
+    for (name, _caption, op, _hazard) in RIGHT {
+        if op == Some(idx) {
+            return name;
+        }
+    }
+    "Currency"
+}
 fn currency_for_idx(idx: u32) -> Currency {
     match idx {
         1 => Currency::Legacy(Operation::Regal),
@@ -215,6 +209,10 @@ struct View {
     existing_pick: gtk::DropDown,
     existing_form: gtk::Box,
     existing_list: gtk::ListBox,
+    /// Row index -> explicit index. Group heading rows (Prefixes/Suffixes)
+    /// shift visible row numbers; removal and choose-remove must resolve
+    /// through this map so they never address a heading.
+    existing_row_map: RefCell<Vec<Option<usize>>>,
     record: gtk::Button,
     remove: gtk::Button,
     undo: gtk::Button,
@@ -235,7 +233,7 @@ struct View {
     card_title: gtk::Label,
     card_meta: gtk::Label,
     card_hint: gtk::Label,
-    tile_buttons: RefCell<Vec<gtk::Button>>,
+    tile_buttons: RefCell<Vec<Option<gtk::Button>>>,
     dragging: Cell<Option<u32>>,
     history_list: gtk::ListBox,
     redo: gtk::Button,
@@ -283,12 +281,20 @@ impl View {
         let Some(row) = self.existing_list.selected_row() else {
             return;
         };
+        let Some(i) = self
+            .existing_row_map
+            .borrow()
+            .get(row.index() as usize)
+            .copied()
+            .flatten()
+        else {
+            return;
+        };
         let chosen = self
             .item
             .borrow()
             .as_ref()
-            .and_then(|i| i.explicits.get(row.index() as usize))
-            .cloned();
+            .and_then(|it| it.explicits.get(i).cloned());
         if let Some(chosen) = chosen {
             self.selected_removal.replace(Some(chosen.id));
             self.refresh();
@@ -712,7 +718,15 @@ impl View {
         let Some(row) = self.existing_list.selected_row() else {
             return;
         };
-        let i = row.index() as usize;
+        let Some(i) = self
+            .existing_row_map
+            .borrow()
+            .get(row.index() as usize)
+            .copied()
+            .flatten()
+        else {
+            return;
+        };
         let Some(mut item) = self.item.borrow().clone() else {
             return;
         };
@@ -773,33 +787,65 @@ impl View {
             .and_then(|r| r.steps.last())
             .and_then(|s| s.added.as_ref())
             .map(|a| a.id.clone());
-        for row in &item.explicits {
-            let selected = self.selected_removal.borrow().as_deref() == Some(row.id.as_str());
-            let added = last_added.as_deref() == Some(row.id.as_str());
-            let marks = format!(
-                "{}{}",
-                if selected && self.supports_removal() {
-                    " · selected removal"
-                } else {
-                    ""
-                },
-                if added { " · added by last orb" } else { "" }
-            );
-            match all_affixes.get(row.id.as_str()).copied() {
-                Some((text, bench::Side::Prefix)) => self.existing_list.append(&label(&format!(
-                    "Prefix · {text} · exact values {:?}{marks}",
-                    row.rolls
-                ))),
-                Some((text, bench::Side::Suffix)) => self.existing_list.append(&label(&format!(
-                    "Suffix · {text} · exact values {:?}{marks}",
-                    row.rolls
-                ))),
+        // Owner readability fix 2026-12-19 (design reference "Scrollbare
+        // Crafting-Ergebnisse"): group the exact affixes under Prefixes /
+        // Suffixes headings instead of one flat strip. Order within a
+        // group follows the item's own explicit order. The row map keeps
+        // removal and choose-remove honest when headings shift indices.
+        self.existing_row_map.borrow_mut().clear();
+        let mut groups: [(Vec<usize>, &str, &str); 3] = [
+            (Vec::new(), "Prefixes", "craft-affix-group-prefix"),
+            (Vec::new(), "Suffixes", "craft-affix-group-suffix"),
+            (Vec::new(), "Unclassified", "craft-affix-group-unknown"),
+        ];
+        for (i, row) in item.explicits.iter().enumerate() {
+            let g = match all_affixes.get(row.id.as_str()).copied() {
+                Some((_, bench::Side::Prefix)) => 0,
+                Some((_, bench::Side::Suffix)) => 1,
+                _ => 2,
+            };
+            groups[g].0.push(i);
+        }
+        for (idxs, name, css) in &groups {
+            if idxs.is_empty() {
+                continue;
+            }
+            let heading = label(&format!("{name} ({})", idxs.len()));
+            heading.add_css_class(css);
+            let hrow = gtk::ListBoxRow::new();
+            hrow.set_selectable(false);
+            hrow.set_child(Some(&heading));
+            self.existing_list.append(&hrow);
+            self.existing_row_map.borrow_mut().push(None);
+            for &i in idxs {
+                let row = &item.explicits[i];
+                let selected = self.selected_removal.borrow().as_deref() == Some(row.id.as_str());
+                let added = last_added.as_deref() == Some(row.id.as_str());
+                let marks = format!(
+                    "{}{}",
+                    if selected && self.supports_removal() {
+                        " · selected removal"
+                    } else {
+                        ""
+                    },
+                    if added { " · added by last orb" } else { "" }
+                );
                 // Not in this base's pool at all: show the raw id honestly
                 // instead of guessing a side.
-                _ => self.existing_list.append(&label(&format!(
-                    "{} · exact values {:?} · side unknown — not in this base's pool{marks}",
-                    row.id, row.rolls
-                ))),
+                let text = match all_affixes.get(row.id.as_str()).copied() {
+                    Some((text, bench::Side::Prefix)) => {
+                        format!("Prefix · {text} · exact values {:?}{marks}", row.rolls)
+                    }
+                    Some((text, bench::Side::Suffix)) => {
+                        format!("Suffix · {text} · exact values {:?}{marks}", row.rolls)
+                    }
+                    _ => format!(
+                        "{} · exact values {:?} · side unknown — not in this base's pool{marks}",
+                        row.id, row.rolls
+                    ),
+                };
+                self.existing_list.append(&label(&text));
+                self.existing_row_map.borrow_mut().push(Some(i));
             }
         }
         self.selection.set_text(&format!(
@@ -1218,11 +1264,16 @@ impl View {
     }
     fn sync_tiles(&self) {
         let selected = self.op.selected();
+        // tile_buttons is indexed by planner op index; display-only board
+        // slots (Greater/Perfect tiers, Alchemy, shards, …) are not op
+        // targets and never join this vec.
         for (i, tile) in self.tile_buttons.borrow().iter().enumerate() {
-            if i as u32 == selected {
-                tile.add_css_class("suggested-action");
-            } else {
-                tile.remove_css_class("suggested-action");
+            if let Some(tile) = tile {
+                if i as u32 == selected {
+                    tile.add_css_class("suggested-action");
+                } else {
+                    tile.remove_css_class("suggested-action");
+                }
             }
         }
     }
@@ -1364,10 +1415,10 @@ impl View {
     }
 }
 
-pub fn page(release: &Path) -> gtk::Box {
+pub fn page(release: &Path) -> gtk::ScrolledWindow {
     new_view(release).0
 }
-fn new_view(release: &Path) -> (gtk::Box, Rc<View>) {
+fn new_view(release: &Path) -> (gtk::ScrolledWindow, Rc<View>) {
     let root = content();
     // The "Currency workbench" sub-tab titles the page and the item card
     // hint plus tile tooltips teach the drag/click interaction, so the page
@@ -1406,7 +1457,7 @@ fn new_view(release: &Path) -> (gtk::Box, Rc<View>) {
     review_bar.set_visible(false);
     root.append(&review_bar);
 
-    // Item card: the drop target and the centrepiece of the currency ring.
+    // Item card: the drop target and the centrepiece of the currency board.
     // Art, rarity color and state come from the pinned catalog only; nothing
     // here asserts game mechanics.
     let card = gtk::Box::new(gtk::Orientation::Horizontal, 14);
@@ -1418,8 +1469,8 @@ fn new_view(release: &Path) -> (gtk::Box, Rc<View>) {
     let card_text = vertical(4);
     card_text.set_valign(gtk::Align::Center);
     // Narrow tall item slot (stash reference): the bounded text column
-    // keeps art + title + meta + hint stacked inside the 1x2 slot beside
-    // the shelves instead of stretching a wide ring centre.
+    // keeps art + title + meta + hint stacked inside the tall central
+    // board slot (build_board attaches it spanning the matrix rows).
     card_text.set_width_request(140);
     let card_title = label("");
     card_title.add_css_class("title-2");
@@ -1471,17 +1522,17 @@ fn new_view(release: &Path) -> (gtk::Box, Rc<View>) {
     let corrupt = gtk::CheckButton::with_label("Corrupted");
     let mirror = gtk::CheckButton::with_label("Mirrored");
     let special = gtk::CheckButton::with_label("Special / unverified state");
-    // Currency shelves beside the item slot, PoE2 currency-stash style
-    // (owner reference 2026-12-19): uniform recessed slot cells in two
-    // shelves, the item card in a tall 1x2 slot right of them. Rule-backed
-    // orbs are draggable; hazard orbs stay click-to-inspect.
+    // Dense stash currency board (owner design spec 2026-12-19,
+    // "Dichtes Währungsbrett"): branch×tier matrix, tall central item
+    // slot, flat right grid and shard row — roster and geometry live in
+    // build_board. Simulated orbs stay draggable; everything else is
+    // rules-only (dimmed, click states the truth).
     let ring = gtk::Grid::new();
     ring.set_widget_name("craft-currency-tiles");
     ring.set_column_spacing(6);
     ring.set_row_spacing(6);
     ring.set_margin_top(2);
     ring.set_hexpand(true);
-    ring.attach(&card, 5, 0, 1, 2);
     // Item state panel, vertical on the right: level, rarity, state flags
     // and the scratch-file actions stack top-to-bottom instead of crowding
     // a horizontal strip under the shelves.
@@ -1552,10 +1603,9 @@ fn new_view(release: &Path) -> (gtk::Box, Rc<View>) {
     let existing_list = gtk::ListBox::new();
     existing_list.set_widget_name("craft-existing-list");
     existing_list.add_css_class("boxed-list");
-    let existing_scroll = scrolled(&existing_list);
-    existing_scroll.set_min_content_height(90);
-    existing_scroll.set_vexpand(true);
-    left.append(&existing_scroll);
+    // Natural height: the page-level scroll owns scrolling now (owner
+    // structural fix 2026-12-19) — no nested viewport strip.
+    left.append(&existing_list);
     let remove = gtk::Button::with_label("Remove selected scratch entry");
     remove.set_sensitive(false);
     remove.set_hexpand(true);
@@ -1627,7 +1677,10 @@ fn new_view(release: &Path) -> (gtk::Box, Rc<View>) {
     history_list.set_widget_name("craft-history");
     history_list.add_css_class("boxed-list");
     let history_scroll = scrolled(&history_list);
-    history_scroll.set_min_content_height(80);
+    // Grow to full content height inside the expander: the page-level
+    // scroll owns scrolling, so the audit trail never becomes a tiny
+    // nested strip.
+    history_scroll.set_propagate_natural_height(true);
     let history_body = vertical(5);
     let recipe_actions = gtk::Box::new(gtk::Orientation::Horizontal, 6);
     let open_recipe = gtk::Button::with_label("Open recipe…");
@@ -1648,10 +1701,9 @@ fn new_view(release: &Path) -> (gtk::Box, Rc<View>) {
     let candidates = gtk::ListBox::new();
     candidates.set_widget_name("craft-candidates");
     candidates.add_css_class("boxed-list");
-    let results_scroll = scrolled(&candidates);
-    results_scroll.set_min_content_height(120);
-    results_scroll.set_vexpand(true);
-    right.append(&results_scroll);
+    // Natural height like the existing-affixes list: the page-level
+    // scroll owns scrolling (owner structural fix 2026-12-19).
+    right.append(&candidates);
     // A wide workbench keeps the two editors side-by-side; narrow
     // windows stack them once both measured minima cannot fit. A single
     // workbench viewport keeps all controls reachable even when stacked.
@@ -1659,15 +1711,21 @@ fn new_view(release: &Path) -> (gtk::Box, Rc<View>) {
     // affixes) belongs on the RIGHT — outcomes left, stats right.
     let layout = crate::overview_layout::Layout::columns(&right, &left, 890, 38);
     layout.set_widget_name("craft-workbench-columns");
-    let viewport = scrolled(&layout);
+    root.append(&layout);
+    // Owner structural fix 2026-12-19 (design reference "Scrollbare
+    // Crafting-Ergebnisse"): the whole page is ONE continuous scroll.
+    // The nested pane viewport is gone; panels grow naturally, and
+    // scrolling down moves the workbench out of view so stat selection
+    // gets the full window height. The widget name stays so display
+    // tests keep addressing the same node.
+    let viewport = gtk::ScrolledWindow::builder()
+        .hscrollbar_policy(gtk::PolicyType::Never)
+        .vscrollbar_policy(gtk::PolicyType::Automatic)
+        .hexpand(true)
+        .vexpand(true)
+        .child(&root)
+        .build();
     viewport.set_widget_name("craft-workbench-viewport");
-    viewport.set_policy(gtk::PolicyType::Never, gtk::PolicyType::Automatic);
-    viewport.set_propagate_natural_height(false);
-    // 110, not 150+: the ring layout's fixed top content (~745px) plus the
-    // app footer must fit a 900px window; a taller minimum pushed the footer
-    // off-screen. The pane scrolls internally either way.
-    viewport.set_min_content_height(110);
-    root.append(&viewport);
     let v = Rc::new(View {
         release: release.into(),
         pool: RefCell::new(None),
@@ -1721,7 +1779,8 @@ fn new_view(release: &Path) -> (gtk::Box, Rc<View>) {
         card_title,
         card_meta,
         card_hint,
-        tile_buttons: RefCell::default(),
+        tile_buttons: RefCell::new((0..9).map(|_| None).collect()),
+        existing_row_map: RefCell::new(Vec::new()),
         dragging: Cell::new(None),
         history_list,
         redo,
@@ -1891,7 +1950,7 @@ fn new_view(release: &Path) -> (gtk::Box, Rc<View>) {
         });
     }
     bind!(v.redo, connect_clicked, |v: &Rc<View>, _| v.redo());
-    build_tiles(&v, &ring);
+    build_board(&v, &ring);
     {
         // Drop target on the item card. The drag originates from our own
         // tiles, so the tile index travels in a Cell set at drag-begin; the
@@ -1905,11 +1964,7 @@ fn new_view(release: &Path) -> (gtk::Box, Rc<View>) {
                     v.card.remove_css_class("craft-drop-ok");
                     v.card.remove_css_class("craft-drop-bad");
                     if let Some(idx) = v.dragging.get() {
-                        let name = TILES
-                            .iter()
-                            .find(|t| t.idx == idx)
-                            .map(|t| t.full)
-                            .unwrap_or("Currency");
+                        let name = op_name(idx);
                         let (ok, note) = match v.preview_for_tile(idx) {
                             Ok(()) => (
                                 true,
@@ -1987,7 +2042,7 @@ fn new_view(release: &Path) -> (gtk::Box, Rc<View>) {
              .craft-drop-bad { outline: 3px solid #ff7b72; outline-offset: 2px; }\n\
              #craft-item-card { background: #171a28; border: 1px solid #4a4470; border-radius: 6px; box-shadow: inset 0 2px 8px rgba(15,12,36,0.65); padding: 10px 8px; }\n\
              .craft-stats-panel { background: rgba(255,255,255,0.03); border: 1px solid rgba(255,255,255,0.08); border-radius: 10px; padding: 10px 12px; }\n\
-             #craft-currency-tiles { background: linear-gradient(180deg, #241e17, #1b1611); border: 2px solid #6d5a3a; outline: 1px solid #453a26; outline-offset: 2px; border-radius: 10px; padding: 12px; }\n#craft-currency-tiles button.craft-slot { background: #14161d; border: 1px solid #57482f; border-radius: 5px; box-shadow: inset 0 2px 6px rgba(0,0,0,0.55); min-width: 80px; min-height: 80px; padding: 4px 3px; }\n#craft-currency-tiles button.craft-slot:hover { border-color: #8a744c; }\n\
+             #craft-currency-tiles { background: linear-gradient(180deg, #241e17, #1b1611); border: 2px solid #6d5a3a; outline: 1px solid #453a26; outline-offset: 2px; border-radius: 10px; padding: 12px; }\n#craft-currency-tiles button.craft-slot { background: #14161d; border: 1px solid #57482f; border-radius: 5px; box-shadow: inset 0 2px 6px rgba(0,0,0,0.55); padding: 3px 2px; }\n#craft-currency-tiles button.craft-slot:hover { border-color: #8a744c; }\n#craft-currency-tiles button.craft-slot-unavailable { opacity: 0.78; }\n#craft-currency-tiles button.craft-slot-unavailable:hover { border-color: #8a744c; opacity: 0.95; }\n.craft-branch-label, .craft-tier-header { font-size: 10px; }\n.craft-slot-caption { font-size: 9px; }\n.craft-shard-pill { border-radius: 999px; min-width: 0; min-height: 0; padding: 2px 10px; }\n.craft-affix-group-prefix { color: #57e389; font-weight: 700; font-size: 11px; }\n.craft-affix-group-suffix { color: #ffbe6f; font-weight: 700; font-size: 11px; }\n.craft-affix-group-unknown { color: #9a9ab8; font-weight: 700; font-size: 11px; }\n\
              #craft-currency-tiles button.suggested-action { outline: 2px solid #57e389; outline-offset: -2px; }\n\
              .craft-feedback-success { border-left: 3px solid #57e389; padding: 4px 8px; background-color: alpha(#57e389, 0.12); }
 \
@@ -2014,34 +2069,43 @@ fn new_view(release: &Path) -> (gtk::Box, Rc<View>) {
     filter.set_text("Bone Wand");
     v.find("Bone Wand");
     v.refresh();
-    (root, v)
+    (viewport, v)
 }
-/// Builds one shelf tile per planner currency and attaches it to its
-/// stash-shelf slot: rule orbs on the top shelf (idx 0-4), hazard orbs on
-/// the bottom shelf (idx 5-8). Art, names and descriptions come from the
-/// pinned catalog; hazard orbs stay click-to-inspect only.
-fn build_tiles(v: &Rc<View>, ring: &gtk::Grid) {
-    // Stash-shelf slots per TILES idx (owner reference 2026-12-19): a
-    // uniform 5-wide shelf of recessed cells — rule-backed orbs on the top
-    // shelf (idx 0-4), hazard orbs on the bottom shelf (idx 5-8; the empty
-    // tenth cell keeps the stash-like irregular edge). The item card fills
-    // the tall 1x2 slot right of the shelves (attached in new_view).
-    const RING_POS: [(i32, i32); 9] = [
-        (0, 0),
-        (1, 0),
-        (2, 0),
-        (3, 0),
-        (4, 0),
-        (0, 1),
-        (1, 1),
-        (2, 1),
-        (3, 1),
-    ];
-    for spec in TILES {
-        let detail = catalog::search(&v.release, Module::Bases, spec.full)
+/// Dense stash currency board per the owner's design spec of 2026-12-19
+/// ("Dichtes Währungsbrett"): a left branch×tier matrix (Transmute,
+/// Augment, Regal, Exalted, Chaos × Regular/Greater/Perfect), the tall
+/// central item slot, a right flat grid of further crafting currencies,
+/// and a shard row below. Every name and art binding is resolved from
+/// the pinned catalog (603 currency entries, all art-bound) — nothing is
+/// invented. The nine planner currencies keep their drag/click behaviour;
+/// every other slot is displayed rules-only (dimmed, click states the
+/// truth), never presented as a simulated outcome.
+fn build_board(v: &Rc<View>, ring: &gtk::Grid) {
+    const BRANCHES: [&str; 5] = ["Transmute", "Augment", "Regal", "Exalted", "Chaos"];
+    const TIERS: [&str; 3] = ["Regular", "Greater", "Perfect"];
+    const TIER_PREFIXES: [&str; 3] = ["", "Greater ", "Perfect "];
+    // Tier headers above the matrix columns.
+    for (t, tier) in TIERS.iter().enumerate() {
+        let h = label(tier);
+        h.add_css_class("craft-tier-header");
+        h.set_xalign(0.5);
+        ring.attach(&h, 1 + t as i32, 0, 1, 1);
+    }
+    // Branch labels left of the matrix rows.
+    for (b, name) in BRANCHES.iter().enumerate() {
+        let l = label(name);
+        l.add_css_class("craft-branch-label");
+        l.set_xalign(1.0);
+        ring.attach(&l, 0, 1 + b as i32, 1, 1);
+    }
+    // The tall central item slot spans all five branch rows.
+    ring.attach(&v.card, 5, 1, 1, 5);
+
+    let lookup = |full: &str| -> (Option<String>, String) {
+        let detail = catalog::search(&v.release, Module::Bases, full)
             .unwrap_or_default()
             .into_iter()
-            .find(|e| e.name.eq_ignore_ascii_case(spec.full))
+            .find(|e| e.name.eq_ignore_ascii_case(full))
             .and_then(|e| serde_json::from_str::<serde_json::Value>(&e.detail).ok());
         let art = detail
             .as_ref()
@@ -2052,90 +2116,179 @@ fn build_tiles(v: &Rc<View>, ring: &gtk::Grid) {
             .and_then(|d| d["properties"]["description"].as_str())
             .map(crate::clean_game_text)
             .unwrap_or_default();
-        let hazard_note = if spec.hazard {
+        (art, description)
+    };
+    let make_tile = |full: &str,
+                     caption: &str,
+                     op: Option<u32>,
+                     hazard: bool,
+                     art_size: i32,
+                     pill: bool|
+     -> gtk::Button {
+        let (art, description) = lookup(full);
+        let simulated = op.is_some();
+        let note = if !simulated {
+            " Rules only — the planner does not simulate this currency."
+        } else if hazard {
             " Rules only — the planner does not simulate this outcome."
         } else {
             ""
         };
         let tip = if description.is_empty() {
-            format!(
-                "{}.{hazard_note} Drag onto the item card, or click to select.",
-                spec.full
-            )
+            format!("{full}.{note}")
         } else {
-            format!(
-                "{}: {description}.{hazard_note} Drag onto the item card, or click to select.",
-                spec.full
-            )
+            format!("{full}: {description}.{note}")
         };
         let tile = gtk::Button::new();
-        tile.set_widget_name(&format!("craft-tile-{}", spec.idx));
+        let name = if let Some(idx) = op {
+            format!("craft-tile-{idx}")
+        } else {
+            let slug = full
+                .to_lowercase()
+                .chars()
+                .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
+                .collect::<String>();
+            format!("craft-slot-x-{slug}")
+        };
+        tile.set_widget_name(&name);
         tile.add_css_class("craft-slot");
+        if !simulated {
+            tile.add_css_class("craft-slot-unavailable");
+        }
+        if pill {
+            tile.add_css_class("craft-shard-pill");
+        }
         tile.set_tooltip_text(Some(&tip));
         tile.set_hexpand(false);
         tile.set_halign(gtk::Align::Center);
         tile.set_valign(gtk::Align::Center);
-        let col = vertical(4);
+        // Deterministic explicit sizing: CSS min-width/min-height on grid
+        // buttons made measure() report min > natural under the spanning
+        // card slot (GtkBox contract violation, GTK 4.24 X11). Fixed
+        // requests per tile type keep the board layout measurement-stable.
+        if pill {
+            tile.set_size_request(0, 30);
+        } else if caption.is_empty() {
+            tile.set_size_request(54, 54);
+        } else {
+            tile.set_size_request(56, 72);
+        }
+        let body = gtk::Box::new(
+            if pill {
+                gtk::Orientation::Horizontal
+            } else {
+                gtk::Orientation::Vertical
+            },
+            3,
+        );
         match art
             .as_deref()
-            .and_then(|a| crate::catalog_art::picture_scaled(a, spec.full, 58, 58))
+            .and_then(|a| crate::catalog_art::picture_scaled(a, full, art_size, art_size))
         {
-            Some(pic) => col.append(&pic),
+            Some(pic) => body.append(&pic),
             None => {
-                let ph = label(spec.label);
+                let ph = label(caption);
                 ph.add_css_class("title-4");
-                col.append(&ph);
+                body.append(&ph);
             }
         }
-        let name = label(spec.label);
-        name.add_css_class("dim-label");
-        col.append(&name);
-        tile.set_child(Some(&col));
-        {
+        if !caption.is_empty() {
+            let name = label(caption);
+            // Bright caption (no dim-label): the reference board keeps
+            // every currency name readable; unavailable slots are dimmed
+            // as a whole instead (owner review screenshot 2026-12-19).
+            name.add_css_class("craft-slot-caption");
+            if !pill {
+                name.set_wrap(true);
+                name.set_justify(gtk::Justification::Center);
+                name.set_max_width_chars(9);
+            }
+            body.append(&name);
+        }
+        tile.set_child(Some(&body));
+        if let Some(idx) = op {
+            {
+                let w = Rc::downgrade(v);
+                tile.connect_clicked(move |_| {
+                    if let Some(v) = w.upgrade() {
+                        v.apply_op_index(idx);
+                    }
+                });
+            }
+            if !hazard {
+                let ds = gtk::DragSource::new();
+                ds.set_actions(gtk::gdk::DragAction::COPY);
+                if let Some(tex) = art.as_deref().and_then(|a| orb_texture(a, 64)) {
+                    ds.set_icon(Some(&tex), 32, 32);
+                }
+                {
+                    ds.connect_prepare(move |_, _, _| {
+                        let value = gtk::glib::Value::from(idx.to_string());
+                        Some(gtk::gdk::ContentProvider::for_value(&value))
+                    });
+                }
+                {
+                    let w = Rc::downgrade(v);
+                    ds.connect_drag_begin(move |_, _| {
+                        if let Some(v) = w.upgrade() {
+                            v.dragging.set(Some(idx));
+                        }
+                    });
+                }
+                {
+                    let w = Rc::downgrade(v);
+                    ds.connect_drag_end(move |_, _, _| {
+                        if let Some(v) = w.upgrade() {
+                            v.dragging.set(None);
+                        }
+                    });
+                }
+                tile.add_controller(ds);
+            }
+            v.tile_buttons.borrow_mut()[idx as usize] = Some(tile.clone());
+        } else {
+            // Rules-only slot: clicking states the truth, never fakes a
+            // simulation outcome.
             let w = Rc::downgrade(v);
-            let idx = spec.idx;
+            let note_text =
+                format!("{full}: rules only — the planner does not simulate this currency.");
             tile.connect_clicked(move |_| {
                 if let Some(v) = w.upgrade() {
-                    v.apply_op_index(idx);
+                    v.status_detail.set_text(&note_text);
+                    v.change.set_text(&note_text);
                 }
             });
         }
-        if !spec.hazard {
-            let ds = gtk::DragSource::new();
-            ds.set_actions(gtk::gdk::DragAction::COPY);
-            if let Some(tex) = art.as_deref().and_then(|a| orb_texture(a, 64)) {
-                ds.set_icon(Some(&tex), 32, 32);
-            }
-            {
-                let idx = spec.idx;
-                ds.connect_prepare(move |_, _, _| {
-                    let value = gtk::glib::Value::from(idx.to_string());
-                    Some(gtk::gdk::ContentProvider::for_value(&value))
-                });
-            }
-            {
-                let w = Rc::downgrade(v);
-                let idx = spec.idx;
-                ds.connect_drag_begin(move |_, _| {
-                    if let Some(v) = w.upgrade() {
-                        v.dragging.set(Some(idx));
-                    }
-                });
-            }
-            {
-                let w = Rc::downgrade(v);
-                ds.connect_drag_end(move |_, _, _| {
-                    if let Some(v) = w.upgrade() {
-                        v.dragging.set(None);
-                    }
-                });
-            }
-            tile.add_controller(ds);
+        tile
+    };
+
+    // Left matrix: five branches × three tiers. Only the Regular column
+    // is simulated (the planner engine models base orbs); the Greater and
+    // Perfect variants display rules-only.
+    for (b, (base, op)) in MATRIX.iter().enumerate() {
+        for (t, prefix) in TIER_PREFIXES.iter().enumerate() {
+            let full = format!("{prefix}{base}");
+            let op_idx = if t == 0 { Some(*op) } else { None };
+            let tile = make_tile(&full, "", op_idx, false, 40, false);
+            ring.attach(&tile, 1 + t as i32, 1 + b as i32, 1, 1);
         }
-        v.tile_buttons.borrow_mut().push(tile.clone());
-        let (col, row) = RING_POS[spec.idx as usize];
-        ring.attach(&tile, col, row, 1, 1);
     }
+    // Right flat grid: further crafting currencies from the pinned catalog.
+    for (i, (full, caption, op, hazard)) in RIGHT.iter().enumerate() {
+        let tile = make_tile(full, caption, *op, *hazard, 38, false);
+        ring.attach(&tile, 7 + (i % 4) as i32, 1 + (i / 4) as i32, 1, 1);
+    }
+    // Shard row below the board.
+    let shards = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+    let shards_label = label("Shards");
+    shards_label.add_css_class("craft-branch-label");
+    shards_label.set_valign(gtk::Align::Center);
+    shards.append(&shards_label);
+    for (full, caption) in SHARDS.iter() {
+        let pill = make_tile(full, caption, None, false, 20, true);
+        shards.append(&pill);
+    }
+    ring.attach(&shards, 1, 6, 10, 1);
 }
 
 #[cfg(test)]
@@ -2204,14 +2357,38 @@ mod gtk_tests {
                 ("Suffix ·", "(0P / 1S)")
             }
         };
-        let text = view
-            .existing_list
-            .row_at_index(0)
-            .expect("info window lists the affix")
-            .child()
-            .and_then(|w| w.downcast::<gtk::Label>().ok())
-            .map(|l| l.text())
-            .unwrap_or_default();
+        // Grouping (owner readability fix 2026-12-19) renders a
+        // "Prefixes (n)"/"Suffixes (n)" heading above the affix row.
+        let row_text = |r: &gtk::ListBoxRow| {
+            r.child()
+                .and_then(|w| w.downcast::<gtk::Label>().ok())
+                .map(|l| l.text())
+                .unwrap_or_default()
+        };
+        let heading = row_text(
+            &view
+                .existing_list
+                .row_at_index(0)
+                .expect("group heading row"),
+        );
+        assert!(
+            heading.starts_with("Prefixes (1)") || heading.starts_with("Suffixes (1)"),
+            "group heading with the single explicit: {heading:?}"
+        );
+        let mut affix_row = None;
+        let mut i = 0;
+        while let Some(row) = view.existing_list.row_at_index(i) {
+            if row_text(&row).starts_with(expected_side) {
+                affix_row = Some(row);
+                break;
+            }
+            i += 1;
+        }
+        let text = row_text(
+            affix_row
+                .as_ref()
+                .expect("affix row under its group heading"),
+        );
         assert!(
             text.starts_with(expected_side),
             "row lacks the native side label: {text:?}"
@@ -2225,6 +2402,77 @@ mod gtk_tests {
             meta.contains("1 explicit") && meta.contains(expected_sides),
             "card meta lacks side counts: {meta:?}"
         );
+        win.close();
+    }
+
+    /// Owner design spec 2026-12-19 ("Dichtes Währungsbrett"): the dense
+    /// board shows the full crafting-currency reference — five branches ×
+    /// three tiers, a nineteen-entry right grid and four shards: 38 slots,
+    /// every one resolved from the pinned catalog. Simulated currencies
+    /// keep their craft-tile-{idx} names and stay interactive; the rest
+    /// are rules-only slots whose click states the truth.
+    #[test]
+    #[ignore = "requires a local GTK display"]
+    fn native_craft_board_roster_and_rules_only_note() {
+        gtk::init().unwrap();
+        let (root, view) = new_view(&catalog::default_release());
+        let win = gtk::Window::builder()
+            .child(&root)
+            .default_width(1280)
+            .default_height(900)
+            .build();
+        crate::build_view::install_theme(&win);
+        win.present();
+        let all = widgets(root.upcast_ref());
+        // Dense board: 9 simulated tiles + 29 rules-only slots = 38.
+        let display_slots = all
+            .iter()
+            .filter(|w| w.widget_name().starts_with("craft-slot-x-"))
+            .count();
+        assert_eq!(
+            display_slots, 29,
+            "board must show 29 rules-only slots (matrix tiers, right grid, shards)"
+        );
+        for idx in 0..9u32 {
+            assert!(
+                all.iter()
+                    .any(|w| w.widget_name() == format!("craft-tile-{idx}")),
+                "simulated tile {idx} missing from the board"
+            );
+        }
+        // Every rules-only slot resolved its art from the pinned catalog.
+        for w in all
+            .iter()
+            .filter(|w| w.widget_name().starts_with("craft-slot-x-"))
+        {
+            let has_art = widgets(w)
+                .iter()
+                .any(|d| d.downcast_ref::<gtk::Picture>().is_some());
+            assert!(
+                has_art,
+                "rules-only slot {} lacks catalog art",
+                w.widget_name()
+            );
+        }
+        // Rules-only click states the truth, never fakes an outcome.
+        let alchemy = all
+            .iter()
+            .find(|w| w.widget_name() == "craft-slot-x-orb-of-alchemy")
+            .expect("Alchemy slot from the pinned catalog");
+        let tip = alchemy.tooltip_text().unwrap_or_default();
+        assert!(
+            tip.contains("does not simulate this currency"),
+            "rules-only tooltip must say so: {tip}"
+        );
+        alchemy
+            .downcast_ref::<gtk::Button>()
+            .unwrap()
+            .emit_clicked();
+        wait_for(|| {
+            view.change
+                .text()
+                .contains("does not simulate this currency")
+        });
         win.close();
     }
 
@@ -2436,7 +2684,27 @@ mod gtk_tests {
         let path = dir.join("item.json");
         bench::portable::write_new(&path, &doc).unwrap();
         view.op.set_selected(4); // Annulment.
-        let row = view.existing_list.row_at_index(0).unwrap();
+        // Grouping headings are non-selectable; select the affix row.
+        let mut row = None;
+        let mut i = 0;
+        while let Some(r) = view.existing_list.row_at_index(i) {
+            let is_affix = r
+                .child()
+                .and_then(|w| w.downcast::<gtk::Label>().ok())
+                .map(|l| {
+                    let t = l.text();
+                    !t.starts_with("Prefixes (")
+                        && !t.starts_with("Suffixes (")
+                        && !t.starts_with("Unclassified (")
+                })
+                .unwrap_or(false);
+            if is_affix {
+                row = Some(r);
+                break;
+            }
+            i += 1;
+        }
+        let row = row.expect("affix row under its group heading");
         view.existing_list.select_row(Some(&row));
         view.choose_remove.emit_clicked();
         assert!(view.apply.is_sensitive());
@@ -2542,8 +2810,22 @@ mod gtk_tests {
         let e = find("craft-existing-list")
             .downcast::<gtk::ListBox>()
             .unwrap();
+        // Grouping (owner readability fix 2026-12-19): the one recorded
+        // explicit renders as a heading row plus its affix row.
         assert!(e.row_at_index(0).is_some());
-        assert!(e.row_at_index(1).is_none());
+        assert!(e.row_at_index(1).is_some());
+        assert!(e.row_at_index(2).is_none());
+        let heading = e
+            .row_at_index(0)
+            .unwrap()
+            .child()
+            .and_then(|w| w.downcast::<gtk::Label>().ok())
+            .map(|l| l.text())
+            .unwrap_or_default();
+        assert!(
+            heading.starts_with("Prefixes (1)") || heading.starts_with("Suffixes (1)"),
+            "group heading with the recorded explicit: {heading:?}"
+        );
         button("Undo scratch edit").emit_clicked();
         assert!(e.row_at_index(0).is_none());
         win.close();
@@ -2551,20 +2833,39 @@ mod gtk_tests {
 
     #[test]
     fn tile_table_matches_currency_mapping() {
-        // Tile order must stay identical to the currency dropdown indices.
-        assert_eq!(TILES.len(), 9);
-        for (i, spec) in TILES.iter().enumerate() {
-            assert_eq!(spec.idx, i as u32);
+        // The dense board's simulated slots (owner design spec 2026-12-19
+        // rework) must map exactly like the currency dropdown indices:
+        // 5 matrix Regular orbs + 4 right-grid orbs = the 9 planner ops.
+        let mut simulated: Vec<(&str, u32, bool)> = Vec::new();
+        for (name, idx) in MATRIX {
+            simulated.push((name, idx, false));
         }
-        for idx in [6u32, 7, 8] {
+        for (name, _caption, op, hazard) in RIGHT {
+            if let Some(idx) = op {
+                simulated.push((name, idx, hazard));
+            }
+        }
+        assert_eq!(simulated.len(), 9, "board must expose 9 simulated slots");
+        let mut seen = [false; 9];
+        for (name, idx, hazard) in &simulated {
             assert!(
-                TILES[idx as usize].hazard,
-                "tile {idx} must be hazard-flagged"
+                (*idx as usize) < 9,
+                "simulated slot {name} has op idx {idx}"
             );
-            assert!(matches!(currency_for_idx(idx), Currency::Evidence(_)));
+            assert!(!seen[*idx as usize], "op idx {idx} duplicated on the board");
+            seen[*idx as usize] = true;
+            assert_eq!(
+                *hazard,
+                matches!(idx, 6 | 7 | 8),
+                "hazard flag must match op {idx} ({name})"
+            );
         }
-        for idx in [0u32, 1, 2, 3, 4, 5] {
-            assert!(!TILES[idx as usize].hazard, "tile {idx} must be draggable");
+        assert!(
+            seen.iter().all(|s| *s),
+            "every planner op needs a board slot"
+        );
+        for idx in [6u32, 7, 8] {
+            assert!(matches!(currency_for_idx(idx), Currency::Evidence(_)));
         }
         assert!(matches!(
             currency_for_idx(0),
