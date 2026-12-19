@@ -1,5 +1,6 @@
 mod gear_reads;
 mod http;
+mod patch_read;
 mod reports;
 mod route_reads;
 mod saved_reads;
@@ -106,6 +107,7 @@ struct Server {
     with_saved_calculations: bool,
     catalog: Option<Catalog>,
     release: Option<PathBuf>,
+    patch_baseline: Option<PathBuf>,
     builds_db: Option<PathBuf>,
     auto_approve: bool,
     client: String,
@@ -142,7 +144,13 @@ fn bounded(x: &Value, max: usize) -> Option<&str> {
     x.as_str()
         .filter(|s| !s.trim().is_empty() && s.len() <= max && !s.chars().any(char::is_control))
 }
-fn tools(lookup: bool, without_calculations: bool, builds: bool, saved: bool) -> Value {
+fn tools(
+    lookup: bool,
+    without_calculations: bool,
+    builds: bool,
+    saved: bool,
+    patch_read: bool,
+) -> Value {
     fn tool(n: &str, d: &str, p: Value, r: Value) -> Value {
         tool_annotated(n, d, p, r, true)
     }
@@ -268,6 +276,12 @@ fn tools(lookup: bool, without_calculations: bool, builds: bool, saved: bool) ->
             "Preview a bounded connected passive path on the pinned ordinary saved route. Never allocates.",
             route_reads::schema(), json!(["build_id","expected","target_node_id"])));
     }
+    if patch_read {
+        list.push(tool("get_patch_diff",
+            "Compare canonical rows in two explicitly operator-configured verified snapshots. Read-only and not full patch notes.",
+            json!({"from_snapshot":{"type":"string","maxLength":128},"to_snapshot":{"type":"string","maxLength":128}}),
+            json!(["from_snapshot","to_snapshot"])));
+    }
     json!({"tools":list})
 }
 impl Server {
@@ -346,6 +360,7 @@ impl Server {
                     self.without_calculations,
                     self.release.is_some() && self.builds_db.is_some(),
                     self.saved_reads_ready(),
+                    self.patch_baseline.is_some(),
                 )
             }
             "tools/call" => {
@@ -469,6 +484,31 @@ impl Server {
                             Ok(v) => tool_result(v),
                             Err(()) => tool_error("Local catalog lookup failed."),
                         }
+                    }
+                    Some("get_patch_diff") if self.patch_baseline.is_some() => {
+                        if !only(&a, &["from_snapshot", "to_snapshot"]) {
+                            return Some(err(
+                                id,
+                                -32602,
+                                "get_patch_diff accepts only two exact snapshot IDs.",
+                            ));
+                        }
+                        let (Some(from), Some(to)) = (
+                            a.get("from_snapshot").and_then(|value| bounded(value, 128)),
+                            a.get("to_snapshot").and_then(|value| bounded(value, 128)),
+                        ) else {
+                            return Some(err(
+                                id,
+                                -32602,
+                                "get_patch_diff requires both exact snapshot IDs.",
+                            ));
+                        };
+                        tool_result(patch_read::patch_diff(
+                            self.patch_baseline.as_deref(),
+                            self.release.as_deref(),
+                            from,
+                            to,
+                        ))
                     }
                     Some("list_builds") if self.builds_ready() && a.is_empty() => {
                         match self.list_builds() {
@@ -872,6 +912,7 @@ fn run(mut input: impl BufRead, mut output: impl Write, mut server: Server) -> i
 #[derive(Default)]
 struct Cli {
     release: Option<PathBuf>,
+    patch_baseline: Option<PathBuf>,
     builds_db: Option<PathBuf>,
     port: Option<u16>,
     exit_on_stdin_eof: bool,
@@ -885,6 +926,8 @@ fn cli() -> Result<Cli, ()> {
     while let Some(a) = args.next() {
         if a == "--release" && c.release.is_none() {
             c.release = Some(args.next().filter(|v| !v.is_empty()).ok_or(())?.into());
+        } else if a == "--patch-baseline" && c.patch_baseline.is_none() {
+            c.patch_baseline = Some(args.next().filter(|v| !v.is_empty()).ok_or(())?.into());
         } else if a == "--builds-db" && c.builds_db.is_none() {
             c.builds_db = Some(args.next().filter(|v| !v.is_empty()).ok_or(())?.into());
         } else if a == "--http-port" && c.port.is_none() {
@@ -905,6 +948,9 @@ fn cli() -> Result<Cli, ()> {
             return Err(());
         }
     }
+    if c.patch_baseline.is_some() && c.release.is_none() {
+        return Err(());
+    }
     if c.exit_on_stdin_eof && c.port.is_none() {
         return Err(());
     }
@@ -923,6 +969,7 @@ fn cli() -> Result<Cli, ()> {
 fn main() -> std::process::ExitCode {
     let Ok(Cli {
         release: path,
+        patch_baseline,
         builds_db,
         port,
         without_calculations,
@@ -932,10 +979,17 @@ fn main() -> std::process::ExitCode {
     }) = cli()
     else {
         eprintln!(
-            "Usage: demon-planner-mcp [--release CATALOG_DIR] [--builds-db BUILDS_SQLITE] [--http-port PORT] [--without-calculations] [--with-saved-calculations] [--auto-approve] [--exit-on-stdin-eof]"
+            "Usage: demon-planner-mcp [--release CATALOG_DIR] [--patch-baseline BASE_CATALOG_DIR] [--builds-db BUILDS_SQLITE] [--http-port PORT] [--without-calculations] [--with-saved-calculations] [--auto-approve] [--exit-on-stdin-eof]"
         );
         return std::process::ExitCode::FAILURE;
     };
+    if patch_baseline
+        .as_deref()
+        .is_some_and(|p| catalog::verify_base(p).is_err())
+    {
+        eprintln!("Patch baseline verification failed.");
+        return std::process::ExitCode::FAILURE;
+    }
     let release_dir = path.clone();
     let catalog = match path {
         None => None,
@@ -952,6 +1006,7 @@ fn main() -> std::process::ExitCode {
         without_calculations,
         with_saved_calculations,
         release: release_dir,
+        patch_baseline,
         builds_db,
         auto_approve,
         ..Default::default()

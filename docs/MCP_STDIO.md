@@ -138,3 +138,14 @@ recorded point budget, and returns at most 64 ordered node IDs. The
 preview never allocates points, assigns an effect or attribute, or writes
 the route. Stale pins, unknown targets, no recorded budget, capture and
 weapon-scoped routes do not fall back to another graph or build.
+
+### Optional verified catalog comparison
+
+An operator can start the MCP binary with `--release ACTIVE_CATALOG_DIR
+--patch-baseline PACKAGED_BASELINE_CATALOG_DIR` to offer the read-only
+`get_patch_diff` tool. Omit `--patch-baseline` to keep the tool disabled.
+A missing or invalid baseline is not replaced with another snapshot. The
+request takes two exact snapshot IDs: `from_snapshot` and `to_snapshot`.
+It never accepts paths from a client. The result reports changed canonical
+rows and bounded examples for the exact verified pair, not a reconstruction
+of full patch history. No build, filter, catalog, or updater settings change.
