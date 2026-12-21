@@ -42,6 +42,32 @@ while [ $# -gt 0 ]; do
   shift
 done
 
+# Desktop entries launch from an arbitrary working directory. Normalize the
+# installation path, then encode the executable as one freedesktop Exec token.
+if [[ -z "$PREFIX" ]]; then
+  echo "The installation prefix cannot be empty." >&2
+  exit 2
+fi
+PREFIX="$(realpath -ms -- "$PREFIX")"
+desktop_exec_argument() {
+  local value="$1" slash=$'\\' character
+  # The launcher decodes key-file backslashes before unquoting Exec tokens.
+  value=${value//"$slash"/"$slash$slash"}
+  for character in '"' '$' $'\x60'; do
+    value=${value//"$character"/"$slash$character"}
+  done
+  value=${value//"$slash"/"$slash$slash"}
+  value=${value//%/%%}
+  printf '"%s"' "$value"
+}
+if [[ "$DESKTOP" -eq 1 ]]; then
+  if [[ "$PREFIX" == *"="* || "$PREFIX" == *$'\n'* || "$PREFIX" == *$'\r'* ]]; then
+    echo "This folder cannot be used for a desktop entry. Choose a different --prefix or use --no-desktop." >&2
+    exit 2
+  fi
+  desktop_exec="$(desktop_exec_argument "$PREFIX/target/$PROFILE/desktop")"
+fi
+
 APP_ID="io.github.demonmagus.Planner"
 DATA_SEED="data/poe2-1.0.0.4-native-seed-v1"
 DATA_URL="https://github.com/Clarke-Projects/exile-loom/releases/latest/download/exile-loom-data.tar.zst"
@@ -119,12 +145,14 @@ if [ "$DESKTOP" -eq 1 ]; then
     mkdir -p "$ICON_DIR"
     install -m 0644 "$REPO_ICON" "$ICON_DIR/${APP_ID}.svg"
   fi
+  # A fixed executable lets Gio resolve it before expanding literal percent
+  # escapes in the path argument. env then execs the exact path without a shell.
   cat > "$APPS_DIR/${APP_ID}.desktop" <<EOF
 [Desktop Entry]
 Type=Application
 Name=Exile Loom
 Comment=Plan builds, inspect gear and manage loot filters offline
-Exec=$PREFIX/target/$PROFILE/desktop
+Exec=/usr/bin/env -- $desktop_exec
 Icon=${APP_ID}
 Terminal=false
 Categories=Game;
