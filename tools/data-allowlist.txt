@@ -1,0 +1,11 @@
+# Single allowlist of top-level data/ entries that ship to users.
+# Only these pinned runtime entries are copied into the installed prefix,
+# the AppImage, the Flatpak staging dir, and the data tarball; every other
+# entry under data/ (local .pre-* backups among them) stays local.
+# Consumers: tools/install.sh, tools/make-appimage.sh,
+# tools/stage-flatpak-files.sh, tools/stage-data-release.sh.
+# Requirement: 0.2 package-bloat fix (HAL board 2026-12-21: wholesale
+# data/ copies carried three hidden catalog backup folders, ~107 MB per
+# package; selective extraction kept only these two dirs, byte-identical).
+layouts-73854d1d-v1
+poe2-1.0.0.4-native-seed-v1

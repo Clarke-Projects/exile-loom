@@ -96,13 +96,31 @@ install -m 0755 "$PREFIX/target/release/desktop" "$APPDIR/usr/bin/exile-loom"
 install -m 0755 "$PREFIX/target/release/demon-planner-mcp" "$APPDIR/usr/bin/demon-planner-mcp"
 
 # Dataset + artwork: refresh in place (rsync --delete keeps restaging cheap).
+# The dataset goes through the single allowlist (tools/data-allowlist.txt):
+# only pinned runtime entries ship; local data/ backups never do (0.2
+# package-bloat requirement from the coordination board).
+stage_allowlisted_data() {
+  local src="$1" dest="$2"
+  local allowlist entry leaked
+  allowlist="$(dirname "${BASH_SOURCE[0]}")/data-allowlist.txt"
+  [ -f "$allowlist" ] || { echo "Missing data allowlist: $allowlist" >&2; return 1; }
+  rm -rf "$dest"
+  mkdir -p "$dest"
+  while IFS= read -r entry || [ -n "$entry" ]; do
+    case "$entry" in ''|'#'*) continue ;; esac
+    [ -e "$src/$entry" ] || { echo "Allowlist entry missing in $src: $entry" >&2; return 1; }
+    cp -a "$src/$entry" "$dest/$entry"
+  done < "$allowlist"
+  leaked=$(ls -A "$dest" | grep -vxF -f <(grep -vE '^[[:space:]]*(#|$)' "$allowlist") || true)
+  [ -z "$leaked" ] || { echo "Non-allowlisted entries staged into $dest: $leaked" >&2; return 1; }
+}
+
 if command -v rsync >/dev/null 2>&1; then
-  rsync -a --delete "$PREFIX/data/" "$APPDIR/data/"
   rsync -a --delete "$PREFIX/assets/" "$APPDIR/assets/"
 else
-  cp -a "$PREFIX/data" "$APPDIR/"
   cp -a "$PREFIX/assets" "$APPDIR/"
 fi
+stage_allowlisted_data "$PREFIX/data" "$APPDIR/data"
 
 cp "$ICON" "$APPDIR/io.github.demonmagus.Planner.svg"
 

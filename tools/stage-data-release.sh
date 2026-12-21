@@ -21,8 +21,18 @@ mkdir -p dist
 OUT="dist/exile-loom-data.tar.zst"
 rm -f "$OUT" "$OUT.sha256"
 
+# Single allowlist (tools/data-allowlist.txt): only the pinned runtime
+# entries enter the tarball; local data/ backups (e.g. .pre-* folders)
+# stay local — the 0.2 package-bloat requirement from the board.
+TAR_ENTRIES=()
+while IFS= read -r entry || [ -n "$entry" ]; do
+  case "$entry" in ''|'#'*) continue ;; esac
+  [ -d "data/$entry" ] || { echo "Allowlist entry missing: data/$entry" >&2; exit 1; }
+  TAR_ENTRIES+=("data/$entry")
+done < tools/data-allowlist.txt
+
 # -T0 uses all cores; the dataset compresses well (mostly SQLite pages).
-tar --use-compress-program="zstd -T0" -cf "$OUT" data
+tar --use-compress-program="zstd -T0" -cf "$OUT" "${TAR_ENTRIES[@]}"
 ( cd dist && sha256sum exile-loom-data.tar.zst > exile-loom-data.tar.zst.sha256 )
 
 SIZE=$(du -h "$OUT" | cut -f1)

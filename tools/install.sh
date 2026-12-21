@@ -99,15 +99,33 @@ mkdir -p "$PREFIX/target/$PROFILE"
 install -m 0755 "$BIN_DIR/desktop" "$PREFIX/target/$PROFILE/desktop"
 install -m 0755 "$BIN_DIR/demon-planner-mcp" "$PREFIX/target/$PROFILE/demon-planner-mcp"
 # Dataset + artwork: refresh only when missing or differing (rsync keeps
-# re-installs cheap); fall back to cp when rsync is absent.
+# re-installs cheap); fall back to cp when rsync is absent. The dataset
+# goes through the single allowlist (tools/data-allowlist.txt) so local
+# data/ backups (e.g. .pre-* folders) never enter the prefix — the 0.2
+# package-bloat requirement from the coordination board.
+stage_allowlisted_data() {
+  local src="$1" dest="$2"
+  local allowlist entry leaked
+  allowlist="$(dirname "${BASH_SOURCE[0]}")/data-allowlist.txt"
+  [ -f "$allowlist" ] || { echo "Missing data allowlist: $allowlist" >&2; return 1; }
+  rm -rf "$dest"
+  mkdir -p "$dest"
+  while IFS= read -r entry || [ -n "$entry" ]; do
+    case "$entry" in ''|'#'*) continue ;; esac
+    [ -e "$src/$entry" ] || { echo "Allowlist entry missing in $src: $entry" >&2; return 1; }
+    cp -a "$src/$entry" "$dest/$entry"
+  done < "$allowlist"
+  leaked=$(ls -A "$dest" | grep -vxF -f <(grep -vE '^[[:space:]]*(#|$)' "$allowlist") || true)
+  [ -z "$leaked" ] || { echo "Non-allowlisted entries staged into $dest: $leaked" >&2; return 1; }
+}
+
 if command -v rsync >/dev/null 2>&1; then
-  rsync -a --delete "$ROOT/data/" "$PREFIX/data/"
   rsync -a --delete "$ROOT/assets/" "$PREFIX/assets/"
 else
-  rm -rf "$PREFIX/data" "$PREFIX/assets"
-  cp -a "$ROOT/data" "$PREFIX/data"
+  rm -rf "$PREFIX/assets"
   cp -a "$ROOT/assets" "$PREFIX/assets"
 fi
+stage_allowlisted_data "$ROOT/data" "$PREFIX/data"
 
 # 4. Verify the installed dataset without opening a display. The separate
 #    --smoke mode also exercises the graphical pages, and is for release QA.
