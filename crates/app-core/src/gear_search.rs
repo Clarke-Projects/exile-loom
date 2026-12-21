@@ -584,6 +584,27 @@ mod tests {
     }
 
     #[test]
+    fn captured_accessories_work_in_the_same_search_builder() {
+        let captured: Value = serde_json::from_str(include_str!(
+            "../../../assets/preview/in-game-equipment.json"
+        ))
+        .unwrap();
+        let data = Value::Object(captured["current"]["slots"].as_object().unwrap().clone());
+        let release = catalog::default_release();
+        let search = with_catalog_identities(&data, &builds::drafts::Catalog::new(&release));
+        let query = loadout_queries(&search).unwrap();
+        for (slot, base) in [
+            ("amulet", "Crimson Amulet"),
+            ("ring1", "Unset Ring"),
+            ("ring2", "Amethyst Ring"),
+        ] {
+            assert!(query.iter().any(|q| highlights(q, base)), "{slot}: {base}");
+            assert!(slot_query(&search[slot]).is_ok());
+            assert_eq!(search[slot]["lines"], data[slot]["lines"]);
+        }
+    }
+
+    #[test]
     fn catalog_projection_never_guesses_or_changes_recorded_identity() {
         let release = catalog::default_release();
         let catalog = builds::drafts::Catalog::new(&release);
