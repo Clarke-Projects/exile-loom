@@ -2750,6 +2750,52 @@ mod tests {
 
     #[test]
     #[ignore = "requires a local GTK display"]
+    fn native_support_picker_hides_deleted_and_converted_gems() {
+        gtk::init().unwrap();
+        let db = Rc::new(Store::memory().unwrap());
+        let release = catalog::default_release();
+        let build = db.create("Current support QA", "Witch", "", false).unwrap();
+        let ctrl = Controller::open(&build, &release, db.clone(), Rc::new(|_| {})).unwrap();
+        ctrl.edit(|w, c| w.place_skill(0, "Metadata/Items/Gem/SkillGemFireball", c))
+            .unwrap();
+        let window = gtk::Window::new();
+        window.present();
+        picker(&window, ctrl.clone(), Socket::Support(0, 0));
+        let dialog = gtk::Window::list_toplevels()
+            .into_iter()
+            .find(|w| w.is_visible() && w.widget_name() == "draft-socket-picker")
+            .unwrap();
+        let search = find(dialog.upcast_ref(), "draft-socket-picker-search")
+            .unwrap()
+            .downcast::<gtk::SearchEntry>()
+            .unwrap();
+        let result = find(dialog.upcast_ref(), "draft-socket-picker-results")
+            .unwrap()
+            .downcast::<gtk::DropDown>()
+            .unwrap();
+        let save = find(dialog.upcast_ref(), "draft-socket-picker-save")
+            .unwrap()
+            .downcast::<gtk::Button>()
+            .unwrap();
+        search.set_text("Volatility");
+        search.emit_by_name::<()>("activate", &[]);
+        assert_eq!(result.model().unwrap().n_items(), 0);
+        assert!(!save.is_sensitive());
+        search.set_text("Elemental Penetration");
+        search.emit_by_name::<()>("activate", &[]);
+        assert_eq!(result.model().unwrap().n_items(), 1);
+        assert!(save.is_sensitive());
+        save.emit_clicked();
+        let (_, workspace) = db.load_workspace(build.id, &release).unwrap().unwrap();
+        assert_eq!(
+            workspace.loadout.groups()[0].supports(),
+            &["Metadata/Items/Gems/SupportGemElementalPenetration"]
+        );
+        window.close();
+    }
+
+    #[test]
+    #[ignore = "requires a local GTK display"]
     fn native_mace_totem_picker_blocks_new_bows_and_repairs_legacy_link() {
         gtk::init().unwrap();
         let db = Rc::new(Store::memory().unwrap());
