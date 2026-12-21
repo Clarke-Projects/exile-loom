@@ -14,6 +14,10 @@ pub struct HitModifiers {
     attack_speed: f64,
     plant: f64,
     area: f64,
+    area_attack: f64,
+    melee_attack: f64,
+    generic_area_attack: f64,
+    melee_area_sources: Vec<String>,
     critical_chance: f64,
     critical_bonus: f64,
     mana_efficiency: f64,
@@ -112,7 +116,22 @@ impl HitModifiers {
                     "Spell Damage" => &mut out.spell,
                     "Damage over Time" => &mut out.damage_over_time,
                     "Damage with Plant Skills" => &mut out.plant,
-                    "Area Damage" | "Spell Area Damage" => &mut out.area,
+                    "Area Damage" => {
+                        out.generic_area_attack += n;
+                        out.melee_area_sources.push(format!("{name}: {line}"));
+                        &mut out.area
+                    }
+                    "Spell Area Damage" => &mut out.area,
+                    "Attack Area Damage" | "[Attack] Area Damage" => {
+                        out.melee_area_sources.push(format!("{name}: {line}"));
+                        out.area_attack += n;
+                        continue;
+                    }
+                    "Melee Damage" | "[Melee] Damage" => {
+                        out.melee_area_sources.push(format!("{name}: {line}"));
+                        out.melee_attack += n;
+                        continue;
+                    }
                     "Critical Hit Chance" | "Critical Hit Chance for Spells" => {
                         &mut out.critical_chance
                     }
@@ -230,6 +249,13 @@ impl HitModifiers {
 
     pub fn physical_attack_multiplier(&self) -> f64 {
         self.multiplier(self.attack, DamageType::Physical)
+    }
+
+    pub(crate) fn primary_melee_area_attack_effects(&self) -> (f64, &[String]) {
+        (
+            self.area_attack + self.generic_area_attack + self.melee_attack,
+            &self.melee_area_sources,
+        )
     }
 
     pub(crate) fn attack_wide_multiplier_with(&self, gear: f64) -> f64 {

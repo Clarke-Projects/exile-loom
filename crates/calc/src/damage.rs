@@ -1133,8 +1133,12 @@ fn draft_calculation(
         return proxy;
     }
     if let Some(attack) = weapon_attacks::curve(skill_id) {
-        let (scaling, gear_sources) =
-            weapon_attacks::AttackScaling::from_inputs(passive_hits, equipment);
+        let verified_melee_area = attack["verified_primary_scope"] == "melee_area_channel";
+        let (scaling, gear_sources) = weapon_attacks::AttackScaling::from_inputs(
+            passive_hits,
+            equipment,
+            verified_melee_area,
+        );
         let physical = passive_hits.physical_attack_multiplier();
         let report = if let Some(rank) = effects.rank {
             let modeled = rank
@@ -1148,6 +1152,19 @@ fn draft_calculation(
                 rank.sources.iter().cloned().chain(gear_sources).collect(),
                 supports,
                 &modeled,
+                main_hand,
+                equipment,
+                scaling,
+            )
+        } else if verified_melee_area {
+            let (rank, sources, mastery) =
+                weapon_attacks::effective_level(attack, level, supports, equipment)?;
+            weapon_attacks::evaluate_with_rank(
+                attack,
+                rank,
+                sources.into_iter().chain(gear_sources).collect(),
+                supports,
+                if mastery { &[PHYSICAL_MASTERY] } else { &[] },
                 main_hand,
                 equipment,
                 scaling,
@@ -2315,6 +2332,118 @@ mod tests {
         let player = base_reference("Metadata/Items/Gem/SkillGemUnearth", 20).unwrap();
         assert_ne!(player.actor, Actor::Minion);
         assert!(base_reference("CommandSkeletalSniperPlayer", 20).is_none());
+    }
+
+    #[test]
+    fn cyclone_primary_uses_verified_attack_area_and_melee_mods_without_channel_dps() {
+        let equipment = [
+            serde_json::json!({"slot":"main","category":"Two Hand Swords",
+                "catalog_base_units":true, "name":"Chieftain Sword",
+                "properties":{"physical_damage_min":39,"physical_damage_max":72,"attack_time":800}
+            }),
+        ];
+        let modifiers = HitModifiers::from_allocated([
+            (
+                "48006",
+                "Devastation",
+                &["15% increased [Attack] Area Damage".into()][..],
+            ),
+            (
+                "15427",
+                "Melee Damage",
+                &["12% increased [Melee] Damage".into()][..],
+            ),
+            (
+                "rejected",
+                "Excluded",
+                &[
+                    "200% increased [Melee] Damage against [HeavyStun|Heavy Stunned] enemies"
+                        .into(),
+                    "200% increased Spell Area Damage".into(),
+                ][..],
+            ),
+        ]);
+        let empty = HitModifiers::default();
+        let rank = crate::skill_system::SkillRank {
+            effective: 20,
+            sources: Vec::new(),
+            applied_supports: Vec::new(),
+        };
+        let calculate = |name, hits, projected| {
+            draft_with_build_effects(
+                name,
+                Some(20),
+                &[],
+                None,
+                &equipment,
+                DraftEffects {
+                    passive_hits: hits,
+                    rank: projected,
+                    checked_links: None,
+                    catalog_links_requested: false,
+                },
+            )
+            .unwrap()
+        };
+        for name in [
+            "Metadata/Items/Gem/SkillGemCyclone",
+            "Metadata/Items/Gem/SkillGemArcticCyclone",
+        ] {
+            for projected in [None, Some(&rank)] {
+                let plain = calculate(name, &empty, projected);
+                let changed = calculate(name, &modifiers, projected);
+                let p = &plain.parts[0];
+                assert_eq!([p.minimum, p.maximum], [22., 40.]);
+                let p = &changed.parts[0];
+                // Arctic splits Physical/Cold and rounds each independently.
+                let high = if name.ends_with("ArcticCyclone") {
+                    52.
+                } else {
+                    51.
+                };
+                assert_eq!([p.minimum, p.maximum], [28., high]); // 56% × (1 + 15% + 12%)
+                assert!(p.rate.is_none() && p.dps.is_none() && changed.repeatable.is_none());
+                assert_eq!(changed.parts.len(), 1);
+                assert!(
+                    changed
+                        .sources
+                        .iter()
+                        .any(|line| line.starts_with("Devastation:"))
+                );
+                assert!(
+                    changed
+                        .sources
+                        .iter()
+                        .any(|line| line.contains("Sand-Enhanced")
+                            && line.contains("Blood-Enhanced"))
+                );
+                assert!(
+                    !changed
+                        .sources
+                        .iter()
+                        .any(|line| line.starts_with("Excluded:") && !line.contains("Spell"))
+                );
+            }
+        }
+        assert!(weapon_attacks::curve(BLADE_PLUNGE).unwrap()["verified_primary_scope"].is_null());
+        let other = "Metadata/Items/Gems/SkillGemEviscerate";
+        for projected in [None, Some(&rank)] {
+            let plain = calculate(other, &empty, projected);
+            let changed = calculate(other, &modifiers, projected);
+            assert_eq!(plain.parts[0].minimum, changed.parts[0].minimum);
+            assert_eq!(plain.parts[0].maximum, changed.parts[0].maximum);
+        }
+    }
+
+    #[test]
+    fn bone_shrapnel_support_cannot_borrow_the_distinct_pin_curve() {
+        let support = "Metadata/Items/Gem/SupportGemBoneShrapnel";
+        let on_pin = "Metadata/Items/Gems/SkillGemTriggeredBoneShrapnelOnPin";
+        assert_eq!(pinned_base_range(support, "Base hit", 20), None);
+        assert_eq!(
+            pinned_base_range(on_pin, "Base hit", 20),
+            Some([376., 563.])
+        );
     }
 
     #[test]

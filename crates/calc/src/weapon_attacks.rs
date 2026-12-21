@@ -176,12 +176,17 @@ impl AttackScaling {
     pub(super) fn from_inputs(
         passives: &crate::skill_modifiers::HitModifiers,
         equipment: &[Value],
+        verified_melee_area: bool,
     ) -> (Self, Vec<String>) {
         use DamageType::{Chaos, Cold, Fire, Lightning, Physical};
-        let mut wide = 0.;
+        let (mut wide, scoped_sources) = if verified_melee_area {
+            passives.primary_melee_area_attack_effects()
+        } else {
+            (0., &[][..])
+        };
         let mut elemental = 0.;
         let mut typed = [0.; 5];
-        let mut notes = Vec::new();
+        let mut notes = scoped_sources.to_vec();
         for item in equipment
             .iter()
             .filter(|item| item["catalog_base_units"] == true && active_equip_part(&item["slot"]))
@@ -928,7 +933,7 @@ mod tests {
                 ["elemental_damage_with_attack_skills_+%",5], ["cold_damage_+%",10],
                 ["spell_damage_+%",999], ["attack_damage_+%_when_on_low_life",999]]}),
         ];
-        let (scaling, notes) = AttackScaling::from_inputs(&p, &gear);
+        let (scaling, notes) = AttackScaling::from_inputs(&p, &gear, false);
         assert_eq!(scaling.typed, [1.65, 1.65, 1.5, 1.4, 1.15]);
         assert_eq!(notes.len(), 3);
         let row = DATA["rows"]

@@ -93,44 +93,79 @@ BIN_DIR="$ROOT/target/$PROFILE"
 [ -x "$BIN_DIR/desktop" ] || { echo "build produced no desktop binary" >&2; exit 1; }
 [ -x "$BIN_DIR/demon-planner-mcp" ] || { echo "build produced no demon-planner-mcp binary" >&2; exit 1; }
 
-# 3. Stage the mirrored runtime layout into the prefix.
+# 3. Stage and verify the allowlisted data next to the destination. A
+# missing input, failed copy or rejected catalog must not touch the live data
+# or installed binaries. Relocations stay on one filesystem.
+stage_allowlisted_data() (
+  local src="$1" dest="$2" verifier="$3"
+  local allowlist entry stage
+  allowlist="$(dirname "${BASH_SOURCE[0]}")/data-allowlist.txt"
+  [ -f "$allowlist" ] || { echo "Missing data allowlist: $allowlist" >&2; return 1; }
+  mkdir -p -- "$(dirname -- "$dest")"
+  exec 9<"$(dirname -- "$dest")"
+  flock -x 9
+  if [[ -L "$dest" || ( -e "$dest" && ! -d "$dest" ) ]]; then
+    echo "Runtime data destination must be a real directory." >&2
+    return 1
+  fi
+  stage="$(mktemp -d "${dest}.previous.XXXXXX")"
+  trap 'rm -rf -- "$stage"' EXIT
+  while IFS= read -r entry || [ -n "$entry" ]; do
+    case "$entry" in ''|'#'*) continue ;; esac
+    if [[ ! "$entry" =~ ^[[:alnum:]][[:alnum:]._-]*$ || ! -d "$src/$entry" || -L "$src/$entry" ]]; then
+      echo "Invalid or missing allowlist directory in $src: $entry" >&2
+      return 1
+    fi
+    cp -a -- "$src/$entry" "$stage/$entry"
+  done < "$allowlist"
+  if [[ ! -d "$stage/${DATA_SEED##*/}" || ! -d "$stage/layouts-73854d1d-v1" ]]; then
+    echo "Staged runtime data does not contain both pinned inputs." >&2
+    return 1
+  fi
+  echo "Verifying staged runtime data before updating the installation ..."
+  DEMON_DATA_DIR="$stage/${DATA_SEED##*/}" "$verifier" --verify-data
+  if [[ -d "$dest" ]]; then
+    # After an atomic exchange, stage holds the user's previous data. Do
+    # not let an exit or signal handler delete it, even during promotion.
+    trap - EXIT
+    if ! python3 - "$stage" "$dest" <<'PY_SWAP'
+import ctypes
+import os
+import sys
+
+renameat2 = ctypes.CDLL(None, use_errno=True).renameat2
+renameat2.argtypes = [ctypes.c_int, ctypes.c_char_p, ctypes.c_int, ctypes.c_char_p, ctypes.c_uint]
+renameat2.restype = ctypes.c_int
+at_fdcwd, rename_exchange = -100, 2
+if renameat2(at_fdcwd, os.fsencode(sys.argv[1]), at_fdcwd, os.fsencode(sys.argv[2]), rename_exchange):
+    errno = ctypes.get_errno()
+    sys.exit(f"Runtime data exchange failed: {os.strerror(errno)}")
+PY_SWAP
+    then
+      echo "Installed runtime data is unchanged; staged replacement remains at $stage." >&2
+      return 1
+    fi
+    echo "Previous runtime data retained at $stage"
+  else
+    mv -T --no-clobber -- "$stage" "$dest"
+    if [[ -e "$stage" ]]; then
+      echo "Runtime data destination appeared before promotion; refusing to replace it." >&2
+      return 1
+    fi
+  fi
+)
+
 echo "Staging into $PREFIX ..."
+stage_allowlisted_data "$ROOT/data" "$PREFIX/data" "$BIN_DIR/desktop"
 mkdir -p "$PREFIX/target/$PROFILE"
 install -m 0755 "$BIN_DIR/desktop" "$PREFIX/target/$PROFILE/desktop"
 install -m 0755 "$BIN_DIR/demon-planner-mcp" "$PREFIX/target/$PROFILE/demon-planner-mcp"
-# Dataset + artwork: refresh only when missing or differing (rsync keeps
-# re-installs cheap); fall back to cp when rsync is absent. The dataset
-# goes through the single allowlist (tools/data-allowlist.txt) so local
-# data/ backups (e.g. .pre-* folders) never enter the prefix — the 0.2
-# package-bloat requirement from the coordination board.
-stage_allowlisted_data() {
-  local src="$1" dest="$2"
-  local allowlist entry leaked
-  allowlist="$(dirname "${BASH_SOURCE[0]}")/data-allowlist.txt"
-  [ -f "$allowlist" ] || { echo "Missing data allowlist: $allowlist" >&2; return 1; }
-  rm -rf "$dest"
-  mkdir -p "$dest"
-  while IFS= read -r entry || [ -n "$entry" ]; do
-    case "$entry" in ''|'#'*) continue ;; esac
-    [ -e "$src/$entry" ] || { echo "Allowlist entry missing in $src: $entry" >&2; return 1; }
-    cp -a "$src/$entry" "$dest/$entry"
-  done < "$allowlist"
-  leaked=$(ls -A "$dest" | grep -vxF -f <(grep -vE '^[[:space:]]*(#|$)' "$allowlist") || true)
-  [ -z "$leaked" ] || { echo "Non-allowlisted entries staged into $dest: $leaked" >&2; return 1; }
-}
-
 if command -v rsync >/dev/null 2>&1; then
   rsync -a --delete "$ROOT/assets/" "$PREFIX/assets/"
 else
   rm -rf "$PREFIX/assets"
   cp -a "$ROOT/assets" "$PREFIX/assets"
 fi
-stage_allowlisted_data "$ROOT/data" "$PREFIX/data"
-
-# 4. Verify the installed dataset without opening a display. The separate
-#    --smoke mode also exercises the graphical pages, and is for release QA.
-echo "Verifying installed app loads its dataset (--smoke) ..."
-"$PREFIX/target/$PROFILE/desktop" --verify-data
 
 # 5. Desktop entry + icon (replaces any earlier registration of APP_ID,
 #    and clears the legacy AppImage menu duplicate — see below).

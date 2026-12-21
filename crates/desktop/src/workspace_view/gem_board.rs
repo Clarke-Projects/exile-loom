@@ -2750,6 +2750,52 @@ mod tests {
 
     #[test]
     #[ignore = "requires a local GTK display"]
+    fn native_support_picker_hides_deleted_and_converted_gems() {
+        gtk::init().unwrap();
+        let db = Rc::new(Store::memory().unwrap());
+        let release = catalog::default_release();
+        let build = db.create("Current support QA", "Witch", "", false).unwrap();
+        let ctrl = Controller::open(&build, &release, db.clone(), Rc::new(|_| {})).unwrap();
+        ctrl.edit(|w, c| w.place_skill(0, "Metadata/Items/Gem/SkillGemFireball", c))
+            .unwrap();
+        let window = gtk::Window::new();
+        window.present();
+        picker(&window, ctrl.clone(), Socket::Support(0, 0));
+        let dialog = gtk::Window::list_toplevels()
+            .into_iter()
+            .find(|w| w.is_visible() && w.widget_name() == "draft-socket-picker")
+            .unwrap();
+        let search = find(dialog.upcast_ref(), "draft-socket-picker-search")
+            .unwrap()
+            .downcast::<gtk::SearchEntry>()
+            .unwrap();
+        let result = find(dialog.upcast_ref(), "draft-socket-picker-results")
+            .unwrap()
+            .downcast::<gtk::DropDown>()
+            .unwrap();
+        let save = find(dialog.upcast_ref(), "draft-socket-picker-save")
+            .unwrap()
+            .downcast::<gtk::Button>()
+            .unwrap();
+        search.set_text("Volatility");
+        search.emit_by_name::<()>("activate", &[]);
+        assert_eq!(result.model().unwrap().n_items(), 0);
+        assert!(!save.is_sensitive());
+        search.set_text("Elemental Penetration");
+        search.emit_by_name::<()>("activate", &[]);
+        assert_eq!(result.model().unwrap().n_items(), 1);
+        assert!(save.is_sensitive());
+        save.emit_clicked();
+        let (_, workspace) = db.load_workspace(build.id, &release).unwrap().unwrap();
+        assert_eq!(
+            workspace.loadout.groups()[0].supports(),
+            &["Metadata/Items/Gems/SupportGemElementalPenetration"]
+        );
+        window.close();
+    }
+
+    #[test]
+    #[ignore = "requires a local GTK display"]
     fn native_mace_totem_picker_blocks_new_bows_and_repairs_legacy_link() {
         gtk::init().unwrap();
         let db = Rc::new(Store::memory().unwrap());
@@ -3774,6 +3820,63 @@ mod tests {
                 "{row}"
             );
         }
+    }
+
+    #[test]
+    #[ignore = "requires a local GTK display"]
+    fn native_cyclone_shows_scoped_hit_without_channel_dps() {
+        gtk::init().unwrap();
+        let id = "Metadata/Items/Gem/SkillGemCyclone";
+        let release = catalog::default_release();
+        let catalog = builds::drafts::Catalog::new(&release);
+        let detail = catalog.skill_detail(id).unwrap();
+        let equipment = [
+            serde_json::json!({"slot":"main","category":"Two Hand Swords",
+                "catalog_base_units":true,"name":"Chieftain Sword",
+                "properties":{"physical_damage_min":39,"physical_damage_max":72,"attack_time":800}
+            }),
+        ];
+        let passives = calc::skill_modifiers::HitModifiers::from_passives(&[
+            (
+                "Devastation".into(),
+                vec!["15% increased [Attack] Area Damage".into()],
+            ),
+            (
+                "Melee Damage".into(),
+                vec!["12% increased [Melee] Damage".into()],
+            ),
+        ]);
+        let shared = calc::skill_system::evaluate_group(
+            id,
+            calc::skill_system::Input {
+                detail: &detail,
+                base: 20,
+                equipment: calc::skill_system::GearContext::from_recorded(&equipment),
+                links: Some(&[]),
+                passives: &passives,
+            },
+        );
+        let preferred = shared.prefers_catalog();
+        let panel = skill_result(0, &detail, 20, shared.damage, &shared.catalog, preferred);
+        let mut labels = Vec::new();
+        fn read_labels(w: &gtk::Widget, labels: &mut Vec<String>) {
+            if let Some(label) = w.downcast_ref::<gtk::Label>() {
+                labels.push(label.text().to_string());
+            }
+            let mut next = w.first_child();
+            while let Some(w) = next {
+                read_labels(&w, labels);
+                next = w.next_sibling();
+            }
+        }
+        read_labels(panel.upcast_ref(), &mut labels);
+        assert!(
+            labels
+                .iter()
+                .any(|label| label.contains("28.00–51.00 hit subtotal")),
+            "{labels:?}"
+        );
+        assert!(find(panel.upcast_ref(), "repeatable-player-hit-dps-0").is_none());
     }
 
     #[test]

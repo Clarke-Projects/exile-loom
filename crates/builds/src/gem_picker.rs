@@ -52,6 +52,20 @@ pub(super) fn active(id: &str) -> bool {
 pub(super) fn support(id: &str) -> bool {
     record(id).is_some_and(|r| r["mult"].is_u64())
 }
+/// Keep the pinned records for imports and older saves. Only refuse new
+/// placements for IDs explicitly deleted or converted by GGG in 1.0.0:
+/// https://pathofexile2.com/community/post/683
+pub(super) fn support_placement_allowed(id: &str) -> bool {
+    !matches!(
+        id,
+        "Metadata/Items/Gem/SupportGemCatharsis"
+            | "Metadata/Items/Gem/SupportGemVolatility"
+            | "Metadata/Items/Gems/SupportGemColdPenetration"
+            | "Metadata/Items/Gems/SupportGemFirePenetration"
+            | "Metadata/Items/Gems/SupportGemLightningPenetration"
+    )
+}
+
 fn compatible(skill: &str, link: &str, siblings: &[Value], proxy: bool) -> bool {
     let (Some(a), Some(b)) = (rules::row(skill), rules::row(link)) else {
         return false;
@@ -248,6 +262,7 @@ pub fn candidates_in(v: &Value, t: Target, mode: SlotKind, query: &str) -> Vec<C
             }
             SlotKind::Support => {
                 support(id)
+                    && support_placement_allowed(id)
                     && compatible_slot(text(row, "id"), &context, id)
                     && links
                         .iter()
@@ -486,7 +501,14 @@ pub(super) fn apply(raw: &mut Value, t: Target, id: Option<&str>, level: u8) -> 
                 json!({"id":id, "lv":level})
             };
         }
-        Some(i) => links[i] = id.map_or(Value::Null, |id| json!(id)),
+        Some(i) => {
+            if id
+                .is_some_and(|id| current["links"][i]["id"] != id && !support_placement_allowed(id))
+            {
+                return Err("This gem is no longer available for new support links.".into());
+            }
+            links[i] = id.map_or(Value::Null, |id| json!(id));
+        }
         None => {
             let id = id.ok_or("Choose a skill gem.")?;
             let replacing = *id != current["id"];
