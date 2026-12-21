@@ -272,8 +272,19 @@ fn poh_equipment(b: &gtk::Box, raw: &Value) {
         b.append(&label("No item text was recorded."));
     }
 }
+// These are explicit flags in the reference, not an actual in-game or
+// calculator activation. Only the exact PoB boolean spellings are interpreted.
+fn pob_export_flag(value: &Value) -> &'static str {
+    match value.as_str() {
+        Some("true") => "active",
+        Some("false") => "inactive",
+        _ if value.is_null() => "not recorded",
+        _ => "unrecognized",
+    }
+}
+
 fn pob_skills(b: &gtk::Box, raw: &Value) {
-    b.append(&tag("PoB socket groups preserve order, explicit base levels and quality. Effective levels and calculator outputs are not inferred."));
+    b.append(&tag("PoB socket groups preserve order, explicit base levels and quality. Activation flags describe the export only. Effective levels, reservation and calculator outputs are not inferred."));
     let add = |part: &gtk::Box, groups: &Value| {
         for g in groups.as_array().into_iter().flatten() {
             let c = note_box(
@@ -282,6 +293,24 @@ fn pob_skills(b: &gtk::Box, raw: &Value) {
                     .or_else(|| g["slot"].as_str())
                     .unwrap_or("PoB socket group"),
             );
+            c.append(&tag(&format!(
+                "Group enabled flag in export: {}",
+                pob_export_flag(&g["enabled"])
+            )));
+            c.append(&tag(&format!(
+                "Weapon-set flags in export: Set 1 {} · Set 2 {} · Set 3 {}",
+                pob_export_flag(&g["weapon_sets"][0]),
+                pob_export_flag(&g["weapon_sets"][1]),
+                pob_export_flag(&g["weapon_sets"][2]),
+            )));
+            if !g["removed"].is_null() {
+                let removed = match g["removed"].as_str() {
+                    Some("true") => "yes",
+                    Some("false") => "no",
+                    _ => "unrecognized",
+                };
+                c.append(&tag(&format!("Group removed flag in export: {removed}")));
+            }
             for entry in g["gems"].as_array().into_iter().flatten() {
                 let name = ["verified_name", "name", "gem_id", "skill_id"]
                     .into_iter()
@@ -301,7 +330,10 @@ fn pob_skills(b: &gtk::Box, raw: &Value) {
                 } else {
                     " · unresolved catalog ID"
                 };
-                c.append(&label(&format!("{name}{lv}{q}{resolution}")));
+                c.append(&label(&format!(
+                    "{name}{lv}{q}{resolution} · export gem flag: {}",
+                    pob_export_flag(&entry["enabled"])
+                )));
                 if let Some(n) = entry["note"].as_str() {
                     c.append(&tag(n));
                 }
@@ -631,6 +663,84 @@ mod tests {
             m["source_sha256"]
         );
         assert_eq!(m["source_sha256"].as_str().unwrap().len(), 64);
+    }
+
+    #[test]
+    #[ignore = "requires an isolated native GTK display"]
+    fn native_pob_skill_reference_shows_only_explicit_exported_activation() {
+        gtk::init().unwrap();
+        let store = builds::Store::memory().unwrap();
+        let editable = store.create("Local plan", "Witch", "", false).unwrap();
+        store.select(editable.id).unwrap();
+        let xml = br#"<PathOfBuilding2><Build className="Witch"/>
+        <Skills activeSkillSet="5"><SkillSet id="5" title="Imported source">
+          <Skill label="Inactive group" enabled="false" set1="false" set2="true">
+            <Gem nameSpec="Recorded inactive" level="7" enabled="false"/>
+            <Gem nameSpec="Recorded active" level="8" enabled="true"/>
+            <Gem nameSpec="Unknown state" level="9" enabled="something"/>
+            <Gem nameSpec="Missing state" level="10"/>
+          </Skill>
+          <Skill label="Unspecified group" set1="something"/>
+        </SkillSet></Skills></PathOfBuilding2>"#;
+        let builds::ReferenceImport::Created(build) =
+            import_pob(&catalog::default_release(), xml, "Source", &store).unwrap()
+        else {
+            panic!("first import must create a reference")
+        };
+        let model = build.model(calc::planned());
+        let before = store.export_backup(build.id).unwrap();
+        let groups = &model["import_record"]["skills"]["skill_sets"][0]["skill_groups"];
+        assert_eq!(groups[0]["enabled"], "false");
+        assert_eq!(groups[0]["weapon_sets"], json!(["false", "true", null]));
+
+        fn collect(widget: &gtk::Widget, labels: &mut Vec<String>) {
+            if let Some(label) = widget.downcast_ref::<gtk::Label>() {
+                labels.push(label.text().to_string());
+            }
+            let mut child = widget.first_child();
+            while let Some(w) = child {
+                collect(&w, labels);
+                child = w.next_sibling();
+            }
+        }
+        let view = skills(&model);
+        let win = gtk::Window::builder().child(&view).build();
+        win.present();
+        let mut labels = Vec::new();
+        collect(view.upcast_ref(), &mut labels);
+        for expected in [
+            "Group enabled flag in export: inactive",
+            "Weapon-set flags in export: Set 1 inactive · Set 2 active · Set 3 not recorded",
+            "Group enabled flag in export: not recorded",
+            "Weapon-set flags in export: Set 1 unrecognized · Set 2 not recorded · Set 3 not recorded",
+        ] {
+            assert!(
+                labels.iter().any(|label| label == expected),
+                "missing {expected}"
+            );
+        }
+        for (name, state) in [
+            ("Recorded inactive", "inactive"),
+            ("Recorded active", "active"),
+            ("Unknown state", "unrecognized"),
+            ("Missing state", "not recorded"),
+        ] {
+            assert!(
+                labels.iter().any(|label| label.starts_with(name)
+                    && label.ends_with(&format!(" · export gem flag: {state}"))),
+                "missing gem state for {name}"
+            );
+        }
+        assert!(calc::evaluate(&model).is_err());
+        assert_eq!(store.active().unwrap(), editable.id);
+        assert!(
+            store
+                .load_workspace(editable.id, &catalog::default_release())
+                .unwrap()
+                .is_none()
+        );
+        assert_eq!(store.export_backup(build.id).unwrap(), before);
+        win.close();
     }
 
     #[test]
