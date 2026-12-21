@@ -380,6 +380,38 @@ fn parse_skills(
     )
 }
 
+// These are source-local PoB choice IDs, not trusted calculator effects.
+fn variant_overrides(e: &Element) -> Result<Vec<Value>, ImportError> {
+    let Some(overrides) = e.one("Overrides")? else {
+        return Ok(Vec::new());
+    };
+    let mut seen = BTreeSet::new();
+    overrides
+        .named("VariantOverride")
+        .map(|choice| {
+            let id = |key| {
+                number(choice, key, u32::MAX)?
+                    .filter(|id| *id != 0)
+                    .ok_or_else(|| {
+                        fail(
+                            "Spec.Overrides.VariantOverride",
+                            format!("missing valid {key}"),
+                        )
+                    })
+            };
+            let node = id("nodeId")?;
+            let effect = id("effectId")?;
+            if !seen.insert(node) {
+                return Err(fail(
+                    "Spec.Overrides.VariantOverride",
+                    "duplicate node choice",
+                ));
+            }
+            Ok(json!({"node_id":node,"effect_id":effect}))
+        })
+        .collect()
+}
+
 fn spec(e: &Element, r: &impl Resolver, unresolved: &mut usize) -> Result<Value, ImportError> {
     let nodes = node_ids(e)?.map(|ids| {
         ids.into_iter()
@@ -425,7 +457,8 @@ fn spec(e: &Element, r: &impl Resolver, unresolved: &mut usize) -> Result<Value,
         json!({"title":e.attr("title"),"tree_version":e.attr("treeVersion"),"class_internal_id":e.attr("classInternalId"),
         "ascendancy_internal_id":e.attrs.get("ascendancyInternalId"),"legacy_class_id":e.attr("classId"),
         "legacy_ascendancy_id":e.attr("ascendClassId"),"mastery_effects":e.attr("masteryEffects"),
-        "nodes":nodes,"has_legacy_url":e.one("URL")?.is_some(),"weapon_sets":weapon_sets,"sockets":sockets,"notes":notes}),
+        "nodes":nodes,"has_legacy_url":e.one("URL")?.is_some(),"weapon_sets":weapon_sets,"sockets":sockets,"notes":notes,
+        "variant_overrides":variant_overrides(e)?}),
     )
 }
 

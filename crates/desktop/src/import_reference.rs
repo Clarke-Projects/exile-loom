@@ -164,6 +164,7 @@ pub fn import_pob_reference(
         .and_then(|n| usize::try_from(n).ok())
         .and_then(|n| specs.get(n))
         .or_else(|| (specs.len() == 1).then(|| &specs[0]));
+    let source_choices = chosen.map(|spec| &spec["variant_overrides"]);
     let passives = chosen
         .and_then(|n| n["nodes"].as_array())
         .map(|nodes| {
@@ -211,7 +212,7 @@ pub fn import_pob_reference(
       "tree_revision":"73854d1d3484e99dac5a4f82f3b6e0ab9ee45c18","level":null,"items":[],"gems":[],
       "tree":ids.into_iter().map(|id|json!({"id":id.to_string()})).collect::<Vec<_>>(),
       "reference":{"title":name,"source":"Imported Path of Building 2 reference","description":raw["notes"],
-        "planning_level":data.level,"passives":passives},
+        "planning_level":data.level,"passives":passives,"pob_variant_choices":source_choices},
       "import_record":raw});
     if let Some(link) = origin {
         model["reference"]["source"] = json!("Imported Maxroll public PoB 2 reference");
@@ -426,6 +427,25 @@ pub fn overview(data: &Value) -> gtk::Box {
     if let Some(desc) = r["description"].as_str().filter(|s| !s.trim().is_empty()) {
         b.append(&label(desc));
     }
+    if let Some(choices) = r["pob_variant_choices"]
+        .as_array()
+        .filter(|v| !v.is_empty())
+    {
+        let detail = gtk::Expander::new(Some("Passive choices from PoB (read-only)"));
+        let rows = vertical(3);
+        rows.append(&tag(
+            "Source IDs only. Not applied to your build or its calculations.",
+        ));
+        for choice in choices {
+            if let Some((node, effect)) =
+                choice["node_id"].as_u64().zip(choice["effect_id"].as_u64())
+            {
+                rows.append(&label(&format!("Node #{node} · effect #{effect}")));
+            }
+        }
+        detail.set_child(Some(&rows));
+        b.append(&detail);
+    }
     let passives = gtk::Expander::new(Some("Unresolved passives"));
     let rows = vertical(3);
     for p in r["passives"]
@@ -558,7 +578,8 @@ mod tests {
         Evidence Wand
         Bone Wand</Item><ItemSet id="1"><Slot name="Weapon 1" itemId="4"/></ItemSet></Items>
         <Skills activeSkillSet="1"><SkillSet id="1"><Skill label="Plants"><Gem gemId="Metadata/Items/Gem/SkillGemEntangle" level="20"/></Skill></SkillSet></Skills>
-        <Tree activeSpec="2"><Spec nodes=""/><Spec nodes="49363,90001"/></Tree>
+        <Tree activeSpec="2"><Spec nodes="18158"><Overrides><VariantOverride nodeId="18158" effectId="60556"/></Overrides></Spec>
+        <Spec nodes="49363,90001"><Overrides><VariantOverride nodeId="18158" effectId="14424"/></Overrides></Spec></Tree>
         </PathOfBuilding2>"#;
         let builds::ReferenceImport::Created(b) =
             import_pob(&release, xml, "Reference", &store).unwrap()
@@ -583,6 +604,14 @@ mod tests {
         let m = b.model(calc::planned());
         assert_eq!(m["tree"][0]["id"], "49363");
         assert_eq!(m["reference"]["planning_level"], 90);
+        assert_eq!(
+            m["reference"]["pob_variant_choices"],
+            json!([{"node_id":18158,"effect_id":14424}])
+        );
+        assert_eq!(
+            m["import_record"]["passives"]["specs"][0]["variant_overrides"][0]["effect_id"],
+            60556
+        );
         assert!(m["level"].is_null() && m["items"].as_array().unwrap().is_empty());
         assert_eq!(
             m["import_record"]["skills"]["skill_sets"][0]["skill_groups"][0]["gems"][0]["verified_name"],
@@ -602,6 +631,55 @@ mod tests {
             m["source_sha256"]
         );
         assert_eq!(m["source_sha256"].as_str().unwrap().len(), 64);
+    }
+
+    #[test]
+    #[ignore = "requires an isolated native GTK display"]
+    fn native_pob_reference_shows_active_passive_variant_only() {
+        gtk::init().unwrap();
+        let store = builds::Store::memory().unwrap();
+        let xml = br#"<PathOfBuilding2><Build className="Witch" ascendClassName="Infernalist"/>
+        <Tree activeSpec="2">
+          <Spec nodes="18158"><Overrides><VariantOverride nodeId="18158" effectId="60556"/></Overrides></Spec>
+          <Spec nodes="18158"><Overrides><VariantOverride nodeId="18158" effectId="14424"/></Overrides></Spec>
+        </Tree></PathOfBuilding2>"#;
+        let builds::ReferenceImport::Created(b) =
+            import_pob(&catalog::default_release(), xml, "Variant", &store).unwrap()
+        else {
+            panic!("first import must create a reference")
+        };
+
+        fn collect(widget: &gtk::Widget, labels: &mut Vec<String>) {
+            if let Some(label) = widget.downcast_ref::<gtk::Label>() {
+                labels.push(label.text().to_string());
+            }
+            if let Some(expander) = widget.downcast_ref::<gtk::Expander>()
+                && expander.label().as_deref() == Some("Passive choices from PoB (read-only)")
+            {
+                expander.set_expanded(true);
+            }
+            let mut child = widget.first_child();
+            while let Some(w) = child {
+                collect(&w, labels);
+                child = w.next_sibling();
+            }
+        }
+        let mut labels = Vec::new();
+        collect(
+            overview(&b.model(calc::planned())).upcast_ref(),
+            &mut labels,
+        );
+        assert!(
+            labels
+                .iter()
+                .any(|label| label == "Node #18158 · effect #14424")
+        );
+        assert!(!labels.iter().any(|label| label.contains("60556")));
+        assert!(
+            labels
+                .iter()
+                .any(|label| label.contains("Not applied to your build"))
+        );
     }
 
     #[test]
