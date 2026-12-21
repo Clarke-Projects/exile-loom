@@ -495,7 +495,14 @@ mod tests {
         .unwrap();
         let before = db.export_backup(build.id).unwrap();
         let panel = page(ctrl.clone(), "Witch");
-        let window = gtk::Window::builder().child(&panel).build();
+        // The app always shows this panel inside the jewel page's scroll
+        // container (jewel_view::page wraps it with scrolled()). A bare box
+        // makes the panel's ~527px minimum the window's minimum, and a WM-less
+        // Xvfb maps below it, emitting a fatal Gtk-WARNING under
+        // G_DEBUG=fatal-warnings. Mirror the app's structure instead.
+        let scroll = gtk::ScrolledWindow::new();
+        scroll.set_child(Some(&panel));
+        let window = gtk::Window::builder().child(&scroll).build();
         window.present();
         let find_drop = |name| {
             widget(panel.upcast_ref(), name)
