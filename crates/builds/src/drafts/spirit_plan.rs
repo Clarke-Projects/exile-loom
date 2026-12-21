@@ -14,10 +14,30 @@ pub enum Mode {
     Ambiguous,
 }
 
+/// A verified both-set constraint is separate from cost/actor mode.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Scope {
+    PerSet,
+    BothSets,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct Rule {
+    pub mode: Mode,
+    pub scope: Scope,
+}
+
 impl Catalog<'_> {
     pub fn reservation_mode(&self, id: &str) -> Option<Mode> {
+        self.reservation_rule(id).map(|rule| rule.mode)
+    }
+
+    pub fn reservation_rule(&self, id: &str) -> Option<Rule> {
         if id == BIND_SPECTRE {
-            return Some(Mode::PerEntity);
+            return Some(Rule {
+                mode: Mode::PerEntity,
+                scope: Scope::PerSet,
+            });
         }
         let detail = self.skill_detail(id)?;
         let mut effects = detail["effects"]
@@ -26,18 +46,33 @@ impl Catalog<'_> {
             .filter(|effect| calc::skill_resources::reserves_spirit(effect));
         let first = effects.next()?;
         if effects.next().is_some() {
-            return Some(Mode::Ambiguous);
+            return Some(Rule {
+                mode: Mode::Ambiguous,
+                scope: Scope::PerSet,
+            });
         }
-        Some(
-            if first["types"]
+        let tagged = |tag: &str| {
+            first["types"]
                 .as_array()
-                .is_some_and(|t| t.iter().any(|k| k == "MultipleReservation"))
-            {
+                .is_some_and(|tags| tags.iter().any(|entry| entry == tag))
+        };
+        let both_tooltip = first["always"].as_array().is_some_and(|lines| {
+            lines
+                .iter()
+                .any(|line| line == "Must be active in both Weapon Sets")
+        });
+        Some(Rule {
+            mode: if tagged("MultipleReservation") {
                 Mode::PerEntity
             } else {
                 Mode::Single
             },
-        )
+            scope: if tagged("ReserveInAllSets") && both_tooltip {
+                Scope::BothSets
+            } else {
+                Scope::PerSet
+            },
+        })
     }
 }
 
@@ -51,6 +86,27 @@ impl Workspace {
         self.spirit_plan.get(&(set, id.into())).copied()
     }
 
+    /// Legacy saves are readable without being rewritten. A one-sided or
+    /// conflicting both-set record is not a verified active or inactive state.
+    pub fn checked_reservation_count(
+        &self,
+        set: u8,
+        id: &str,
+        scope: Scope,
+    ) -> Result<Option<u16>, &'static str> {
+        if scope == Scope::PerSet {
+            return Ok(self.reservation_count(set, id));
+        }
+        let first = self.reservation_count(1, id);
+        let second = self.reservation_count(2, id);
+        if first != second {
+            return Err(
+                "Both weapon sets must match. Review and save the shared Spirit activation.",
+            );
+        }
+        Ok(first)
+    }
+
     pub fn record_reservation(
         &mut self,
         set: u8,
@@ -61,20 +117,29 @@ impl Workspace {
         if !matches!(set, 1 | 2) {
             return Err("Select Weapon Set I or II.".into());
         }
-        let key = (set, id.to_owned());
+        let rule = catalog.reservation_rule(id);
+        let sets: &[u8] = if rule.is_some_and(|r| r.scope == Scope::BothSets) {
+            &[1, 2]
+        } else {
+            std::slice::from_ref(&set)
+        };
         let Some(count) = count else {
-            self.spirit_plan.remove(&key);
+            for &set in sets {
+                self.spirit_plan.remove(&(set, id.to_owned()));
+            }
             return Ok(());
         };
         let index = self.loadout.groups().iter().position(|g| g.gem() == id);
         if !index.is_some_and(|i| self.skill_slots(catalog).rows[i] == SlotState::Equipped) {
             return Err("Equip the exact gem before recording its reservation.".into());
         }
-        validate_count(id, count, catalog)?;
+        validate_count(rule.map(|rule| rule.mode), count)?;
         if id == BIND_SPECTRE && count > 0 && self.bound_spectre().is_none() {
             return Err("Bind a Spectre before recording active copies.".into());
         }
-        self.spirit_plan.insert(key, count);
+        for &set in sets {
+            self.spirit_plan.insert((set, id.to_owned()), count);
+        }
         Ok(())
     }
 
@@ -84,8 +149,8 @@ impl Workspace {
     }
 }
 
-fn validate_count(gem: &str, count: u16, catalog: &Catalog<'_>) -> crate::Result<()> {
-    let allowed = match catalog.reservation_mode(gem) {
+fn validate_count(mode: Option<Mode>, count: u16) -> crate::Result<()> {
+    let allowed = match mode {
         Some(Mode::Single) => count <= 1,
         Some(Mode::PerEntity) => count <= MAX_RECORDED_COPIES,
         Some(Mode::Ambiguous) => count == 0,
@@ -127,7 +192,7 @@ pub(super) fn decode(value: &Value, w: &Workspace, catalog: &Catalog<'_>) -> cra
             .as_u64()
             .and_then(|n| u16::try_from(n).ok())
             .ok_or("Invalid saved active copy count.")?;
-        validate_count(id, count, catalog)?;
+        validate_count(catalog.reservation_mode(id), count)?;
         if id == BIND_SPECTRE && count > 0 && w.bound_spectre().is_none() {
             return Err("A saved active Spectre roster has no bound monster.".into());
         }

@@ -214,3 +214,38 @@ fn rejects_bombs_truncation_trailing_bytes_and_excess_depth() {
             .contains("nesting")
     );
 }
+
+#[test]
+fn variant_choices_stay_with_each_spec_in_pob_reference() {
+    // Official 1.0.0.4 Infernal Covenant parent and two distinct effects.
+    let xml = br#"<PathOfBuilding2><Build className="Witch" ascendClassName="Infernalist"/>
+        <Tree activeSpec="2">
+          <Spec nodes="18158"><Overrides><VariantOverride nodeId="18158" effectId="60556"/></Overrides></Spec>
+          <Spec nodes="18158"><Overrides><VariantOverride nodeId="18158" effectId="14424"/></Overrides></Spec>
+        </Tree></PathOfBuilding2>"#;
+    let out = parse_pob(xml, &()).unwrap().to_json();
+    let specs = &out["passives"]["specs"];
+    assert_eq!(
+        specs[0]["variant_overrides"],
+        serde_json::json!([{"node_id":18158,"effect_id":60556}])
+    );
+    assert_eq!(
+        specs[1]["variant_overrides"],
+        serde_json::json!([{"node_id":18158,"effect_id":14424}])
+    );
+    assert_eq!(specs[1]["nodes"][0]["source_id"], 18158);
+}
+
+#[test]
+fn rejects_missing_or_duplicate_variant_choice_ids() {
+    for choices in [
+        r#"<VariantOverride nodeId="18158"/>"#,
+        r#"<VariantOverride nodeId="0" effectId="60556"/>"#,
+        r#"<VariantOverride nodeId="18158" effectId="60556"/><VariantOverride nodeId="18158" effectId="14424"/>"#,
+    ] {
+        let xml = format!(
+            "<PathOfBuilding2><Build/><Tree><Spec nodes=\"18158\"><Overrides>{choices}</Overrides></Spec></Tree></PathOfBuilding2>"
+        );
+        assert!(parse_pob(xml.as_bytes(), &()).is_err());
+    }
+}

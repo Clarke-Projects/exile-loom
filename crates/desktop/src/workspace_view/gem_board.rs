@@ -298,9 +298,9 @@ fn summary(
             damage = monster.map(|row| row.name.clone());
         }
         if slots.rows[i] == SlotState::Equipped
-            && let Some(mode) = catalog.reservation_mode(group.gem())
+            && let Some(rule) = catalog.reservation_rule(group.gem())
         {
-            panel.append(&reservation_controls(ctrl, &draft, group.gem(), mode));
+            panel.append(&reservation_controls(ctrl, &draft, group.gem(), rule));
         }
         if slots.rows[i] == SlotState::Equipped
             && let Ok(passives) = &active_modifiers
@@ -800,15 +800,20 @@ fn reservation_controls(
     ctrl: &Controller,
     draft: &Workspace,
     id: &str,
-    mode: builds::drafts::spirit_plan::Mode,
+    rule: builds::drafts::spirit_plan::Rule,
 ) -> gtk::Box {
-    use builds::drafts::spirit_plan::{MAX_RECORDED_COPIES, Mode};
+    use builds::drafts::spirit_plan::{MAX_RECORDED_COPIES, Mode, Scope};
     let controls = vertical(4);
     let set = draft.weapon_view;
-    controls.append(&ui::style(
-        &format!("SPIRIT PLAN · SET {}", if set == 2 { "II" } else { "I" }),
-        "kicker",
-    ));
+    let mode = rule.mode;
+    let heading = if rule.scope == Scope::BothSets {
+        "SPIRIT PLAN · BOTH WEAPON SETS".to_owned()
+    } else {
+        format!("SPIRIT PLAN · SET {}", if set == 2 { "II" } else { "I" })
+    };
+    let heading = ui::style(&heading, "kicker");
+    heading.set_widget_name("draft-spirit-scope");
+    controls.append(&heading);
     let states = if mode == Mode::Ambiguous {
         &["Not recorded", "Inactive"][..]
     } else {
@@ -819,7 +824,11 @@ fn reservation_controls(
     choice.update_property(&[gtk::accessible::Property::Label(
         "Recorded Spirit activation",
     )]);
-    let stored = draft.reservation_count(set, id);
+    let recorded = draft.checked_reservation_count(set, id, rule.scope);
+    if let Err(reason) = recorded {
+        controls.append(&note(reason));
+    }
+    let stored = recorded.ok().flatten();
     choice.set_selected(stored.map_or(0, |count| if count == 0 { 1 } else { 2 }));
     controls.append(&choice);
     let copies = gtk::SpinButton::with_range(0.0, f64::from(MAX_RECORDED_COPIES), 1.0);
@@ -3026,6 +3035,74 @@ mod tests {
                 .linked_skills()
                 .is_empty()
         );
+        win.close();
+    }
+
+    #[test]
+    #[ignore = "requires a local GTK display"]
+    fn native_blink_spirit_editor_records_one_state_for_both_weapon_sets() {
+        gtk::init().unwrap();
+        let db = Rc::new(builds::Store::memory().unwrap());
+        let release = catalog::default_release();
+        let build = db
+            .create("Shared Blink QA", "Sorceress", "", false)
+            .unwrap();
+        let ctrl = Controller::open(&build, &release, db.clone(), Rc::new(|_| {})).unwrap();
+        let id = "Metadata/Items/Gem/SkillGemBlink";
+        ctrl.edit(|draft, catalogue| {
+            draft.level = Some(60);
+            draft.equip_base(
+                Slot::MainHand,
+                Some("Metadata/Items/Weapons/OneHandWeapons/Sceptres/FourSceptre8"),
+                catalogue,
+            )?;
+            draft.place_skill(0, id, catalogue)
+        })
+        .unwrap();
+        let gems = gem_board(ctrl.clone());
+        let win = gtk::Window::builder()
+            .child(&gems)
+            .default_width(1230)
+            .default_height(870)
+            .build();
+        win.present();
+        let visible = find(gems.upcast_ref(), "draft-spirit-scope")
+            .unwrap()
+            .downcast::<gtk::Label>()
+            .unwrap();
+        assert_eq!(visible.text(), "SPIRIT PLAN · BOTH WEAPON SETS");
+        let activation = find(gems.upcast_ref(), "draft-spirit-activation")
+            .unwrap()
+            .downcast::<gtk::DropDown>()
+            .unwrap();
+        assert_eq!(activation.selected(), 0);
+        activation.set_selected(2);
+        find(gems.upcast_ref(), "draft-spirit-save")
+            .unwrap()
+            .downcast::<gtk::Button>()
+            .unwrap()
+            .emit_clicked();
+        let reopened = Controller::open(&build, &release, db, Rc::new(|_| {})).unwrap();
+        for set in [1, 2] {
+            reopened
+                .edit(|draft, _| {
+                    draft.weapon_view = set;
+                    Ok(())
+                })
+                .unwrap();
+            assert_eq!(reopened.snapshot().reservation_count(set, id), Some(1));
+            let sheet = crate::workspace_view::draft_overview::known_sheet(&build, &reopened);
+            let row = find(sheet.upcast_ref(), "overview-spirit-reserved").unwrap();
+            let top = row.first_child().unwrap();
+            let label = top
+                .first_child()
+                .unwrap()
+                .next_sibling()
+                .unwrap()
+                .downcast::<gtk::Label>()
+                .unwrap();
+            assert_eq!(label.text(), "60");
+        }
         win.close();
     }
 
