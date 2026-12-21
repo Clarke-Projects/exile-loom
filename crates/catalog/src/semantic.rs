@@ -5,11 +5,16 @@ use rusqlite::types::ValueRef;
 use sha2::{Digest, Sha256};
 use std::{collections::BTreeMap, path::Path};
 
-fn add(out: &mut Sha256, bytes: &[u8]) {
+pub(crate) fn add(out: &mut Sha256, bytes: &[u8]) {
     out.update((bytes.len() as u64).to_be_bytes());
     out.update(bytes);
 }
-fn table(db: &rusqlite::Connection, out: &mut Sha256, key: &str, query: &str) -> Result<()> {
+pub(crate) fn table(
+    db: &rusqlite::Connection,
+    out: &mut Sha256,
+    key: &str,
+    query: &str,
+) -> Result<()> {
     add(out, key.as_bytes());
     let mut q = db.prepare(query)?;
     let fields = q.column_count();

@@ -67,7 +67,7 @@ impl Store {
             return Ok(());
         };
         let state = super::route_shape(&value)?;
-        let data = catalog::tree(release)?;
+        let data = catalog::tree_for(release, &build.class, Some(&build.ascendancy))?;
         let graph = RouteGraph::with_ascendancy(&data, &build.class, &build.ascendancy)
             .map_err(|e| e.note())?;
         graph.validate(&state).map_err(|e| e.note())?;

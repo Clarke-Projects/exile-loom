@@ -153,7 +153,8 @@ pub(super) fn page(release: &Path, store: Rc<Store>, active_id: i64) -> gtk::Scr
             };
             let (a, b) = (source(from.selected())?, source(to.selected())?);
             if a.class != b.class { return Err("The selected routes must use the same class.".into()); }
-            let tree = catalog::tree(&release).map_err(|e| e.to_string())?;
+            let tree = catalog::tree_for(&release, &a.class, Some(&a.ascendancy))
+                .map_err(|e| e.to_string())?;
             let selected_set = |d: &gtk::DropDown| if d.selected() == 1 { Set::II } else { Set::I };
             let x = load(&store, &release, &tree, a, selected_set(&from_set))?;
             let y = load(&store, &release, &tree, b, selected_set(&to_set))?;

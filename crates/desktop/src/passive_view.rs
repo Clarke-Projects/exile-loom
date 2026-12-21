@@ -608,10 +608,6 @@ fn page_inner(
     if !inline {
         shell.append(&heading("Passive Tree"));
     }
-    let Ok(data) = catalog::tree(release) else {
-        shell.append(&label("The verified tree could not be opened."));
-        return shell;
-    };
     let mut class = str_val(build, "character_class");
     if class.is_empty() {
         class = str_val(build, "class");
@@ -622,6 +618,15 @@ fn page_inner(
     if class.is_empty() && str_val(build, "id") == "demon-magus" {
         class = "Witch";
     }
+    // Class-resolved tree: the export's declared per-class effect overrides
+    // (name, stats, icon, classification) are applied before any renderer,
+    // search or inspector consumer reads this tree. Physical identity is
+    // preserved, so route graphs and saved allocations are unaffected.
+    let ascendancy_choice = str_val(build, "ascendancy");
+    let Ok(data) = catalog::tree_for(release, class, Some(ascendancy_choice)) else {
+        shell.append(&label("The verified tree could not be opened."));
+        return shell;
+    };
     let active_ascendancy = catalog::ascendancy_id(release, class, str_val(build, "ascendancy"))
         .ok()
         .flatten();
@@ -3381,12 +3386,74 @@ mod gtk_tests {
         }
     }
 
+    /// Owner-reported defect pin (2026-12-21): a Witch / Infernalist build
+    /// showed the generic base effect on #4739 instead of the declared Witch
+    /// override. Drives the real passive-tree view and asserts the exact
+    /// visible strings — search result row and inspector — so this regression
+    /// class cannot recur silently.
+    #[test]
+    #[ignore = "requires a local GTK display"]
+    fn native_passive_tree_resolves_witch_class_overrides_in_search_and_inspector() {
+        gtk::init().unwrap();
+        let db = catalog::default_release();
+        let doc = serde_json::json!({
+            "character_class": "Witch",
+            "ascendancy": "Infernalist",
+            "name": "QA",
+            "tree": [{"id": "4739"}]
+        });
+        let view = page(&db, &doc);
+        let win = gtk::Window::builder()
+            .child(&view)
+            .default_width(1230)
+            .default_height(770)
+            .build();
+        crate::build_view::install_theme(&win);
+        win.present();
+        let all = widgets(view.upcast_ref());
+        let search = all
+            .iter()
+            .find(|w| w.widget_name() == "passive-node-search")
+            .unwrap()
+            .downcast_ref::<gtk::SearchEntry>()
+            .unwrap();
+        search.set_text("4739");
+        search.emit_by_name::<()>("search-changed", &[]);
+        search.emit_by_name::<()>("activate", &[]);
+        let context = gtk::glib::MainContext::default();
+        for _ in 0..30 {
+            context.iteration(false);
+        }
+        let joined = widgets(view.upcast_ref())
+            .iter()
+            .filter_map(|w| w.downcast_ref::<gtk::Label>())
+            .map(|l| l.text().to_string())
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(
+            joined.contains("Spell and Minion Damage"),
+            "resolved Witch effect name missing from search result/inspector"
+        );
+        assert!(
+            joined.contains("Minions deal 10% increased Damage"),
+            "resolved minion damage line missing from inspector"
+        );
+        assert!(
+            !joined.contains("Spell Damage · #4739"),
+            "generic base effect still shown for #4739 on a Witch build"
+        );
+        win.close();
+    }
+
     #[test]
     #[ignore = "requires a local GTK display"]
     fn native_inspector_art_respects_source_pixels() {
         gtk::init().unwrap();
         let db = catalog::default_release();
-        let tree = catalog::tree(&db).unwrap();
+        // The page renders the class-resolved tree (Witch build document
+        // below); the expected art must come from the same resolution or the
+        // comparison would pin the pre-fix generic icons.
+        let tree = catalog::tree_for(&db, "Witch", Some("")).unwrap();
         let art = PINNED_ART.with(Clone::clone);
         let index = tree
             .nodes

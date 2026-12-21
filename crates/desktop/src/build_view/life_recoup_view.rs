@@ -60,13 +60,11 @@ pub(super) fn snapshot(data: &Value) -> UiResult<Report> {
                 .any(|text| text.to_ascii_lowercase().contains("recoup"))
     });
     let owned = if recoup_allocated {
-        let tree = catalog::tree(&overview_release())?;
-        let graph = passives::RouteGraph::with_ascendancy(
-            &tree,
-            text(data, "character_class"),
-            text(data, "ascendancy"),
-        )
-        .map_err(|error| error.note())?;
+        let class = text(data, "character_class");
+        let ascendancy = text(data, "ascendancy");
+        let tree = catalog::tree_for(&overview_release(), class, Some(ascendancy))?;
+        let graph = passives::RouteGraph::with_ascendancy(&tree, class, ascendancy)
+            .map_err(|error| error.note())?;
         let checked = graph
             .seed_snapshot(&data["tree"])
             .map_err(|error| error.note())?;

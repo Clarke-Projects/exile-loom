@@ -156,6 +156,12 @@ const TREE: &[Table] = &[
         keys: 1,
         json: &[1],
     },
+    Table {
+        name: "skill_overrides",
+        cols: &["id", "raw"],
+        keys: 1,
+        json: &[1],
+    },
 ];
 fn files() -> impl Iterator<Item = (&'static str, &'static [Table])> {
     Module::ALL
@@ -752,7 +758,7 @@ mod tests {
         }
         assert!(report.reviewable);
         assert!(super::super::verify(&stage.0).is_err());
-        assert_eq!(report.tables.len(), 15);
+        assert_eq!(report.tables.len(), 16);
         let d = report
             .tables
             .iter()

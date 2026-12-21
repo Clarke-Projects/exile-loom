@@ -257,7 +257,8 @@ fn allocations(
     let (_, route) = store
         .passive_plan(b, release, model)
         .map_err(|e| e.to_string())?;
-    let tree = catalog::tree(release).map_err(|e| e.to_string())?;
+    let tree =
+        catalog::tree_for(release, &b.class, Some(&b.ascendancy)).map_err(|e| e.to_string())?;
     let names = tree
         .nodes
         .iter()

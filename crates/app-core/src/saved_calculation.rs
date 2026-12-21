@@ -252,7 +252,7 @@ pub fn calculate_build(
         .map(|(_, c)| calc::campaign::evaluate(&c).map(|p| p.totals))
         .transpose()?
         .unwrap_or_default();
-    let tree = catalog::tree(release)?;
+    let tree = catalog::tree_for(release, &build.class, Some(&build.ascendancy))?;
     let route_graph = RouteGraph::with_ascendancy(&tree, &build.class, &build.ascendancy)
         .map_err(|e| e.note())?;
     let weapon_graph = workspace

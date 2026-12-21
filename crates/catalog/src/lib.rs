@@ -191,7 +191,7 @@ pub fn build_data(base: &Path, tree: &Path, release: &Path) -> Result<()> {
         fs::write(
             stage.join("manifest.json"),
             serde_json::to_vec_pretty(&json!({
-                "schema":1,"id":DATASET,"catalog_sha256":CATALOG_SHA,"tree_content_sha256":TREE_SHA,"files":files
+                "schema":1,"id":DATASET,"tree_schema":2,"catalog_sha256":CATALOG_SHA,"tree_content_sha256":TREE_SHA,"files":files
             }))?,
         )?;
         verify(&stage)?;
@@ -208,7 +208,8 @@ fn write_tree(stage: &Path, tree: &Value) -> Result<()> {
     c.execute_batch("CREATE TABLE nodes(id TEXT PRIMARY KEY,name TEXT NOT NULL,x REAL,y REAL,kind TEXT NOT NULL,ascendancy TEXT,raw TEXT NOT NULL);
        CREATE TABLE edges(a TEXT NOT NULL,b TEXT NOT NULL,PRIMARY KEY(a,b));
        CREATE TABLE groups(id TEXT PRIMARY KEY,raw TEXT NOT NULL);
-       CREATE TABLE class_index(name TEXT PRIMARY KEY,raw TEXT NOT NULL);")?;
+       CREATE TABLE class_index(name TEXT PRIMARY KEY,raw TEXT NOT NULL);
+       CREATE TABLE skill_overrides(id TEXT PRIMARY KEY,raw TEXT NOT NULL);")?;
     let t = c.transaction()?;
     {
         let items = tree["nodes"].as_object().ok_or("no official nodes")?;
@@ -216,6 +217,7 @@ fn write_tree(stage: &Path, tree: &Value) -> Result<()> {
         let mut links = t.prepare("INSERT OR IGNORE INTO edges VALUES(?,?)")?;
         let mut groups = t.prepare("INSERT INTO groups VALUES(?,?)")?;
         let mut classes = t.prepare("INSERT INTO class_index VALUES(?,?)")?;
+        let mut overrides = t.prepare("INSERT INTO skill_overrides VALUES(?,?)")?;
         for (id, v) in items {
             let has = |flag: &str| v[flag].as_bool() == Some(true);
             let kind = if has("isKeystone") {
@@ -264,6 +266,15 @@ fn write_tree(stage: &Path, tree: &Value) -> Result<()> {
                 v["name"].as_str().ok_or("class missing name")?,
                 v.to_string()
             ])?;
+        }
+        // The export's root skillOverrides table is the authoritative source
+        // of per-class effect resolution; dropping it here was the root cause
+        // of classes sharing generic node effects (Witch vs Sorceress).
+        for (id, v) in tree["skillOverrides"]
+            .as_object()
+            .ok_or("no official skill overrides")?
+        {
+            overrides.execute(params![id, v.to_string()])?;
         }
     }
     t.commit()?;
@@ -365,6 +376,14 @@ fn verify_snapshot(release: &Path, required: Option<&str>) -> Result<VerifiedRul
     {
         return Err("Seed release manifest mismatch".into());
     }
+    // tree_schema 2 adds the per-class effect override table. Schema 1
+    // releases (installed 1.0.0c snapshots v1/v2/v3) predate the table; they
+    // verify against the same anchors and resolve overrides from the pinned
+    // baseline in tree_for.
+    let tree_schema = m["tree_schema"].as_i64().unwrap_or(1);
+    if tree_schema != 1 && tree_schema != 2 {
+        return Err("Seed release manifest declares an unknown tree schema".into());
+    }
     let expected = Module::ALL
         .map(Module::file)
         .into_iter()
@@ -409,6 +428,9 @@ fn verify_snapshot(release: &Path, required: Option<&str>) -> Result<VerifiedRul
     {
         return Err("release does not match the baseline count contract".into());
     }
+    if tree_schema == 2 && count("tree-graph.sqlite", "skill_overrides")? != 324 {
+        return Err("release does not match the baseline count contract".into());
+    }
     let mut anchor: BTreeMap<String, String> = serde_json::from_str(if legacy_migration {
         LEGACY_PATCH_100C_ROWS
     } else {
@@ -437,6 +459,17 @@ fn verify_snapshot(release: &Path, required: Option<&str>) -> Result<VerifiedRul
     }
     if anchor.len() != actual.len() {
         return Err("Pinned semantic audit does not cover this release.".into());
+    }
+    // The override table is pinned separately: the four-table semantic
+    // fingerprint predates it, and pre-table releases legitimately carry no
+    // table (tree_for resolves them from the verified baseline instead).
+    if let Some(pin) = skill_overrides_pin(&release.join("tree-graph.sqlite"))?
+        && pin != SKILL_OVERRIDES_SHA
+    {
+        return Err(format!(
+            "Pinned per-class effect overrides changed in tree-graph.sqlite: the table hashes to {pin}, expected {SKILL_OVERRIDES_SHA}. Do not edit the dataset in place."
+        )
+        .into());
     }
     let mut digest = Sha256::new();
     digest.update(b"exile-loom-rule-catalog-v1\0");
@@ -1017,6 +1050,281 @@ pub fn tree(release: &Path) -> Result<Tree> {
     })
 }
 
+/// Canonical semantic pin of the per-class effect override table. The table
+/// is derived exclusively from the TREE_SHA-pinned official export at seed
+/// build time; this pin detects later in-place edits even when the release
+/// manifest is rewritten. Releases that predate the table (installed 1.0.0c
+/// snapshots v1/v2/v3) carry no table and resolve overrides from the pinned
+/// baseline instead (see tree_for).
+pub const SKILL_OVERRIDES_SHA: &str =
+    "e78c55df4be2c1974d262ae1b6d1627bade3a192d847231d832fc6e0ff453c8f";
+
+fn skill_overrides_pin(db_path: &Path) -> Result<Option<String>> {
+    let db = read_only(db_path)?;
+    let tables: i64 = db.query_row(
+        "SELECT count(*) FROM sqlite_master WHERE type='table' AND name='skill_overrides'",
+        [],
+        |r| r.get(0),
+    )?;
+    if tables == 0 {
+        return Ok(None);
+    }
+    let mut h = Sha256::new();
+    semantic::add(&mut h, b"exile-loom-skill-overrides-v1\0");
+    semantic::table(
+        &db,
+        &mut h,
+        "skill_overrides",
+        "SELECT id,raw FROM skill_overrides ORDER BY id COLLATE BINARY",
+    )?;
+    Ok(Some(format!("{:x}", h.finalize())))
+}
+
+/// Per-class effect overrides declared by the pinned export. A declared pair
+/// whose physical node or effect is missing fails closed, except for exactly
+/// the audited exclusions below: the export itself contains no physical nodes
+/// 55194 or 19680 (verified 2026-12-21 against sources/official-tree.json.gz,
+/// TREE_SHA-pinned), so those two Druid pairs are dead declarations, never
+/// invented nodes. A data change invalidates TREE_SHA and must re-audit this
+/// list explicitly.
+const AUDITED_OVERRIDE_EXCLUSIONS: &[(&str, &str, &str)] =
+    &[("Druid", "55194", "57601"), ("Druid", "19680", "40837")];
+
+/// Abyssal Lich (Witch3b) reuses Witch3's physical panel nodes; the export
+/// declares no Witch3b-geometry start node. Verified: all 13 Witch3b
+/// override pairs key Witch3-geometry node IDs. Lich and Abyssal Lich are
+/// never conflated — Witch3b pairs apply only to a Witch3b resolution.
+const ASCENDANCY_GEOMETRY: &[(&str, &str)] = &[("Witch3b", "Witch3")];
+
+fn ascendancy_geometry(id: &str) -> &str {
+    ASCENDANCY_GEOMETRY
+        .iter()
+        .find(|(ascendancy, _)| *ascendancy == id)
+        .map_or(id, |(_, geometry)| *geometry)
+}
+
+/// Effect payload fields a resolved class effect replaces. Physical identity
+/// is never replaced: the node's ID slug, skill number, ascendancyId,
+/// geometry, group and connections stay pinned, because RouteGraph validates
+/// raw["skill"] == node ID and raw["ascendancyId"] membership, and saved
+/// allocations reference physical IDs.
+const OVERRIDE_EFFECT_FIELDS: &[&str] = &[
+    "name",
+    "stats",
+    "icon",
+    "isNotable",
+    "isMultipleChoiceOption",
+    "grantedStrength",
+    "grantedDexterity",
+    "grantedIntelligence",
+    "grantedSkill",
+    "grantedPassivePoints",
+    "flavourText",
+];
+
+/// overridePairs is an object of node ID → effect ID (integer or string).
+/// The export declares an empty LIST (not map) for classes without overrides;
+/// that is a declared empty set. Anything else malformed fails closed.
+fn override_pairs(source: &Value) -> Result<BTreeMap<String, String>> {
+    match source.get("overridePairs") {
+        None | Some(Value::Null) => Ok(BTreeMap::new()),
+        Some(Value::Array(rows)) if rows.is_empty() => Ok(BTreeMap::new()),
+        Some(Value::Object(rows)) => rows
+            .iter()
+            .map(|(node, effect)| {
+                let effect = match effect {
+                    Value::String(s) => s.clone(),
+                    other => other.to_string(),
+                };
+                Ok((node.clone(), effect))
+            })
+            .collect(),
+        Some(_) => Err("Malformed overridePairs declaration.".into()),
+    }
+}
+
+fn skill_overrides_rows(path: &Path) -> Result<Option<BTreeMap<String, Value>>> {
+    let db = read_only(path)?;
+    let tables: i64 = db.query_row(
+        "SELECT count(*) FROM sqlite_master WHERE type='table' AND name='skill_overrides'",
+        [],
+        |r| r.get(0),
+    )?;
+    if tables == 0 {
+        return Ok(None);
+    }
+    let mut q = db.prepare("SELECT id,raw FROM skill_overrides ORDER BY id COLLATE BINARY")?;
+    let mut out = BTreeMap::new();
+    for row in q.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))? {
+        let (id, raw) = row?;
+        out.insert(id, serde_json::from_str(&raw)?);
+    }
+    Ok(Some(out))
+}
+
+fn class_effect_overrides(release: &Path) -> Result<BTreeMap<String, Value>> {
+    if let Some(rows) = skill_overrides_rows(&release.join("tree-graph.sqlite"))? {
+        return Ok(rows);
+    }
+    // Pre-table release (installed 1.0.0c snapshots): the table is a pure
+    // function of the pinned export, so the verified baseline's table carries
+    // the same rows — but only when this release declares that exact tree
+    // content. Anything else fails closed.
+    let manifest: Value = serde_json::from_slice(&fs::read(release.join("manifest.json"))?)?;
+    if manifest["tree_content_sha256"].as_str() != Some(TREE_SHA) {
+        return Err(
+            "Release lacks the per-class override table and declares different tree content."
+                .into(),
+        );
+    }
+    let baseline = default_release();
+    if baseline == release {
+        return Err("Pinned baseline lacks the per-class override table.".into());
+    }
+    skill_overrides_rows(&baseline.join("tree-graph.sqlite"))?
+        .ok_or("Pinned baseline lacks the per-class override table.".into())
+}
+
+/// Apply one declaration map (class pairs or ascendancy-panel pairs) to the
+/// nodes in scope. Every declared pair must resolve to a physical node and a
+/// pinned effect, except the exact audited exclusions for this class; a
+/// missing or malformed reference fails closed instead of falling back to
+/// generic effects.
+fn resolve_effect_nodes(
+    data: &mut Tree,
+    pairs: &BTreeMap<String, String>,
+    overrides: &BTreeMap<String, Value>,
+    exclusions: &[(&str, &str, &str)],
+    class: &str,
+    in_scope: &dyn Fn(&Node) -> bool,
+) -> Result<()> {
+    for (node_id, effect_id) in pairs {
+        if exclusions
+            .iter()
+            .any(|(c, n, e)| *c == class && n == node_id && e == effect_id)
+        {
+            continue;
+        }
+        let index = data
+            .nodes
+            .iter()
+            .position(|n| &n.id == node_id && in_scope(n))
+            .ok_or_else(|| {
+                format!(
+                    "Declared {class} override pair {node_id}->{effect_id} has no matching physical node."
+                )
+            })?;
+        let effect = overrides.get(effect_id.as_str()).ok_or_else(|| {
+            format!(
+                "Declared {class} override pair {node_id}->{effect_id} references a missing effect."
+            )
+        })?;
+        let mut raw: Value = serde_json::from_str(&data.nodes[index].raw)?;
+        let fields = raw
+            .as_object_mut()
+            .ok_or("Node raw is not a JSON object.")?;
+        for field in OVERRIDE_EFFECT_FIELDS {
+            if let Some(value) = effect.get(*field) {
+                fields.insert((*field).to_owned(), value.clone());
+            }
+        }
+        let node = &mut data.nodes[index];
+        let previous = node.name.clone();
+        node.name = raw["name"].as_str().unwrap_or(previous.as_str()).to_owned();
+        let has = |flag: &str| raw[flag].as_bool() == Some(true);
+        node.kind = if has("isKeystone") {
+            "keystone"
+        } else if has("isMastery") {
+            "mastery"
+        } else if has("isJewelSocket") {
+            "socket"
+        } else if has("isNotable") {
+            "notable"
+        } else {
+            "other"
+        }
+        .to_owned();
+        node.raw = raw.to_string();
+    }
+    Ok(())
+}
+
+/// Class-resolved view of the pinned tree for one class/ascendancy selection.
+/// Resolves the export's declared per-class effect overrides (name, stats,
+/// icon, classification payload) so renderer, search, inspector and
+/// calculation consumers never present another class' generic effects.
+/// Physical identity — node IDs, skill numbers, geometry, links, ascendancy
+/// membership — is preserved exactly, so saved allocations, route graphs and
+/// comparisons are unaffected. `ascendancy` accepts a canonical display name
+/// or an exact ascendancy ID; an empty value means no ascendancy selection.
+/// Missing or malformed declarations fail closed (except the two audited
+/// Druid pairs, which the export itself leaves dead).
+pub fn tree_for(release: &Path, class: &str, ascendancy: Option<&str>) -> Result<Tree> {
+    let mut data = tree(release)?;
+    if class.is_empty() {
+        return Err("Class-resolved tree requires a class.".into());
+    }
+    let db = read_only(&release.join("tree-graph.sqlite"))?;
+    let raw: String = db
+        .query_row("SELECT raw FROM class_index WHERE name=?1", [class], |r| {
+            r.get(0)
+        })
+        .map_err(|_| format!("Unknown class '{class}' for tree resolution."))?;
+    let source: Value = serde_json::from_str(&raw)?;
+    let owned = data
+        .class_ascendancies
+        .get(class)
+        .ok_or_else(|| format!("Unknown class '{class}' for tree resolution."))?;
+    let active: Option<String> = match ascendancy
+        .map(str::trim)
+        .filter(|choice| !choice.is_empty())
+    {
+        None => None,
+        Some(choice) => Some(
+            owned
+                .get(choice)
+                .or_else(|| owned.values().find(|id| id.as_str() == choice))
+                .ok_or_else(|| format!("Unknown ascendancy '{choice}' for class '{class}'."))?
+                .clone(),
+        ),
+    };
+    let overrides = class_effect_overrides(release)?;
+    let class_exclusions: Vec<(&str, &str, &str)> = AUDITED_OVERRIDE_EXCLUSIONS
+        .iter()
+        .copied()
+        .filter(|(excluded, _, _)| *excluded == class)
+        .collect();
+    resolve_effect_nodes(
+        &mut data,
+        &override_pairs(&source)?,
+        &overrides,
+        &class_exclusions,
+        class,
+        &|node| node.ascendancy.is_none(),
+    )?;
+    if let Some(id) = active.as_deref() {
+        // Ascendancy-panel overrides apply to the panel's physical geometry
+        // (Witch3b pairs key Witch3 nodes), never to the main tree. A dead
+        // panel pair fails closed: the audited exclusions are class-level.
+        let panel = source["ascendancies"]
+            .as_array()
+            .ok_or("Missing class ascendancy metadata.")?
+            .iter()
+            .find(|row| row["id"].as_str() == Some(id))
+            .ok_or_else(|| format!("Ascendancy '{id}' is not declared for class."))?;
+        let geometry = ascendancy_geometry(id);
+        resolve_effect_nodes(
+            &mut data,
+            &override_pairs(panel)?,
+            &overrides,
+            &[],
+            class,
+            &|node| node.ascendancy.as_deref() == Some(geometry),
+        )?;
+    }
+    Ok(data)
+}
+
 pub fn pool_candidates(
     release: &Path,
     base_id: &str,
@@ -1077,5 +1385,337 @@ mod integrity_tests {
         fs::remove_dir_all(&dir).unwrap();
         assert!(error.contains("Pinned game content changed"), "{error}");
         assert_eq!(semantic::fingerprints(&src).unwrap().len(), 11);
+    }
+}
+
+#[cfg(test)]
+mod class_resolution_tests {
+    use super::*;
+
+    fn release() -> PathBuf {
+        default_release()
+    }
+
+    /// The pinned official export — the authoritative declaration source that
+    /// the seed table must match row for row.
+    fn export() -> Value {
+        let path =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../sources/official-tree.json.gz");
+        let mut buf = Vec::new();
+        GzDecoder::new(fs::File::open(path).expect("pinned export"))
+            .read_to_end(&mut buf)
+            .expect("decompress export");
+        serde_json::from_slice(&buf).expect("export JSON")
+    }
+
+    fn node<'a>(data: &'a Tree, id: &str) -> &'a Node {
+        data.nodes
+            .iter()
+            .find(|n| n.id == id)
+            .unwrap_or_else(|| panic!("node {id} missing"))
+    }
+
+    fn expect_stats(v: &Value) -> Vec<String> {
+        v.as_array()
+            .unwrap()
+            .iter()
+            .map(|x| x.as_str().unwrap().to_owned())
+            .collect()
+    }
+
+    fn stats_of(data: &Tree, id: &str) -> Vec<String> {
+        let raw: Value = serde_json::from_str(&node(data, id).raw).unwrap();
+        raw["stats"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|v| v.as_str().unwrap().to_owned())
+            .collect()
+    }
+
+    #[test]
+    fn override_table_matches_the_pinned_export_exactly() {
+        let rows = class_effect_overrides(&release()).unwrap();
+        let expected = export()["skillOverrides"]
+            .as_object()
+            .expect("export skillOverrides")
+            .clone();
+        assert_eq!(rows.len(), expected.len());
+        assert_eq!(rows.len(), 324);
+        for (id, effect) in &expected {
+            assert_eq!(rows.get(id.as_str()), Some(effect), "effect {id}");
+        }
+    }
+
+    #[test]
+    fn witch_resolves_declared_overrides_before_renderers_and_calc() {
+        let r = release();
+        let base = tree(&r).unwrap();
+        let witch = tree_for(&r, "Witch", Some("Infernalist")).unwrap();
+        let src = export();
+        // #4739 — the owner-reported node: a Witch build must never show the
+        // generic base effect again.
+        let n = node(&witch, "4739");
+        assert_eq!(n.name, "Spell and Minion Damage");
+        assert_eq!(
+            stats_of(&witch, "4739"),
+            expect_stats(&src["skillOverrides"]["17306"]["stats"])
+        );
+        assert_eq!(
+            stats_of(&witch, "4739"),
+            vec![
+                "10% increased [Spell] Damage",
+                "[Minion|Minions] deal 10% increased Damage"
+            ]
+        );
+        // Physical identity survives: RouteGraph validates these exact fields.
+        let resolved_raw: Value = serde_json::from_str(&n.raw).unwrap();
+        let base_raw: Value = serde_json::from_str(&node(&base, "4739").raw).unwrap();
+        assert_eq!(resolved_raw["id"], base_raw["id"]);
+        assert_eq!(resolved_raw["skill"], base_raw["skill"]);
+        assert_eq!(n.x, node(&base, "4739").x);
+        assert_eq!(n.y, node(&base, "4739").y);
+        assert_eq!(n.ascendancy, node(&base, "4739").ascendancy);
+        // #51184 "Raw Power" -> "Raw Destruction" (Witch/Sorceress notable).
+        assert_eq!(node(&witch, "51184").name, "Raw Destruction");
+        assert_eq!(
+            stats_of(&witch, "51184"),
+            expect_stats(&src["skillOverrides"]["5788"]["stats"])
+        );
+        // The base tree still carries the generic effect (resolution is a
+        // view-layer concern, never an in-place dataset edit).
+        assert_eq!(node(&base, "4739").name, "Spell Damage");
+    }
+
+    #[test]
+    fn sorceress_declares_nothing_and_keeps_base_effects() {
+        let r = release();
+        let base = tree(&r).unwrap();
+        let sorceress = tree_for(&r, "Sorceress", Some("Stormweaver")).unwrap();
+        assert_eq!(node(&sorceress, "4739").name, "Spell Damage");
+        assert_eq!(stats_of(&sorceress, "4739"), stats_of(&base, "4739"));
+        // The export declares an empty LIST for Sorceress (not a map); the
+        // resolved view must be byte-identical to the raw tree.
+        let src = export();
+        let sorceress_raw = src["classes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|c| c["name"] == "Sorceress")
+            .unwrap();
+        assert_eq!(sorceress_raw["overridePairs"], json!([]));
+        assert_eq!(sorceress.nodes.len(), base.nodes.len());
+        for (a, b) in sorceress.nodes.iter().zip(&base.nodes) {
+            assert_eq!(a.id, b.id);
+            assert_eq!(a.name, b.name);
+            assert_eq!(a.kind, b.kind);
+            assert_eq!(a.raw, b.raw);
+        }
+        assert_eq!(sorceress.edges, base.edges);
+    }
+
+    #[test]
+    fn lich_and_abyssal_lich_are_never_conflated() {
+        let r = release();
+        let base = tree(&r).unwrap();
+        let lich = tree_for(&r, "Witch", Some("Lich")).unwrap();
+        let abyssal = tree_for(&r, "Witch", Some("Abyssal Lich")).unwrap();
+        // Lich: Witch3 declares no panel pairs — the panel keeps base effects.
+        assert_eq!(node(&lich, "23352").name, "Rupture the Soul");
+        let panel: Vec<&Node> = base
+            .nodes
+            .iter()
+            .filter(|n| n.ascendancy.as_deref() == Some("Witch3"))
+            .collect();
+        assert!(!panel.is_empty());
+        for p in &panel {
+            assert_eq!(node(&lich, &p.id).name, p.name, "Lich panel {}", p.id);
+            assert_eq!(node(&lich, &p.id).raw, p.raw, "Lich panel raw {}", p.id);
+        }
+        // Abyssal Lich: exactly the 13 declared Witch3b pairs apply, on
+        // Witch3 geometry; the main tree stays identical to the Lich view.
+        let src = export();
+        let witch3b = src["classes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|c| c["name"] == "Witch")
+            .flat_map(|c| c["ascendancies"].as_array().unwrap().iter())
+            .find(|a| a["id"] == "Witch3b")
+            .unwrap();
+        let pairs = witch3b["overridePairs"].as_object().unwrap();
+        assert_eq!(pairs.len(), 13);
+        let mut changed = 0;
+        for (node_id, effect_id) in pairs {
+            let effect = &src["skillOverrides"][effect_id.to_string()];
+            let n = node(&abyssal, node_id);
+            assert_eq!(n.name, effect["name"], "Witch3b pair {node_id}");
+            assert_eq!(
+                stats_of(&abyssal, node_id),
+                expect_stats(&effect["stats"]),
+                "Witch3b stats {node_id}"
+            );
+            changed += 1;
+        }
+        assert_eq!(changed, 13);
+        assert_eq!(node(&abyssal, "23352").name, "Rupture the Flesh");
+        // No other node differs between the two ascendancy views.
+        let mut diffs = 0;
+        for (a, b) in abyssal.nodes.iter().zip(&lich.nodes) {
+            if a.raw != b.raw || a.name != b.name || a.kind != b.kind {
+                diffs += 1;
+            }
+        }
+        assert_eq!(diffs, 13, "exactly the declared Witch3b pairs may differ");
+    }
+
+    #[test]
+    fn effective_classification_follows_declared_overrides() {
+        let r = release();
+        let base = tree(&r).unwrap();
+        assert_eq!(node(&base, "22691").kind, "other");
+        assert_eq!(node(&base, "42857").kind, "other");
+        let witch = tree_for(&r, "Witch", None).unwrap();
+        assert_eq!(node(&witch, "22691").kind, "notable");
+        let shadow = tree_for(&r, "Shadow", None).unwrap();
+        assert_eq!(node(&shadow, "42857").kind, "notable");
+        // The raw tree is untouched: classification is a resolved-view property.
+        assert_eq!(node(&base, "22691").kind, "other");
+        assert_eq!(node(&base, "42857").kind, "other");
+    }
+
+    #[test]
+    fn physical_identity_survives_resolution_for_every_class() {
+        let r = release();
+        let base = tree(&r).unwrap();
+        let physical = |n: &Node| -> Value {
+            let raw: Value = serde_json::from_str(&n.raw).unwrap();
+            json!({
+                "id": n.id, "x": n.x, "y": n.y, "ascendancy": n.ascendancy,
+                "raw_id": raw["id"], "raw_skill": raw["skill"],
+                "raw_ascendancy_id": raw["ascendancyId"],
+                "raw_in": raw["in"], "raw_out": raw["out"], "raw_group": raw["group"],
+            })
+        };
+        for class in base.class_ascendancies.keys() {
+            for ascendancy in [None, Some("")] {
+                let resolved = tree_for(&r, class, ascendancy).unwrap();
+                assert_eq!(resolved.nodes.len(), base.nodes.len(), "{class}");
+                assert_eq!(resolved.edges, base.edges, "{class} edges");
+                assert_eq!(resolved.class_ascendancies, base.class_ascendancies);
+                for (a, b) in resolved.nodes.iter().zip(&base.nodes) {
+                    assert_eq!(physical(a), physical(b), "{class} physical identity");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn audited_exclusions_match_the_export_and_fail_closed_others() {
+        let src = export();
+        let nodes = src["nodes"].as_object().unwrap();
+        let mut dead = Vec::new();
+        for class in src["classes"].as_array().unwrap() {
+            let Some(pairs) = class["overridePairs"].as_object() else {
+                continue;
+            };
+            for (node_id, effect_id) in pairs {
+                if !nodes.contains_key(node_id) {
+                    dead.push((
+                        class["name"].as_str().unwrap().to_owned(),
+                        node_id.clone(),
+                        effect_id.to_string(),
+                    ));
+                }
+            }
+        }
+        dead.sort();
+        let mut audited: Vec<(String, String, String)> = AUDITED_OVERRIDE_EXCLUSIONS
+            .iter()
+            .map(|(c, n, e)| (c.to_string(), n.to_string(), e.to_string()))
+            .collect();
+        audited.sort();
+        assert_eq!(
+            dead, audited,
+            "the export's dead pairs are exactly the audited ones"
+        );
+        // Druid resolves its remaining 18 declared pairs without error.
+        let r = release();
+        let druid = tree_for(&r, "Druid", None).unwrap();
+        let base = tree(&r).unwrap();
+        let changed = druid
+            .nodes
+            .iter()
+            .zip(&base.nodes)
+            .filter(|(a, b)| a.raw != b.raw)
+            .count();
+        assert_eq!(changed, 18);
+    }
+
+    #[test]
+    fn malformed_or_missing_declarations_fail_closed() {
+        assert!(override_pairs(&json!({})).is_ok());
+        assert!(override_pairs(&json!({"overridePairs": null})).is_ok());
+        assert!(override_pairs(&json!({"overridePairs": []})).is_ok());
+        assert!(override_pairs(&json!({"overridePairs": [1, 2]})).is_err());
+        assert!(override_pairs(&json!({"overridePairs": "x"})).is_err());
+        let parsed = override_pairs(&json!({"overridePairs": {"4739": 17306, "1": "2"}})).unwrap();
+        assert_eq!(parsed.get("4739").map(String::as_str), Some("17306"));
+        assert_eq!(parsed.get("1").map(String::as_str), Some("2"));
+        // A declared pair without a physical node, or without a pinned effect,
+        // is an error — never a silent fall back to generic effects.
+        let mut data = Tree::default();
+        data.nodes.push(Node {
+            id: "4739".into(),
+            name: "Spell Damage".into(),
+            x: 0.,
+            y: 0.,
+            kind: "other".into(),
+            raw: json!({"id": "spells18", "skill": 4739, "stats": []}).to_string(),
+            ascendancy: None,
+        });
+        let overrides: BTreeMap<String, Value> =
+            [("17306".to_string(), json!({"name": "x", "stats": []}))]
+                .into_iter()
+                .collect();
+        let pairs: BTreeMap<String, String> = [("99999".to_string(), "17306".to_string())]
+            .into_iter()
+            .collect();
+        let err = resolve_effect_nodes(&mut data, &pairs, &overrides, &[], "Witch", &|n| {
+            n.ascendancy.is_none()
+        })
+        .unwrap_err()
+        .to_string();
+        assert!(err.contains("no matching physical node"), "{err}");
+        let pairs: BTreeMap<String, String> = [("4739".to_string(), "404".to_string())]
+            .into_iter()
+            .collect();
+        let err = resolve_effect_nodes(&mut data, &pairs, &overrides, &[], "Witch", &|n| {
+            n.ascendancy.is_none()
+        })
+        .unwrap_err()
+        .to_string();
+        assert!(err.contains("missing effect"), "{err}");
+        // The audited exclusion is the only tolerated dead declaration.
+        let excluded: Vec<(&str, &str, &str)> = vec![("Witch", "99999", "17306")];
+        let pairs: BTreeMap<String, String> = [("99999".to_string(), "17306".to_string())]
+            .into_iter()
+            .collect();
+        resolve_effect_nodes(&mut data, &pairs, &overrides, &excluded, "Witch", &|n| {
+            n.ascendancy.is_none()
+        })
+        .unwrap();
+    }
+
+    #[test]
+    fn unknown_class_or_ascendancy_fails_closed() {
+        let r = release();
+        assert!(tree_for(&r, "", None).is_err());
+        assert!(tree_for(&r, "NotAnClass", None).is_err());
+        assert!(tree_for(&r, "Witch", Some("NotAnAscendancy")).is_err());
+        assert!(tree_for(&r, "Sorceress", Some("Lich")).is_err());
+        // Exact ascendancy IDs resolve like canonical display names.
+        assert!(tree_for(&r, "Witch", Some("Witch3b")).is_ok());
+        assert!(tree_for(&r, "Witch", Some("witch3b")).is_err());
     }
 }

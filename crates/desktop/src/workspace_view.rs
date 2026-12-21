@@ -23,16 +23,25 @@ type WorkspaceListeners = Rc<RefCell<Vec<Weak<dyn Fn()>>>>;
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
 thread_local! {
-    static TREES: RefCell<BTreeMap<PathBuf,Weak<catalog::Tree>>> = const { RefCell::new(BTreeMap::new()) };
+    static TREES: RefCell<BTreeMap<(PathBuf,String,String),Weak<catalog::Tree>>> = const { RefCell::new(BTreeMap::new()) };
 }
-fn tree_for(release: &Path) -> Result<Rc<catalog::Tree>> {
-    if let Some(tree) = TREES.with_borrow(|c| c.get(release).and_then(Weak::upgrade)) {
+/// Class-resolved trees are cached by release AND class/ascendancy identity:
+/// a same-process Witch → Sorceress → Witch switch must never reuse a cached
+/// tree resolved for another class (the physical tree is shared, the resolved
+/// effects are not).
+fn tree_for(release: &Path, class: &str, ascendancy: &str) -> Result<Rc<catalog::Tree>> {
+    let key = (
+        release.to_path_buf(),
+        class.to_owned(),
+        ascendancy.to_owned(),
+    );
+    if let Some(tree) = TREES.with_borrow(|c| c.get(&key).and_then(Weak::upgrade)) {
         return Ok(tree);
     }
-    let tree = Rc::new(catalog::tree(release)?);
+    let tree = Rc::new(catalog::tree_for(release, class, Some(ascendancy))?);
     TREES.with_borrow_mut(|c| {
         c.retain(|_, v| v.strong_count() > 0);
-        c.insert(release.to_owned(), Rc::downgrade(&tree));
+        c.insert(key, Rc::downgrade(&tree));
     });
     Ok(tree)
 }
@@ -115,7 +124,7 @@ impl Controller {
         if let Some(t) = self.tree.data.get() {
             return Ok(t.clone());
         }
-        let t = tree_for(&self.release)?;
+        let t = tree_for(&self.release, &self.class, &self.ascendancy)?;
         let _ = self.tree.data.set(t.clone());
         Ok(t)
     }
