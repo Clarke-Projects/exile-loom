@@ -16,7 +16,10 @@ from urllib.parse import urlsplit
 
 ROOT = Path(__file__).resolve().parents[1]
 PINS = {
-    "tree-graph.sqlite": "76c17f9577acf4b5c17a2815cb42a9bdc6f5a24d13e80479403cac44a7d36709",
+    # tree-graph.sqlite carries the skill_overrides table since the 0.2.0
+    # per-class effect-resolution fix (schema 2); the four semantic tables
+    # (nodes/edges/groups/class_index) are byte-identical to the pre-fix seed.
+    "tree-graph.sqlite": "225083164e3dbd15af3fd64830c63d850169d89d1fccb6db6550360dcb6bca11",
     "skill-gems.sqlite": "c803d4317e5f9eb8d001bfd52ca00e765b2844f370105ebd7a95f288fbf91478",
     "rep-skill_gems.min.json": "f123f38a9aad62c1836d90b57a8b0290ff047dd8169fca370e5a7618d936f1a8",
 }

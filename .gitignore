@@ -38,3 +38,6 @@ exile-loom/
 # Flatpak build staging (prebuilt binaries + dataset) and build dir
 flatpak/files/
 flatpak/build-dir/
+
+# project-local tooling venv (ty auto-selects it for the python gate)
+.venv/
