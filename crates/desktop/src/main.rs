@@ -376,7 +376,7 @@ fn tree_and_campaign(
                 b.append(&jewel_view::page(w.clone(), &class));
             }
         });
-        tabs.append_page(&jewels, Some(&gtk::Label::new(Some("Sapphire jewels"))));
+        tabs.append_page(&jewels, Some(&gtk::Label::new(Some("Tree jewels"))));
     }
     let saved = model["level"].as_u64().and_then(|n| u16::try_from(n).ok());
     let level = {

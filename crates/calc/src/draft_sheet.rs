@@ -124,6 +124,15 @@ fn passive(mods: &mut Mods, lower: &str) -> bool {
     {
         return true;
     }
+    if let Some(value) = lower
+        .strip_prefix("minions deal ")
+        .and_then(|line| line.strip_suffix("% increased damage"))
+        .and_then(|value| value.parse::<i64>().ok())
+        .filter(|value| (0..=1_000).contains(value))
+    {
+        mods.minion_damage += value;
+        return true;
+    }
     let Some((number, rest)) = lower.split_once(' ') else {
         return false;
     };

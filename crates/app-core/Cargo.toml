@@ -14,5 +14,6 @@ loadout = { path = "../loadout" }
 serde_json.workspace = true
 
 [dev-dependencies]
+regex = "=1.12.3"
 crafting = { path = "../crafting" }
 loadout = { path = "../loadout" }

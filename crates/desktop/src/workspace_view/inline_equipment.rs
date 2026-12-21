@@ -40,6 +40,16 @@ struct OptionRow {
     base_level: Option<u64>,
 }
 
+const STAT_SCAN_SCOPE: &str = "Find magic or rare candidates in the searched item classes with any wanted modifier. Modifiers can match across classes; no minimum rolls or exact item names are required.";
+
+fn omitted_stat_scan_affixes(count: usize) -> String {
+    if count == 0 {
+        String::new()
+    } else {
+        format!(" Unsearchable modifier lines omitted: {count}.")
+    }
+}
+
 struct Screen {
     ctrl: Controller,
     build: Build,
@@ -54,6 +64,7 @@ struct Screen {
     counts: gtk::Label,
     live: RefCell<Option<gtk::Label>>,
     stats_jump: gtk::Button,
+    copy_stat_scan: gtk::Button,
     catalog: RefCell<Option<Result<Vec<OptionRow>, String>>>,
     pools: super::inline_rolls::Pools,
     mine: gtk::ToggleButton,
@@ -165,6 +176,13 @@ pub fn page(
         }
         commands.add(&planned);
     }
+    let copy_loadout = gtk::Button::with_label("Copy loadout search");
+    copy_loadout.set_widget_name("inline-copy-loadout-search");
+    copy_loadout.set_tooltip_text(Some("English PoE2 vendor or stash search: match any selected base or named unique in the displayed loadout. Large searches are split into individually copyable parts."));
+    commands.add(&copy_loadout);
+    let copy_stat_scan = gtk::Button::with_label("Copy loadout stat scan");
+    copy_stat_scan.set_widget_name("inline-copy-loadout-stat-scan");
+    commands.add(&copy_stat_scan);
     let deck = gtk::Stack::new();
     deck.set_hhomogeneous(false);
     deck.set_vhomogeneous(false);
@@ -236,6 +254,7 @@ pub fn page(
         counts,
         live: RefCell::default(),
         stats_jump,
+        copy_stat_scan: copy_stat_scan.clone(),
         catalog: RefCell::default(),
         pools: Rc::default(),
         mine: mine.clone(),
@@ -246,6 +265,30 @@ pub fn page(
         action_status,
         request: Cell::new(0),
     });
+    for (copy, stat_scan) in [(copy_loadout, false), (copy_stat_scan, true)] {
+        let weak = Rc::downgrade(&s);
+        copy.connect_clicked(move |button| {
+            let Some(s) = weak.upgrade() else { return };
+            let items = s.current_items();
+            let queries = if stat_scan {
+                app_core::gear_search::loadout_stat_queries(&items)
+            } else {
+                app_core::gear_search::loadout_queries(&items)
+            };
+            let name = if stat_scan { "Loadout stat scan" } else { "Loadout search" };
+            match queries {
+                Ok(queries) if queries.len() == 1 => {
+                    let query = &queries[0];
+                    button.clipboard().set_text(&query.text);
+                    s.show_item_action(&format!("{name} copied. Paste it, including the quotes, into an English PoE2 vendor or stash search box.{}",
+                        omitted_stat_scan_affixes(query.omitted_affixes)));
+                }
+                Ok(queries) if !queries.is_empty() => s.show_loadout_searches(button, queries, stat_scan),
+                Ok(_) => s.show_item_action("There are no equipped items to search for in this loadout."),
+                Err(e) => s.show_item_action(&format!("{name} unavailable: {e}")),
+            }
+        });
+    }
     deck.set_widget_name("inline-equipment-deck");
     let actions = gtk::gio::SimpleActionGroup::new();
     let edit_slot = gtk::gio::SimpleAction::new("edit-slot", Some(glib::VariantTy::STRING));
@@ -556,6 +599,12 @@ impl Screen {
     }
     fn render_data(self: &Rc<Self>) {
         let data = self.current_items();
+        let stat_scan = app_core::gear_search::loadout_stat_queries(&data);
+        self.copy_stat_scan.set_sensitive(stat_scan.is_ok());
+        match stat_scan {
+            Ok(_) => self.copy_stat_scan.set_tooltip_text(Some(STAT_SCAN_SCOPE)),
+            Err(e) => self.copy_stat_scan.set_tooltip_text(Some(&e.to_string())),
+        }
         let n = data
             .as_object()
             .map_or(0, |m| m.values().filter(|v| v.is_object()).count());
@@ -581,10 +630,90 @@ impl Screen {
         replace(&self.board, &board);
         self.redraw_preview();
     }
+    fn show_loadout_searches(
+        &self,
+        button: &gtk::Button,
+        queries: Vec<app_core::gear_search::Query>,
+        stat_scan: bool,
+    ) {
+        let window = gtk::Window::builder()
+            .title(if stat_scan {
+                "Loadout stat scan"
+            } else {
+                "Loadout searches"
+            })
+            .modal(true)
+            .default_width(620)
+            .default_height(440)
+            .build();
+        if let Some(parent) = button.root().and_downcast::<gtk::Window>() {
+            window.set_transient_for(Some(&parent));
+            window.set_destroy_with_parent(true);
+        }
+        let card = vertical(10);
+        card.set_margin_start(16);
+        card.set_margin_end(16);
+        card.set_margin_top(16);
+        card.set_margin_bottom(16);
+        let scope = if stat_scan {
+            STAT_SCAN_SCOPE
+        } else {
+            "Each part matches any of its selected item bases or named uniques."
+        };
+        let details = label(&format!(
+            "Paste one part at a time, including the quotes, into an English PoE2 vendor or stash search box. {scope}{}",
+            omitted_stat_scan_affixes(queries.first().map_or(0, |q| q.omitted_affixes))
+        ));
+        details.set_wrap(true);
+        card.append(&details);
+        let status = note("");
+        card.append(&status);
+        let total = queries.len();
+        for (index, query) in queries.into_iter().enumerate() {
+            let n = index + 1;
+            let controls = vertical(5);
+            let text = label(&query.text);
+            text.set_selectable(true);
+            text.set_wrap(true);
+            text.set_wrap_mode(gtk::pango::WrapMode::WordChar);
+            controls.append(&text);
+            let copy = gtk::Button::with_label(&format!("Copy part {n} of {total}"));
+            copy.set_halign(gtk::Align::Start);
+            copy.set_widget_name(&format!("inline-copy-loadout-part-{n}"));
+            let status = status.downgrade();
+            copy.connect_clicked(move |copy| {
+                copy.clipboard().set_text(&query.text);
+                if let Some(status) = status.upgrade() {
+                    status.set_text(&format!("Part {n} copied."));
+                }
+            });
+            controls.append(&copy);
+            card.append(&controls);
+        }
+        let done = gtk::Button::with_label("Done");
+        done.set_halign(gtk::Align::Start);
+        let close = window.downgrade();
+        done.connect_clicked(move |_| {
+            if let Some(window) = close.upgrade() {
+                window.close();
+            }
+        });
+        card.append(&done);
+        let scroll = gtk::ScrolledWindow::builder()
+            .child(&card)
+            .hscrollbar_policy(gtk::PolicyType::Never)
+            .build();
+        window.set_child(Some(&scroll));
+        window.present();
+    }
     fn redraw_preview(&self) {
         let data = self.current_items();
         let row: armory::SocketPanel = Rc::new({
-            let (goto, data) = (self.stats_jump.downgrade(), data.clone());
+            let (goto, data, status) = (
+                self.stats_jump.downgrade(),
+                data.clone(),
+                self.action_status.downgrade(),
+            );
             move |slot| {
                 let b = vertical(6);
                 if data[slot].is_null() {
@@ -599,6 +728,43 @@ impl Screen {
                     }
                 });
                 controls.add(&stats);
+                let name = match slot {
+                    "head" => "Helm",
+                    key => slot_key(key)
+                        .and_then(|key| {
+                            Slot::ALL
+                                .into_iter()
+                                .find(|slot| slot.calculation_key() == key)
+                        })
+                        .map_or("item", slot_name),
+                };
+                let copy = gtk::Button::with_label(&format!("Copy {name} search"));
+                copy.set_widget_name("inline-copy-slot-search");
+                copy.set_tooltip_text(Some("English PoE2 vendor or stash search. This finds candidates, not minimum roll values or guaranteed upgrades."));
+                let row = data[slot].clone();
+                let status = status.clone();
+                copy.connect_clicked(move |copy| {
+                    let Some(status) = status.upgrade() else { return };
+                    match app_core::gear_search::slot_query(&row) {
+                        Ok(query) => {
+                            copy.clipboard().set_text(&query.text);
+                            let scope = match query.kind {
+                                app_core::gear_search::Kind::Bases => "item base",
+                                app_core::gear_search::Kind::Unique => "named unique",
+                                app_core::gear_search::Kind::Affixes => "wanted modifier types",
+                            };
+                            let omitted = match query.omitted_affixes {
+                                0 => String::new(),
+                                1 => " One recorded modifier could not be included.".to_owned(),
+                                n => format!(" {n} recorded modifiers could not be included."),
+                            };
+                            status.set_text(&format!("{name} search copied ({scope}).{omitted} Paste it with the quotes into an English PoE2 vendor or stash search box."));
+                        }
+                        Err(e) => status.set_text(&format!("{name} search unavailable: {e}")),
+                    }
+                    status.set_visible(true);
+                });
+                controls.add(&copy);
                 if let Some(id) = data[slot]["id"]
                     .as_str()
                     .filter(|s| s.starts_with("Metadata/Items/") || s.starts_with("unique:"))
@@ -1401,6 +1567,66 @@ mod tests {
 
     #[test]
     #[ignore = "requires a local GTK display"]
+    fn native_equipment_search_copies_exact_active_set_without_saving() {
+        gtk::init().unwrap();
+        let store = Rc::new(Store::memory().unwrap());
+        let build = store
+            .create("Equipment search QA", "Witch", "", false)
+            .unwrap();
+        let release = catalog::default_release();
+        let ctrl = Controller::open(&build, &release, store.clone(), Rc::new(|_| {})).unwrap();
+        ctrl.edit(|w, c| {
+            w.equip_base(
+                Slot::MainHand,
+                Some("Metadata/Items/Weapons/OneHandWeapons/Wands/FourWand2"),
+                c,
+            )?;
+            w.weapon_view = 2;
+            w.equip_base(
+                Slot::MainHand,
+                Some("Metadata/Items/Weapons/OneHandWeapons/Sceptres/FourSceptre8"),
+                c,
+            )?;
+            Ok(())
+        })
+        .unwrap();
+        let view = page(build.clone(), ctrl.clone(), None, None);
+        let win = gtk::Window::builder()
+            .child(&view)
+            .default_width(1350)
+            .default_height(920)
+            .build();
+        crate::build_view::install_theme(&win);
+        win.present();
+        let data = armory::planned(&target_items(&ctrl.snapshot(), &release));
+        assert_eq!(data["main"]["baseName"], "Clasped Sceptre");
+        let stat_scan = wait::<gtk::Button>(&view, "inline-copy-loadout-stat-scan");
+        assert!(stat_scan.is_mapped());
+        assert!(!stat_scan.is_sensitive());
+        let slot_query = app_core::gear_search::slot_query(&data["main"]).unwrap();
+        let batch = app_core::gear_search::loadout_queries(&data).unwrap();
+        assert_eq!(batch.len(), 1);
+        let before = store.export_backup(build.id).unwrap();
+        for (id, expected) in [
+            ("inline-copy-slot-search", &slot_query.text),
+            ("inline-copy-loadout-search", &batch[0].text),
+        ] {
+            let copy = wait::<gtk::Button>(&view, id);
+            assert!(copy.is_mapped());
+            copy.emit_clicked();
+            let text = glib::MainContext::default()
+                .block_on(copy.clipboard().read_text_future())
+                .unwrap()
+                .unwrap();
+            assert_eq!(text.as_str(), expected);
+        }
+        assert_eq!(store.export_backup(build.id).unwrap(), before);
+        assert_eq!(ctrl.snapshot().weapon_view, 2);
+        win.close();
+    }
+
+    #[test]
+    #[ignore = "requires a local GTK display"]
     fn native_use_item_reports_saved_selection_after_redraw() {
         gtk::init().unwrap();
         let store = Rc::new(Store::memory().unwrap());
@@ -1569,6 +1795,26 @@ mod tests {
         wait::<gtk::Button>(&p, "inline-add-suffix").emit_clicked();
         assert!(has_text(&p, "Suffixes · 1/3"));
         assert!(has_text(&p, "+36% Fire"));
+        let before_scan = db.export_backup(0).unwrap();
+        let data = armory::planned(&target_items(&ctrl.snapshot(), &path));
+        let stat_scan = wait::<gtk::Button>(&p, "inline-copy-loadout-stat-scan");
+        assert!(stat_scan.is_sensitive());
+        let queries = app_core::gear_search::loadout_stat_queries(&data).unwrap();
+        assert_eq!(queries.len(), 1);
+        assert!(
+            queries[0]
+                .text
+                .to_ascii_lowercase()
+                .contains("fire resistance")
+        );
+        stat_scan.emit_clicked();
+        let pasted = glib::MainContext::default()
+            .block_on(stat_scan.clipboard().read_text_future())
+            .unwrap()
+            .unwrap();
+        assert_eq!(pasted.as_str(), queries[0].text);
+        assert_eq!(db.export_backup(0).unwrap(), before_scan);
+
         let count = wait::<gtk::DropDown>(&p, "draft-item-socket-count");
         assert_eq!(count.model().unwrap().n_items(), 5);
         assert_eq!(count.selected(), 0);

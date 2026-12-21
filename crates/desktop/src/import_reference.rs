@@ -158,12 +158,22 @@ pub fn import_pob_reference(
         .as_array()
         .cloned()
         .unwrap_or_default();
-    let chosen = raw["passives"]["active_spec"]
-        .as_u64()
-        .and_then(|n| n.checked_sub(1))
-        .and_then(|n| usize::try_from(n).ok())
-        .and_then(|n| specs.get(n))
-        .or_else(|| (specs.len() == 1).then(|| &specs[0]));
+    let active_spec = raw["passives"]["active_spec"].as_u64();
+    let chosen = match active_spec {
+        Some(n) => n
+            .checked_sub(1)
+            .and_then(|index| usize::try_from(index).ok())
+            .and_then(|index| specs.get(index)),
+        None if specs.len() == 1 => specs.first(),
+        None => None,
+    };
+    let tree_status = match (active_spec, chosen.is_some(), specs.len()) {
+        (Some(_), true, _) => "active",
+        (Some(_), false, _) => "invalid-active-index",
+        (None, true, _) => "sole",
+        (None, false, 0) => "absent",
+        (None, false, _) => "not-selected",
+    };
     let source_choices = chosen.map(|spec| &spec["variant_overrides"]);
     let passives = chosen
         .and_then(|n| n["nodes"].as_array())
@@ -212,7 +222,7 @@ pub fn import_pob_reference(
       "tree_revision":"73854d1d3484e99dac5a4f82f3b6e0ab9ee45c18","level":null,"items":[],"gems":[],
       "tree":ids.into_iter().map(|id|json!({"id":id.to_string()})).collect::<Vec<_>>(),
       "reference":{"title":name,"source":"Imported Path of Building 2 reference","description":raw["notes"],
-        "planning_level":data.level,"passives":passives,"pob_variant_choices":source_choices},
+        "planning_level":data.level,"passives":passives,"pob_tree_status":tree_status,"pob_variant_choices":source_choices},
       "import_record":raw});
     if let Some(link) = origin {
         model["reference"]["source"] = json!("Imported Maxroll public PoB 2 reference");
@@ -449,12 +459,24 @@ pub fn overview(data: &Value) -> gtk::Box {
     info.append(&label(&format!(
         "{aa} exact mapped passive IDs · {unresolved} unresolved passive entries."
     )));
-    let body = if data["source_format"] == "pob2" {
-        "Showing the PoB active tree (or sole tree when no active one was specified). Raw item text, different sets and base gem levels are preserved. Native rolls and calculations are not inferred."
+    if data["source_format"] == "pob2" {
+        let selection = match r["pob_tree_status"].as_str() {
+            Some("active") => "Showing the active tree specified in the PoB export.",
+            Some("sole") => "Showing the sole tree in the PoB export.",
+            Some("invalid-active-index") => {
+                "The PoB active-tree index does not point to any exported tree. No tree or passive choices are shown."
+            }
+            Some("not-selected") => {
+                "The PoB export contains multiple trees but does not select one. No tree or passive choices are shown."
+            }
+            Some("absent") => "The PoB export did not include a passive tree.",
+            _ => "Showing the passive data saved with this reference.",
+        };
+        info.append(&tag(selection));
+        info.append(&tag("Raw item text, different sets and base gem levels are preserved. Native rolls and calculations are not inferred."));
     } else {
-        "Mapped nodes come from the published progression. They are not a validated point spend. Gear notes and links do not establish exact item rolls or effective gem levels."
-    };
-    info.append(&tag(body));
+        info.append(&tag("Mapped nodes come from the published progression. They are not a validated point spend. Gear notes and links do not establish exact item rolls or effective gem levels."));
+    }
     b.append(&info);
     if let Some(desc) = r["description"].as_str().filter(|s| !s.trim().is_empty()) {
         b.append(&label(desc));
@@ -663,6 +685,75 @@ mod tests {
             m["source_sha256"]
         );
         assert_eq!(m["source_sha256"].as_str().unwrap().len(), 64);
+    }
+
+    #[test]
+    fn pob_reference_keeps_same_named_active_and_support_records_separate() {
+        let active = "Metadata/Items/Gems/SkillGemTriggeredAcceleratedGrowthOnDrench";
+        let support = "Metadata/Items/Gems/SupportGemExplosiveGrowth";
+        let xml = format!(
+            r#"<PathOfBuilding2><Build className="Witch"/>
+        <Skills><Skill source="Item:4:Weapon 1">
+          <Gem nameSpec="Accelerated Growth" gemId="{active}"/>
+          <Gem nameSpec="Accelerated Growth" gemId="{support}"/>
+          <Gem nameSpec="Accelerated Growth" skillId="UnknownSameNameAction"/>
+        </Skill></Skills></PathOfBuilding2>"#
+        );
+        let store = builds::Store::memory().unwrap();
+        let builds::ReferenceImport::Created(build) = import_pob(
+            &catalog::default_release(),
+            xml.as_bytes(),
+            "Granted skill fixture",
+            &store,
+        )
+        .unwrap() else {
+            panic!("first import must create a reference")
+        };
+        let model = build.model(calc::planned());
+        let gems = &model["import_record"]["skills"]["legacy_skill_groups"][0]["gems"];
+        assert_eq!(gems[0]["verified_name"], "Accelerated Growth");
+        assert_eq!(gems[1]["verified_name"], "Accelerated Growth");
+        assert_eq!(gems[0]["catalog_id"], active);
+        assert_eq!(gems[1]["catalog_id"], support);
+        assert!(gems[2]["catalog_id"].is_null());
+        assert!(calc::evaluate(&model).is_err());
+    }
+
+    #[test]
+    fn pob_reference_never_substitutes_a_tree_for_an_invalid_active_spec() {
+        let release = catalog::default_release();
+        for (attr, expected_id, status) in [
+            ("", Some("18158"), "sole"),
+            (r#" activeSpec="1""#, Some("18158"), "active"),
+            (r#" activeSpec="0""#, None, "invalid-active-index"),
+            (r#" activeSpec="2""#, None, "invalid-active-index"),
+        ] {
+            let store = builds::Store::memory().unwrap();
+            let xml = format!(
+                r#"<PathOfBuilding2><Build className="Witch" ascendClassName="Infernalist"/>
+            <Tree{attr}><Spec nodes="18158"><Overrides><VariantOverride nodeId="18158" effectId="14424"/></Overrides></Spec></Tree>
+            </PathOfBuilding2>"#
+            );
+            let builds::ReferenceImport::Created(build) =
+                import_pob(&release, xml.as_bytes(), "Active tree fixture", &store).unwrap()
+            else {
+                panic!("first import must create a reference")
+            };
+            let model = build.model(calc::planned());
+            assert_eq!(model["tree"][0]["id"].as_str(), expected_id, "{attr}");
+            assert_eq!(model["reference"]["pob_tree_status"], status, "{attr}");
+            assert_eq!(
+                model["reference"]["pob_variant_choices"][0]["effect_id"].as_u64(),
+                expected_id.map(|_| 14424),
+                "{attr}"
+            );
+            assert_eq!(
+                model["import_record"]["passives"]["specs"][0]["variant_overrides"][0]["effect_id"],
+                14424
+            );
+            assert!(calc::evaluate(&model).is_err());
+            assert_eq!(store.active().unwrap(), 0);
+        }
     }
 
     #[test]
