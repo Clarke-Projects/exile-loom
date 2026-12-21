@@ -59,7 +59,10 @@ fn load(
                 allocations.insert(id.to_owned(), attributes.get(id).copied());
             }
         } else {
-            let graph = RouteGraph::new(tree, &build.class).map_err(|e| e.note().to_owned())?;
+            // The diff displays ordinary points, but the saved route also
+            // contains the build's legal ascendancy allocations and choices.
+            let graph = RouteGraph::with_ascendancy(tree, &build.class, &build.ascendancy)
+                .map_err(|e| e.note().to_owned())?;
             graph.validate(&ordinary).map_err(|e| e.note().to_owned())?;
             for id in ordinary.allocated {
                 let value = ordinary.attributes.get(&id).copied();
@@ -85,7 +88,7 @@ fn choice(a: Option<Attribute>) -> &'static str {
 pub(super) fn page(release: &Path, store: Rc<Store>, active_id: i64) -> gtk::ScrolledWindow {
     let page = content();
     page.append(&heading("Passive Tree Diff"));
-    page.append(&label("Compare recorded allocations on the same class and tree revision. Weapon-set selectors affect scoped routes only. Marks, calculated stats and partial reference completeness are not compared."));
+    page.append(&label("Compare recorded allocations on the same class and tree revision. Editable routes compare ordinary passive allocations and attribute choices, not ascendancy differences. Captured snapshots use recorded node IDs. Weapon-set selectors affect scoped routes only."));
     let builds = match store.list() {
         Ok(builds) => builds,
         Err(e) => {
@@ -153,12 +156,18 @@ pub(super) fn page(release: &Path, store: Rc<Store>, active_id: i64) -> gtk::Scr
             };
             let (a, b) = (source(from.selected())?, source(to.selected())?);
             if a.class != b.class { return Err("The selected routes must use the same class.".into()); }
-            let tree = catalog::tree_for(&release, &a.class, Some(&a.ascendancy))
+            let from_tree = catalog::tree_for(&release, &a.class, Some(&a.ascendancy))
                 .map_err(|e| e.to_string())?;
+            let to_tree = if a.ascendancy != b.ascendancy {
+                Some(catalog::tree_for(&release, &b.class, Some(&b.ascendancy))
+                    .map_err(|e| e.to_string())?)
+            } else {
+                None
+            };
             let selected_set = |d: &gtk::DropDown| if d.selected() == 1 { Set::II } else { Set::I };
-            let x = load(&store, &release, &tree, a, selected_set(&from_set))?;
-            let y = load(&store, &release, &tree, b, selected_set(&to_set))?;
-            Ok((compare(&tree, &x, &y)?, a.is_reference() || b.is_reference()))
+            let x = load(&store, &release, &from_tree, a, selected_set(&from_set))?;
+            let y = load(&store, &release, to_tree.as_ref().unwrap_or(&from_tree), b, selected_set(&to_set))?;
+            Ok((compare(&from_tree, &x, &y)?, a.is_reference() || b.is_reference()))
         };
         match check() {
             Ok((rows, reference)) => {
@@ -193,20 +202,25 @@ mod tests {
         let p = catalog::default_release();
         let data = catalog::tree(&p).unwrap();
         let store = Rc::new(Store::memory().unwrap());
-        let a = store.create("Before", "Witch", "", false).unwrap();
-        let b = store.create("After", "Witch", "", false).unwrap();
+        let a = store.create("Before", "Witch", "Lich", false).unwrap();
+        let b = store
+            .create("After", "Witch", "Infernalist", false)
+            .unwrap();
         store.select(a.id).unwrap();
-        let graph = RouteGraph::new(&data, "Witch").unwrap();
+        let graph = RouteGraph::with_ascendancy(&data, "Witch", "Infernalist").unwrap();
         let empty = RouteState {
             budget: Some(40),
             ..Default::default()
         };
-        let node = graph
-            .allocatable_frontier(&empty)
-            .into_iter()
-            .next()
+        let node = "4739";
+        // This is a valid existing editable build with one ordinary and one
+        // Infernalist point; the ordinary comparison must open it without
+        // listing the separately scoped ascendancy allocation.
+        let asc = "23880";
+        let draft = graph
+            .toggle(&graph.toggle(&empty, node).unwrap(), asc)
             .unwrap();
-        let draft = graph.toggle(&empty, &node).unwrap();
+        assert!(draft.ascendancy.contains(asc));
         let rev = store.save_route(b.id, 0, &draft.to_json()).unwrap();
 
         let pane = page(&p, store.clone(), a.id);
@@ -245,6 +259,7 @@ mod tests {
             visit(pane.upcast_ref(), &mut |w| {
                 if let Some(l) = w.downcast_ref::<gtk::Label>() {
                     let text = l.text();
+                    assert!(!text.contains("# 23880"), "{text}");
                     found |= text.starts_with(result) && text.contains(&format!("# {node}"));
                 }
             });
