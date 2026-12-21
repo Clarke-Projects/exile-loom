@@ -191,6 +191,8 @@ struct Screen {
     search_hint: RefCell<Option<String>>,
     action_status: gtk::Label,
     request: Cell<u64>,
+    editing: Cell<bool>,
+    edit_item: gtk::Button,
 }
 fn pick_catalog(release: &std::path::Path) -> Result<Vec<OptionRow>, String> {
     let c = Catalog::new(release);
@@ -431,12 +433,16 @@ pub fn page(
     edit_area.set_widget_name("equipment-inline-editor-pane");
     let editor = vertical(8);
     let preview = vertical(0);
+    let edit_item = gtk::Button::with_label("Edit item");
+    edit_item.set_widget_name("inline-edit-item");
+    edit_item.set_halign(gtk::Align::Start);
     let action_status = note("");
     action_status.set_widget_name("inline-item-action-status");
     action_status.set_visible(false);
     edit_area.append(&action_status);
     edit_area.append(&editor);
     edit_area.append(&preview);
+    edit_area.append(&edit_item);
     right.append(&edit_area);
     let stats = vertical(0);
     right.append(&stats);
@@ -474,7 +480,20 @@ pub fn page(
         search_hint: RefCell::default(),
         action_status,
         request: Cell::new(0),
+        editing: Cell::new(false),
+        edit_item,
     });
+    {
+        let weak = Rc::downgrade(&s);
+        s.edit_item.connect_clicked(move |_| {
+            if let Some(s) = weak.upgrade() {
+                s.editing.set(true);
+                s.redraw_editor();
+                s.update_edit_visibility();
+            }
+        });
+    }
+    s.update_edit_visibility();
     for (copy, stat_scan) in [(copy_loadout, false), (copy_stat_scan, true)] {
         let weak = Rc::downgrade(&s);
         copy.connect_clicked(move |button| {
@@ -521,6 +540,7 @@ pub fn page(
             Source::Planned
         };
         s.slot.set(key);
+        s.editing.set(true);
         s.search_hint.take();
         d.set_visible_child_name("inline");
         s.sources[source.index()].set_active(true);
@@ -815,6 +835,7 @@ impl Screen {
         self.updating.set(false);
         self.render_data();
         self.redraw_editor();
+        self.update_edit_visibility();
     }
     fn search_items(&self) -> Value {
         app_core::gear_search::with_catalog_identities(
@@ -847,8 +868,10 @@ impl Screen {
                     && let Some(key) = slot_key(id)
                 {
                     s.slot.set(key);
+                    s.editing.set(false);
                     s.redraw_editor();
                     s.redraw_preview();
+                    s.update_edit_visibility();
                 }
             }),
         );
@@ -1055,6 +1078,12 @@ impl Screen {
             });
         }
     }
+    fn update_edit_visibility(self: &Rc<Self>) {
+        let editing = self.editing.get();
+        self.editor.set_visible(editing);
+        self.preview.set_visible(!editing);
+        self.edit_item.set_visible(!editing);
+    }
     fn redraw_editor(self: &Rc<Self>) {
         // The heading and actions remain in the selected slot pane; only its
         // controls are replaced. Editing a roll/socket refreshes just data.
@@ -1072,6 +1101,18 @@ impl Screen {
             return;
         };
         let name = slot_name(slot);
+        let back = gtk::Button::with_label("Back to item info");
+        back.set_widget_name("inline-back-to-info");
+        back.set_halign(gtk::Align::Start);
+        let weak_back = Rc::downgrade(self);
+        back.connect_clicked(move |_| {
+            if let Some(s) = weak_back.upgrade() {
+                s.editing.set(false);
+                s.redraw_editor();
+                s.update_edit_visibility();
+            }
+        });
+        b.append(&back);
         b.append(&styled(&format!("Edit {name}"), "title-2"));
         if matches!(slot, Slot::Charm1 | Slot::Charm2 | Slot::Charm3) {
             b.append(&note("Planned charm position. The belt and other modifiers determine which positions are available in-game."));
@@ -2080,6 +2121,8 @@ mod tests {
         win.present();
         wait::<gtk::ToggleButton>(&p, "inline-source-capture").set_active(true);
         wait::<gtk::ToggleButton>(&p, "overview-slot-gloves").emit_clicked();
+        capture(&win, "equipment-info-first-selected-slot");
+        wait::<gtk::Button>(&p, "inline-edit-item").emit_clicked();
         assert!(has_text(&p, "Tempest Knuckle"));
         assert!(has_text(&p, "Socket count not recorded"));
         let columns = wait::<crate::overview_layout::Layout>(&p, "equipment-inline-columns");
@@ -2189,6 +2232,17 @@ mod tests {
                 .unwrap()
                 .sockets,
             Some(vec![sockets::Socket::Filled("RuneFireGreater".into())])
+        );
+        // The open editor offers an explicit way back; returning restores the
+        // info-first controls (Edit item is hidden while editing, visible after).
+        assert!(
+            !wait::<gtk::Button>(&p, "inline-edit-item").is_visible(),
+            "Edit item must be hidden while the editor is open"
+        );
+        wait::<gtk::Button>(&p, "inline-back-to-info").emit_clicked();
+        assert!(
+            wait::<gtk::Button>(&p, "inline-edit-item").is_visible(),
+            "Back to item info must restore the info-first view"
         );
         win.close();
     }

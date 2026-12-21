@@ -2097,6 +2097,18 @@ mod gtk_tests {
                 .starts_with("1 planned item "))
             .is_some()
         );
+        // The Overview must expose the loadout-search regex as visible text.
+        let regex = find::<gtk::Label>(page2.upcast_ref(), |l| {
+            l.widget_name() == "overview-loadout-regex"
+        })
+        .expect("Overview equipment must expose the loadout-search regex");
+        let regex_text = regex.text();
+        assert!(
+            !regex_text.is_empty()
+                && !regex_text.starts_with("No equipped items")
+                && !regex_text.starts_with("Loadout search unavailable"),
+            "equipped gear must produce a visible loadout search, got {regex_text:?}"
+        );
         assert_eq!(stat_value(page2.upcast_ref(), "spirit"), "100");
         assert!(
             find::<gtk::Label>(page2.upcast_ref(), |l| l

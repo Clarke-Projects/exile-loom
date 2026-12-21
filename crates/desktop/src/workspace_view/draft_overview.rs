@@ -555,6 +555,20 @@ pub fn overview(
     let columns = Layout::columns(&board, &sheet, 790, 59);
     columns.set_widget_name("overview-equipment-columns");
     gear.append(&columns);
+    let search_box = vertical(8);
+    search_box.add_css_class("overview-inventory-panel");
+    search_box.set_widget_name("overview-loadout-search");
+    search_box.append(&styled("Loadout search", "kicker"));
+    search_box.append(&note(
+        "English PoE2 vendor or stash search for the items in this set. Paste it with the quotes. It finds candidates, not guaranteed upgrades.",
+    ));
+    let search_text = gtk::Label::new(None);
+    search_text.set_selectable(true);
+    search_text.set_wrap(true);
+    search_text.set_xalign(0.0);
+    search_text.set_widget_name("overview-loadout-regex");
+    search_box.append(&search_text);
+    gear.append(&search_box);
 
     let skill_title = vertical(4);
     skill_title.append(&styled("03  /  LOADOUT", "kicker"));
@@ -623,7 +637,17 @@ pub fn overview(
 
     let selected = Rc::new(std::cell::Cell::new(None::<&'static str>));
     let refresh: Rc<dyn Fn()> = {
-        let (board, sheet, equipment_note, passive_summary, level_status, number, set_i, set_ii) = (
+        let (
+            board,
+            sheet,
+            equipment_note,
+            passive_summary,
+            level_status,
+            number,
+            set_i,
+            set_ii,
+            search_cell,
+        ) = (
             board_cell.downgrade(),
             sheet.downgrade(),
             equipment_note.downgrade(),
@@ -632,6 +656,7 @@ pub fn overview(
             number.downgrade(),
             set_i.downgrade(),
             set_ii.downgrade(),
+            search_text.downgrade(),
         );
         let (b, c) = (build.clone(), ctrl.clone());
         let (edit_slot, selected) = (edit_slot.clone(), selected.clone());
@@ -691,6 +716,24 @@ pub fn overview(
             replace(&board, &inventory);
             replace(&sheet, &known_sheet(&b, &c));
             replace(&summary_cell, &summary(&c));
+            if let Some(search_text) = search_cell.upgrade() {
+                let items = app_core::gear_search::with_catalog_identities(
+                    &plan,
+                    &builds::drafts::Catalog::new(c.release()),
+                );
+                match app_core::gear_search::loadout_queries(&items) {
+                    Ok(queries) if !queries.is_empty() => {
+                        let text = queries
+                            .iter()
+                            .map(|q| q.text.as_str())
+                            .collect::<Vec<_>>()
+                            .join("\n");
+                        search_text.set_text(&text);
+                    }
+                    Ok(_) => search_text.set_text("No equipped items to search for in this set."),
+                    Err(e) => search_text.set_text(&format!("Loadout search unavailable: {e}")),
+                }
+            }
             update_graph();
         })
     };
