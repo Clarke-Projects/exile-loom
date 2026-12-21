@@ -53,6 +53,7 @@ for t in \
   run "$t"
 done
 run native_pob_reference_shows_active_passive_variant_only
+run native_crossbow_firing_cost_is_not_replaced_by_load_action
 run native_blink_spirit_editor_records_one_state_for_both_weapon_sets
 run native_support_picker_hides_deleted_and_converted_gems
 run native_cyclone_shows_scoped_hit_without_channel_dps

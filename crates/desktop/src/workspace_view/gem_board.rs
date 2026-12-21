@@ -4167,6 +4167,58 @@ mod tests {
 
     #[test]
     #[ignore = "requires a local GTK display"]
+    fn native_crossbow_firing_cost_is_not_replaced_by_load_action() {
+        gtk::init().unwrap();
+        let release = catalog::default_release();
+        let catalog = Catalog::new(&release);
+        for (gem, load, fire, mana) in [
+            (
+                "PermafrostBolts",
+                "PermafrostBoltsAmmoPlayer",
+                "PermafrostBoltsPlayer",
+                19,
+            ),
+            (
+                "FragmentationRounds",
+                "FragmentationRoundsAmmoPlayer",
+                "FragmentationRoundsPlayer",
+                20,
+            ),
+            (
+                "ArmourPiercingRounds",
+                "ArmourPiercingBoltsAmmoPlayer",
+                "ArmourPiercingBoltsPlayer",
+                7,
+            ),
+        ] {
+            let id = format!("Metadata/Items/Gem/SkillGem{gem}");
+            let detail = catalog.skill_detail(&id).unwrap();
+            assert!(
+                detail["effects"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|e| e["id"] == load)
+            );
+            let report = calc::skill_resources::evaluate(&detail, Some(10), Some(&[]));
+            assert_eq!(report.actions.len(), 1);
+            let action = &report.actions[0];
+            assert_eq!(action.id, fire);
+            assert_eq!(action.costs.len(), 1);
+            assert_eq!(action.costs[0].key, "Mana");
+            assert_eq!(action.costs[0].base, f64::from(mana));
+
+            let view = skill_numbers(0, &detail, 10, &report);
+            let summary = find(view.upcast_ref(), "draft-gem-base-cost-0")
+                .unwrap()
+                .downcast::<gtk::Label>()
+                .unwrap();
+            assert_eq!(summary.text(), format!("Base cost: {mana} Mana"));
+        }
+    }
+
+    #[test]
+    #[ignore = "requires a local GTK display"]
     fn native_pinned_flask_charge_cost_is_separate_from_mana() {
         gtk::init().unwrap();
         let release = catalog::default_release();
