@@ -33,18 +33,22 @@ if [ -z "$SRC" ]; then
   exit 2
 fi
 
-if [ -e data ]; then
-  if [ "$FORCE" -ne 1 ]; then
-    echo "data/ already exists — refusing to touch it. Use --force to move it aside." >&2
-    exit 1
+check_destination() {
+  if [[ -L data || ( -e data && ! -d data ) ]]; then
+    echo "data must be a real directory, not a symlink or another file type." >&2
+    return 1
   fi
-  PREV="data.prev-$(date +%Y%m%d%H%M%S)"
-  mv data "$PREV"
-  echo "Existing data/ moved aside to $PREV"
-fi
+  if [[ -d data && "$FORCE" -ne 1 ]]; then
+    echo "data/ already exists — refusing to touch it without --force." >&2
+    return 1
+  fi
+}
+check_destination
 
-TMP=$(mktemp -d)
-trap 'rm -rf "$TMP"' EXIT
+# Stage on the destination filesystem. No active data is changed until
+# the payload checksum and extraction have both succeeded.
+TMP=$(mktemp -d ./.exile-loom-data.XXXXXX)
+trap 'rm -rf -- "$TMP"' EXIT
 PAYLOAD="$TMP/exile-loom-data.tar.zst"
 
 case "$SRC" in
@@ -86,14 +90,49 @@ echo "SHA-256 verified: $ACTUAL"
 mkdir -p "$TMP/extract"
 tar --use-compress-program=unzstd -xf "$PAYLOAD" -C "$TMP/extract"
 
-if [ ! -d "$TMP/extract/data" ]; then
-  echo "Archive does not contain a top-level data/ directory — aborting." >&2
+STAGED="$TMP/extract/data"
+if [[ ! -d "$STAGED" || -L "$STAGED" ]]; then
+  echo "Archive does not contain a real top-level data/ directory — aborting." >&2
   exit 1
 fi
 
-mv "$TMP/extract/data" ./data
-trap - EXIT
-rm -rf "$TMP"
+# Serialize promotion among invocations without a lock file that can be
+# unlinked and recreated. Never move the active directory out of the way.
+exec 9<.
+flock -x 9
+check_destination
+if [[ -d data ]]; then
+  # Linux renameat2 exchanges two existing directories atomically, on
+  # distributions with or without a recent GNU mv. Never emulate this with
+  # separate renames, which would expose a missing data/ on interruption.
+  PREV=$(mktemp -d "./data.prev-$(date +%Y%m%d%H%M%S).XXXXXX")
+  mv -T -- "$STAGED" "$PREV"
+  if ! python3 - "$PREV" ./data <<'PY_SWAP'
+import ctypes
+import os
+import sys
+
+renameat2 = ctypes.CDLL(None, use_errno=True).renameat2
+renameat2.argtypes = [ctypes.c_int, ctypes.c_char_p, ctypes.c_int, ctypes.c_char_p, ctypes.c_uint]
+renameat2.restype = ctypes.c_int
+at_fdcwd, rename_exchange = -100, 2
+if renameat2(at_fdcwd, os.fsencode(sys.argv[1]), at_fdcwd, os.fsencode(sys.argv[2]), rename_exchange):
+    errno = ctypes.get_errno()
+    sys.exit(f"Dataset exchange failed: {os.strerror(errno)}")
+PY_SWAP
+  then
+    echo "Could not atomically exchange directories; active data/ is unchanged." >&2
+    echo "The staged replacement remains at $PREV." >&2
+    exit 1
+  fi
+  echo "Previous data/ retained at $PREV"
+else
+  mv -T --no-clobber -- "$STAGED" ./data
+  if [[ -d "$STAGED" ]]; then
+    echo "data/ appeared while staging — refusing to replace it." >&2
+    exit 1
+  fi
+fi
 
 MODULES=$(find data -name '*.sqlite' | wc -l)
 echo "Dataset staged: data/ ($MODULES SQLite modules)."
