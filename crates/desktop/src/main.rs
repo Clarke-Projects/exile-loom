@@ -1459,12 +1459,18 @@ fn main() -> std::process::ExitCode {
         }
     }
     let smoke_mode = std::env::args_os().skip(1).any(|x| x == "--smoke");
+    let verify_data = std::env::args_os().skip(1).any(|x| x == "--verify-data");
     let p = std::env::var_os("DEMON_DATA_DIR")
         .map(PathBuf::from)
         .unwrap_or_else(catalog::default_release);
-    if smoke_mode && let Err(e) = smoke(&p) {
-        eprintln!("{e}");
-        return std::process::ExitCode::FAILURE;
+    if smoke_mode || verify_data {
+        if let Err(e) = smoke(&p) {
+            eprintln!("{e}");
+            return std::process::ExitCode::FAILURE;
+        }
+        if verify_data && !smoke_mode {
+            return std::process::ExitCode::SUCCESS;
+        }
     }
     gtk::glib::set_application_name(chrome::APP_NAME);
     let app = gtk::Application::builder()
