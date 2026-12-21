@@ -1,7 +1,11 @@
 //! Draft adapter for the shared Spirit scorer. A missing activation record,
 //! ambiguous action, or unverified grant is not zero reservation.
 use crate::ascendancy_grants::{Identity, VariantGrant};
-use builds::drafts::{Catalog, Workspace, skill_slots::SlotState, spirit_plan::Mode};
+use builds::drafts::{
+    Catalog, Workspace,
+    skill_slots::SlotState,
+    spirit_plan::{Mode, Scope},
+};
 use calc::{
     draft_sheet::Sheet, skill_modifiers::HitModifiers, skill_resources, skill_system, spirit,
 };
@@ -106,7 +110,7 @@ pub fn draft_budget(
         }
         let id = group.gem();
         let name = catalog.gem_label(id, false).unwrap_or_else(|| id.into());
-        let Some(mode) = catalog.reservation_mode(id) else {
+        let Some(rule) = catalog.reservation_rule(id) else {
             if group.supports().iter().any(|support| {
                 catalog
                     .support_detail(support)
@@ -118,11 +122,23 @@ pub fn draft_budget(
             }
             continue;
         };
-        let Some(count) = draft.reservation_count(draft.weapon_view, id) else {
-            budget.unresolved.push(format!(
-                "{name}: activation not recorded for this weapon set."
-            ));
-            continue;
+        let count = match draft.checked_reservation_count(draft.weapon_view, id, rule.scope) {
+            Ok(Some(count)) => count,
+            Ok(None) => {
+                let scope = if rule.scope == Scope::BothSets {
+                    "both weapon sets"
+                } else {
+                    "this weapon set"
+                };
+                budget
+                    .unresolved
+                    .push(format!("{name}: activation not recorded for {scope}."));
+                continue;
+            }
+            Err(reason) => {
+                budget.unresolved.push(format!("{name}: {reason}"));
+                continue;
+            }
         };
         if count == 0 {
             budget.lines.push(format!("{name}: recorded inactive."));
@@ -133,7 +149,7 @@ pub fn draft_budget(
             draft,
             catalog: &catalog,
             group,
-            mode,
+            mode: rule.mode,
             items,
             passives: passive_hits,
             sheet,
@@ -374,6 +390,91 @@ mod tests {
         })
         .unwrap();
         draft_budget(w, root, &gear, &HitModifiers::default(), &sheet, false, &[])
+    }
+
+    #[test]
+    fn exact_blink_uses_both_sets_without_rewriting_legacy_conflict() {
+        let root =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/poe2-1.0.0.4-native-seed-v1");
+        let catalog = Catalog::new(&root);
+        let id = "Metadata/Items/Gem/SkillGemBlink";
+        let detail = catalog.skill_detail(id).unwrap();
+        let action = detail["effects"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["id"] == "BlinkReservationPlayer")
+            .unwrap();
+        assert_eq!(action["static"]["reservations"]["spirit"], 60);
+        assert!(
+            action["types"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|v| v == "ReserveInAllSets")
+        );
+        assert!(
+            action["always"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|v| v == "Must be active in both Weapon Sets")
+        );
+        assert_eq!(catalog.reservation_rule(id).unwrap().scope, Scope::BothSets);
+        for supported in [
+            "Metadata/Items/Gem/SkillGemConvalescence",
+            "Metadata/Items/Gem/SkillGemSacrifice",
+            "Metadata/Items/Gems/SkillGemEternalRage",
+        ] {
+            assert_eq!(
+                catalog.reservation_rule(supported).unwrap().scope,
+                Scope::BothSets
+            );
+        }
+        assert_eq!(catalog.reservation_rule(WIND).unwrap().scope, Scope::PerSet);
+        let mut w = Workspace::default();
+        w.equip_base(Slot::MainHand, Some(SCEPTRE), &catalog)
+            .unwrap();
+        w.place_skill(0, id, &catalog).unwrap();
+        w.record_reservation(1, id, Some(1), &catalog).unwrap();
+        let mut recorded = w.to_json();
+        assert_eq!(
+            recorded["spirit_plan"],
+            json!([{"set":1,"gem":id,"count":1},{"set":2,"gem":id,"count":1}])
+        );
+        let mut w = Workspace::from_json(&recorded, &root).unwrap();
+        assert_eq!(read(&w, &root).known_reserved, Some(60.));
+        w.weapon_view = 2;
+        assert_eq!(read(&w, &root).known_reserved, Some(60.));
+        assert_eq!(read(&w, &root).available, Some(-60.));
+
+        for rows in [
+            json!([{"set":1,"gem":id,"count":1},{"set":2,"gem":id,"count":0}]),
+            json!([{"set":1,"gem":id,"count":1}]),
+        ] {
+            recorded["spirit_plan"] = rows;
+            let mut legacy = Workspace::from_json(&recorded, &root).unwrap();
+            assert_eq!(legacy.to_json(), recorded);
+            for set in [1, 2] {
+                legacy.weapon_view = set;
+                let b = read(&legacy, &root);
+                assert_eq!((b.known_reserved, b.available), (None, None));
+                assert!(
+                    b.unresolved
+                        .iter()
+                        .any(|r| r.contains("Both weapon sets must match"))
+                );
+            }
+            legacy.weapon_view = 1;
+            assert_eq!(legacy.to_json(), recorded);
+            legacy.record_reservation(2, id, Some(0), &catalog).unwrap();
+            assert_eq!(legacy.reservation_count(1, id), Some(0));
+            assert_eq!(legacy.reservation_count(2, id), Some(0));
+            assert_eq!(read(&legacy, &root).known_reserved, Some(0.));
+            legacy.record_reservation(2, id, None, &catalog).unwrap();
+            assert_eq!(legacy.reservation_count(1, id), None);
+            assert_eq!(legacy.reservation_count(2, id), None);
+        }
     }
 
     #[test]
