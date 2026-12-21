@@ -109,10 +109,10 @@ else
   cp -a "$ROOT/assets" "$PREFIX/assets"
 fi
 
-# 4. Headless verification: the installed binary must load the installed
-#    dataset (--smoke validates the catalog and exits before GTK starts).
+# 4. Verify the installed dataset without opening a display. The separate
+#    --smoke mode also exercises the graphical pages, and is for release QA.
 echo "Verifying installed app loads its dataset (--smoke) ..."
-"$PREFIX/target/$PROFILE/desktop" --smoke
+"$PREFIX/target/$PROFILE/desktop" --verify-data
 
 # 5. Desktop entry + icon (replaces any earlier registration of APP_ID,
 #    and clears the legacy AppImage menu duplicate — see below).

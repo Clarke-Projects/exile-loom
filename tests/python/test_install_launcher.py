@@ -36,7 +36,7 @@ def checkout(tmp_path: Path) -> tuple[Path, dict[str, str]]:
         path.chmod(0o755)
     launcher = root / "target/debug/desktop"
     launcher.write_text(
-        '#!/bin/sh\n[ "$1" = --smoke ] && exit 0\nprintf "%s\\n" "$0" >"$LOOM_MARKER"\n'
+        '#!/bin/sh\n[ "$1" = --verify-data ] && exit 0\nprintf "%s\\n" "$0" >"$LOOM_MARKER"\n'
     )
     launcher.chmod(0o755)
     env = os.environ | {
