@@ -67,6 +67,7 @@ pub struct Controller {
     changed: Changed,
     workspace_listeners: WorkspaceListeners,
     gem_view: Rc<gem_board::ViewState>,
+    equipment_parent: Option<(Rc<Controller>, usize)>,
 }
 impl Controller {
     pub fn open(build: &Build, release: &Path, store: Rc<Store>, changed: Changed) -> Result<Self> {
@@ -83,7 +84,20 @@ impl Controller {
             changed,
             workspace_listeners: Default::default(),
             gem_view: Default::default(),
+            equipment_parent: None,
         })
+    }
+    fn for_equipment(&self, source: usize, initial: &Workspace) -> Self {
+        let mut gear = self.clone();
+        let workspace = self.snapshot().equipment_edits[source]
+            .as_deref()
+            .cloned()
+            .unwrap_or_else(|| initial.clone());
+        gear.workspace = Rc::new(RefCell::new(workspace));
+        gear.changed = Rc::new(|_| {});
+        gear.workspace_listeners = Default::default();
+        gear.equipment_parent = Some((Rc::new(self.clone()), source));
+        gear
     }
     pub(crate) fn edit(
         &self,
@@ -92,10 +106,19 @@ impl Controller {
         let c = Catalog::new(&self.release);
         let mut next = self.workspace.borrow().clone();
         apply(&mut next, &c)?;
-        let rev = self
-            .store
-            .save_workspace(self.id, self.revision.get(), &next, &self.release)?;
-        self.revision.set(rev);
+        self.commit(next)
+    }
+    fn commit(&self, next: Workspace) -> Result<()> {
+        if let Some((parent, source)) = &self.equipment_parent {
+            let mut root = parent.snapshot();
+            root.equipment_edits[*source] = Some(Box::new(next.clone()));
+            parent.commit(root)?;
+        } else {
+            let rev =
+                self.store
+                    .save_workspace(self.id, self.revision.get(), &next, &self.release)?;
+            self.revision.set(rev);
+        }
         self.workspace.replace(next);
         (self.changed)(&self.workspace.borrow());
         let mut listeners = self.workspace_listeners.borrow_mut();

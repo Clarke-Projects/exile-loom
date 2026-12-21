@@ -23,6 +23,12 @@ const SLOTS: &[(&str, &str)] = &[
 ];
 
 pub fn captured_slots<'a>(c: &'a Value, active: &str) -> BTreeMap<&'a str, &'a Value> {
+    if let Some(rows) = c["_equipment_capture_sets"][usize::from(active == "II")].as_object() {
+        return rows
+            .iter()
+            .map(|(key, item)| (key.as_str(), item))
+            .collect();
+    }
     let set = c["current"]["weaponSet"].as_str().unwrap_or("I");
     let current = (active == set).then_some(&c["current"]);
     let mut selected = BTreeMap::new();
@@ -1365,6 +1371,37 @@ pub fn page_with_source(before: &Value, after: &Value, original: Option<Value>) 
             saved: None,
         });
     }
+    let mut alt = after["_equipment_plan_set_ii"].clone();
+    if !alt.is_object() {
+        alt = plan.clone();
+        if let Some(items) = alt.as_object_mut() {
+            items.remove("main");
+            items.remove("off");
+        }
+    }
+    let mut model = after.clone();
+    if let Some(root) = model.as_object_mut() {
+        root.remove(builds::socket_projection::KEY);
+    }
+    model["items"] = Value::Array(
+        alt.as_object()
+            .into_iter()
+            .flat_map(|m| m.iter())
+            .map(|(slot, item)| {
+                let mut item = item.clone();
+                item["slot"] = Value::from(slot.as_str());
+                item
+            })
+            .collect(),
+    );
+    // Preserve the positions of existing comparison sources.
+    choices.push(DiffSource {
+        name: "Planned gear · Set II",
+        items: alt,
+        capture: false,
+        model: Some(model),
+        saved: None,
+    });
     diff_screen(choices)
 }
 

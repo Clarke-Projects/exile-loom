@@ -719,6 +719,7 @@ fn render_window(
                 _ => "  ·  Unversioned preview".to_owned(),
             };
             let deferred_tree_refresh = Rc::new(Cell::new(None::<i64>));
+            let deferred_equipment_refresh = Rc::new(Cell::new(None::<i64>));
             // An edited route can retain its graph while Overview is rebuilt.
             // Retained hub and checklist callbacks must target the new Overview.
             let campaign_target = Rc::new(RefCell::new(None::<(i64, campaign_view::Changed)>));
@@ -730,6 +731,7 @@ fn render_window(
                 let campaign_target = campaign_target.clone();
                 let keep_tree = keep_tree.clone();
                 let deferred_tree_refresh = deferred_tree_refresh.clone();
+                let deferred_equipment_refresh = deferred_equipment_refresh.clone();
                 let snapshot_skill_views = Rc::new(RefCell::new(std::collections::BTreeMap::<
                     i64,
                     Rc<skill_browser::ViewState>,
@@ -813,6 +815,25 @@ fn render_window(
                         )));
                     } else {
                         context.set_tooltip_text(None);
+                    }
+                    let mut equipment_refs = None;
+                    let mut projected_capture = None;
+                    if persistent && chosen.snapshot && !chosen.is_reference() {
+                        let refs = workspace_view::inline_equipment::References {
+                            plan: model.clone(),
+                            capture: (chosen.id == 0).then(|| (*capture).clone()),
+                        };
+                        let pending = deferred_equipment_refresh.clone();
+                        let id = chosen.id;
+                        let changed =
+                            Rc::new(move |_: &builds::drafts::Workspace| pending.set(Some(id)));
+                        if let Ok(ctrl) =
+                            workspace_view::Controller::open(&chosen, &p, store.clone(), changed)
+                        {
+                            (model, projected_capture) =
+                                workspace_view::inline_equipment::reference_model(&ctrl, &refs);
+                            equipment_refs = Some((ctrl, refs));
+                        }
                     }
                     let after_route = {
                         let pending = deferred_tree_refresh.clone();
@@ -916,7 +937,7 @@ fn render_window(
                                             let stack = stack.downgrade();
                                             Rc::new(move |slot| {
                                                 if let Some(stack) = stack.upgrade() {
-                                                    workspace_view::inline_equipment::edit_from_overview(&stack, slot);
+                                                    workspace_view::inline_equipment::edit_from_overview(&stack, "planned", 0, slot);
                                                 }
                                             })
                                         },
@@ -1183,18 +1204,7 @@ fn render_window(
                         };
                         let reference_tools =
                             equipment::page(&p, &model, persistent.then(|| store.clone()), edit);
-                        if persistent
-                            && let Ok(controller) = workspace_view::Controller::open(
-                                &chosen,
-                                &p,
-                                store.clone(),
-                                Rc::new(|_| {}),
-                            )
-                        {
-                            let references = workspace_view::inline_equipment::References {
-                                plan: model.clone(),
-                                capture: (chosen.id == 0).then(|| (*capture).clone()),
-                            };
+                        if let Some((controller, references)) = equipment_refs {
                             replace_page(
                                 &eq,
                                 &workspace_view::inline_equipment::page(
@@ -1208,7 +1218,13 @@ fn render_window(
                             replace_page(&eq, &reference_tools);
                         }
                         if chosen.id == 0 {
-                            replace_page(&diff, &gear_diff::page(&capture, &model));
+                            replace_page(
+                                &diff,
+                                &gear_diff::page(
+                                    projected_capture.as_ref().unwrap_or(&capture),
+                                    &model,
+                                ),
+                            );
                         } else {
                             replace_page(
                                 &diff,
@@ -1272,6 +1288,16 @@ fn render_window(
                 let store = store.clone();
                 let dispatch = Rc::downgrade(&change);
                 stack.connect_visible_child_name_notify(move |stack| {
+                    if stack.visible_child_name().as_deref() != Some("equipment")
+                        && let Some(id) = deferred_equipment_refresh.take()
+                        && let Ok(build) = store.active_build()
+                        && build.id == id
+                        && let Some(dispatch) = dispatch.upgrade()
+                    {
+                        keep_tree.set(true);
+                        dispatch(build, false);
+                        return;
+                    }
                     if stack.visible_child_name().as_deref() == Some("tree") {
                         return;
                     }

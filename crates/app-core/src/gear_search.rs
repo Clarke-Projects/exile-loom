@@ -106,6 +106,79 @@ fn unique(row: &Value) -> bool {
         || row["id"].as_str().is_some_and(|v| v.starts_with("unique:"))
 }
 
+/// Enrich a search-only projection from an item's exact pinned catalog ID.
+/// A rare item's generated display name is never treated as its base. Existing
+/// names, recorded rolls, sockets and other evidence are not changed.
+pub fn with_catalog_identity(
+    row: &Value,
+    slot: Slot,
+    catalog: &builds::drafts::Catalog<'_>,
+) -> Value {
+    let mut result = row.clone();
+    let is_unique = unique(row);
+    let name_field = if is_unique { "name" } else { "baseName" };
+    let needs_name = row[name_field]
+        .as_str()
+        .is_none_or(|name| name.trim().is_empty());
+    let needs_category = row["category"]
+        .as_str()
+        .is_none_or(|name| name.trim().is_empty());
+    if !needs_name && !needs_category {
+        return result;
+    }
+
+    let Some(id) = row["id"].as_str().filter(|id| {
+        if is_unique {
+            id.starts_with("unique:")
+        } else {
+            id.starts_with("Metadata/Items/")
+        }
+    }) else {
+        return result;
+    };
+    let Some(record) = catalog.gear_record(slot, id) else {
+        return result;
+    };
+    let Some(category) = record["category"].as_str().filter(|category| {
+        GearClass::from_base_category(category).is_some_and(|class| class.fits(slot))
+    }) else {
+        return result;
+    };
+    if record["id"] != id
+        || unique(&record) != is_unique
+        || (!needs_category && row["category"] != category)
+    {
+        return result;
+    }
+    let Some(name) = record[name_field]
+        .as_str()
+        .filter(|name| searchable(name.trim()) && catalog::player_equipment_name(name))
+    else {
+        return result;
+    };
+
+    if needs_name {
+        result[name_field] = Value::from(name);
+    }
+    if needs_category {
+        result["category"] = Value::from(category);
+    }
+    result
+}
+
+/// Project the selected loadout for search without changing displayed or saved
+/// item data. The slot-map shape and the existing search grammar are preserved.
+pub fn with_catalog_identities(items: &Value, catalog: &builds::drafts::Catalog<'_>) -> Value {
+    let mut result = items.clone();
+    for slot in Slot::ALL {
+        let key = slot.calculation_key();
+        if let Some(row) = items.get(key).filter(|row| row.is_object()) {
+            result[key] = with_catalog_identity(row, slot, catalog);
+        }
+    }
+    result
+}
+
 fn identity(row: &Value) -> Result<(Kind, String), Error> {
     let kind = if unique(row) {
         Kind::Unique
@@ -471,6 +544,73 @@ mod tests {
                 .unwrap()
                 .is_match(tooltip)
         })
+    }
+
+    #[test]
+    fn exact_catalog_identity_restores_the_original_planned_wand_search() {
+        let plan: Value =
+            serde_json::from_str(include_str!("../../../assets/preview/planned-input.json"))
+                .unwrap();
+        let source = Value::Object(
+            plan["items"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|item| (item["slot"].as_str().unwrap().to_owned(), item.clone()))
+                .collect(),
+        );
+        assert_eq!(
+            loadout_queries(&source),
+            Err(Error::UnsearchableSlot("main".into()))
+        );
+        let release = catalog::default_release();
+        let catalog = builds::drafts::Catalog::new(&release);
+        let projected = with_catalog_identities(&source, &catalog);
+        assert!(source["main"].get("baseName").is_none());
+        assert_eq!(projected["main"]["name"], "Bone Wand");
+        assert_eq!(projected["main"]["baseName"], "Bone Wand");
+        assert_eq!(projected["main"]["lines"], source["main"]["lines"]);
+        let batches = loadout_queries(&projected).unwrap();
+        assert!(batches.iter().any(|q| highlights(q, "Rare Bone Wand")));
+        assert!(batches.iter().any(|q| highlights(q, "Bones of Ullr")));
+        for accessory in ["Lunar Amulet", "Amethyst Ring", "Linen Belt"] {
+            assert!(
+                batches.iter().any(|q| highlights(q, accessory)),
+                "{accessory}"
+            );
+        }
+        assert!(!batches.iter().any(|q| highlights(q, "Siphoning Wand")));
+        assert!(batches.iter().all(|q| len(&q.text) <= QUERY_LIMIT));
+    }
+
+    #[test]
+    fn catalog_projection_never_guesses_or_changes_recorded_identity() {
+        let release = catalog::default_release();
+        let catalog = builds::drafts::Catalog::new(&release);
+        let mut row = json!({
+            "name": "Eagle Cry", "rarity": "Rare",
+            "id": "Metadata/Items/Weapons/OneHandWeapons/Wands/FourWand4",
+            "lines": ["+27 to maximum Mana"], "sockets": ["RuneFireGreater"]
+        });
+        let result = with_catalog_identity(&row, Slot::MainHand, &catalog);
+        assert_eq!(result["name"], "Eagle Cry");
+        assert_eq!(result["baseName"], "Siphoning Wand");
+        assert_eq!(result["category"], "Wands");
+        assert_eq!(result["lines"], row["lines"]);
+        assert_eq!(result["sockets"], row["sockets"]);
+        assert_eq!(with_catalog_identity(&row, Slot::Boots, &catalog), row);
+        row["category"] = json!("Boots");
+        assert_eq!(with_catalog_identity(&row, Slot::MainHand, &catalog), row);
+        row["category"] = Value::Null;
+        row["baseName"] = json!("Recorded base");
+        assert_eq!(
+            with_catalog_identity(&row, Slot::MainHand, &catalog)["baseName"],
+            "Recorded base"
+        );
+        row["baseName"] = Value::Null;
+        row["id"] = json!("Metadata/Items/Weapons/Unknown");
+        assert_eq!(with_catalog_identity(&row, Slot::MainHand, &catalog), row);
+        assert_eq!(slot_query(&row), Err(Error::MissingIdentity));
     }
 
     #[test]

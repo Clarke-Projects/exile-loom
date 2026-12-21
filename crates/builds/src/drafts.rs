@@ -696,6 +696,7 @@ pub struct Workspace {
     pub(crate) bound_spectre: Option<String>,
     pub(crate) spirit_plan: spirit_plan::Plan,
     pub(crate) unique_rolls: Vec<unique_rolls::Record>,
+    pub equipment_edits: [Option<Box<Workspace>>; 2],
 }
 impl Default for Workspace {
     fn default() -> Self {
@@ -712,6 +713,7 @@ impl Default for Workspace {
             bound_spectre: None,
             spirit_plan: Default::default(),
             unique_rolls: Vec::new(),
+            equipment_edits: Default::default(),
         }
     }
 }
@@ -735,6 +737,12 @@ impl Workspace {
         Ok(())
     }
     pub fn to_json(&self) -> Value {
+        if self.equipment_edits.iter().any(Option::is_some) {
+            let mut plain = self.clone();
+            plain.equipment_edits = Default::default();
+            return json!({"schema": 9, "workspace":plain.to_json(),
+                "equipment":self.equipment_edits.iter().map(|w| w.as_ref().map(|w| w.to_json())).collect::<Vec<_>>()});
+        }
         if !self.ordinary_items.is_empty()
             || self.scope_attributes.is_some()
             || !self.item_sockets.is_empty()
@@ -793,6 +801,30 @@ impl Workspace {
     }
     pub fn from_json(v: &Value, p: &Path) -> super::Result<Self> {
         let schema = v["schema"].as_i64().unwrap_or_default();
+        if schema == 9 {
+            if v.as_object().is_none_or(|o| o.len() != 3)
+                || !matches!(v["workspace"]["schema"].as_i64(), Some(1..=8))
+            {
+                return Err("Malformed equipment loadout workspace.".into());
+            }
+            let entries = v["equipment"]
+                .as_array()
+                .filter(|a| a.len() == 2)
+                .ok_or("Expected planned and in-game gear records.")?;
+            let mut root = Self::from_json(&v["workspace"], p)?;
+            for (dest, entry) in root.equipment_edits.iter_mut().zip(entries) {
+                if entry.is_null() {
+                    continue;
+                }
+                if !matches!(entry["schema"].as_i64(), Some(1..=8)) {
+                    return Err("Invalid nested equipment loadout.".into());
+                }
+                let gear = Self::from_json(entry, p)?;
+                gear.validate_snapshot_equipment()?;
+                *dest = Some(Box::new(gear));
+            }
+            return Ok(root);
+        }
         let fields = match schema {
             1 => 3,
             2 => 5,
@@ -996,6 +1028,7 @@ impl Workspace {
             bound_spectre: None,
             spirit_plan: Default::default(),
             unique_rolls: Vec::new(),
+            equipment_edits: Default::default(),
         };
         if schema >= 5 {
             let rows = v["item_sockets"]

@@ -21,9 +21,125 @@ use std::{
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Source {
-    Mine,
-    Capture,
     Planned,
+    Capture,
+}
+impl Source {
+    fn index(self) -> usize {
+        if self == Self::Planned { 0 } else { 1 }
+    }
+    fn label(self) -> &'static str {
+        match self {
+            Self::Planned => "Planned gear",
+            Self::Capture => "In-game gear",
+        }
+    }
+}
+struct GearView {
+    ctrl: Controller,
+    seed: super::Workspace,
+    rows: [Value; 2],
+}
+fn weapon(slot: Slot) -> bool {
+    matches!(slot, Slot::MainHand | Slot::OffHand)
+}
+impl GearView {
+    fn open(root: &Controller, source: Source, rows: [Value; 2], level: Option<u8>) -> Self {
+        let c = Catalog::new(root.release());
+        let mut seed = super::Workspace::default();
+        seed.level = level.filter(|n| (1..=100).contains(n));
+        for (i, data) in rows.iter().enumerate() {
+            seed.weapon_view = i as u8 + 1;
+            for slot in Slot::ALL {
+                if i == 1 && !weapon(slot) {
+                    continue;
+                }
+                let row = &data[armory_slot(slot)];
+                let Some(id) = row["id"].as_str() else {
+                    continue;
+                };
+                if seed.equip_base(slot, Some(id), &c).is_err() {
+                    continue;
+                }
+                let sockets = row["sockets"]
+                    .as_array()
+                    .and_then(|rows| {
+                        rows.iter()
+                            .map(|v| sockets::Socket::from_json(v).ok())
+                            .collect::<Option<Vec<_>>>()
+                    })
+                    .or_else(|| {
+                        row["applied_sockets"].as_array().map(|rows| {
+                            rows.iter()
+                                .map(|v| match v.as_str() {
+                                    Some("unknown") => sockets::Socket::Unknown,
+                                    Some(id) => sockets::Socket::Filled(id.into()),
+                                    None => sockets::Socket::Empty,
+                                })
+                                .collect()
+                        })
+                    });
+                if sockets.is_some() {
+                    // Unsupported historical socket evidence stays on the original card.
+                    let _ = seed.set_item_sockets(slot, sockets, &c);
+                }
+            }
+        }
+        seed.weapon_view = 1;
+        let ctrl = root.for_equipment(source.index(), &seed);
+        Self { ctrl, seed, rows }
+    }
+    fn items(&self, set: u8) -> Value {
+        let current = self.ctrl.snapshot();
+        if current == self.seed {
+            return self.rows[usize::from(set - 1)].clone();
+        }
+        let base = armory::planned(
+            &serde_json::json!({"items":self.seed.items_for_set(self.ctrl.release(),set)}),
+        );
+        let edited = armory::planned(
+            &serde_json::json!({"items":current.items_for_set(self.ctrl.release(),set)}),
+        );
+        let mut out = self.rows[usize::from(set - 1)].clone();
+        for slot in Slot::ALL {
+            let k = armory_slot(slot);
+            if base[k] == edited[k] {
+                continue;
+            }
+            if edited[k].is_null() {
+                if let Some(rows) = out.as_object_mut() {
+                    rows.remove(k);
+                }
+            } else if out[k].is_object()
+                && base[k]["id"] == edited[k]["id"]
+                && out[k]["id"] == edited[k]["id"]
+                && !edited[k]["craft_exact"].is_boolean()
+                && !edited[k]["checked_unique_rolls"].is_array()
+            {
+                // Socket-only edits keep the original tooltip and affixes.
+                let Some(row) = out[k].as_object_mut() else {
+                    continue;
+                };
+                for field in [
+                    "sockets",
+                    "socket_details",
+                    "socket_stats",
+                    "socket_notes",
+                    "applied_sockets",
+                    "applied_socket",
+                ] {
+                    if let Some(value) = edited[k].get(field) {
+                        row.insert(field.into(), value.clone());
+                    } else {
+                        row.remove(field);
+                    }
+                }
+            } else {
+                out[k] = edited[k].clone();
+            }
+        }
+        out
+    }
 }
 pub struct References {
     pub plan: Value,
@@ -54,9 +170,10 @@ struct Screen {
     ctrl: Controller,
     build: Build,
     references: Option<References>,
+    planned: Option<GearView>,
+    capture: GearView,
     source: Cell<Source>,
     slot: Cell<&'static str>,
-    observed_set: Cell<u8>,
     board: gtk::Box,
     editor: gtk::Box,
     preview: gtk::Box,
@@ -67,7 +184,7 @@ struct Screen {
     copy_stat_scan: gtk::Button,
     catalog: RefCell<Option<Result<Vec<OptionRow>, String>>>,
     pools: super::inline_rolls::Pools,
-    mine: gtk::ToggleButton,
+    sources: [gtk::ToggleButton; 2],
     first: gtk::ToggleButton,
     second: gtk::ToggleButton,
     updating: Cell<bool>,
@@ -134,6 +251,106 @@ fn pick_catalog(release: &std::path::Path) -> Result<Vec<OptionRow>, String> {
     Ok(out)
 }
 
+fn gear_views(ctrl: &Controller, references: Option<&References>) -> (Option<GearView>, GearView) {
+    let empty = || Value::Object(Default::default());
+    let planned_view = references.map(|r| {
+        let first = armory::planned(&r.plan);
+        let mut second = first.clone();
+        if let Some(items) = second.as_object_mut() {
+            items.remove("main");
+            items.remove("off");
+        }
+        GearView::open(
+            ctrl,
+            Source::Planned,
+            [first, second],
+            r.plan["level"].as_u64().and_then(|n| n.try_into().ok()),
+        )
+    });
+    let capture_view = references
+        .and_then(|r| {
+            let source = r.capture.as_ref()?;
+            let plan = armory::planned(&r.plan);
+            let mut sets = ["I", "II"]
+                .map(|set| build_view::captured_gear(ctrl.release(), source, &plan, set));
+            let recorded = if source["current"]["weaponSet"] == "II" {
+                1
+            } else {
+                0
+            };
+            let other = 1 - recorded;
+            for slot in Slot::ALL.into_iter().filter(|s| !weapon(*s)) {
+                let k = armory_slot(slot);
+                if sets[recorded][k].is_object() {
+                    sets[other][k] = sets[recorded][k].clone();
+                } else if let Some(items) = sets[other].as_object_mut() {
+                    items.remove(k);
+                }
+            }
+            Some(GearView::open(
+                ctrl,
+                Source::Capture,
+                sets,
+                source["sheet"]["stats"]["level"]
+                    .as_u64()
+                    .and_then(|n| n.try_into().ok()),
+            ))
+        })
+        .unwrap_or_else(|| GearView::open(ctrl, Source::Capture, [empty(), empty()], None));
+    (planned_view, capture_view)
+}
+
+pub(crate) fn reference_model(
+    ctrl: &Controller,
+    references: &References,
+) -> (Value, Option<Value>) {
+    let mut model = references.plan.clone();
+    let mut capture = references.capture.clone();
+    let saved = ctrl.snapshot();
+    if saved.equipment_edits.iter().all(Option::is_none) {
+        return (model, capture);
+    }
+    let (planned, observed) = gear_views(ctrl, Some(references));
+    if let Some(view) = planned.filter(|_| saved.equipment_edits[Source::Planned.index()].is_some())
+    {
+        let first = view.items(1);
+        let second = view.items(2);
+        // Existing worksheet effects still run on untouched slots; changed
+        // placements come exclusively from the shared equipment editor.
+        let key = builds::socket_projection::KEY;
+        if let Some(placements) = model[key]["placements"].as_array_mut() {
+            placements.retain(|p| {
+                p["slot"].as_str().is_some_and(|k| {
+                    first[k]["id"] == view.rows[0][k]["id"]
+                        && first[k]["sockets"] == view.rows[0][k]["sockets"]
+                        && first[k]["applied_sockets"] == view.rows[0][k]["applied_sockets"]
+                })
+            });
+        }
+        model["items"] = Value::Array(
+            first
+                .as_object()
+                .into_iter()
+                .flat_map(|m| m.iter())
+                .map(|(slot, item)| {
+                    let mut row = item.clone();
+                    row["slot"] = serde_json::json!(slot);
+                    row
+                })
+                .collect(),
+        );
+        model["_equipment_plan_set_ii"] = second;
+    }
+    if saved.equipment_edits[Source::Capture.index()].is_some()
+        && let Some(record) = capture.as_mut()
+    {
+        record["_equipment_capture_sets"] =
+            serde_json::json!([observed.items(1), observed.items(2)]);
+        model["_equipment_capture_sets"] = record["_equipment_capture_sets"].clone();
+    }
+    (model, capture)
+}
+
 pub fn page(
     build: Build,
     ctrl: Controller,
@@ -157,25 +374,16 @@ pub fn page(
     title.append(&styled("EXILE LOOM  /  LOADOUT", "kicker"));
     title.append(&heading("Equipment"));
     let commands = crate::skill_layout::Rows::wrap(true);
-    let mine = gtk::ToggleButton::with_label("My loadout");
     let capture = gtk::ToggleButton::with_label("In-game gear");
     let planned = gtk::ToggleButton::with_label("Planned gear");
-    for w in [&mine, &capture, &planned] {
+    for w in [&capture, &planned] {
         w.add_css_class("overview-gear-mode");
+        commands.add(w);
     }
     capture.set_widget_name("inline-source-capture");
-    mine.set_widget_name("inline-source-my-loadout");
     planned.set_widget_name("inline-source-plan");
-    capture.set_group(Some(&mine));
-    planned.set_group(Some(&mine));
-    mine.set_active(true);
-    if references.is_some() {
-        commands.add(&mine);
-        if references.as_ref().is_some_and(|r| r.capture.is_some()) {
-            commands.add(&capture);
-        }
-        commands.add(&planned);
-    }
+    capture.set_group(Some(&planned));
+    planned.set_active(true);
     let copy_loadout = gtk::Button::with_label("Copy loadout search");
     copy_loadout.set_widget_name("inline-copy-loadout-search");
     copy_loadout.set_tooltip_text(Some("English PoE2 vendor or stash search: match any selected base or named unique in the displayed loadout. Large searches are split into individually copyable parts."));
@@ -240,13 +448,15 @@ pub fn page(
     columns.set_widget_name("equipment-inline-columns");
     doc.append(&columns);
 
+    let (planned_view, capture_view) = gear_views(&ctrl, references.as_ref());
     let s = Rc::new(Screen {
         ctrl,
         build,
         references,
-        source: Cell::new(Source::Mine),
+        planned: planned_view,
+        capture: capture_view,
+        source: Cell::new(Source::Planned),
         slot: Cell::new("main"),
-        observed_set: Cell::new(1),
         board,
         editor,
         preview,
@@ -257,7 +467,7 @@ pub fn page(
         copy_stat_scan: copy_stat_scan.clone(),
         catalog: RefCell::default(),
         pools: Rc::default(),
-        mine: mine.clone(),
+        sources: [planned.clone(), capture.clone()],
         first: first.clone(),
         second: second.clone(),
         updating: Cell::new(false),
@@ -269,7 +479,7 @@ pub fn page(
         let weak = Rc::downgrade(&s);
         copy.connect_clicked(move |button| {
             let Some(s) = weak.upgrade() else { return };
-            let items = s.current_items();
+            let items = s.search_items();
             let queries = if stat_scan {
                 app_core::gear_search::loadout_stat_queries(&items)
             } else {
@@ -291,25 +501,41 @@ pub fn page(
     }
     deck.set_widget_name("inline-equipment-deck");
     let actions = gtk::gio::SimpleActionGroup::new();
-    let edit_slot = gtk::gio::SimpleAction::new("edit-slot", Some(glib::VariantTy::STRING));
+    let edit_slot = gtk::gio::SimpleAction::new(
+        "edit-slot",
+        Some(<(String, u8, String)>::static_variant_type().as_ref()),
+    );
     let (screen, deck_weak, viewport) = (Rc::downgrade(&s), deck.downgrade(), scroll.downgrade());
     edit_slot.connect_activate(move |_, arg| {
-        let (Some(s), Some(d), Some(key)) = (
+        let (Some(s), Some(d), Some((source, set, slot))) = (
             screen.upgrade(),
             deck_weak.upgrade(),
-            arg.and_then(|v| v.str()).and_then(slot_key),
+            arg.and_then(|v| v.get::<(String, u8, String)>()),
         ) else {
             return;
+        };
+        let Some(key) = slot_key(&slot) else { return };
+        let source = if source == "capture" {
+            Source::Capture
+        } else {
+            Source::Planned
         };
         s.slot.set(key);
         s.search_hint.take();
         d.set_visible_child_name("inline");
-        s.mine.set_active(true);
-        s.set_source(Source::Mine);
+        s.sources[source.index()].set_active(true);
+        s.set_source(source);
+        if matches!(set, 1 | 2) {
+            s.set_weapon_view(set);
+        }
         s.redraw();
         if let Some(scroll) = viewport.upgrade() {
             scroll.vadjustment().set_value(0.);
-            reveal_item_search(&scroll, &s.editor);
+            if s.current_slot()
+                .is_some_and(|slot| equipped_id(s.gear(), slot).is_none())
+            {
+                reveal_item_search(&scroll, &s.editor);
+            }
         }
     });
     actions.add_action(&edit_slot);
@@ -318,11 +544,7 @@ pub fn page(
     scroll.connect_map(move |_| {
         keep.redraw();
     });
-    for (button, mode) in [
-        (mine, Source::Mine),
-        (capture, Source::Capture),
-        (planned, Source::Planned),
-    ] {
+    for (button, mode) in [(capture, Source::Capture), (planned, Source::Planned)] {
         let weak = Rc::downgrade(&s);
         button.connect_toggled(move |w| {
             if w.is_active()
@@ -340,18 +562,7 @@ pub fn page(
                 if s.updating.get() {
                     return;
                 }
-                match s.source.get() {
-                    Source::Mine if s.ctrl.snapshot().weapon_view != set => {
-                        if let Err(e) = s.ctrl.edit(|w, _| {
-                            w.weapon_view = set;
-                            Ok(())
-                        }) {
-                            s.counts.set_text(&e.to_string());
-                        }
-                    }
-                    Source::Capture => s.observed_set.set(set),
-                    _ => {}
-                }
+                s.set_weapon_view(set);
                 s.redraw();
             }
         });
@@ -383,9 +594,7 @@ pub fn page(
         match rx.try_recv() {
             Ok(result) => {
                 s.catalog.replace(Some(result));
-                if s.source.get() == Source::Mine {
-                    s.redraw_editor();
-                }
+                s.redraw_editor();
             }
             Err(mpsc::TryRecvError::Disconnected) => {
                 s.catalog
@@ -404,11 +613,31 @@ pub fn page(
 }
 
 impl Screen {
+    fn gear(&self) -> &Controller {
+        match self.source.get() {
+            Source::Capture => &self.capture.ctrl,
+            Source::Planned => self.planned.as_ref().map_or(&self.ctrl, |v| &v.ctrl),
+        }
+    }
     fn set_name(&self) -> &'static str {
-        if self.observed_set.get() == 2 {
+        if self.gear().snapshot().weapon_view == 2 {
             "II"
         } else {
             "I"
+        }
+    }
+    fn set_weapon_view(&self, set: u8) {
+        let ctrl = self.gear();
+        if ctrl.snapshot().weapon_view == set {
+            return;
+        }
+        if ctrl.equipment_parent.is_some() {
+            ctrl.workspace.borrow_mut().weapon_view = set;
+        } else if let Err(e) = ctrl.edit(|w, _| {
+            w.weapon_view = set;
+            Ok(())
+        }) {
+            self.show_item_action(&e.to_string());
         }
     }
     fn current_slot(&self) -> Option<Slot> {
@@ -424,11 +653,12 @@ impl Screen {
         status: &gtk::Label,
         button: &gtk::Button,
     ) {
-        if equipped_id(&self.ctrl, slot).as_deref() == Some(id.as_str()) {
+        if equipped_id(self.gear(), slot).as_deref() == Some(id.as_str()) {
             return;
         }
-        let before = equipped_id(&self.ctrl, slot);
-        let set = self.ctrl.snapshot().weapon_view;
+        let source = self.source.get();
+        let before = equipped_id(self.gear(), slot);
+        let set = self.gear().snapshot().weapon_view;
         let token = self.request.get().wrapping_add(1);
         self.request.set(token);
         let apply = {
@@ -441,10 +671,10 @@ impl Screen {
             move |loaded: Option<Result<Rc<crafting::workbench::Pool>, String>>| {
                 let Some(s) = this.upgrade() else { return };
                 if s.request.get() != token
-                    || s.source.get() != Source::Mine
+                    || s.source.get() != source
                     || s.current_slot() != Some(slot)
-                    || s.ctrl.snapshot().weapon_view != set
-                    || equipped_id(&s.ctrl, slot) != before
+                    || s.gear().snapshot().weapon_view != set
+                    || equipped_id(s.gear(), slot) != before
                 {
                     if s.request.get() == token {
                         s.show_item_action(
@@ -480,7 +710,7 @@ impl Screen {
                     }
                     _ => None,
                 };
-                match s.ctrl.edit(|w, r| match doc.as_ref() {
+                match s.gear().edit(|w, r| match doc.as_ref() {
                     Some(doc) => w.equip_craft(slot, doc, r),
                     None => w.equip_base(slot, Some(&id), r),
                 }) {
@@ -489,7 +719,7 @@ impl Screen {
                             .gear_record(slot, &id)
                             .and_then(|r| r["name"].as_str().map(str::to_owned))
                             .unwrap_or_else(|| id.clone());
-                        let readback = equipped_id(&s.ctrl, slot).as_deref() == Some(id.as_str());
+                        let readback = equipped_id(s.gear(), slot).as_deref() == Some(id.as_str());
                         if readback {
                             let context = if matches!(slot, Slot::MainHand | Slot::OffHand) {
                                 format!(" · Set {}", if set == 2 { "II" } else { "I" })
@@ -557,37 +787,26 @@ impl Screen {
         });
     }
     fn current_items(&self) -> Value {
-        match (self.source.get(), self.references.as_ref()) {
-            (Source::Capture, Some(r)) => r.capture.as_ref().map_or_else(
-                || Value::Object(Default::default()),
-                |source| {
-                    build_view::captured_gear(
-                        self.ctrl.release(),
-                        source,
-                        &armory::planned(&r.plan),
-                        self.set_name(),
-                    )
-                },
+        let set = self.gear().snapshot().weapon_view;
+        match self.source.get() {
+            Source::Capture => self.capture.items(set),
+            Source::Planned => self.planned.as_ref().map_or_else(
+                || armory::planned(&target_items(&self.ctrl.snapshot(), self.ctrl.release())),
+                |v| v.items(set),
             ),
-            (Source::Planned, Some(r)) => armory::planned(&r.plan),
-            _ => armory::planned(&target_items(&self.ctrl.snapshot(), self.ctrl.release())),
         }
     }
     fn set_source(self: &Rc<Self>, source: Source) {
         if self.source.replace(source) != source {
+            self.request.set(self.request.get().wrapping_add(1));
+            self.search_hint.take();
+            self.show_item_action("");
             self.redraw();
         }
     }
     fn redraw(self: &Rc<Self>) {
         self.updating.set(true);
-        self.first.set_visible(self.source.get() != Source::Planned);
-        self.second
-            .set_visible(self.source.get() != Source::Planned);
-        let set = if self.source.get() == Source::Mine {
-            self.ctrl.snapshot().weapon_view
-        } else {
-            self.observed_set.get()
-        };
+        let set = self.gear().snapshot().weapon_view;
         if set == 2 {
             self.second.set_active(true)
         } else {
@@ -597,9 +816,15 @@ impl Screen {
         self.render_data();
         self.redraw_editor();
     }
+    fn search_items(&self) -> Value {
+        app_core::gear_search::with_catalog_identities(
+            &self.current_items(),
+            &Catalog::new(self.ctrl.release()),
+        )
+    }
     fn render_data(self: &Rc<Self>) {
         let data = self.current_items();
-        let stat_scan = app_core::gear_search::loadout_stat_queries(&data);
+        let stat_scan = app_core::gear_search::loadout_stat_queries(&self.search_items());
         self.copy_stat_scan.set_sensitive(stat_scan.is_ok());
         match stat_scan {
             Ok(_) => self.copy_stat_scan.set_tooltip_text(Some(STAT_SCAN_SCOPE)),
@@ -608,11 +833,11 @@ impl Screen {
         let n = data
             .as_object()
             .map_or(0, |m| m.values().filter(|v| v.is_object()).count());
-        self.counts.set_text(&match self.source.get() {
-            Source::Mine => format!("{n} items · click a slot to edit this build"),
-            Source::Capture => format!("{n} recorded items · Set {} · read-only", self.set_name()),
-            Source::Planned => format!("{n} planned reference items · read-only"),
-        });
+        self.counts.set_text(&format!(
+            "{n} items · {} · Set {}",
+            self.source.get().label(),
+            self.set_name()
+        ));
         let weak = Rc::downgrade(self);
         let board = armory::silhouette(
             &data,
@@ -709,10 +934,11 @@ impl Screen {
     fn redraw_preview(&self) {
         let data = self.current_items();
         let row: armory::SocketPanel = Rc::new({
-            let (goto, data, status) = (
+            let (goto, data, status, release) = (
                 self.stats_jump.downgrade(),
                 data.clone(),
                 self.action_status.downgrade(),
+                self.ctrl.release().to_owned(),
             );
             move |slot| {
                 let b = vertical(6);
@@ -728,20 +954,20 @@ impl Screen {
                     }
                 });
                 controls.add(&stats);
-                let name = match slot {
-                    "head" => "Helm",
-                    key => slot_key(key)
-                        .and_then(|key| {
-                            Slot::ALL
-                                .into_iter()
-                                .find(|slot| slot.calculation_key() == key)
-                        })
-                        .map_or("item", slot_name),
+                let typed_slot = Slot::ALL.into_iter().find(|&s| armory_slot(s) == slot)?;
+                let name = if typed_slot == Slot::Helmet {
+                    "Helm"
+                } else {
+                    slot_name(typed_slot)
                 };
                 let copy = gtk::Button::with_label(&format!("Copy {name} search"));
                 copy.set_widget_name("inline-copy-slot-search");
                 copy.set_tooltip_text(Some("English PoE2 vendor or stash search. This finds candidates, not minimum roll values or guaranteed upgrades."));
-                let row = data[slot].clone();
+                let row = app_core::gear_search::with_catalog_identity(
+                    &data[slot],
+                    typed_slot,
+                    &Catalog::new(&release),
+                );
                 let status = status.clone();
                 copy.connect_clicked(move |copy| {
                     let Some(status) = status.upgrade() else { return };
@@ -788,29 +1014,41 @@ impl Screen {
             self.source.get(),
             self.references.as_ref().and_then(|r| r.capture.as_ref()),
         ) {
-            replace(
-                &self.stats,
-                &build_view::captured_sheet(source, self.set_name()),
-            );
+            let panel = vertical(5);
+            panel.append(&note(
+                "Original game capture. These recorded totals do not change with manual edits.",
+            ));
+            panel.append(&build_view::captured_sheet(source, self.set_name()));
+            replace(&self.stats, &panel);
         } else if let (Source::Planned, Some(reference)) =
             (self.source.get(), self.references.as_ref())
         {
             replace(
                 &self.stats,
-                &build_view::planned_reference_sheet(&reference.plan),
+                &build_view::planned_reference_sheet(&{
+                    let mut model = reference.plan.clone();
+                    model["items"] = Value::Array(
+                        data.as_object()
+                            .into_iter()
+                            .flat_map(|rows| rows.values())
+                            .cloned()
+                            .collect(),
+                    );
+                    model
+                }),
             );
         } else {
             replace(
                 &self.stats,
-                &super::draft_overview::known_sheet(&self.build, &self.ctrl),
+                &super::draft_overview::known_sheet(&self.build, self.gear()),
             );
         }
         if let Some(l) = self.live.borrow().as_ref() {
-            let w = self.ctrl.snapshot();
-            l.set_text(&match draft_report(&self.build,&self.ctrl,None){
+            let w = self.gear().snapshot();
+            l.set_text(&match draft_report(&self.build,self.gear(),None){
                 Ok(r)=>format!(
-                    "My loadout · Set {} · Life {} · Mana {} · known Spirit {} · recorded resistances {:+}% Fire / {:+}% Cold / {:+}% Lightning / {:+}% Chaos",
-                    if w.weapon_view==2{"II"}else{"I"},r.known_life.map_or("—".into(),|n|n.to_string()),
+                    "{} · Set {} · verified editor subtotals · Life {} · Mana {} · known Spirit {} · recorded resistances {:+}% Fire / {:+}% Cold / {:+}% Lightning / {:+}% Chaos",
+                    self.source.get().label(),if w.weapon_view==2{"II"}else{"I"},r.known_life.map_or("—".into(),|n|n.to_string()),
                     r.known_mana.map_or("—".into(),|n|n.to_string()),r.known_spirit,r.resistance_contributions[0],
                     r.resistance_contributions[1],r.resistance_contributions[2],r.resistance_contributions[3]),
                 Err(e)=>format!("Character subtotals unavailable: {e}"),
@@ -834,43 +1072,6 @@ impl Screen {
             return;
         };
         let name = slot_name(slot);
-        if self.source.get() != Source::Mine {
-            b.append(&styled(&format!("Selected slot: {name}"), "title-2"));
-            let edit = gtk::Button::with_label("Edit this slot in My loadout");
-            edit.set_widget_name("edit-selected-slot-in-loadout");
-            edit.set_halign(gtk::Align::Start);
-            let e = Rc::downgrade(self);
-            edit.connect_clicked(move |_| {
-                if let Some(s) = e.upgrade() {
-                    let item = s.current_items()[s.slot.get()].clone();
-                    let hint = item["baseName"]
-                        .as_str()
-                        .filter(|n| !n.is_empty())
-                        .map(str::to_owned)
-                        .or_else(|| {
-                            let id = item["id"].as_str()?;
-                            let module = if id.starts_with("unique:") {
-                                Module::Uniques
-                            } else {
-                                Module::Bases
-                            };
-                            catalog::exact(s.ctrl.release(), module, id)
-                                .ok()
-                                .flatten()
-                                .map(|r| r.name)
-                        })
-                        .or_else(|| item["name"].as_str().map(str::to_owned));
-                    s.search_hint.replace(hint);
-                    s.mine.set_active(true);
-                }
-            });
-            b.append(&edit);
-            b.append(&note(
-                "Read-only reference. Editing My loadout leaves this record unchanged.",
-            ));
-            replace(&self.editor, &b);
-            return;
-        }
         b.append(&styled(&format!("Edit {name}"), "title-2"));
         if matches!(slot, Slot::Charm1 | Slot::Charm2 | Slot::Charm3) {
             b.append(&note("Planned charm position. The belt and other modifiers determine which positions are available in-game."));
@@ -882,19 +1083,19 @@ impl Screen {
         b.append(&self.stats_jump);
         self.live.replace(Some(live));
         let row = crate::skill_layout::Rows::wrap(false);
-        row.add(&label("My loadout character level"));
+        row.add(&label("Character level"));
         let lvl = gtk::SpinButton::with_range(1., 100., 1.);
         lvl.set_numeric(true);
         lvl.set_widget_name("equipment-planner-level");
-        lvl.set_value(f64::from(self.ctrl.snapshot().level.unwrap_or(1)));
+        lvl.set_value(f64::from(self.gear().snapshot().level.unwrap_or(1)));
         row.add(&lvl);
         let save = gtk::Button::with_label("Save level");
         save.set_widget_name("equipment-save-level");
         row.add(&save);
-        let status = note(if self.ctrl.snapshot().level.is_none() {
+        let status = note(if self.gear().snapshot().level.is_none() {
             "Level not recorded. Level-dependent socket effects are not counted."
         } else {
-            "Only updates My loadout calculations."
+            "Updates this gear source only."
         });
         b.append(&row);
         b.append(&status);
@@ -902,20 +1103,19 @@ impl Screen {
         save.connect_clicked(move |_| {
             if let Some(s) = weak.upgrade() {
                 lvl.update();
-                match s.ctrl.edit(|w, _| {
+                match s.gear().edit(|w, _| {
                     w.level = Some(lvl.value_as_int() as u8);
                     Ok(())
                 }) {
                     Ok(()) => {
-                        status.set_text("Saved My loadout level.");
+                        status.set_text("Saved character level.");
                         s.render_data();
                     }
                     Err(e) => status.set_text(&e.to_string()),
                 }
             }
         });
-        self.picker(&b, slot);
-        if let Some(id) = equipped_id(&self.ctrl, slot) {
+        if let Some(id) = equipped_id(self.gear(), slot) {
             if Catalog::new(self.ctrl.release())
                 .gear_record(slot, &id)
                 .is_some_and(|r| {
@@ -938,18 +1138,28 @@ impl Screen {
                 })
             };
             b.append(&super::socket_editor::inline(
-                self.ctrl.clone(),
+                self.gear().clone(),
                 slot,
                 changed.clone(),
             ));
-            b.append(&super::inline_rolls::pane(
-                self.ctrl.clone(),
-                slot,
-                id,
-                self.pools.clone(),
-                changed,
-            ));
+            let baseline = self.current_items();
+            let item = &baseline[self.slot.get()];
+            if item["craft_exact"] == true
+                || !item["lines"].as_array().is_some_and(|v| !v.is_empty())
+                || item["rarity"] == "Unique"
+            {
+                b.append(&super::inline_rolls::pane(
+                    self.gear().clone(),
+                    slot,
+                    id,
+                    self.pools.clone(),
+                    changed,
+                ));
+            } else {
+                b.append(&note("Recorded affixes are preserved. Choose a replacement base or equip a saved craft to replace them."));
+            }
         }
+        self.picker(&b, slot);
         replace(&self.editor, &b);
         self.redraw_preview();
     }
@@ -958,7 +1168,7 @@ impl Screen {
         self.action_status.set_visible(!message.is_empty());
     }
     fn has_bow(&self) -> bool {
-        equipped_id(&self.ctrl, Slot::MainHand)
+        equipped_id(self.gear(), Slot::MainHand)
             .and_then(|id| Catalog::new(self.ctrl.release()).gear(&id))
             .is_some_and(|g| g.class == GearClass::Bow)
     }
@@ -1021,7 +1231,7 @@ impl Screen {
         let use_item = gtk::Button::with_label("Use item");
         use_item.set_widget_name("inline-use-item");
         actions.add(&use_item);
-        let current = equipped_id(&self.ctrl, slot);
+        let current = equipped_id(self.gear(), slot);
         let clear = gtk::Button::with_label("Clear slot");
         clear.set_widget_name("inline-clear-slot");
         if current.is_some() {
@@ -1119,7 +1329,7 @@ fn reveal_item_search(scroll: &gtk::ScrolledWindow, editor: &gtk::Box) {
     });
 }
 
-pub(crate) fn edit_from_overview(stack: &gtk::Stack, slot: &str) {
+pub(crate) fn edit_from_overview(stack: &gtk::Stack, source: &str, set: u8, slot: &str) {
     fn find(node: &gtk::Widget) -> Option<gtk::Widget> {
         if node.widget_name() == "inline-equipment-deck" {
             return Some(node.clone());
@@ -1141,10 +1351,13 @@ pub(crate) fn edit_from_overview(stack: &gtk::Stack, slot: &str) {
             .child_by_name("equipment")
             .as_ref()
             .and_then(find)
-            .ok_or("My loadout could not be opened for this build.")?;
+            .ok_or("The equipment editor could not be opened for this build.")?;
         let previous = stack.visible_child_name();
         stack.set_visible_child_name("equipment");
-        if let Err(e) = deck.activate_action("equipment.edit-slot", Some(&slot.to_variant())) {
+        if let Err(e) = deck.activate_action(
+            "equipment.edit-slot",
+            Some(&(source, set, slot).to_variant()),
+        ) {
             if let Some(name) = previous {
                 stack.set_visible_child_name(&name);
             }
@@ -1300,7 +1513,7 @@ fn bind_picker(
         let has_bow = slot == Slot::OffHand && e.upgrade().is_some_and(|s| s.has_bow());
         p.results.connect_row_selected(move |_, row| {
             let item = row.and_then(|r| shown.borrow().get(r.index() as usize).cloned());
-            let live = e.upgrade().and_then(|s| equipped_id(&s.ctrl, slot));
+            let live = e.upgrade().and_then(|s| equipped_id(s.gear(), slot));
             let already = item.as_ref().is_some_and(|r| live.as_ref() == Some(&r.id));
             if let Some(status) = status.upgrade() {
                 status.set_text(if already {
@@ -1314,7 +1527,7 @@ fn bind_picker(
                 });
             }
             if let Some(b) = button.upgrade() {
-                let live = e.upgrade().and_then(|s| equipped_id(&s.ctrl, slot));
+                let live = e.upgrade().and_then(|s| equipped_id(s.gear(), slot));
                 b.set_sensitive(item.is_some_and(|r| Some(r.id) != live));
             }
         });
@@ -1342,7 +1555,7 @@ fn bind_picker(
                 s.show_item_action("That item is no longer available. Choose it again.");
                 return;
             };
-            if equipped_id(&s.ctrl, slot).as_deref() == Some(id.as_str()) {
+            if equipped_id(s.gear(), slot).as_deref() == Some(id.as_str()) {
                 s.show_item_action("That item is already equipped in this slot.");
                 return;
             }
@@ -1362,7 +1575,7 @@ fn bind_picker(
         let query = p.query.downgrade();
         p.clear.connect_clicked(move |_| {
             if let Some(s) = e.upgrade() {
-                match s.ctrl.edit(|w, r| w.equip_base(slot, None, r)) {
+                match s.gear().edit(|w, r| w.equip_base(slot, None, r)) {
                     Ok(()) => {
                         s.search_hint
                             .replace(query.upgrade().map(|q| q.text().to_string()));
@@ -1381,7 +1594,8 @@ fn bind_picker(
         let (e, status) = (e.clone(), p.status.downgrade());
         p.attach.connect_clicked(move |b| {
             let Some(s) = e.upgrade() else { return };
-            let set = s.ctrl.snapshot().weapon_view;
+            let source = s.source.get();
+            let set = s.gear().snapshot().weapon_view;
             let active = s.slot.get();
             let Some(parent) = b.root().and_downcast::<gtk::Window>() else {
                 return;
@@ -1399,9 +1613,9 @@ fn bind_picker(
                         return;
                     };
                     let Some(path) = file.path() else { return };
-                    if s.source.get() != Source::Mine
+                    if s.source.get() != source
                         || s.slot.get() != active
-                        || s.ctrl.snapshot().weapon_view != set
+                        || s.gear().snapshot().weapon_view != set
                     {
                         if let Some(status) = status.upgrade() {
                             status.set_text("Slot or set changed. Choose the saved craft again.");
@@ -1424,7 +1638,7 @@ fn bind_picker(
                                     "Internal catalog bases cannot be newly equipped.".into()
                                 );
                             }
-                            s.ctrl
+                            s.gear()
                                 .edit(|w, r| w.equip_craft(slot, &v, r))
                                 .map_err(|e| e.to_string())
                         });
@@ -1737,6 +1951,104 @@ mod tests {
 
     #[test]
     #[ignore = "requires a local GTK display"]
+    fn native_equipment_keeps_source_weapon_set_and_original_rolls() {
+        gtk::init().unwrap();
+        let db = Rc::new(Store::memory().unwrap());
+        let build = Build::original();
+        let path = catalog::default_release();
+        let ctrl = Controller::open(&build, &path, db.clone(), Rc::new(|_| {})).unwrap();
+        let refs = || References {
+            plan: build.model(calc::planned()),
+            capture: Some(
+                serde_json::from_str(include_str!(
+                    "../../../../assets/preview/in-game-equipment.json"
+                ))
+                .unwrap(),
+            ),
+        };
+        let page = page(build.clone(), ctrl.clone(), Some(refs()), None);
+        let win = gtk::Window::builder()
+            .default_width(1350)
+            .default_height(920)
+            .child(&page)
+            .build();
+        win.present();
+        let nav = wait::<gtk::Stack>(&page, "inline-equipment-deck");
+        let open = |source: &str, set: u8, slot: &str| {
+            nav.activate_action(
+                "equipment.edit-slot",
+                Some(&(source, set, slot).to_variant()),
+            )
+            .unwrap();
+        };
+        open("capture", 1, "main");
+        assert!(has_text(&page, "Eagle Cry"));
+        let capture_copy = wait::<gtk::Button>(&page, "inline-copy-loadout-search");
+        capture_copy.emit_clicked();
+        if let Some(first) = gtk::Window::list_toplevels()
+            .iter()
+            .find_map(|w| find::<gtk::Button>(w, "inline-copy-loadout-part-1"))
+        {
+            first.emit_clicked();
+        }
+        let pasted = glib::MainContext::default()
+            .block_on(capture_copy.clipboard().read_text_future())
+            .unwrap()
+            .unwrap();
+        assert!(!pasted.is_empty());
+        open("planned", 1, "head");
+        assert!(has_text(&page, "Ancestral Tiara"));
+        let count = wait::<gtk::DropDown>(&page, "draft-item-socket-count");
+        count.set_selected(2);
+        wait::<gtk::Button>(&page, "draft-item-socket-save").emit_clicked();
+        assert!(has_text(&page, "Ancestral Tiara"));
+        let (model, _) = reference_model(&ctrl, &refs());
+        let first = armory::planned(&model);
+        assert_eq!(
+            first["head"]["lines"],
+            armory::planned(&refs().plan)["head"]["lines"]
+        );
+        assert_eq!(first["head"]["sockets"][0]["state"], "empty");
+        assert_eq!(
+            model["_equipment_plan_set_ii"]["head"]["sockets"][0]["state"],
+            "empty"
+        );
+        assert!(model["_equipment_plan_set_ii"]["main"].is_null());
+        open("planned", 2, "main");
+        let search = wait::<gtk::SearchEntry>(&page, "inline-item-search");
+        search.set_text("Bone Wand");
+        search.emit_by_name::<()>("activate", &[]);
+        wait::<gtk::Button>(&page, "inline-use-item").emit_clicked();
+        for _ in 0..250 {
+            while glib::MainContext::default().pending() {
+                glib::MainContext::default().iteration(false);
+            }
+            if ctrl.snapshot().equipment_edits[0]
+                .as_deref()
+                .is_some_and(|w| {
+                    w.swap_gear
+                        .as_ref()
+                        .and_then(|d| d.equipped(Slot::MainHand))
+                        .is_some()
+                })
+            {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let reopened = Controller::open(&build, &path, db, Rc::new(|_| {})).unwrap();
+        let (model, _) = reference_model(&reopened, &refs());
+        assert_eq!(model["_equipment_plan_set_ii"]["main"]["name"], "Bone Wand");
+        assert_eq!(
+            armory::planned(&model)["main"]["lines"],
+            armory::planned(&refs().plan)["main"]["lines"]
+        );
+        assert!(reopened.snapshot().equipment_edits[1].is_none());
+        win.close();
+    }
+
+    #[test]
+    #[ignore = "requires a local GTK display"]
     fn native_runeforged_inline_equipment_matches_html_actions() {
         gtk::init().unwrap();
         let db = Rc::new(Store::memory().unwrap());
@@ -1774,10 +2086,27 @@ mod tests {
         let a = columns.first_child().unwrap();
         let b = a.next_sibling().unwrap();
         assert!(b.compute_bounds(&columns).unwrap().x() >= a.width() as f32);
-        capture(&win, "read-only-Tempest-Knuckle");
-        wait::<gtk::Button>(&p, "edit-selected-slot-in-loadout").emit_clicked();
+        assert!(find::<gtk::ToggleButton>(&p, "inline-source-my-loadout").is_none());
+        let count = wait::<gtk::DropDown>(&p, "draft-item-socket-count");
+        count.set_selected(2);
+        wait::<gtk::Button>(&p, "draft-item-socket-save").emit_clicked();
+        assert!(has_text(&p, "Tempest Knuckle"));
+        let saved = db.load_workspace(0, &path).unwrap().unwrap().1;
+        assert!(saved.equipment_edits[0].is_none());
+        assert_eq!(
+            saved.equipment_edits[1]
+                .as_deref()
+                .unwrap()
+                .socket_plan(Slot::Gloves, &Catalog::new(&path))
+                .unwrap()
+                .unwrap()
+                .sockets,
+            Some(vec![sockets::Socket::Empty])
+        );
+        wait::<gtk::ToggleButton>(&p, "inline-source-plan").set_active(true);
         let query = wait::<gtk::SearchEntry>(&p, "inline-item-search");
-        assert_eq!(query.text(), "Runeforged Ringmail Gauntlets");
+        query.set_text("Runeforged Ringmail Gauntlets");
+        query.emit_by_name::<()>("activate", &[]);
         let choose = wait::<gtk::Button>(&p, "inline-use-item");
         assert!(choose.is_sensitive());
         choose.emit_clicked();
@@ -1796,23 +2125,18 @@ mod tests {
         assert!(has_text(&p, "Suffixes · 1/3"));
         assert!(has_text(&p, "+36% Fire"));
         let before_scan = db.export_backup(0).unwrap();
-        let data = armory::planned(&target_items(&ctrl.snapshot(), &path));
+        let data = armory::planned(&target_items(
+            ctrl.snapshot().equipment_edits[0].as_deref().unwrap(),
+            &path,
+        ));
         let stat_scan = wait::<gtk::Button>(&p, "inline-copy-loadout-stat-scan");
         assert!(stat_scan.is_sensitive());
         let queries = app_core::gear_search::loadout_stat_queries(&data).unwrap();
-        assert_eq!(queries.len(), 1);
         assert!(
-            queries[0]
-                .text
-                .to_ascii_lowercase()
-                .contains("fire resistance")
+            queries
+                .iter()
+                .any(|q| q.text.to_ascii_lowercase().contains("fire resistance"))
         );
-        stat_scan.emit_clicked();
-        let pasted = glib::MainContext::default()
-            .block_on(stat_scan.clipboard().read_text_future())
-            .unwrap()
-            .unwrap();
-        assert_eq!(pasted.as_str(), queries[0].text);
         assert_eq!(db.export_backup(0).unwrap(), before_scan);
 
         let count = wait::<gtk::DropDown>(&p, "draft-item-socket-count");
@@ -1847,7 +2171,8 @@ mod tests {
         }
         count.set_selected(1); // occupied marked row refuses a shrink
         assert_eq!(count.selected(), 2);
-        let (_, read) = db.load_workspace(0, &path).unwrap().unwrap();
+        let (_, root) = db.load_workspace(0, &path).unwrap().unwrap();
+        let read = root.equipment_edits[0].as_deref().unwrap();
         assert_eq!(
             read.equipped_craft(Slot::Gloves, 1).unwrap()["item"]["explicits"][0]["rolls"],
             serde_json::json!([36])

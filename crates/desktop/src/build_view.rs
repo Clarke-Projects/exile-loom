@@ -152,12 +152,13 @@ fn mode_buttons(view: &gtk::Stack, choices: &[(&str, &str)], active: &str) -> gt
     }
     flow
 }
-/// The fixture remains immutable; clicking its inventory only changes the
-/// selected evidence card or opens that slot in the independent My loadout.
+/// Open the same item and weapon set in the shared equipment editor.
 fn reference_inventory(
     items: &Value,
     stats: &gtk::Box,
     stack: &gtk::Stack,
+    source: &'static str,
+    set: u8,
 ) -> (crate::armory::InventoryBoard, gtk::Box) {
     let column = vertical(10);
     let selected = vertical(8);
@@ -198,20 +199,19 @@ fn reference_inventory(
                 let card = vertical(8);
                 card.add_css_class("overview-inventory-panel");
                 card.append(&section(&format!("Selected slot: {slot_name}")));
-                let edit = gtk::Button::with_label("Edit this slot in My loadout");
+                let edit = gtk::Button::with_label("Edit this item");
                 edit.set_halign(gtk::Align::Start);
                 let (nav, slot_id) = (nav.downgrade(), slot.to_owned());
                 edit.connect_clicked(move |_| {
                     if let Some(nav) = nav.upgrade() {
-                        crate::workspace_view::inline_equipment::edit_from_overview(&nav, &slot_id);
+                        crate::workspace_view::inline_equipment::edit_from_overview(
+                            &nav, source, set, &slot_id,
+                        );
                     }
                 });
                 card.append(&edit);
                 card.append(&crate::armory::selected_item_card(
                     &items, slot, None, false,
-                ));
-                card.append(&note_line(
-                    "Read-only reference. My loadout is saved separately.",
                 ));
                 while let Some(w) = target.first_child() {
                     target.remove(&w);
@@ -1337,12 +1337,12 @@ pub(super) fn captured_gear(release: &Path, source: &Value, plan: &Value, set: &
             } else {
                 (catalog::Module::Bases, text(item, "baseName"))
             };
-            let id = text(item, "id");
+            let id = text(item, "id").to_owned();
             let row = if !id.is_empty()
                 && id.starts_with("Metadata/Items/")
                 && module == catalog::Module::Bases
             {
-                catalog::exact(release, module, id)
+                catalog::exact(release, module, &id)
                     .ok()
                     .flatten()
                     .filter(|r| exact.is_empty() || r.name == exact)
@@ -1357,6 +1357,9 @@ pub(super) fn captured_gear(release: &Path, source: &Value, plan: &Value, set: &
                 None
             };
             if let Some(row) = row {
+                if item["id"].is_null() {
+                    item["id"] = serde_json::json!(&row.id);
+                }
                 if slot == "amulet"
                     && module == catalog::Module::Uniques
                     && row.id == calc::draft_sheet::IGNIFERIS_ID
@@ -1500,7 +1503,7 @@ fn append_periodic_life_recovery(card: &gtk::Box, profile: &Value) {
 pub(super) fn planned_reference_sheet(data: &Value) -> gtk::Box {
     let c = gear_panel(
         "Character Stats",
-        "Planned gear · reference only",
+        "Planned gear · calculated values",
         text(data, "ascendancy") == "Infernalist",
     );
     let defences = calc::defences::evaluate(data, calc::defences::Options::default()).ok();
@@ -1531,7 +1534,7 @@ pub(super) fn planned_reference_sheet(data: &Value) -> gtk::Box {
         recoup.as_ref().ok(),
     ));
     append_periodic_life_recovery(&c, data);
-    c.append(&note_line("Reference values only. My loadout uses its own equipment; campaign bonuses are not assumed."));
+    c.append(&note_line("Calculated from the selected planned gear and available verified inputs. Campaign bonuses are not assumed."));
     c
 }
 
@@ -1832,10 +1835,42 @@ pub fn overview_campaign(
         }
         sheet.append(&ghazzy_sheet());
     }
-    let (inventory, planned_inspector) = reference_inventory(&plan, &sheet, stack);
+    let planned_sets = gtk::Stack::new();
+    planned_sets.set_widget_name("overview-planned-sets");
+    planned_sets.set_hhomogeneous(false);
+    planned_sets.set_vhomogeneous(false);
+    let set_modes = [("I", "Set 1"), ("II", "Set 2")];
+    let (inventory, planned_inspector) = reference_inventory(&plan, &sheet, stack, "planned", 1);
     inventory_host.append(&inventory);
-    let planned_columns =
-        crate::overview_layout::Layout::columns(&board, &planned_inspector, 790, 59);
+    board.prepend(&mode_buttons(&planned_sets, &set_modes, "I"));
+    planned_sets.add_named(
+        &crate::overview_layout::Layout::columns(&board, &planned_inspector, 790, 59),
+        Some("I"),
+    );
+    let mut alternate = data["_equipment_plan_set_ii"].clone();
+    if !alternate.is_object() {
+        alternate = plan.clone();
+        if let Some(items) = alternate.as_object_mut() {
+            items.remove("main");
+            items.remove("off");
+        }
+    }
+    let alternate_board = vertical(9);
+    alternate_board.add_css_class("overview-inventory-panel");
+    alternate_board.append(&mode_buttons(&planned_sets, &set_modes, "II"));
+    let alt_stats = vertical(6);
+    alt_stats.append(&note_line(
+        "Planned gear · Set II. Open Equipment to view this set's calculated stats.",
+    ));
+    let (alt_inventory, alt_inspector) =
+        reference_inventory(&alternate, &alt_stats, stack, "planned", 2);
+    alternate_board.append(&alt_inventory);
+    planned_sets.add_named(
+        &crate::overview_layout::Layout::columns(&alternate_board, &alt_inspector, 790, 59),
+        Some("II"),
+    );
+    planned_sets.set_visible_child_name("I");
+    let planned_columns = planned_sets;
     if data["workspace_id"].as_i64() == Some(0) {
         let captured: Value = serde_json::from_str(include_str!(
             "../../../assets/preview/in-game-equipment.json"
@@ -1862,7 +1897,12 @@ pub fn overview_campaign(
         for (set, _) in set_i {
             let capture_board = vertical(9);
             capture_board.add_css_class("overview-inventory-panel");
-            let items = captured_overview_gear(&captured, &plan, set);
+            let rows = &data["_equipment_capture_sets"][usize::from(set == "II")];
+            let items = if rows.is_object() {
+                rows.clone()
+            } else {
+                captured_overview_gear(&captured, &plan, set)
+            };
             let count = items
                 .as_object()
                 .map_or(0, |m| m.values().filter(|v| v.is_object()).count());
@@ -1879,7 +1919,13 @@ pub fn overview_campaign(
             capture_board.append(&note_line(&line));
             capture_board.append(&mode_buttons(&sets, &set_i, set));
             let stats = captured_sheet(&captured, set);
-            let (inventory, inspector) = reference_inventory(&items, &stats, stack);
+            let (inventory, inspector) = reference_inventory(
+                &items,
+                &stats,
+                stack,
+                "capture",
+                if set == "II" { 2 } else { 1 },
+            );
             capture_board.append(&inventory);
             sets.add_named(
                 &crate::overview_layout::Layout::columns(&capture_board, &inspector, 790, 59),
