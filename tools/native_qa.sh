@@ -52,6 +52,7 @@ for t in \
   native_spirit_support_resources_keep_command_cost_and_raw_reservation_separate; do
   run "$t"
 done
+run native_pob_reference_shows_active_passive_variant_only
 if [[ "${EXILE_RUN_ALL_GEAR_QA:-0}" == 1 ]]; then run native_fresh_overview_all_gear_slots_and_both_weapon_sets; fi
 if [[ "${PROFILE_SWITCH_QA:-0}" == 1 ]]; then run native_full_session_profile_switching_isolated; fi
 if [[ -n "${OPENBOX:-}" ]]; then
