@@ -50,6 +50,7 @@ struct WorkspaceTree {
     data: OnceCell<Rc<catalog::Tree>>,
     ordinary_graph: OnceCell<Rc<passives::RouteGraph>>,
     weapon_graph: OnceCell<Rc<passives::weapon_sets::WeaponGraph>>,
+    jewel_context: OnceCell<Rc<passives::jewels::JewelContext>>,
     class_attributes: OnceCell<[i64; 3]>,
 }
 
@@ -149,6 +150,23 @@ impl Controller {
         let _ = self.tree.weapon_graph.set(g.clone());
         Ok(g)
     }
+    fn jewel_context(
+        &self,
+        workspace: &Workspace,
+    ) -> Result<Option<Rc<passives::jewels::JewelContext>>> {
+        if workspace.jewels.is_none() {
+            return Ok(None);
+        }
+        if let Some(context) = self.tree.jewel_context.get() {
+            return Ok(Some(context.clone()));
+        }
+        let context = Rc::new(passives::jewels::JewelContext::open(
+            self.release(),
+            &self.class,
+        )?);
+        let _ = self.tree.jewel_context.set(context.clone());
+        Ok(Some(context))
+    }
     fn base_attributes(&self) -> Result<[i64; 3]> {
         if let Some(g) = self.tree.class_attributes.get() {
             return Ok(*g);
@@ -216,7 +234,20 @@ impl Controller {
         self.route_graph()?
             .validate(&route)
             .map_err(|error| error.note())?;
-        let active = self.active_passives(draft, &route)?;
+        let graph = draft
+            .weapon_scope
+            .as_ref()
+            .map(|_| self.weapon_graph())
+            .transpose()?;
+        let active = app_core::saved_calculation::active_passives(draft, &route, graph.as_deref())?;
+        let jewel_context = self.jewel_context(draft)?;
+        let radius = app_core::saved_calculation::radius_passive_inputs(
+            draft,
+            self.release(),
+            graph.as_deref(),
+            &active,
+            jewel_context.as_deref(),
+        )?;
         if active.is_empty() {
             return Ok(Default::default());
         }
@@ -233,6 +264,10 @@ impl Controller {
                 .collect::<Vec<_>>();
             rows.push((node.id.clone(), node.name.clone(), lines));
         }
+        rows.extend(radius.into_iter().map(|effect| {
+            let source = effect.source;
+            (source.id, source.name, source.stats)
+        }));
         Ok(calc::skill_modifiers::HitModifiers::from_allocated(
             rows.iter()
                 .map(|(id, name, lines)| (id.as_str(), name.as_str(), lines.as_slice())),
@@ -321,6 +356,7 @@ fn draft_character(
         .as_ref()
         .map(|_| ctrl.weapon_graph())
         .transpose()?;
+    let jewel_context = ctrl.jewel_context(&workspace)?;
     let saved_route = ctrl.ordinary()?;
     let campaign = ctrl
         .store
@@ -334,6 +370,7 @@ fn draft_character(
         tree: &tree,
         route_graph: &route_graph,
         weapon_graph: weapon_graph.as_deref(),
+        jewel_context: jewel_context.as_deref(),
         saved_route: &saved_route,
         base_attributes: ctrl.base_attributes()?,
         campaign,
@@ -1318,6 +1355,71 @@ mod gtk_tests {
         .set_expanded(true);
     }
     use gtk::glib;
+    #[test]
+    fn native_radius_jewel_modifiers_match_saved_sheet_for_each_weapon_set() {
+        let db = Rc::new(Store::memory().unwrap());
+        let build = db
+            .create("Radius calculation QA", "Witch", "Infernalist", false)
+            .unwrap();
+        let release = catalog::default_release();
+        let mut workspace = Workspace::default();
+        workspace.weapon_scope = Some(json!({
+            "schema":1,"class":"Witch","sharedPool":15,"perSetCap":1,
+            "shared":["44871","56216","9485","60685","1826","39037","57710","40783","15358","10320","14548","3443","55180","28544"],
+            "set1":["63545"],"set2":["41905"],
+        }));
+        let original_rev = db
+            .save_workspace(build.id, 0, &workspace, &release)
+            .unwrap();
+        let baseline = Controller::open(&build, &release, db.clone(), Rc::new(|_| {})).unwrap();
+        workspace.jewels = Some(json!({
+            "schema": 1, "catalog": catalog::DATASET,
+            "socketed": {"28544": {
+                "id":"Metadata/Items/Jewels/JewelRadiusInt", "rarity":"Magic",
+                "mods":[{"id":"JewelRadiusCastSpeed","roll":2}]
+            }}
+        }));
+        db.save_workspace(build.id, original_rev, &workspace, &release)
+            .unwrap();
+        let ctrl = Controller::open(&build, &release, db.clone(), Rc::new(|_| {})).unwrap();
+        assert!(
+            baseline
+                .jewel_context(&baseline.snapshot())
+                .unwrap()
+                .is_none()
+        );
+        let checked = ctrl.jewel_context(&ctrl.snapshot()).unwrap().unwrap();
+        let reused = ctrl.jewel_context(&ctrl.snapshot()).unwrap().unwrap();
+        assert!(Rc::ptr_eq(&checked, &reused));
+        for (index, set, count) in [
+            (1, calc::skill_system::ActiveWeaponSet::I, 1),
+            (2, calc::skill_system::ActiveWeaponSet::II, 2),
+        ] {
+            let mut selected = ctrl.snapshot();
+            selected.weapon_view = index;
+            let modifiers = ctrl.skill_modifiers(&selected).unwrap();
+            let matches = modifiers
+                .sources()
+                .iter()
+                .filter(|source| {
+                    source.starts_with("Radius jewel in socket #28544")
+                        && source.ends_with("2% increased Cast Speed")
+                })
+                .count();
+            assert_eq!(matches, count);
+            let baseline_sheet = draft_report(&build, &baseline, Some(index)).unwrap();
+            let app_core::saved_calculation::Calculation::Workspace(reopened) =
+                app_core::saved_calculation::calculate_build(&db, &release, build.id, set).unwrap()
+            else {
+                panic!("expected the saved native build");
+            };
+            assert_eq!(
+                reopened.sheet.cast_speed_increased - baseline_sheet.cast_speed_increased,
+                2 * count as i64
+            );
+        }
+    }
+
     #[test]
     #[ignore = "requires a local GTK display"]
     fn native_scoped_attribute_choice_follows_active_weapon() {

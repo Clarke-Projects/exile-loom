@@ -2,13 +2,19 @@ use crate::{content, heading, label, scrolled, vertical, workspace_view::Control
 use gtk::prelude::*;
 use gtk4 as gtk;
 use passives::{
-    jewels::{Effect, Jewel, JewelContext, Jewels, Rarity, Roll, SAPPHIRE_ID},
-    weapon_sets::{Scope, WeaponRoutes},
+    jewels::{
+        AGAINST_DARKNESS_ID, Effect, Jewel, JewelContext, Jewels, Rarity, Roll, SAPPHIRE_ID,
+        radius_affix_title,
+    },
+    radius_jewels::{FAMILIES, Kind},
+    weapon_sets::{Scope, Set, WeaponRoutes},
 };
 use std::{
     cell::{Cell, RefCell},
     rc::Rc,
 };
+mod radius_preview;
+
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 fn name(e: Effect) -> &'static str {
     match e {
@@ -23,15 +29,17 @@ fn name(e: Effect) -> &'static str {
 }
 pub fn page(ctrl: Controller, class: &str) -> gtk::ScrolledWindow {
     let b = content();
-    b.append(&heading("Sapphire jewels"));
-    b.append(&label("Only a shared, allocated ordinary jewel socket can hold one of these Sapphires. Record exact rolled values. No cluster, unique or corruption effect is inferred."));
-    let start = gtk::Button::with_label("Open verified Sapphire editor");
+    b.append(&heading("Passive-tree jewels"));
+    b.append(&label("Use an allocated shared jewel socket. Record exact rolls from the supported ordinary Sapphire, Time-Lost, and Against the Darkness modifiers. The preview also shows other unique jewel geometry."));
+    let start = gtk::Button::with_label("Open jewel editor");
+    start.set_widget_name("tree-jewel-editor-open");
     let status = label("Enable a scoped route and allocate a shared jewel socket first.");
     status.add_css_class("planner-note");
     b.append(&start);
     b.append(&status);
     let editor_host = vertical(6);
     b.append(&editor_host);
+    b.append(&radius_preview::page(ctrl.clone(), class));
     let (class, down) = (class.to_owned(), editor_host.downgrade());
     start.connect_clicked(move |_| {
         let Some(host) = down.upgrade() else { return };
@@ -56,10 +64,27 @@ fn editor(ctrl: Controller, ctx: Rc<JewelContext>, status: gtk::Label) -> gtk::B
     let picker = gtk::DropDown::from_strings(&[]);
     picker.set_hexpand(true);
     picker.update_property(&[gtk::accessible::Property::Label("Allocated shared socket")]);
-    let rarity = gtk::DropDown::from_strings(&["Magic", "Rare"]);
+    let types = Rc::new(
+        std::iter::once((SAPPHIRE_ID, "Sapphire"))
+            .chain(
+                FAMILIES
+                    .iter()
+                    .filter(|f| matches!(f.kind, Kind::TimeLost | Kind::AgainstDarkness))
+                    .map(|f| (f.id, f.name)),
+            )
+            .collect::<Vec<_>>(),
+    );
+    let base_picker =
+        gtk::DropDown::from_strings(&types.iter().map(|(_, name)| *name).collect::<Vec<_>>());
+    base_picker.set_widget_name("tree-jewel-base");
+    base_picker.update_property(&[gtk::accessible::Property::Label("Jewel base")]);
+    let rarity = gtk::DropDown::from_strings(&["Magic", "Rare", "Unique"]);
+    rarity.set_widget_name("tree-jewel-rarity");
     let row = gtk::Box::new(gtk::Orientation::Horizontal, 7);
     row.append(&label("Socket"));
     row.append(&picker);
+    row.append(&label("Jewel base"));
+    row.append(&base_picker);
     row.append(&label("Jewel rarity"));
     row.append(&rarity);
     b.append(&row);
@@ -70,8 +95,10 @@ fn editor(ctrl: Controller, ctx: Rc<JewelContext>, status: gtk::Label) -> gtk::B
     total.set_child(Some(&result));
     b.append(&total);
     let button = gtk::Box::new(gtk::Orientation::Horizontal, 7);
-    let apply = gtk::Button::with_label("Save Sapphire in selected socket");
+    let apply = gtk::Button::with_label("Save jewel in selected socket");
+    apply.set_widget_name("tree-jewel-save");
     let remove = gtk::Button::with_label("Remove jewel from selected socket");
+    remove.set_widget_name("tree-jewel-remove");
     button.append(&apply);
     button.append(&remove);
     b.append(&button);
@@ -82,10 +109,12 @@ fn editor(ctrl: Controller, ctx: Rc<JewelContext>, status: gtk::Label) -> gtk::B
         gtk::SpinButton,
     )>::new()));
     let guard = Rc::new(Cell::new(false));
-    let refresh: Rc<dyn Fn()> = {
-        let (p, r, total, s, apply, remove, st, c, ctx, ids, forms, busy) = (
+    let refresh: Rc<dyn Fn(bool)> = {
+        let (p, r, bp, types, total, s, apply, remove, st, c, ctx, ids, forms, busy) = (
             picker.downgrade(),
             rarity.downgrade(),
+            base_picker.downgrade(),
+            types.clone(),
             result.downgrade(),
             rows.downgrade(),
             apply.downgrade(),
@@ -97,10 +126,11 @@ fn editor(ctrl: Controller, ctx: Rc<JewelContext>, status: gtk::Label) -> gtk::B
             fields.clone(),
             guard.clone(),
         );
-        Rc::new(move || {
-            let (Some(p), Some(r), Some(t), Some(s), Some(apply), Some(remove), Some(st)) = (
+        Rc::new(move |reset_base| {
+            let (Some(p), Some(r), Some(bp), Some(t), Some(s), Some(apply), Some(remove), Some(st)) = (
                 p.upgrade(),
                 r.upgrade(),
+                bp.upgrade(),
                 total.upgrade(),
                 s.upgrade(),
                 apply.upgrade(),
@@ -148,11 +178,28 @@ fn editor(ctrl: Controller, ctx: Rc<JewelContext>, status: gtk::Label) -> gtk::B
                 let live = location.as_deref().and_then(|id| jewels.socketed().get(id));
                 apply.set_sensitive(location.is_some());
                 remove.set_sensitive(live.is_some());
-                r.set_selected(if live.is_some_and(|j| j.rarity() == Rarity::Rare) {
-                    1
+                if reset_base {
+                    let pick = live
+                        .and_then(|j| types.iter().position(|(id, _)| *id == j.id()))
+                        .unwrap_or(0);
+                    busy.set(true);
+                    bp.set_selected(pick as u32);
+                    r.set_selected(u32::from(live.is_some_and(|j| j.rarity() == Rarity::Rare)));
+                    busy.set(false);
+                }
+                let &(chosen_base, _) = types
+                    .get(bp.selected() as usize)
+                    .ok_or("Select a jewel base.")?;
+                if chosen_base == AGAINST_DARKNESS_ID {
+                    r.set_selected(2);
+                    r.set_sensitive(false);
                 } else {
-                    0
-                });
+                    if r.selected() > 1 {
+                        r.set_selected(0);
+                    }
+                    r.set_sensitive(true);
+                }
+                let live = live.filter(|j| j.id() == chosen_base);
                 while let Some(w) = s.first_child() {
                     s.remove(&w);
                 }
@@ -162,21 +209,33 @@ fn editor(ctrl: Controller, ctx: Rc<JewelContext>, status: gtk::Label) -> gtk::B
                 forms.borrow_mut().clear();
                 if let Some(id) = location {
                     st.set_text(&format!("Selected shared socket #{id}."));
-                    for a in ctx.affixes() {
+                    for a in ctx.affixes_for(chosen_base) {
                         let row = gtk::Box::new(gtk::Orientation::Horizontal, 6);
-                        let title = a
-                            .effects
-                            .iter()
-                            .map(|&e| name(e))
-                            .collect::<Vec<_>>()
-                            .join(" and ");
-                        let check = gtk::CheckButton::with_label(&format!(
-                            "{title} · {:?} · {}–{}%",
-                            a.side, a.min, a.max
-                        ));
+                        let title =
+                            radius_affix_title(a.id)
+                                .map(str::to_owned)
+                                .unwrap_or_else(|| {
+                                    a.effects
+                                        .iter()
+                                        .map(|&e| name(e))
+                                        .collect::<Vec<_>>()
+                                        .join(" and ")
+                                });
+                        let unit = if a.stat_id.ends_with('%') { "%" } else { "" };
+                        let row_title = if a.id == "JewelRadiusMediumSize" {
+                            format!("{title} · {:?}", a.side)
+                        } else if a.min == a.max {
+                            format!("{title} · {}{unit} · {:?}", a.min, a.side)
+                        } else {
+                            format!("{title} · {}–{}{unit} · {:?}", a.min, a.max, a.side)
+                        };
+                        let check = gtk::CheckButton::with_label(&row_title);
+                        check.set_widget_name(&format!("tree-jewel-mod-{}", a.id));
                         let spin =
                             gtk::SpinButton::with_range(f64::from(a.min), f64::from(a.max), 1.);
+                        spin.set_widget_name(&format!("tree-jewel-roll-{}", a.id));
                         spin.set_numeric(true);
+                        spin.set_visible(a.min != a.max);
                         spin.update_property(&[gtk::accessible::Property::Label(&format!(
                             "{title} exact roll"
                         ))]);
@@ -204,8 +263,34 @@ fn editor(ctrl: Controller, ctx: Rc<JewelContext>, status: gtk::Label) -> gtk::B
                         e.raw_stat_id
                     )));
                 }
-                if effects.increased_pct.is_empty() {
-                    t.append(&label("No verified jewel effects saved."));
+                let set = if base.weapon_view == 2 {
+                    Set::II
+                } else {
+                    Set::I
+                };
+                let ordinary = c.ordinary()?;
+                c.route_graph()?.validate(&ordinary).map_err(|e| e.note())?;
+                let active = route
+                    .active(set)
+                    .into_iter()
+                    .chain(ordinary.ascendancy.iter().map(String::as_str))
+                    .map(str::to_owned)
+                    .collect();
+                match ctx.radius_lines(base.jewels.as_ref(), &route, &active) {
+                    Ok(lines) => {
+                        if effects.increased_pct.is_empty() && lines.is_empty() {
+                            t.append(&label(
+                                "No verified jewel contributions for the active set.",
+                            ));
+                        }
+                        for line in lines {
+                            t.append(&label(&format!(
+                                "Socket #{} · passive #{}: {}",
+                                line.socket, line.node, line.description,
+                            )));
+                        }
+                    }
+                    Err(e) => t.append(&label(&format!("Radius effects unavailable: {e}"))),
                 }
                 Ok(())
             })();
@@ -220,12 +305,20 @@ fn editor(ctrl: Controller, ctx: Rc<JewelContext>, status: gtk::Label) -> gtk::B
         let (r, g) = (refresh.clone(), guard.clone());
         picker.connect_selected_notify(move |_| {
             if !g.get() {
-                r();
+                r(true);
+            }
+        });
+    }
+    {
+        let (refresh, guard) = (refresh.clone(), guard.clone());
+        base_picker.connect_selected_notify(move |_| {
+            if !guard.get() {
+                refresh(false);
             }
         });
     }
     for (button, clear) in [(apply, false), (remove, true)] {
-        let (c, p, ids, ctx, fields, refresh, status, rarity) = (
+        let (c, p, ids, ctx, fields, refresh, status, rarity, base, types) = (
             ctrl.clone(),
             picker.clone(),
             available.clone(),
@@ -234,6 +327,8 @@ fn editor(ctrl: Controller, ctx: Rc<JewelContext>, status: gtk::Label) -> gtk::B
             refresh.clone(),
             status.clone(),
             rarity.clone(),
+            base_picker.clone(),
+            types.clone(),
         );
         button.connect_clicked(move |_| {
             let Some(id) = ids.borrow().get(p.selected() as usize).cloned() else {
@@ -255,12 +350,17 @@ fn editor(ctrl: Controller, ctx: Rc<JewelContext>, status: gtk::Label) -> gtk::B
                         }
                     })
                     .collect::<Vec<_>>();
-                let r = if rarity.selected() == 1 {
+                let &(base, _) = types
+                    .get(base.selected() as usize)
+                    .ok_or("Select a jewel base.")?;
+                let r = if base == AGAINST_DARKNESS_ID {
+                    Rarity::Unique
+                } else if rarity.selected() == 1 {
                     Rarity::Rare
                 } else {
                     Rarity::Magic
                 };
-                Ok(Some(Jewel::new(SAPPHIRE_ID, r, roll)?))
+                Ok(Some(Jewel::new(base, r, roll)?))
             })();
             let update = proposal.and_then(|planned| {
                 c.edit(|w, _| {
@@ -281,7 +381,7 @@ fn editor(ctrl: Controller, ctx: Rc<JewelContext>, status: gtk::Label) -> gtk::B
             });
             match update {
                 Ok(()) => {
-                    refresh();
+                    refresh(true);
                     status.set_text("Jewel saved. Only its verified allocated effects are shown.");
                 }
                 Err(e) => status.set_text(&e.to_string()),
@@ -290,8 +390,112 @@ fn editor(ctrl: Controller, ctx: Rc<JewelContext>, status: gtk::Label) -> gtk::B
     }
     b.connect_map({
         let r = refresh.clone();
-        move |_| r()
+        move |_| r(true)
     });
-    refresh();
+    refresh(true);
     b
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use builds::Store;
+    use serde_json::json;
+
+    fn find(root: &gtk::Widget, name: &str) -> Option<gtk::Widget> {
+        if root.widget_name() == name {
+            return Some(root.clone());
+        }
+        let mut child = root.first_child();
+        while let Some(node) = child {
+            if let Some(found) = find(&node, name) {
+                return Some(found);
+            }
+            child = node.next_sibling();
+        }
+        None
+    }
+
+    #[test]
+    #[ignore = "requires an isolated native GTK display"]
+    fn native_tree_jewel_editor_saves_exact_unique_rolls_and_removes_them() {
+        gtk::init().unwrap();
+        let db = Rc::new(Store::memory().unwrap());
+        let build = db
+            .create("Radius editor fixture", "Witch", "Infernalist", false)
+            .unwrap();
+        let release = catalog::default_release();
+        let ctrl = Controller::open(&build, &release, db.clone(), Rc::new(|_| {})).unwrap();
+        ctrl.edit(|w, _| {
+            w.weapon_scope = Some(json!({
+                "schema":1,"class":"Witch","sharedPool":15,"perSetCap":1,
+                "shared":["44871","56216","9485","60685","1826","39037","57710","40783","15358","10320","14548","3443","55180","28544"],
+                "set1":["53975"],"set2":["41905"],
+            }));
+            w.weapon_view = 2;
+            Ok(())
+        }).unwrap();
+        let view = page(ctrl.clone(), "Witch");
+        let window = gtk::Window::builder().child(&view).build();
+        window.present();
+        let find_named = |name: &str| find(view.upcast_ref(), name).unwrap();
+        let click = |name| {
+            find_named(name)
+                .downcast::<gtk::Button>()
+                .unwrap()
+                .emit_clicked()
+        };
+        click("tree-jewel-editor-open");
+        let base = find_named("tree-jewel-base")
+            .downcast::<gtk::DropDown>()
+            .unwrap();
+        let model = base.model().unwrap();
+        let index = (0..model.n_items())
+            .find(|&i| {
+                model
+                    .item(i)
+                    .unwrap()
+                    .downcast::<gtk::StringObject>()
+                    .unwrap()
+                    .string()
+                    == "Against the Darkness"
+            })
+            .unwrap();
+        base.set_selected(index);
+        let rarity = find_named("tree-jewel-rarity")
+            .downcast::<gtk::DropDown>()
+            .unwrap();
+        assert_eq!(rarity.selected(), 2);
+        assert!(!rarity.is_sensitive());
+        let toggle = |id| {
+            find_named(&format!("tree-jewel-mod-{id}"))
+                .downcast::<gtk::CheckButton>()
+                .unwrap()
+                .set_active(true);
+        };
+        toggle("UniqueJewelRadiusIncreasedLife");
+        click("tree-jewel-save");
+        assert!(ctrl.snapshot().jewels.is_none()); // one roll must not silently equip
+        toggle("UniqueJewelRadiusSpirit");
+        find_named("tree-jewel-roll-UniqueJewelRadiusSpirit")
+            .downcast::<gtk::SpinButton>()
+            .unwrap()
+            .set_value(8.);
+        click("tree-jewel-save");
+        let saved = db.load_workspace(build.id, &release).unwrap().unwrap().1;
+        assert_eq!(
+            saved.jewels.unwrap()["socketed"]["28544"],
+            json!({
+                "id":AGAINST_DARKNESS_ID,"rarity":"Unique","mods":[
+                    {"id":"UniqueJewelRadiusIncreasedLife","roll":8},
+                    {"id":"UniqueJewelRadiusSpirit","roll":8}
+                ]
+            })
+        );
+        click("tree-jewel-remove");
+        let saved = db.load_workspace(build.id, &release).unwrap().unwrap().1;
+        assert!(saved.jewels.is_none());
+        assert_eq!(saved.weapon_view, 2);
+        window.close();
+    }
 }

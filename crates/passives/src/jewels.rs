@@ -1,16 +1,24 @@
-//! Strict native Sapphire support for six audited pool-401 modifiers.
-//! No character conversion, unique/corruption/cluster behavior or radius effects.
+//! Exact ordinary Sapphire and selected Time-Lost jewel rolls.
+//! Unique, corruption and cluster effects are not inferred.
 //! Backup schema 1: `{"schema":1,"catalog":"<pinned release>","socketed":{`
 //! `"<numeric node ID>":{"id":"Metadata/Items/Jewels/JewelInt",`
 //! `"rarity":"Rare","mods":[{"id":"JewelPresenceRadius","roll":24}]}}}`.
 //! A route refund/repoint refuses old effects until the caller explicitly
 //! reconciles or restores the previous route with Undo.
+use super::radius_jewels::{self as radius, NodeKind, Variant};
 use super::weapon_sets::{Scope, WeaponGraph, WeaponRoutes};
 use super::{MAX_BUDGET, flag, special};
+mod against_darkness;
+mod time_lost;
+pub use against_darkness::ID as AGAINST_DARKNESS_ID;
 use catalog::Module;
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
-use std::{fmt, path::Path};
+use std::{
+    fmt,
+    path::{Path, PathBuf},
+    sync::OnceLock,
+};
 
 pub const SAPPHIRE_ID: &str = "Metadata/Items/Jewels/JewelInt";
 pub const SAPPHIRE_POOL: &str = "401";
@@ -28,30 +36,35 @@ pub enum Effect {
 pub enum Side {
     Prefix,
     Suffix,
+    Unique,
 }
 impl Side {
     fn key(self) -> &'static str {
         match self {
             Self::Prefix => "prefix",
             Self::Suffix => "suffix",
+            Self::Unique => "unique",
         }
     }
     fn idx(self) -> usize {
         match self {
             Self::Prefix => 0,
             Self::Suffix => 1,
+            Self::Unique => 2,
         }
     }
     fn module(self) -> Module {
         match self {
             Self::Prefix => Module::Prefixes,
             Self::Suffix => Module::Suffixes,
+            Self::Unique => Module::Specials,
         }
     }
     fn category(self) -> &'static str {
         match self {
             Self::Prefix => "Prefix",
             Self::Suffix => "Suffix",
+            Self::Unique => "Unique",
         }
     }
 }
@@ -59,18 +72,20 @@ impl Side {
 pub enum Rarity {
     Magic,
     Rare,
+    Unique,
 }
 impl Rarity {
     fn key(self) -> &'static str {
         match self {
             Self::Magic => "Magic",
             Self::Rare => "Rare",
+            Self::Unique => "Unique",
         }
     }
     fn cap(self) -> usize {
         match self {
             Self::Magic => 1,
-            Self::Rare => 2,
+            Self::Rare | Self::Unique => 2,
         }
     }
 }
@@ -166,12 +181,16 @@ pub enum Error {
         actual: u16,
     },
     ConflictingAffix(String),
+    Overlap(String),
+    UniqueRolls,
+    UniqueLimit,
+    Geometry(radius::Error),
 }
 impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         use Error::*;
         match self {
-            Catalog(s) => write!(f, "Unverified Sapphire catalog: {s}"),
+            Catalog(s) => write!(f, "Unverified jewel catalog: {s}"),
             Route(r) => write!(f, "{r}"),
             SocketNotShared(socket) => {
                 write!(f, "Allocated shared passive socket #{socket} is required.")
@@ -184,20 +203,29 @@ impl fmt::Display for Error {
             InvalidDocument => write!(f, "Malformed or unsupported native jewel draft schema."),
             Empty => write!(
                 f,
-                "A Magic or Rare Sapphire needs at least one audited modifier."
+                "A Magic or Rare jewel needs at least one audited modifier."
             ),
             TooMany(s) => write!(f, "Too many {} modifiers for this rarity.", s.key()),
-            UnknownAffix(id) => write!(f, "Unverified Sapphire pool-401 modifier: {id}."),
+            UnknownAffix(id) => write!(f, "Unverified modifier for this jewel base: {id}."),
             RollRange {
                 id,
                 min,
                 max,
                 actual,
             } => write!(f, "{id} roll {actual} is outside verified {min}–{max}."),
-            ConflictingAffix(id) => write!(
+            ConflictingAffix(id) => {
+                write!(f, "Duplicate or overlapping jewel modifier family: {id}.")
+            }
+            Overlap(id) => write!(
                 f,
-                "Duplicate or overlapping Sapphire modifier family: {id}."
+                "Jewel effects overlap at passive #{id}; their interaction is not verified."
             ),
+            Geometry(err) => err.fmt(f),
+            UniqueRolls => write!(
+                f,
+                "Against the Darkness requires exactly two distinct verified Unique rolls."
+            ),
+            UniqueLimit => write!(f, "Only one Against the Darkness can be socketed."),
         }
     }
 }
@@ -208,6 +236,8 @@ impl std::error::Error for Error {}
 pub struct JewelContext {
     graph: WeaponGraph,
     sockets: BTreeSet<String>,
+    release: PathBuf,
+    geometry: OnceLock<Result<radius::Geometry, Error>>,
 }
 impl JewelContext {
     pub fn open(release: &Path, class: &str) -> Result<Self, Error> {
@@ -282,7 +312,15 @@ impl JewelContext {
                 (!special(&r)).then(|| n.id.clone())
             })
             .collect();
-        Ok(Self { graph, sockets })
+        Ok(Self {
+            graph,
+            sockets,
+            release: release.to_owned(),
+            geometry: OnceLock::new(),
+        })
+    }
+    pub fn release(&self) -> &Path {
+        &self.release
     }
     pub fn graph(&self) -> &WeaponGraph {
         &self.graph
@@ -292,6 +330,79 @@ impl JewelContext {
     }
     pub fn affixes(&self) -> &'static [Affix] {
         &AFF
+    }
+
+    pub fn affixes_for(&self, id: &str) -> Vec<&'static Affix> {
+        if id == SAPPHIRE_ID {
+            AFF.iter().collect()
+        } else if id == AGAINST_DARKNESS_ID {
+            against_darkness::AFFIXES.iter().collect()
+        } else {
+            time_lost::affixes(id).into_iter().flatten().collect()
+        }
+    }
+
+    fn geometry(&self) -> Result<&radius::Geometry, Error> {
+        self.geometry
+            .get_or_init(|| {
+                let tree = catalog::tree_for(&self.release, self.graph.class(), None)
+                    .map_err(|e| Error::Catalog(e.to_string()))?;
+                radius::Geometry::new(&tree).map_err(Error::Geometry)
+            })
+            .as_ref()
+            .map_err(Clone::clone)
+    }
+
+    /// One authoritative set of exact, source-labeled lines for the active
+    /// weapon set. No blanket application to unallocated or attribute nodes.
+    pub fn radius_lines(
+        &self,
+        raw: Option<&Value>,
+        route: &WeaponRoutes,
+        active: &BTreeSet<String>,
+    ) -> Result<Vec<RadiusLine>, Error> {
+        let Some(raw) = raw else {
+            return Ok(Vec::new());
+        };
+        let jewels = Jewels::from_json(raw, self, route)?;
+        let mut lines = Vec::new();
+        let mut checked_nodes = BTreeSet::new();
+        for (socket, jewel) in jewels.socketed() {
+            let variant = if time_lost::family(jewel.id()).is_some() {
+                Variant::Size(time_lost::size(jewel))
+            } else if jewel.id() == AGAINST_DARKNESS_ID {
+                Variant::Fixed
+            } else {
+                continue;
+            };
+            let coverage = self
+                .geometry()?
+                .coverage_with_leylines(socket, jewel.id(), variant, active.contains("36891"))
+                .map_err(Error::Geometry)?;
+            for node in coverage.nodes {
+                if !active.contains(&node.id)
+                    || !matches!(node.kind, NodeKind::Small | NodeKind::Notable)
+                {
+                    continue;
+                }
+                if !checked_nodes.insert(node.id.clone()) {
+                    return Err(Error::Overlap(node.id));
+                }
+                lines.extend(jewel.mods().iter().filter_map(|m| {
+                    let description = if jewel.id() == AGAINST_DARKNESS_ID {
+                        against_darkness::line(m, node.kind)
+                    } else {
+                        time_lost::line(m, node.kind)
+                    }?;
+                    Some(RadiusLine {
+                        node: node.id.clone(),
+                        socket: socket.clone(),
+                        description,
+                    })
+                }));
+            }
+        }
+        Ok(lines)
     }
 }
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -326,17 +437,28 @@ impl Jewel {
         &self.mods
     }
     fn validate(&self) -> Result<(), Error> {
-        if self.id != SAPPHIRE_ID {
+        let unique = self.id == AGAINST_DARKNESS_ID;
+        if unique != (self.rarity == Rarity::Unique) || (unique && self.mods.len() != 2) {
+            return Err(Error::UniqueRolls);
+        }
+        if self.id != SAPPHIRE_ID && !unique && time_lost::family(&self.id).is_none() {
             return Err(Error::UnsupportedBase(self.id.clone()));
         }
         if self.mods.is_empty() {
             return Err(Error::Empty);
         }
-        let mut sides = [0; 2];
+        let mut sides = [0; 3];
         let mut groups = BTreeSet::new();
         let mut families = BTreeSet::new();
         for m in &self.mods {
-            let Some(rule) = AFF.iter().find(|r| r.id == m.id) else {
+            let rule = if self.id == SAPPHIRE_ID {
+                AFF.iter().find(|r| r.id == m.id)
+            } else if unique {
+                against_darkness::AFFIXES.iter().find(|r| r.id == m.id)
+            } else {
+                time_lost::affixes(&self.id).and_then(|mut rules| rules.find(|r| r.id == m.id))
+            };
+            let Some(rule) = rule else {
                 return Err(Error::UnknownAffix(m.id.clone()));
             };
             if !(rule.min..=rule.max).contains(&m.roll) {
@@ -358,6 +480,17 @@ impl Jewel {
         Ok(())
     }
 }
+pub fn radius_affix_title(id: &str) -> Option<&'static str> {
+    time_lost::title(id).or_else(|| against_darkness::title(id))
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct RadiusLine {
+    pub node: String,
+    pub socket: String,
+    pub description: String,
+}
+
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct Jewels {
     socketed: BTreeMap<String, Jewel>,
@@ -384,6 +517,7 @@ impl Jewels {
     }
     pub fn validate(&self, ctx: &JewelContext, route: &WeaponRoutes) -> Result<(), Error> {
         route.validate(&ctx.graph).map_err(Error::Route)?;
+        let mut against_seen = false;
         for (id, jewel) in &self.socketed {
             if !ctx.is_ordinary_socket(id) {
                 return Err(Error::UnsupportedSocket(id.clone()));
@@ -392,6 +526,14 @@ impl Jewels {
                 return Err(Error::SocketNotShared(id.clone()));
             }
             jewel.validate()?;
+            if time_lost::family(jewel.id()).is_some() {
+                time_lost::verify(&ctx.release, jewel)?;
+            } else if jewel.id() == AGAINST_DARKNESS_ID {
+                if std::mem::replace(&mut against_seen, true) {
+                    return Err(Error::UniqueLimit);
+                }
+                against_darkness::verify(&ctx.release, jewel)?;
+            }
         }
         Ok(())
     }
@@ -435,6 +577,9 @@ impl Jewels {
         self.validate(ctx, route)?;
         let mut out = Effects::default();
         for (socket, j) in &self.socketed {
+            if j.id() != SAPPHIRE_ID {
+                continue; // Time-Lost contributions require an explicit active set.
+            }
             for m in &j.mods {
                 let rule = AFF
                     .iter()
@@ -488,6 +633,7 @@ impl Jewels {
             let rarity = match j["rarity"].as_str() {
                 Some("Magic") => Rarity::Magic,
                 Some("Rare") => Rarity::Rare,
+                Some("Unique") if id == AGAINST_DARKNESS_ID => Rarity::Unique,
                 _ => return Err(Error::InvalidDocument),
             };
             let raw = j["mods"]
@@ -536,6 +682,93 @@ mod tests {
             "set1":["53975"],"set2":["30346"]});
         WeaponRoutes::from_json(&v, ctx.graph()).unwrap()
     }
+    #[test]
+    fn exact_against_the_darkness_has_distinct_current_rolls_and_notable_scope() {
+        let ctx = JewelContext::open(&catalog::default_release(), "Witch").unwrap();
+        let routes = path(&ctx)
+            .assign("30346", None, ctx.graph())
+            .unwrap()
+            .assign("41905", Some(Scope::Set2), ctx.graph())
+            .unwrap();
+        let spirit = roll("UniqueJewelRadiusSpirit", 8);
+        let life = roll("UniqueJewelRadiusIncreasedLife", 8);
+        let jewel = Jewel::new(
+            AGAINST_DARKNESS_ID,
+            Rarity::Unique,
+            vec![life, spirit.clone()],
+        )
+        .unwrap();
+        let saved = Jewels::default()
+            .equip("28544", Some(jewel), &ctx, &routes)
+            .unwrap();
+        let as_json = saved.to_json();
+        assert_eq!(Jewels::from_json(&as_json, &ctx, &routes).unwrap(), saved);
+        let for_set = |set| {
+            let active = routes.active(set).into_iter().map(str::to_owned).collect();
+            ctx.radius_lines(Some(&as_json), &routes, &active).unwrap()
+        };
+        let one = for_set(Set::I);
+        let two = for_set(Set::II);
+        assert!(one.iter().all(|l| l.socket == "28544"));
+        assert!(!one.iter().any(|l| l.node == "41905"));
+        assert_eq!(
+            two.iter().find(|l| l.node == "41905").unwrap().description,
+            "+8 to Spirit"
+        );
+        assert!(two.iter().any(|l| l.description == "+8 to maximum Life"));
+        assert!(
+            Jewel::new(
+                AGAINST_DARKNESS_ID,
+                Rarity::Unique,
+                vec![spirit.clone(), spirit]
+            )
+            .is_err()
+        );
+        assert!(
+            Jewel::new(
+                AGAINST_DARKNESS_ID,
+                Rarity::Unique,
+                vec![
+                    roll("UniqueJewelRadiusLife", 1),
+                    roll("UniqueJewelRadiusSpirit", 8),
+                ]
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn medium_time_lost_roll_is_checked_in_each_exact_pool() {
+        let ctx = JewelContext::open(&catalog::default_release(), "Witch").unwrap();
+        let routes = path(&ctx);
+        for (i, chosen) in [
+            roll("JewelRadiusPhysicalDamage", 1),
+            roll("JewelRadiusAttackSpeed", 2),
+            roll("JewelRadiusEnergyShield", 3),
+            roll("JewelRadiusCastSpeed", 2),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let base = radius::FAMILIES[i].id;
+            let jewel = Jewel::new(
+                base,
+                Rarity::Rare,
+                vec![chosen, roll("JewelRadiusMediumSize", 150)],
+            )
+            .unwrap();
+            let saved = Jewels::default()
+                .equip("28544", Some(jewel), &ctx, &routes)
+                .unwrap();
+            assert_eq!(
+                Jewels::from_json(&saved.to_json(), &ctx, &routes).unwrap(),
+                saved
+            );
+        }
+        let ruby = radius::FAMILIES[0].id;
+        assert!(Jewel::new(ruby, Rarity::Rare, vec![roll("JewelRadiusCastSpeed", 2)]).is_err());
+    }
+
     #[test]
     fn actual_sapphire_pool_witch_shared_socket_and_refund_fail_closed() {
         let ctx = JewelContext::open(&catalog::default_release(), "Witch").unwrap();

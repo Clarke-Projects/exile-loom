@@ -2,6 +2,7 @@
 mod ascendancy;
 use ascendancy::AscendancyGraph;
 pub mod jewels;
+pub mod radius_jewels;
 pub mod tree_diff;
 pub mod weapon_sets;
 use catalog::Tree;

@@ -6,13 +6,21 @@ use builds::{
     calculation_snapshot::{Read, RecordedScope},
     drafts::Workspace,
 };
-use calc::{campaign::Totals, draft_sheet::Sheet, skill_system::ActiveWeaponSet};
+use calc::{
+    campaign::Totals,
+    draft_sheet::{PassiveInput, Sheet},
+    skill_system::ActiveWeaponSet,
+};
 use passives::{
     RouteGraph, RouteState,
+    jewels::JewelContext,
     weapon_sets::{Set, WeaponGraph, WeaponRoutes},
 };
 use serde_json::Value;
-use std::{collections::BTreeSet, path::Path};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    path::Path,
+};
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
@@ -22,6 +30,8 @@ pub struct WorkspaceInput<'a> {
     pub tree: &'a catalog::Tree,
     pub route_graph: &'a RouteGraph,
     pub weapon_graph: Option<&'a WeaponGraph>,
+    /// A context verified for this release and class, optionally reused by native views.
+    pub jewel_context: Option<&'a JewelContext>,
     pub saved_route: &'a RouteState,
     pub base_attributes: [i64; 3],
     pub campaign: Totals,
@@ -49,6 +59,59 @@ pub fn active_passives(
         .collect())
 }
 
+/// A validated radius effect contributes to an existing passive allocation;
+/// it is not another node and must not consume the passive input budget.
+pub struct RadiusPassiveInput {
+    pub node: String,
+    pub source: PassiveInput,
+}
+
+pub fn radius_passive_inputs(
+    draft: &Workspace,
+    release: &Path,
+    graph: Option<&WeaponGraph>,
+    active: &BTreeSet<String>,
+    checked: Option<&JewelContext>,
+) -> Result<Vec<RadiusPassiveInput>> {
+    let Some(jewels) = &draft.jewels else {
+        return Ok(Vec::new());
+    };
+    let scope = draft
+        .weapon_scope
+        .as_ref()
+        .ok_or("Radius jewel inputs require a saved scoped route.")?;
+    let graph = graph.ok_or("Radius jewel inputs require a verified weapon graph.")?;
+    let routes = WeaponRoutes::from_json(scope, graph)?;
+    let owned;
+    let context = if let Some(context) = checked {
+        if context.release() != release || context.graph().class() != graph.class() {
+            return Err("Radius jewel context belongs to a different catalog or class.".into());
+        }
+        context
+    } else {
+        owned = JewelContext::open(release, graph.class())?;
+        &owned
+    };
+    let mut grouped = BTreeMap::<_, Vec<_>>::new();
+    for line in context.radius_lines(Some(jewels), &routes, active)? {
+        grouped
+            .entry((line.node, line.socket))
+            .or_default()
+            .push(line.description);
+    }
+    Ok(grouped
+        .into_iter()
+        .map(|((node, socket), stats)| {
+            let source = PassiveInput {
+                id: format!("radius:{socket}:{node}"),
+                name: format!("Radius jewel in socket #{socket} on passive #{node}"),
+                stats,
+            };
+            RadiusPassiveInput { node, source }
+        })
+        .collect())
+}
+
 /// Only the provided canonical input is used; there is no profile fallback.
 /// The caller may reuse already-loaded verified graph/catalog handles.
 pub fn evaluate_workspace(
@@ -60,6 +123,7 @@ pub fn evaluate_workspace(
         tree: data,
         route_graph: graph,
         weapon_graph,
+        jewel_context,
         saved_route: saved,
         base_attributes: base,
         campaign,
@@ -109,7 +173,7 @@ pub fn evaluate_workspace(
     } else {
         &saved.attributes
     };
-    let ordinary = data
+    let mut ordinary = data
         .nodes
         .iter()
         .filter(|n| {
@@ -126,13 +190,23 @@ pub fn evaluate_workspace(
                 .filter_map(Value::as_str)
                 .map(crate::game_text::clean_game_text)
                 .collect::<Vec<_>>();
-            Ok(calc::draft_sheet::PassiveInput {
+            Ok(PassiveInput {
                 id: n.id.clone(),
                 name: n.name.clone(),
                 stats: rows,
             })
         })
         .collect::<Result<Vec<_>>>()?;
+    let radius = radius_passive_inputs(w, release, weapon_graph, &active, jewel_context)?;
+    for contribution in &radius {
+        let owner = ordinary
+            .iter_mut()
+            .find(|row| row.id == contribution.node)
+            .ok_or("Radius jewel contribution has no eligible active passive.")?;
+        owner
+            .stats
+            .extend(contribution.source.stats.iter().cloned());
+    }
     let items = crate::workspace_equipment::project(w, release, data, &active)?;
     let mut result = calc::draft_sheet::evaluate(calc::draft_sheet::Input {
         class: base,
@@ -144,6 +218,25 @@ pub fn evaluate_workspace(
         mana_from_one_sixth_of_life: active.contains(calc::BEIDATS_GAZE_PASSIVE),
         gear: items.context(),
     })?;
+    for contribution in radius {
+        let source = contribution.source;
+        let owner = ordinary
+            .iter()
+            .find(|row| row.id == contribution.node)
+            .ok_or("Radius jewel contribution has no eligible active passive.")?;
+        for stat in source.stats {
+            let passive_source = format!("{} #{}: {stat}", owner.name, owner.id);
+            // Replace the contribution's generic node trace, not another
+            // source of the same stat text (for example the original node).
+            if let Some(existing) = result
+                .sources
+                .iter_mut()
+                .rfind(|row| **row == passive_source)
+            {
+                *existing = format!("{}: {stat}", source.name);
+            }
+        }
+    }
     if let Some(note) = items.ownership_note() {
         result.sources.push(note.to_owned());
         result
@@ -266,6 +359,7 @@ pub fn calculate_build(
         tree: &tree,
         route_graph: &route_graph,
         weapon_graph: weapon_graph.as_ref(),
+        jewel_context: None,
         saved_route: &saved_route,
         base_attributes: catalog::class_attributes(release, &build.class)?,
         campaign,
@@ -404,6 +498,7 @@ mod tests {
                 tree: &tree,
                 route_graph: &g,
                 weapon_graph: None,
+                jewel_context: None,
                 saved_route: &route,
                 base_attributes: catalog::class_attributes(&release, "Duelist").unwrap(),
                 campaign: Totals {
@@ -549,6 +644,92 @@ mod tests {
             explain_stat(&after, Stat::AvailableSpirit).value,
             Ok((Value::Number(0.0), Basis::AvailableAfterVerifiedReservation))
         );
+    }
+
+    #[test]
+    fn exact_time_lost_jewel_uses_active_weapon_nodes_without_consuming_another_point() {
+        let release = catalog::default_release();
+        let tree = catalog::tree_for(&release, "Witch", None).unwrap();
+        let graph = RouteGraph::new(&tree, "Witch").unwrap();
+        let weapon_graph = WeaponGraph::new(&tree, "Witch").unwrap();
+        let mut workspace = Workspace::default();
+        let ordinary = RouteState::default();
+
+        // No jewel should neither verify catalog files nor require a graph.
+        assert!(
+            radius_passive_inputs(
+                &workspace,
+                Path::new("not-a-catalog"),
+                None,
+                &BTreeSet::new(),
+                None
+            )
+            .unwrap()
+            .is_empty()
+        );
+
+        workspace.weapon_scope = Some(serde_json::json!({
+            "schema":1,"class":"Witch","sharedPool":15,"perSetCap":1,
+            "shared":["44871","56216","9485","60685","1826","39037","57710","40783","15358","10320","14548","3443","55180","28544"],
+            "set1":["63545"],"set2":["41905"],
+        }));
+        let evaluate = |workspace: &Workspace| {
+            evaluate_workspace(WorkspaceInput {
+                workspace,
+                release: &release,
+                tree: &tree,
+                route_graph: &graph,
+                weapon_graph: Some(&weapon_graph),
+                jewel_context: None,
+                saved_route: &ordinary,
+                base_attributes: [7, 7, 15],
+                campaign: Totals::default(),
+            })
+            .map(|pair| pair.0)
+        };
+        let recorded = serde_json::json!({
+            "schema": 1, "catalog": catalog::DATASET,
+            "socketed": {"28544": {
+                "id":"Metadata/Items/Jewels/JewelRadiusInt", "rarity":"Magic",
+                "mods":[{"id":"JewelRadiusMinionDamage","roll":2}]
+            }}
+        });
+        for (set, affected) in [(1, 5), (2, 4)] {
+            workspace.weapon_view = set;
+            workspace.jewels = None;
+            let baseline = evaluate(&workspace).unwrap();
+            workspace.jewels = Some(recorded.clone());
+            let active = active_passives(&workspace, &ordinary, Some(&weapon_graph)).unwrap();
+            let effects =
+                radius_passive_inputs(&workspace, &release, Some(&weapon_graph), &active, None)
+                    .unwrap();
+            assert_eq!(effects.len(), affected);
+            assert!(
+                effects
+                    .iter()
+                    .all(|effect| effect.source.stats == ["Minions deal 2% increased Damage"])
+            );
+            assert_eq!(
+                effects.iter().any(|effect| effect.node == "63545"),
+                set == 1
+            );
+            assert!(!effects.iter().any(|effect| effect.node == "41905"));
+            let with_jewel = evaluate(&workspace).unwrap();
+            assert_eq!(
+                with_jewel.minion_damage_increased - baseline.minion_damage_increased,
+                2 * affected as i64
+            );
+            assert_eq!(
+                with_jewel
+                    .sources
+                    .iter()
+                    .filter(|s| s.contains("Radius jewel in socket #28544"))
+                    .count(),
+                affected
+            );
+        }
+        workspace.jewels.as_mut().unwrap()["socketed"]["28544"]["mods"][0]["roll"] = 9.into();
+        assert!(evaluate(&workspace).is_err());
     }
 
     #[test]
