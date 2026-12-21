@@ -54,6 +54,9 @@ for t in \
 done
 run native_pob_reference_shows_active_passive_variant_only
 run native_blink_spirit_editor_records_one_state_for_both_weapon_sets
+run native_support_picker_hides_deleted_and_converted_gems
+run native_cyclone_shows_scoped_hit_without_channel_dps
+run native_pob_skill_reference_shows_only_explicit_exported_activation
 if [[ "${EXILE_RUN_ALL_GEAR_QA:-0}" == 1 ]]; then run native_fresh_overview_all_gear_slots_and_both_weapon_sets; fi
 if [[ "${PROFILE_SWITCH_QA:-0}" == 1 ]]; then run native_full_session_profile_switching_isolated; fi
 if [[ -n "${OPENBOX:-}" ]]; then

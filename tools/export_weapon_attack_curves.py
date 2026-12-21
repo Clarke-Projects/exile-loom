@@ -201,6 +201,30 @@ def verified_conversion(raw_sets, pos, label, part, shared_conversion, *, additi
     return {CONVERT_IDS[key]: n * 100 for key, n in values.items()}
 
 
+def melee_area_channel_scope(body, raw, effect, parts):
+    """Single published primary hit only; never infer scope for secondary hits."""
+    needed = {"Attack", "Hit", "Melee", "Area", "Channel", "Sustained", "ConsumesCoating", "CreatesSandDisk", "InteractsWithElementalGround"}
+    active = raw.get("active_skill") or {}
+    if not needed <= set(effect.get("types", [])) or not needed <= set(active.get("types", [])):
+        return False
+    if not active.get("is_manually_casted") or active.get("is_skill_totem"):
+        return False
+    sets = raw.get("stat_sets") or []
+    if not sets or len(parts) != 1 or sets[0].get("id") != effect.get("id") or sets[0].get("label"):
+        return False
+    lua_sets = direct_table(body, 1, "statSets") or ""
+    first = next(PART.finditer(lua_sets), None)
+    if first is None or int(first[1]) != 1:
+        return False
+    primary = block_after(lua_sets, first.end() - 1)
+    if f'label = "{parts[0]["label"]}",' not in primary:
+        return False
+    return any(
+        stat.get("id") == "is_area_damage" and stat.get("type") == "implicit" and stat.get("value") == 1
+        for stat in sets[0].get("static", {}).get("stats", [])
+    )
+
+
 def reviewed_parts(body, raw_sets):
     statsets = direct_table(body, 1, "statSets")
     if statsets is None:
@@ -429,6 +453,10 @@ def export(catalog, archive, repoe_archive):
                 "skill_types": sorted(set(effect["types"])), "parts": parts, "omitted_parts": omitted,
                 "weapon_hint": "Select a verified main-hand weapon in the active set: " + ", ".join(supported) + ".",
             }
+            if loader is None and not dual_only and melee_area_channel_scope(
+                body, raw_actions.get(key, {}), effect, parts,
+            ):
+                out[gem_id]["verified_primary_scope"] = "melee_area_channel"
             if dual_only:
                 out[gem_id]["requires_dual_wield"] = True
                 out[gem_id]["weapon_hint"] = (

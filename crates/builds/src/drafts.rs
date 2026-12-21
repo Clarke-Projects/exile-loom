@@ -337,6 +337,10 @@ impl Resolver for Catalog<'_> {
             })
     }
 
+    fn support_placement_allowed(&self, id: &str) -> bool {
+        crate::gem_picker::support_placement_allowed(id)
+    }
+
     fn support_categories(&self, id: &str) -> Vec<String> {
         rules::families(id)
     }
@@ -470,6 +474,57 @@ mod tests {
         assert_eq!(cleaned.to_json()["schema"], 1);
         let replaced = saved.loadout.set_skill_group(0, &child, &data).unwrap();
         assert!(replaced.groups()[0].linked_skills().is_empty());
+    }
+
+    #[test]
+    fn current_support_edits_refuse_retired_actions_and_preserve_saved_links() {
+        let path = catalog::default_release();
+        let data = Catalog::new(&path);
+        let fireball = "Metadata/Items/Gem/SkillGemFireball";
+        let volatility = "Metadata/Items/Gem/SupportGemVolatility";
+        let current = "Metadata/Items/Gems/SupportGemElementalPenetration";
+        let base = Draft::default()
+            .set_skill_group(0, fireball, &data)
+            .unwrap();
+        assert!(base.add_support(0, volatility, &data).is_err());
+        let installed = base.add_support(0, current, &data).unwrap();
+        for old in [
+            volatility,
+            "Metadata/Items/Gem/SupportGemCatharsis",
+            "Metadata/Items/Gems/SupportGemColdPenetration",
+            "Metadata/Items/Gems/SupportGemFirePenetration",
+            "Metadata/Items/Gems/SupportGemLightningPenetration",
+        ] {
+            assert!(data.gem(old).is_some());
+            assert!(
+                installed.replace_support(0, 0, old, &data).is_err(),
+                "{old}"
+            );
+        }
+        let target = crate::gem_picker::Target {
+            group: 0,
+            socket: Some(0),
+        };
+        let row = crate::gem_picker::record(fireball).unwrap();
+        let mut model = json!({"gems":[row]});
+        model["gems"][0]["lv"] = json!(20);
+        assert!(crate::gem_picker::candidates(&model, target, "Volatility").is_empty());
+        let piercing = crate::gem_picker::candidates(&model, target, "Elemental Penetration");
+        assert_eq!(
+            piercing
+                .iter()
+                .map(|gem| gem.id.as_str())
+                .collect::<Vec<_>>(),
+            vec![current]
+        );
+        let before = model.clone();
+        assert!(crate::gem_picker::apply(&mut model, target, Some(volatility), 20).is_err());
+        assert_eq!(model, before);
+        let mut legacy = base.to_json();
+        legacy["skills"][0]["supports"] = json!([volatility]);
+        let reopened = Draft::from_json(&legacy, &data).unwrap();
+        assert_eq!(legacy, reopened.to_json());
+        assert_eq!(reopened.remove_support(0, volatility, &data).unwrap(), base);
     }
 
     #[test]

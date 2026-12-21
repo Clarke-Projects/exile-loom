@@ -420,6 +420,9 @@ impl Store {
                 {
                     return Err("This captured socket is unchanged.".into());
                 }
+                if selected.is_some_and(|id| !gem_picker::support_placement_allowed(id)) {
+                    return Err("This gem is no longer available for new support links.".into());
+                }
                 entry["sockets"][i.to_string()]=selected.map_or(Value::Null, |k|
                     json!({"id":k,"lv": if gem_picker::support(k) {Value::Null} else {json!(displayed_level)}}));
             }

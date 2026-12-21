@@ -241,6 +241,11 @@ pub trait Resolver {
         true
     }
 
+    /// New placements can be stricter than reopening historical links.
+    fn support_placement_allowed(&self, _id: &str) -> bool {
+        true
+    }
+
     fn support_categories(&self, _id: &str) -> Vec<String> {
         Vec::new()
     }
@@ -316,6 +321,7 @@ pub enum Error {
     TooManySupports,
     InvalidGemLevel,
     DuplicateSupport(String),
+    RetiredSupport(String),
     IncompatibleLinkedSkill { parent: String, child: String },
     DuplicateCategory(String),
     IncompatibleSupport { skill: String, support: String },
@@ -351,6 +357,7 @@ impl fmt::Display for Error {
                 f,
                 "Use an unmodified base gem level from 1 to 20, or leave it unrecorded."
             ),
+            RetiredSupport(id) => write!(f, "{id} is no longer available for new support links."),
             DuplicateSupport(id) => write!(f, "The same support {id} is already in this group."),
             DuplicateCategory(id) => write!(
                 f,
@@ -526,6 +533,9 @@ impl Draft {
         Ok(next)
     }
     pub fn add_support(&self, index: usize, id: &str, r: &impl Resolver) -> Result<Self, Error> {
+        if !r.support_placement_allowed(id) {
+            return Err(Error::RetiredSupport(id.into()));
+        }
         let mut next = self.clone();
         next.skills
             .get_mut(index)
@@ -550,6 +560,9 @@ impl Draft {
             .get_mut(group)
             .and_then(|g| g.supports.get_mut(slot))
             .ok_or(Error::BadGroup)?;
+        if *link != id && !r.support_placement_allowed(id) {
+            return Err(Error::RetiredSupport(id.into()));
+        }
         *link = id.into();
         next.validate(r)?;
         Ok(next)
