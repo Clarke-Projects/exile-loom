@@ -718,54 +718,41 @@ pub fn overview(
                     &plan,
                     &builds::drafts::Catalog::new(c.release()),
                 );
-                // The game's search box accepts 250 characters and no
-                // newlines: never present joined batches. Show every part
-                // with its own copy button so a paste always works.
                 let built = vertical(6);
-                let message = |text: &str| {
-                    let label = gtk::Label::new(None);
-                    label.set_selectable(true);
-                    label.set_wrap(true);
-                    label.set_xalign(0.0);
-                    label.set_text(text);
-                    label.set_widget_name("overview-loadout-regex");
-                    label
-                };
-                match app_core::gear_search::loadout_queries(&items) {
-                    Ok(queries) if !queries.is_empty() => {
-                        let total = queries.len();
-                        for (index, query) in queries.iter().enumerate() {
-                            let n = index + 1;
-                            let label = gtk::Label::new(None);
-                            label.set_selectable(true);
-                            label.set_wrap(true);
-                            label.set_xalign(0.0);
-                            label.set_text(&query.text);
-                            if index == 0 {
-                                label.set_widget_name("overview-loadout-regex");
-                            } else {
-                                label.set_widget_name(&format!("overview-loadout-regex-part-{n}"));
+                let label = gtk::Label::new(None);
+                label.set_selectable(true);
+                label.set_wrap(true);
+                label.set_wrap_mode(gtk::pango::WrapMode::WordChar);
+                label.set_xalign(0.0);
+                label.set_widget_name("overview-loadout-regex");
+                match app_core::gear_search::loadout_query(&items) {
+                    Ok(query) => {
+                        label.set_text(&query.text);
+                        let copy = gtk::Button::with_label("Copy loadout search");
+                        copy.set_widget_name("overview-copy-loadout-search");
+                        copy.set_halign(gtk::Align::Start);
+                        let status = note("");
+                        let result = status.downgrade();
+                        let omitted = query.omitted_affixes;
+                        copy.connect_clicked(move |button| {
+                            button.clipboard().set_text(&query.text);
+                            if let Some(result) = result.upgrade() {
+                                result.set_text("Copied. Paste into the English PoE2 vendor or stash search box.");
                             }
-                            built.append(&label);
-                            if total > 1 {
-                                let copy =
-                                    gtk::Button::with_label(&format!("Copy part {n} of {total}"));
-                                copy.set_widget_name(&format!("overview-copy-loadout-part-{n}"));
-                                let qtext = query.text.clone();
-                                copy.connect_clicked(move |button| {
-                                    button.clipboard().set_text(&qtext);
-                                });
-                                built.append(&copy);
-                            }
-                        }
-                        if total > 1 {
+                        });
+                        built.append(&copy);
+                        built.append(&label);
+                        built.append(&status);
+                        if omitted > 0 {
                             built.append(&note(&format!(
-                                "The game's search box accepts 250 characters — this set needs {total} parts. Paste one part at a time, including the quotes."
+                                "Every equipped slot is represented; {omitted} modifier lines were not included."
                             )));
                         }
                     }
-                    Ok(_) => built.append(&message("No equipped items to search for in this set.")),
-                    Err(e) => built.append(&message(&format!("Loadout search unavailable: {e}"))),
+                    Err(e) => {
+                        label.set_text(&format!("Loadout search unavailable: {e}"));
+                        built.append(&label);
+                    }
                 }
                 replace(&parts, &built);
             }

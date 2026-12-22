@@ -2149,18 +2149,16 @@ mod gtk_tests {
 
     #[test]
     #[ignore = "requires a local GTK display"]
-    fn native_overview_loadout_search_renders_parts_never_joined_text() {
+    fn native_overview_loadout_search_copies_full_set_in_one_click() {
         gtk::init().unwrap();
         let db = Rc::new(Store::memory().unwrap());
         let build = db
-            .create("Loadout parts QA", "Witch", "Infernalist", false)
+            .create("Loadout single-copy QA", "Witch", "Infernalist", false)
             .unwrap();
         let path = catalog::default_release();
         let ctrl = Controller::open(&build, &path, db.clone(), Rc::new(|_| {})).unwrap();
-        // A full 15-slot loadout with catalog ids only (shape taken from a
-        // real owner draft): far beyond the game's 250-character box, so the
-        // Overview must render one paste-ready part per batch — never joined
-        // multi-line text the game box would truncate or reject.
+        // A full 15-slot catalog-only loadout: identical ring bases collapse,
+        // but the single clipboard payload must still cover every slot.
         ctrl.edit(|w, repo| {
             for (slot, id) in [
                 (
@@ -2225,37 +2223,30 @@ mod gtk_tests {
         let label = |name: &str| find::<gtk::Label>(page.upcast_ref(), |l| l.widget_name() == name);
         let button =
             |name: &str| find::<gtk::Button>(page.upcast_ref(), |b| b.widget_name() == name);
-        let check_part = |text: String, what: &str| {
-            assert!(
-                !text.is_empty()
-                    && !text.contains('\n')
-                    && text.starts_with('"')
-                    && text.ends_with('"')
-                    && text.chars().count() <= 250,
-                "{what} must be one paste-ready quoted term <= 250 chars, got {text:?}"
-            );
-        };
-        check_part(
-            label("overview-loadout-regex")
-                .expect("part 1 label")
-                .text()
-                .to_string(),
-            "part 1",
-        );
-        // 15 equipped slots overflow the 250-char box: part 2 and the
-        // per-part copy buttons must exist.
-        check_part(
-            label("overview-loadout-regex-part-2")
-                .expect("a full loadout needs at least 2 parts")
-                .text()
-                .to_string(),
-            "part 2",
-        );
+        let expected = label("overview-loadout-regex").unwrap().text();
         assert!(
-            button("overview-copy-loadout-part-1").is_some()
-                && button("overview-copy-loadout-part-2").is_some(),
-            "multi-part loadout must offer per-part copy buttons"
+            expected.starts_with('"') && expected.ends_with('"'),
+            "{expected}"
         );
+        assert!(!expected.contains('\n') && expected.encode_utf16().count() <= 250);
+        assert!(button("overview-copy-loadout-part-1").is_none());
+        let copy = button("overview-copy-loadout-search").unwrap();
+        let before = db.export_backup(build.id).unwrap();
+        copy.emit_clicked();
+        let actual = gtk::glib::MainContext::default()
+            .block_on(copy.clipboard().read_text_future())
+            .unwrap()
+            .unwrap();
+        assert_eq!(actual, expected);
+        for term in [
+            "Siphoning Wand",
+            "Clasped Sceptre",
+            "Bones of Ullr",
+            "Amethyst Ring",
+        ] {
+            assert!(actual.contains(term), "{term}: {actual}");
+        }
+        assert_eq!(db.export_backup(build.id).unwrap(), before);
         win.close();
     }
 }

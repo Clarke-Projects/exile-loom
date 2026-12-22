@@ -30,6 +30,7 @@ pub enum Error {
     NoAffixes,
     MissingIdentity,
     UnsearchableText,
+    UnsearchableSlot(Slot),
     TooLong,
 }
 
@@ -46,6 +47,11 @@ impl fmt::Display for Error {
             }
             Self::UnsearchableText => out
                 .write_str("The recorded name cannot be safely quoted for the game's search box."),
+            Self::UnsearchableSlot(slot) => write!(
+                out,
+                "The {} slot has no searchable modifier or item name.",
+                slot.calculation_key()
+            ),
             Self::TooLong => write!(
                 out,
                 "This search does not fit the {QUERY_LIMIT}-character game textbox."
@@ -392,73 +398,129 @@ pub fn slot_query(row: &Value) -> Result<Query, Error> {
     })
 }
 
-/// The loadout regex is the full composition of every equipment slot's
-/// search (owner architecture, 2026-12-22): stat-composition parts first —
-/// the planned classes + rarity + roll-independent affix patterns, so one
-/// paste finds *similar* rare/magic items — then the identity parts with the
-/// exact planned unique names and base unions. Every part stays within
-/// QUERY_LIMIT, and the whole composition is regenerated from the current
-/// loadout on every change. A slot without a usable identity is skipped
-/// instead of failing the whole composition.
-pub fn loadout_queries(items: &Value) -> Result<Vec<Query>, Error> {
-    let mut queries = Vec::new();
-    if let Ok(mut stat) = loadout_stat_queries(items) {
-        queries.append(&mut stat);
+/// One vendor/stash paste for the whole selected loadout. Like a guide's
+/// broad search, this matches ANY wanted stat, exact unique, or base-only
+/// target. Quoted terms are ANDed by the game, so concatenating complete
+/// slot queries would make incompatible item classes mutually exclude.
+pub fn loadout_query(items: &Value) -> Result<Query, Error> {
+    let items = items.as_object().ok_or(Error::NoLoadout)?;
+    let mut groups = Vec::new();
+    let mut classes = BTreeSet::new();
+    let mut ordinary_stats_only = true;
+    let mut all_affixes = BTreeSet::new();
+    let mut unsupported = 0;
+    for slot in Slot::ALL {
+        let Some(row) = items
+            .get(slot.calculation_key())
+            .filter(|row| !row.is_null())
+        else {
+            continue;
+        };
+        let mut choices = BTreeSet::new();
+        if !unique(row) {
+            for line in candidates(row) {
+                let Some(line) = line.as_str() else {
+                    unsupported += 1;
+                    continue;
+                };
+                for line in line.lines() {
+                    let Some(pattern) = affix_pattern(line, row["craft_exact"] == true) else {
+                        unsupported += 1;
+                        continue;
+                    };
+                    // Strip a positive magnitude only where the rest of the
+                    // line still identifies the operation and stat. Keep
+                    // full patterns for negative, embedded and other rolls.
+                    let fragment = [r"^\+\d+ to ", r"^\+\d+% to ", r"^\d+% increased "]
+                        .iter()
+                        .find_map(|prefix| {
+                            let tail = pattern.strip_prefix(prefix)?;
+                            let phrase = if prefix.ends_with("increased ") {
+                                "increased "
+                            } else {
+                                "to "
+                            };
+                            Some(format!("{phrase}{tail}"))
+                        })
+                        .unwrap_or(pattern);
+                    all_affixes.insert(fragment.clone());
+                    choices.insert(fragment);
+                }
+            }
+        }
+        let stat_class = (!choices.is_empty()).then(|| category(row)).flatten();
+        if let Some(class) = stat_class {
+            classes.insert(literal(class));
+        } else {
+            ordinary_stats_only = false;
+        }
+        if choices.is_empty() {
+            let (kind, pattern) = identity(row).map_err(|_| Error::UnsearchableSlot(slot))?;
+            let pattern = if kind == Kind::Bases {
+                // Plain base text also finds generated magic names. A
+                // broad search need not depend on word-boundary support.
+                pattern[2..pattern.len() - 2].to_owned()
+            } else {
+                pattern
+            };
+            choices.insert(pattern);
+        }
+        groups.push(choices);
     }
-    queries.append(&mut identity_batches(items)?);
-    if queries.is_empty() {
+    if groups.is_empty() {
         return Err(Error::NoLoadout);
     }
-    Ok(queries)
-}
-
-/// One OR over exact target names/base types, not an AND across different
-/// items' classes or rolls. Split only between complete alternatives.
-fn identity_batches(items: &Value) -> Result<Vec<Query>, Error> {
-    let Some(items) = items.as_object() else {
-        return Ok(Vec::new());
+    // Cover every populated slot before adding optional modifiers. A
+    // shared alternative covers every slot that requested it.
+    let mut selected = BTreeSet::new();
+    for choices in &groups {
+        if choices.is_disjoint(&selected) {
+            let pick = choices
+                .iter()
+                .min_by_key(|s| {
+                    (
+                        len(s),
+                        std::cmp::Reverse(groups.iter().filter(|g| g.contains(*s)).count()),
+                        *s,
+                    )
+                })
+                .expect("every slot contributed a modifier or identity");
+            selected.insert(pick.clone());
+        }
+    }
+    let size = |parts: &BTreeSet<String>| 1 + parts.iter().map(|s| len(s) + 1).sum::<usize>();
+    // A guide-style rarity and class intersection is valid for an
+    // all-ordinary wishlist. A mixed wishlist must not AND those guards
+    // with an exact unique or an unmodified base.
+    let prefix = if ordinary_stats_only {
+        format!(
+            r#""^rarity: (r|m)" "^item class: ({})$" "#,
+            classes.into_iter().collect::<Vec<_>>().join("|")
+        )
+    } else {
+        String::new()
     };
-    let mut seen = BTreeSet::new();
-    let mut batches = Vec::new();
-    let mut pending = Vec::new();
-    let mut used = 2; // include the quotation marks
-    for slot in Slot::ALL {
-        let key = slot.calculation_key();
-        let Some(row) = items.get(key).filter(|row| !row.is_null()) else {
-            continue;
-        };
-        // Tolerant composition: a slot without a usable identity is skipped;
-        // the rest of the loadout still searches.
-        let Ok((_, pattern)) = identity(row) else {
-            continue;
-        };
-        let n = len(&pattern);
-        if n + 2 > QUERY_LIMIT {
-            return Err(Error::TooLong);
-        }
-        if !seen.insert(pattern.clone()) {
-            continue;
-        }
-        if used + usize::from(!pending.is_empty()) + n > QUERY_LIMIT {
-            batches.push(Query {
-                text: or_term(&pending),
-                kind: Kind::Bases,
-                omitted_affixes: 0,
-            });
-            pending.clear();
-            used = 2;
-        }
-        used += usize::from(!pending.is_empty()) + n;
-        pending.push(pattern);
+    let mut used = len(&prefix) + size(&selected);
+    if used > QUERY_LIMIT {
+        return Err(Error::TooLong);
     }
-    if !pending.is_empty() {
-        batches.push(Query {
-            text: or_term(&pending),
-            kind: Kind::Bases,
-            omitted_affixes: 0,
-        });
+    let mut extra: Vec<_> = all_affixes.iter().collect();
+    extra.sort_by_key(|s| (len(s), *s));
+    for fragment in extra {
+        if used + len(fragment) < QUERY_LIMIT && selected.insert(fragment.clone()) {
+            used += len(fragment) + 1;
+        }
     }
-    Ok(batches)
+    let omitted_affixes = unsupported + all_affixes.difference(&selected).count();
+    Ok(Query {
+        text: prefix + &or_term(&selected.into_iter().collect::<Vec<_>>()),
+        kind: if all_affixes.is_empty() {
+            Kind::Bases
+        } else {
+            Kind::Affixes
+        },
+        omitted_affixes,
+    })
 }
 
 /// A broad vendor scan like a guide's leveling search: an eligible item
@@ -574,16 +636,6 @@ mod tests {
                 .map(|item| (item["slot"].as_str().unwrap().to_owned(), item.clone()))
                 .collect(),
         );
-        // Tolerant composition: the unprojected source still yields the stat
-        // parts (classes + lines are present) and the two unique identities;
-        // the unprojectable main slot is skipped, not fatal.
-        let source_queries = loadout_queries(&source).unwrap();
-        assert!(source_queries.iter().any(|q| q.kind == Kind::Affixes));
-        assert!(
-            source_queries
-                .iter()
-                .any(|q| highlights(q, "Bones of Ullr"))
-        );
         let release = catalog::default_release();
         let catalog = builds::drafts::Catalog::new(&release);
         let projected = with_catalog_identities(&source, &catalog);
@@ -591,17 +643,10 @@ mod tests {
         assert_eq!(projected["main"]["name"], "Bone Wand");
         assert_eq!(projected["main"]["baseName"], "Bone Wand");
         assert_eq!(projected["main"]["lines"], source["main"]["lines"]);
-        let batches = loadout_queries(&projected).unwrap();
-        assert!(batches.iter().any(|q| highlights(q, "Rare Bone Wand")));
-        assert!(batches.iter().any(|q| highlights(q, "Bones of Ullr")));
-        for accessory in ["Lunar Amulet", "Amethyst Ring", "Linen Belt"] {
-            assert!(
-                batches.iter().any(|q| highlights(q, accessory)),
-                "{accessory}"
-            );
-        }
-        assert!(!batches.iter().any(|q| highlights(q, "Siphoning Wand")));
-        assert!(batches.iter().all(|q| len(&q.text) <= QUERY_LIMIT));
+        let q = loadout_query(&projected).unwrap();
+        assert!(highlights(&q, "Bones of Ullr"));
+        assert!(len(&q.text) <= QUERY_LIMIT, "{}", q.text);
+        assert!(q.text.contains('|'));
     }
 
     #[test]
@@ -613,13 +658,20 @@ mod tests {
         let data = Value::Object(captured["current"]["slots"].as_object().unwrap().clone());
         let release = catalog::default_release();
         let search = with_catalog_identities(&data, &builds::drafts::Catalog::new(&release));
-        let query = loadout_queries(&search).unwrap();
+        let query = loadout_query(&search).unwrap();
         for (slot, base) in [
             ("amulet", "Crimson Amulet"),
             ("ring1", "Unset Ring"),
             ("ring2", "Amethyst Ring"),
         ] {
-            assert!(query.iter().any(|q| highlights(q, base)), "{slot}: {base}");
+            assert!(
+                highlights(&query, base)
+                    || candidates(&search[slot])
+                        .iter()
+                        .any(|line| { line.as_str().is_some_and(|text| highlights(&query, text)) }),
+                "{slot}: {base}, {}",
+                query.text
+            );
             assert!(slot_query(&search[slot]).is_ok());
             assert_eq!(search[slot]["lines"], data[slot]["lines"]);
         }
@@ -749,18 +801,17 @@ mod tests {
             &q,
             "Item Class: Boots\nRarity: Normal\nLattice Sandals"
         ));
-        let qs = loadout_queries(&json!({"boots":boots,"ring1":ring,"ring2":ring})).unwrap();
-        assert_eq!(qs.len(), 1);
-        assert_eq!(qs[0].text.matches("Amethyst Ring").count(), 1);
+        let q = loadout_query(&json!({"boots":boots,"ring1":ring,"ring2":ring})).unwrap();
+        assert_eq!(q.text.matches("Amethyst Ring").count(), 1);
         assert!(highlights(
-            &qs[0],
+            &q,
             "Item Class: Rings\nRarity: Magic\nStalwart Amethyst Ring of the Owl"
         ));
         assert!(highlights(
-            &qs[0],
+            &q,
             "Item Class: Boots\nRarity: Unique\nBones of Ullr"
         ));
-        assert!(!highlights(&qs[0], "Rarity: Rare\nVile Grasp\nGold Ring"));
+        assert!(!highlights(&q, "Rarity: Rare\nVile Grasp\nGold Ring"));
         let escaped =
             slot_query(&json!({"rarity":"Unique","name":"Example (1)+.*","category":"Rings"}))
                 .unwrap();
@@ -809,73 +860,72 @@ mod tests {
     }
 
     #[test]
-    fn loadout_composition_pairs_stat_parts_with_skipped_identities() {
+    fn single_loadout_search_combines_similar_stats_unique_and_base() {
         let items = json!({
             "head": {"category": "Helmets", "rarity": "Rare", "baseName": "Ancestral Tiara",
-                     "lines": ["+(170-185) to maximum Life", "100% increased Energy Shield"]},
+                     "lines": ["+(170-185) to maximum Life\n100% increased Energy Shield"]},
             "boots": {"rarity": "Unique", "name": "Bones of Ullr", "category": "Boots"},
-            "amulet": {"rarity": "Unique", "name": "Bad\nname"},
+            "amulet": {"baseName": "Crimson Amulet"},
         });
-        let queries = loadout_queries(&items).unwrap();
-        // Stat part: a similar rare helmet with a DIFFERENT Life roll matches.
-        let stat = queries
-            .iter()
-            .find(|q| q.kind == Kind::Affixes)
-            .expect("stat composition part");
+        let q = loadout_query(&items).unwrap();
+        assert_eq!(q.text.matches('"').count(), 2);
+        assert!(!q.text.contains('\n'));
+        for tooltip in [
+            "Other Tiara\n+181 to maximum Life",
+            "Different Helmet\n33% increased Energy Shield",
+            "Bones of Ullr",
+            "Crimson Amulet",
+        ] {
+            assert!(highlights(&q, tooltip), "{tooltip}: {}", q.text);
+        }
+        assert!(!highlights(
+            &q,
+            "Replica Bones of Ullr\n30% increased Armour"
+        ));
+        assert!(!highlights(&q, "Some unrelated item\n+22 to Spirit"));
+        assert_eq!(q.omitted_affixes, 0);
+    }
+
+    #[test]
+    fn ordinary_loadout_search_keeps_guards_like_the_guide() {
+        let q = loadout_query(&json!({
+            "head": {"category":"Helmets", "lines":["33% increased Energy Shield"]},
+            "amulet": {"category":"Amulets", "lines":["+33 to Spirit"]},
+        }))
+        .unwrap();
         assert!(highlights(
-            stat,
-            "Item Class: Helmets\nRarity: Rare\n+181 to maximum Life"
+            &q,
+            "Item Class: Helmets\nRarity: Rare\n40% increased Energy Shield"
         ));
         assert!(highlights(
-            stat,
-            "Item Class: Helmets\nRarity: Rare\n100% increased Energy Shield"
+            &q,
+            "Item Class: Amulets\nRarity: Magic\n+28 to Spirit"
         ));
         assert!(!highlights(
-            stat,
-            "Item Class: Gloves\nRarity: Rare\n+181 to maximum Life"
+            &q,
+            "Item Class: Sceptres\nRarity: Rare\n+28 to Spirit"
         ));
-        // Identity part: the planned unique by exact name; the unquotable
-        // slot is skipped without killing the composition.
-        let ident = queries
-            .iter()
-            .find(|q| q.kind == Kind::Bases)
-            .expect("identity part");
-        assert!(highlights(
-            ident,
-            "Item Class: Boots\nRarity: Unique\nBones of Ullr"
+        assert!(!highlights(
+            &q,
+            "Item Class: Amulets\nRarity: Unique\n+28 to Spirit"
         ));
-        assert!(!queries.iter().any(|q| q.text.contains("Bad")));
-        assert!(queries.iter().all(|q| len(&q.text) <= QUERY_LIMIT));
     }
 
     #[test]
     fn bounds_include_quotes_and_never_cut_an_alternative() {
         let value = |n| json!({"baseName": format!("Base {n} {}", "Extended".repeat(12)), "category":"Helmets"});
         let rows = json!({"head": value(1), "body":value(2), "gloves":value(3), "boots":value(4), "ring1":value(5)});
-        let qs = loadout_queries(&rows).unwrap();
-        assert!(qs.len() > 1);
-        assert!(qs.iter().all(|q| len(&q.text) <= QUERY_LIMIT));
-        for n in 1..=5 {
-            assert_eq!(
-                qs.iter()
-                    .filter(|q| highlights(q, value(n)["baseName"].as_str().unwrap()))
-                    .count(),
-                1
-            );
-        }
+        assert_eq!(loadout_query(&rows), Err(Error::TooLong));
         let huge = json!({"head":{"baseName":"X".repeat(249)}});
-        assert_eq!(loadout_queries(&huge), Err(Error::TooLong));
-        let exactly = json!({"head":{"baseName":"X".repeat(244)}});
-        assert_eq!(
-            len(&loadout_queries(&exactly).unwrap()[0].text),
-            QUERY_LIMIT
-        );
+        assert_eq!(loadout_query(&huge), Err(Error::TooLong));
+        let exactly = json!({"head":{"baseName":"X".repeat(248)}});
+        assert_eq!(len(&loadout_query(&exactly).unwrap().text), QUERY_LIMIT);
     }
 
     #[test]
     fn missing_or_unquotable_records_never_emit_a_miscellaneous_query() {
         assert_eq!(slot_query(&Value::Null), Err(Error::NoItem));
-        assert_eq!(loadout_queries(&json!({})), Err(Error::NoLoadout));
+        assert_eq!(loadout_query(&json!({})), Err(Error::NoLoadout));
         assert_eq!(
             slot_query(&json!({"rarity":"Rare","name":"Rare generated name"})),
             Err(Error::MissingIdentity)
@@ -884,11 +934,9 @@ mod tests {
             slot_query(&json!({"rarity":"Unique","name":"Bad\"|.*"})),
             Err(Error::UnsearchableText)
         );
-        // A slot with an unquotable name is skipped; with nothing left, the
-        // composition reports NoLoadout instead of failing on one slot.
         assert_eq!(
-            loadout_queries(&json!({"head":{"rarity":"Unique","name":"Bad\nname"}})),
-            Err(Error::NoLoadout)
+            loadout_query(&json!({"head":{"rarity":"Unique","name":"Bad\nname"}})),
+            Err(Error::UnsearchableSlot(Slot::Helmet))
         );
         assert_eq!(
             affix_pattern("(-20--5)% to all Elemental Resistances", false).as_deref(),

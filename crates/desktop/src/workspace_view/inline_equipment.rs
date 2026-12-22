@@ -388,7 +388,7 @@ pub fn page(
     planned.set_active(true);
     let copy_loadout = gtk::Button::with_label("Copy loadout search");
     copy_loadout.set_widget_name("inline-copy-loadout-search");
-    copy_loadout.set_tooltip_text(Some("English PoE2 vendor or stash search: match any selected base or named unique in the displayed loadout. Large searches are split into individually copyable parts."));
+    copy_loadout.set_tooltip_text(Some("Copy one English PoE2 vendor or stash search for the displayed source and weapon set. Finds similar gear by stat, exact uniques, and base-only targets."));
     commands.add(&copy_loadout);
     let copy_stat_scan = gtk::Button::with_label("Copy loadout stat scan");
     copy_stat_scan.set_widget_name("inline-copy-loadout-stat-scan");
@@ -499,12 +499,25 @@ pub fn page(
         copy.connect_clicked(move |button| {
             let Some(s) = weak.upgrade() else { return };
             let items = s.search_items();
-            let queries = if stat_scan {
-                app_core::gear_search::loadout_stat_queries(&items)
-            } else {
-                app_core::gear_search::loadout_queries(&items)
-            };
-            let name = if stat_scan { "Loadout stat scan" } else { "Loadout search" };
+            if !stat_scan {
+                match app_core::gear_search::loadout_query(&items) {
+                    Ok(query) => {
+                        button.clipboard().set_text(&query.text);
+                        s.show_item_action(&format!(
+                            "Loadout search copied. Paste it with the quotes into an English PoE2 vendor or stash search box.{}",
+                            if query.omitted_affixes == 0 {
+                                String::new()
+                            } else {
+                                format!(" All slots covered; {} modifier lines not included.", query.omitted_affixes)
+                            }
+                        ));
+                    }
+                    Err(e) => s.show_item_action(&format!("Loadout search unavailable: {e}")),
+                }
+                return;
+            }
+            let queries = app_core::gear_search::loadout_stat_queries(&items);
+            let name = "Loadout stat scan";
             match queries {
                 Ok(queries) if queries.len() == 1 => {
                     let query = &queries[0];
@@ -512,7 +525,7 @@ pub fn page(
                     s.show_item_action(&format!("{name} copied. Paste it, including the quotes, into an English PoE2 vendor or stash search box.{}",
                         omitted_stat_scan_affixes(query.omitted_affixes)));
                 }
-                Ok(queries) if !queries.is_empty() => s.show_loadout_searches(button, queries, stat_scan),
+                Ok(queries) if !queries.is_empty() => s.show_loadout_searches(button, queries),
                 Ok(_) => s.show_item_action("There are no equipped items to search for in this loadout."),
                 Err(e) => s.show_item_action(&format!("{name} unavailable: {e}")),
             }
@@ -882,14 +895,9 @@ impl Screen {
         &self,
         button: &gtk::Button,
         queries: Vec<app_core::gear_search::Query>,
-        stat_scan: bool,
     ) {
         let window = gtk::Window::builder()
-            .title(if stat_scan {
-                "Loadout stat scan"
-            } else {
-                "Loadout searches"
-            })
+            .title("Loadout stat scan")
             .modal(true)
             .default_width(620)
             .default_height(440)
@@ -903,13 +911,8 @@ impl Screen {
         card.set_margin_end(16);
         card.set_margin_top(16);
         card.set_margin_bottom(16);
-        let scope = if stat_scan {
-            STAT_SCAN_SCOPE
-        } else {
-            "Each part is one paste-ready piece of the loadout search: similar rare and magic items by stat first, then the planned bases and named uniques."
-        };
         let details = label(&format!(
-            "Paste one part at a time, including the quotes, into an English PoE2 vendor or stash search box. {scope}{}",
+            "Paste one part at a time, including the quotes, into an English PoE2 vendor or stash search box. {STAT_SCAN_SCOPE}{}",
             omitted_stat_scan_affixes(queries.first().map_or(0, |q| q.omitted_affixes))
         ));
         details.set_wrap(true);
@@ -1859,12 +1862,11 @@ mod tests {
         assert!(stat_scan.is_mapped());
         assert!(!stat_scan.is_sensitive());
         let slot_query = app_core::gear_search::slot_query(&data["main"]).unwrap();
-        let batch = app_core::gear_search::loadout_queries(&data).unwrap();
-        assert_eq!(batch.len(), 1);
+        let loadout = app_core::gear_search::loadout_query(&data).unwrap();
         let before = store.export_backup(build.id).unwrap();
         for (id, expected) in [
             ("inline-copy-slot-search", &slot_query.text),
-            ("inline-copy-loadout-search", &batch[0].text),
+            ("inline-copy-loadout-search", &loadout.text),
         ] {
             let copy = wait::<gtk::Button>(&view, id);
             assert!(copy.is_mapped());

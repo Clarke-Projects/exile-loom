@@ -21,3 +21,14 @@ omits a searchable base name, the search builder can use its exact pinned
 catalog ID and only if the resulting item class fits that slot. It does not
 guess a base from a rare item's generated name or change the item. These
 searches are for English vendor and stash search boxes, not the trade website.
+
+**Copy loadout search** in Equipment and Overview copies one single-line
+query, including its quotation marks. In the compact search, each occupied
+slot contributes at least one wanted modifier, exact unique, or base-only
+target. Alternative stats are ORed, so it is a broad shortlisting search,
+not one exact item query per slot. Ordinary stat-only loadouts also constrain
+item class and rarity; a mixed loadout cannot use a global magic/rare filter
+without masking its named uniques. Extra modifiers are omitted only to fit
+the 250-character game limit, and omissions are reported. If even one
+criterion per slot does not fit, the app leaves the clipboard unchanged.
+The per-slot buttons and separate detailed stat scan retain stricter searches.
