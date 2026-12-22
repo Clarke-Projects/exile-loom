@@ -12,6 +12,12 @@ static RULES: LazyLock<Value> = LazyLock::new(|| {
         .expect("pinned item rules")
 });
 
+static NATIVE_SOCKET_CAPS: LazyLock<Value> = LazyLock::new(|| {
+    serde_json::from_str(include_str!(
+        "../../../assets/preview/item-socket-caps.json"
+    ))
+    .expect("pinned item socket capacities")
+});
 pub(super) struct VerifiedGear {
     pub items: Vec<Value>,
     pub changes: usize,
@@ -153,6 +159,118 @@ fn infer_applied(v: &Value, raw: &Value) -> R<Vec<ConfirmedSockets>> {
     Ok(rows)
 }
 
+// The native item editor supplies exact occupied socket IDs with a separate
+// typed projection. Rebuild the suffix from the same pinned rune/resource
+// tables, rather than trusting a marker, prose or arbitrary appended rolls.
+// Presentation fields never substitute for the original item evidence.
+fn native_socket_suffix(item: &Value, seed: &Value, level: u64) -> R<Vec<Value>> {
+    let rows = item["sockets"]
+        .as_array()
+        .ok_or("Missing native socket records")?;
+    let details = item["socket_details"]
+        .as_array()
+        .ok_or("Missing native socket details")?;
+    if rows.len() != details.len() || item.get("socket_stats").is_some() {
+        return Err("Unnormalized or mismatched native socket evidence");
+    }
+    let category = seed["category"]
+        .as_str()
+        .ok_or("Missing pinned item category")?;
+    let slot = seed["slot"].as_str().ok_or("Missing pinned slot")?;
+    let id = seed["id"].as_str().ok_or("Missing pinned item identity")?;
+    let pin = socket_effects::catalog();
+    let (target, ordinary) = if category == "Sceptres" && slot == "off" {
+        ("Sceptres", 1usize)
+    } else {
+        let base = &pin["bases"][slot];
+        if base["id"] != id || base["native_category"] != category {
+            return Err("Native socket target does not match the reviewed base");
+        }
+        (
+            base["target"].as_str().ok_or("Unverified socket target")?,
+            base["checked_ordinary_scope"]
+                .as_u64()
+                .ok_or("Missing ordinary capacity")? as usize,
+        )
+    };
+    if !matches!(seed["rarity"].as_str(), Some("Normal" | "Magic" | "Rare"))
+        || seed["sockets"]
+            .as_array()
+            .is_some_and(|s| s.iter().any(|r| r["state"] != "empty"))
+        || rows.len() as u64
+            > NATIVE_SOCKET_CAPS["caps"][id]
+                .as_u64()
+                .ok_or("Unknown socket ceiling")?
+    {
+        return Err("Native socket evidence exceeds reviewed ordinary item scope");
+    }
+    let mut suffix = Vec::new();
+    let mut limited = BTreeSet::new();
+    for (number, (row, detail)) in rows.iter().zip(details).enumerate() {
+        let fields = row.as_object().ok_or("Malformed native socket record")?;
+        if row["state"] != detail["state"] || row["id"] != detail["id"] {
+            return Err("Native socket detail does not match recorded identity");
+        }
+        match row["state"].as_str() {
+            Some("empty" | "unknown") if fields.len() == 1 => continue,
+            Some("filled") if fields.len() == 2 => {}
+            _ => return Err("Invalid native socket state"),
+        }
+        let full = row["id"].as_str().ok_or("Missing native augment ID")?;
+        let short = full
+            .strip_prefix("Metadata/Items/SoulCores/")
+            .ok_or("Invalid native augment ID")?;
+        let resource = crate::socket_resource_rules::ROWS
+            .iter()
+            .find(|r| r.id == short && (r.scope == category || r.scope == target));
+        if let Some(r) = resource {
+            if r.limited && !limited.insert(short) {
+                return Err("Repeated limited socket augment");
+            }
+            if number < ordinary && level >= u64::from(r.required.unwrap_or(1)) {
+                let desc = json!({"key":r.key,"line":r.label,"amount":r.amount,"local":r.local});
+                if detail["checked_resource_effect"] != desc {
+                    return Err("Native resource socket evidence disagrees with pinned rule");
+                }
+                let name = detail["name"].as_str().ok_or("Missing augment label")?;
+                suffix.push(json!([
+                    r.key,
+                    r.amount,
+                    format!("{name} · socket {}", number + 1)
+                ]));
+            }
+            continue;
+        }
+        let rune = &pin["runes"][full];
+        let effect = &rune["targets"][target];
+        if number < ordinary
+            && !effect.is_null()
+            && rune["required_level"].as_u64().is_some_and(|n| level >= n)
+        {
+            let name = rune["name"].as_str().ok_or("Missing pinned rune name")?;
+            if detail["name"] != name {
+                return Err("Native rune label disagrees with pinned identity");
+            }
+            suffix.push(json!([
+                effect["stat_id"],
+                effect["amount"],
+                format!("{name} · socket {}", number + 1)
+            ]));
+        }
+    }
+    let base_len = seed["stats"]
+        .as_array()
+        .ok_or("Missing original typed rolls")?
+        .len();
+    let stats = item["stats"]
+        .as_array()
+        .ok_or("Missing projected typed rolls")?;
+    if stats.get(base_len..) != Some(suffix.as_slice()) {
+        return Err("Native socket stat projection disagrees with pinned effects");
+    }
+    Ok(suffix)
+}
+
 pub(super) fn verify(v: &Value, seed: &Value) -> R<VerifiedGear> {
     let actual = source_items(v)?;
     let source = source_items(seed)?;
@@ -195,42 +313,83 @@ pub(super) fn verify(v: &Value, seed: &Value) -> R<VerifiedGear> {
             write(&mut expected["items"][i], rule, &wanted)?;
         }
     }
-    let raw = v.get(RAW_SOCKET);
-    let applied = v.get(APPLIED_SOCKET).is_some();
+    // Strip only independently verified native socket presentation/suffixes
+    // before comparing the original item rolls. Legacy overlays on other slots
+    // still follow the existing independent proof; never stack on a native slot.
+    let mut check = v.clone();
+    let mut native = BTreeMap::new();
+    for (i, item) in actual.iter().enumerate() {
+        if item.get("socket_details").is_none() {
+            continue;
+        }
+        let slot = source[i]["slot"].as_str().ok_or("Missing pinned slot")?;
+        let rows = native_socket_suffix(
+            item,
+            &expected["items"][i],
+            v["level"].as_u64().ok_or("Missing character level")?,
+        )?;
+        let stripped = check["items"][i]
+            .as_object_mut()
+            .ok_or("Malformed native item")?;
+        for field in ["socket_details", "socket_notes"] {
+            stripped.remove(field);
+        }
+        stripped.insert("sockets".into(), expected["items"][i]["sockets"].clone());
+        stripped
+            .get_mut("stats")
+            .and_then(Value::as_array_mut)
+            .ok_or("Missing item stats")?
+            .truncate(
+                expected["items"][i]["stats"]
+                    .as_array()
+                    .ok_or("Missing original rolls")?
+                    .len(),
+            );
+        native.insert(slot.to_owned(), (i, rows));
+    }
+    let raw = check.get(RAW_SOCKET);
+    let applied = check.get(APPLIED_SOCKET).is_some();
     if raw.is_some() && applied {
         return Err("Raw and applied socket projections must not be mixed");
     }
-    if !applied && expected["items"] != v["items"] {
+    if !applied && expected["items"] != check["items"] {
         return Err(
             "Equipment differs outside verified item roll coordinates or matching gear tooltip text",
         );
     }
     let placements = if applied {
-        infer_applied(v, &expected)?
+        infer_applied(&check, &expected)?
     } else if let Some(raw) = raw {
         socket_effects::decode_projection(raw)?
     } else {
         Vec::new()
     };
-    if placements.is_empty() {
-        return Ok(VerifiedGear {
-            items: source_items(&expected)?.clone(),
-            changes,
-            sockets: vec![],
-        });
+    if placements.iter().any(|r| native.contains_key(&r.slot)) {
+        return Err("Native and legacy socket projections overlap");
     }
-    let mapped = socket_effects::apply(&expected, &placements)
-        .map_err(|_| "Socket-effect projection failed independent pinned validation")?;
-    if applied
-        && (mapped.fixture["items"] != v["items"]
-            || mapped.fixture[APPLIED_SOCKET] != v[APPLIED_SOCKET])
-    {
-        return Err("Projected items differ from independently rebuilt ordinary rune effects");
+    let (mut items, sockets) = if placements.is_empty() {
+        (source_items(&expected)?.clone(), vec![])
+    } else {
+        let mapped = socket_effects::apply(&expected, &placements)
+            .map_err(|_| "Socket-effect projection failed independent pinned validation")?;
+        if applied
+            && (mapped.fixture["items"] != check["items"]
+                || mapped.fixture[APPLIED_SOCKET] != check[APPLIED_SOCKET])
+        {
+            return Err("Projected items differ from independently rebuilt ordinary rune effects");
+        }
+        (source_items(&mapped.fixture)?.clone(), mapped.effects)
+    };
+    for (_, (i, rows)) in native {
+        items[i]["stats"]
+            .as_array_mut()
+            .ok_or("Missing original typed rolls")?
+            .extend(rows);
     }
     Ok(VerifiedGear {
-        items: source_items(&mapped.fixture)?.clone(),
+        items,
         changes,
-        sockets: mapped.effects,
+        sockets,
     })
 }
 
@@ -329,6 +488,49 @@ mod tests {
             );
             assert!((applied.normal.expected_average - avg).abs() < 1e-8);
         }
+    }
+    #[test]
+    fn native_socket_proof_counts_exact_rune_once_and_rejects_forged_rows() {
+        let base = with_rolls();
+        let mut edited = base.clone();
+        let main = &mut edited["items"][0];
+        main["sockets"] = json!([{"state":"filled","id":RUNE}]);
+        main["socket_details"] = json!([{"state":"filled","id":RUNE,"name":"Greater Iron Rune"}]);
+        main["socket_notes"] = json!([]);
+        main["stats"].as_array_mut().unwrap().push(json!([
+            "spell_damage_+%",
+            50,
+            "Greater Iron Rune · socket 1"
+        ]));
+        let checked = verify(&edited, &crate::planned()).unwrap();
+        assert_eq!(
+            checked.items[0]["stats"]
+                .as_array()
+                .unwrap()
+                .last()
+                .unwrap()[1],
+            50
+        );
+        assert_eq!(
+            checked.items[0]["stats"].as_array().unwrap().len(),
+            base["items"][0]["stats"].as_array().unwrap().len() + 1
+        );
+        let v = spell_parts::evaluate(&edited, PlayerSpell::ThrashingVines).unwrap();
+        let raw = spell_parts::evaluate(&base, PlayerSpell::ThrashingVines).unwrap();
+        assert!(v.normal.expected_average > raw.normal.expected_average);
+        let mut bad = edited.clone();
+        bad["items"][0]["stats"]
+            .as_array_mut()
+            .unwrap()
+            .last_mut()
+            .unwrap()[1] = json!(500);
+        assert!(verify(&bad, &crate::planned()).is_err());
+        let mut bad = edited.clone();
+        bad["items"][0]["sockets"][0]["id"] = json!("Metadata/Items/SoulCores/TalismanRabbit");
+        assert!(verify(&bad, &crate::planned()).is_err());
+        let mut bad = edited;
+        bad["level"] = json!(29);
+        assert!(verify(&bad, &crate::planned()).is_err());
     }
     #[test]
     fn rejects_forged_or_unreviewed_coordinates_static_fields_and_socket_projections() {

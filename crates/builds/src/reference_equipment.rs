@@ -344,15 +344,24 @@ pub fn project_planned(release: &Path, model: &mut Value, workspace: &Workspace)
                 && first[k]["applied_sockets"] == rows[0][k]["applied_sockets"]
         })
     });
+    let mut order = model["items"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|row| row["slot"].as_str().map(str::to_owned))
+        .collect::<Vec<_>>();
+    for key in first.as_object().into_iter().flat_map(|rows| rows.keys()) {
+        if !order.contains(key) {
+            order.push(key.clone());
+        }
+    }
     model["items"] = Value::Array(
-        first
-            .as_object()
+        order
             .into_iter()
-            .flatten()
-            .map(|(slot, item)| {
-                let mut row = item.clone();
+            .filter_map(|slot| {
+                let mut row = first.get(&slot)?.clone();
                 row["slot"] = json!(slot);
-                row
+                Some(row)
             })
             .collect(),
     );

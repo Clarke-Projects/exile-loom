@@ -972,12 +972,78 @@ fn full_snapshot_preview_and_owner_approved_gem_and_socket_write() {
     .into_iter()
     .find(|r| r.name == "Shock Conduction II")
     .unwrap();
-    let spec = json!({"kind":"edit_build","build_id":build.id,"expected":expect,"ops":[{"op":"set_support","source":"planned","group":2,"socket":3,"support_id":gem.id},{"op":"set_item_sockets","source":"planned","weapon_set":1,"slot":"mainHand","sockets":[{"state":"filled","id":"Metadata/Items/SoulCores/RuneEnhanceGreater"}]}]});
-    let preview=wire.call(3,"preview_build_calculations",json!({"proposal":spec,"source":"planned","weapon_set":"I","section":"skill_damage","limit":1}));
+    let meta = wire.call(
+        30,
+        "get_build_state",
+        json!({"build_id":build.id,"source":"planned","weapon_set":"I","section":"metadata"}),
+    );
+    let pin = meta["result"]["structuredContent"]["expected"].clone();
+    let mut ops = vec![
+        json!({"op":"set_support","source":"planned","group":2,"socket":3,"support_id":gem.id}),
+    ];
+    for (slot, query, count, id) in [
+        ("mainHand", "Greater Iron Rune", 1, "RuneEnhanceGreater"),
+        ("helmet", "Greater Iron Rune", 1, "RuneEnhanceGreater"),
+        ("gloves", "Greater Iron Rune", 1, "RuneEnhanceGreater"),
+        ("body", "Greater Iron Rune", 2, "RuneEnhanceGreater"),
+        ("offHand", "Rabbit Idol", 1, "TalismanRabbit"),
+    ] {
+        let choice=wire.call(31,"get_build_state",json!({"build_id":build.id,"source":"planned","weapon_set":"I","section":"socket_choices","slot":slot,"query":query,"expected":pin}));
+        let full = format!("Metadata/Items/SoulCores/{id}");
+        let found = &choice["result"]["structuredContent"]["output"]["choices"]["rows"][0]["id"];
+        assert_eq!(found, &json!(full), "{choice}");
+        ops.push(json!({"op":"set_item_sockets","source":"planned","weapon_set":1,"slot":slot,"sockets":vec![json!({"state":"filled","id":found});count]}));
+    }
+    let spec = json!({"kind":"edit_build","build_id":build.id,"expected":expect,"ops":ops});
+    let preview=wire.call(3,"preview_build_calculations",json!({"proposal":spec,"source":"planned","weapon_set":"I","section":"skill_damage","limit":10}));
     let p = &preview["result"]["structuredContent"];
-    assert!(p["before"]["output"]["reports"].is_object(), "{preview}");
-    assert!(p["after"]["output"]["reports"].is_object(), "{preview}");
-    assert_ne!(p["before"]["output"], p["after"]["output"], "{preview}");
+    fn player_dps(p: &Value, scope: &str) -> f64 {
+        let report = &p[scope]["output"]["reports"];
+        assert_eq!(
+            report["total"], 9,
+            "all actor reports must survive the socket edit: {report}"
+        );
+        report["rows"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|r| r["skill"] == "Entangle" && r["actor"] == "player")
+            .unwrap()["parts"][0]["dps"]
+            .as_f64()
+            .unwrap()
+    }
+    let before_dps = player_dps(p, "before");
+    let after_dps = player_dps(p, "after");
+    assert!(
+        after_dps > before_dps,
+        "player spell damage must increase, not disappear: {before_dps} -> {after_dps}"
+    );
+    assert!((after_dps / before_dps - 1.0).abs() > 0.05);
+    let resources = wire.call(
+        33,
+        "preview_build_calculations",
+        json!({"proposal":spec,"source":"planned","weapon_set":"I","section":"resources"}),
+    );
+    let r = &resources["result"]["structuredContent"];
+    assert!(
+        r["after"]["output"]["maximum_energy_shield"][0]
+            .as_f64()
+            .unwrap()
+            > r["before"]["output"]["maximum_energy_shield"][0]
+                .as_f64()
+                .unwrap()
+    );
+    let spirit = wire.call(
+        34,
+        "preview_build_calculations",
+        json!({"proposal":spec,"source":"planned","weapon_set":"I","section":"spirit"}),
+    );
+    let r = &spirit["result"]["structuredContent"];
+    assert_eq!(
+        r["after"]["output"]["spirit_pool"].as_f64().unwrap()
+            - r["before"]["output"]["spirit_pool"].as_f64().unwrap(),
+        15.0
+    );
     assert_eq!(store.export_backup(build.id).unwrap(), before);
     let mut edit = spec;
     edit.as_object_mut().unwrap().remove("kind");

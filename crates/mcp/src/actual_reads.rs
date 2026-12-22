@@ -313,7 +313,7 @@ pub fn state(store: &Store, release: &Path, args: &Map<String, Value>) -> Result
             .map_err(|e| e.to_string())?
         {
             Some(p) => {
-                json!({"item_id":p.item_id,"name":p.name,"limit":p.limit,"sockets":p.sockets.map(|x|x.iter().map(|s|s.as_json()).collect::<Vec<_>>()),"choices":s.page(p.choices.into_iter().filter(|x|x.name.to_lowercase().contains(&q.to_lowercase())).map(|x|json!({"id":x.id,"name":x.name,"lines":x.lines,"bonded":x.bonded,"required_level":x.required_level,"existing_only":x.existing_only})).collect())})
+                json!({"item_id":p.item_id,"name":p.name,"limit":p.limit,"sockets":p.sockets.map(|x|x.iter().map(|s|s.as_json()).collect::<Vec<_>>()),"choices":s.page(p.choices.into_iter().filter(|x|x.name.to_lowercase().contains(&q.to_lowercase())).map(|x|json!({"id":format!("Metadata/Items/SoulCores/{}",x.id),"name":x.name,"lines":x.lines,"bonded":x.bonded,"required_level":x.required_level,"existing_only":x.existing_only})).collect())})
             }
             None => unavailable("This native slot has no ordinary socket editor"),
         },
