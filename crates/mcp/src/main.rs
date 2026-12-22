@@ -1,3 +1,8 @@
+#![recursion_limit = "256"]
+mod actual_reads;
+mod backup_tools;
+mod craft_tools;
+mod filter_tools;
 mod gear_reads;
 mod http;
 mod patch_read;
@@ -111,6 +116,8 @@ struct Server {
     builds_db: Option<PathBuf>,
     auto_approve: bool,
     client: String,
+    filter_upload: filter_tools::Upload,
+    backup_upload: backup_tools::Upload,
 }
 fn err(id: Value, code: i64, message: &str) -> Value {
     json!({"jsonrpc":"2.0","id":id,"error":{"code":code,"message":message}})
@@ -162,16 +169,22 @@ fn tools(
     fn op_schema() -> Value {
         json!({"type":"array","maxItems":64,"items":{"type":"object",
             "properties":{
-                "op":{"type":"string","enum":["equip","allocate_passive","set_level","set_budget","clear_equipment"]},
+                "op":{"type":"string","enum":builds::proposals::operation_names()},
                 "slot":{"type":"string","description":"mainHand, offHand, helmet, body, gloves, boots, belt, amulet, ringLeft, ringRight, lifeFlask, manaFlask, charm1, charm2, charm3"},
                 "item_id":{"type":"string","description":"Exact catalog item ID (catalog_lookup, mode id or name)."},
                 "node_id":{"type":"string","description":"Node ID from the pinned tree."},
-                "level":{"type":"integer","minimum":1,"maximum":100},
-                "points":{"type":"integer","minimum":0,"maximum":999}},
+                "level":{"type":["integer","null"],"minimum":1,"maximum":100},
+                "points":{"type":"integer","minimum":0,"maximum":999},
+                "source":{"enum":["planned","in_game"]},"weapon_set":{"enum":[1,2]},
+                "group":{"type":"integer","minimum":0},"socket":{"type":["integer","null"],"minimum":0},
+                "gem_id":{"type":["string","null"]},"support_id":{"type":["string","null"]},"monster_id":{"type":["string","null"]},
+                "count":{"type":["integer","null"]},"sockets":{"type":["array","null"]},"document":{"type":"object"},
+                "variant":{"type":"integer"},"modifier":{"type":"string"},"value":{},"name":{"type":"string"},
+                "scope":{"type":"string"},"attribute":{"type":["string","null"]},"choice":{"type":"string"},"reward_id":{"type":"string"},"choice_id":{"type":"string"},"marked":{"type":"boolean"},"path":{"type":"array"},"nodes":{"type":"array"},"set":{"type":"integer"},"shared_pool":{"type":"integer"},"per_set_cap":{"type":"integer"},"from":{"type":"string"},"effect_id":{"type":["integer","null"]},"state":{"type":"string"},"jewel":{"type":"object"},"state_sha":{"type":"string"},"backup":{"type":"object"},"backup_id":{"type":"string"},"field":{"type":"integer"},"displayed_level":{"type":"integer","minimum":1,"maximum":100}},
             "required":["op"],"additionalProperties":false}})
     }
     fn expected_schema() -> Value {
-        json!({"type":"object","properties":{"workspace_rev":{"type":"integer","minimum":0},"route_rev":{"type":"integer","minimum":0}},"required":["workspace_rev","route_rev"],"additionalProperties":false})
+        json!({"type":"object","properties":{"workspace_rev":{"type":"integer","minimum":0},"route_rev":{"type":"integer","minimum":0},"snapshot_sha":{"type":"string"},"campaign_rev":{"type":"integer","minimum":0},"worksheet_rev":{"type":"integer","minimum":0},"metadata_sha":{"type":"string"},"capture_sha":{"type":"string"}},"required":["workspace_rev","route_rev"],"additionalProperties":false})
     }
     let mut list = vec![
         tool(
@@ -205,6 +218,9 @@ fn tools(
                 "value":{"type":"string","minLength":1,"maxLength":160},
                 "limit":{"type":"integer","minimum":1,"maximum":10,"default":5}}),json!(["module","mode","value"])));
     }
+    if lookup {
+        list.extend(craft_tools::tools());
+    }
     if builds {
         let ops = op_schema();
         let expected = expected_schema();
@@ -234,7 +250,7 @@ fn tools(
                 "copy_source":{"type":"boolean"},
                 "budget":{"type":"integer","minimum":0,"maximum":999},
                 "ops":ops,"note":note}),
-            json!(["name","class","ops"]), false));
+            json!(["ops"]), false));
         list.push(tool_annotated("propose_build_edits",
             "Submit edit operations for an existing build, pinned to the revisions get_build reports. The owner approves or rejects it in the app — unless auto-approval is enabled in the MCP settings, which applies validated proposals immediately.",
             json!({"build_id":{"type":"integer","minimum":0},
@@ -243,15 +259,20 @@ fn tools(
         list.push(tool("get_proposal",
             "Read a proposal's status (pending, approved, rejected, applied, failed) and the recorded owner decision.",
             json!({"proposal_id":{"type":"string","minLength":1,"maxLength":96}}), json!(["proposal_id"])));
+        list.push(tool("get_native_backup","Read one bounded native backup chunk pinned to the exact saved build lifecycle SHA. No filesystem path.",json!({"build_id":{"type":"integer"},"lifecycle_sha":{"type":"string"},"offset":{"type":"integer","minimum":0}}),json!(["build_id","lifecycle_sha"])));
+        list.push(tool_annotated("stage_native_backup","Stage native backup JSON in ordered UTF-8 chunks of at most 2048 bytes. No saved build writes; use upload_id in import_native_backup proposal.",json!({"upload_id":{"type":"string"},"offset":{"type":"integer","minimum":0},"chunk":{"type":"string","maxLength":2048},"complete":{"type":"boolean"}}),json!(["offset","chunk","complete"]),false));
+        list.push(tool("get_filter", "Read a bounded UTF-8 chunk and rule headers of the explicitly granted managed filter. Return expected pin for subsequent pages and edits.",
+            json!({"target":filter_tools::target(),"expected":filter_tools::expected(),"offset":{"type":"integer","minimum":0},"rule_offset":{"type":"integer","minimum":0}}),json!(["target"])));
+        list.push(tool_annotated("stage_filter_text","Stage UTF-8 replacement text in 2048-byte ordered chunks, pinned to the current grant and revision. No copy edits or filesystem writes.",
+            json!({"target":filter_tools::target(),"expected":filter_tools::expected(),"upload_id":{"type":"string"},"offset":{"type":"integer","minimum":0},"chunk":{"type":"string","maxLength":2048},"complete":{"type":"boolean"}}),json!(["target","expected","offset","chunk","complete"]),false));
+        list.push(tool("simulate_filter","Preview the granted filter's ordered visibility decision using the native conservative matcher.",
+            json!({"target":filter_tools::target(),"expected":filter_tools::expected(),"item":filter_tools::simulate_item()}),json!(["target","expected","item"])));
         list.push(tool("validate_filter",
-            "Dry-run text or rule operations against the explicitly granted managed-filter copy. No paths or writes.",
-            json!({"target":{"type":"string","const":"managed-filter"},"text":{"type":"string"},"ops":{"type":"array","maxItems":64,"items":{"type":"object"}}}), json!(["target"])));
+            "Dry-run replacement text, staged upload or sequential rule operations against pinned managed-filter bytes. All rule addresses are one-based header lines in the current intermediate document.",
+            json!({"target":filter_tools::target(),"expected":filter_tools::expected(),"text":{"type":"string"},"upload_id":{"type":"string"},"ops":filter_tools::ops()}),json!(["target","expected"])));
         list.push(tool_annotated("propose_filter",
-            "Propose replacement text or rule operations for the owner-granted managed-filter handle. Only explicit owner approval applies a filter; export remains manual.",
-            json!({"target":{"type":"string","const":"managed-filter"},"text":{"type":"string"},
-                "agent_note":{"type":"string","maxLength":500},
-                "ops":{"type":"array","maxItems":64,"items":{"type":"object"}}}),
-            json!(["target"]), false));
+            "Propose replacement text, staged upload or sequential rule operations. Explicit owner approval applies only the managed copy; export is manual.",
+            json!({"target":filter_tools::target(),"expected":filter_tools::expected(),"text":{"type":"string"},"upload_id":{"type":"string"},"agent_note":{"type":"string","maxLength":500},"ops":filter_tools::ops()}),json!(["target","expected"]),false));
         list.push(tool(
             "get_filter_proposal",
             "Read a filter proposal's status, target, recorded validation and the owner decision.",
@@ -260,6 +281,11 @@ fn tools(
         ));
     }
     if saved {
+        list.push(tool("explain_saved_stat","Explain one actual saved source/set stat with exact metadata pin and native evidence scope; snapshot section evidence is explicitly labeled.",actual_reads::explain_schema(),json!(["build_id","source","weapon_set","stat","expected"])));
+        list.push(tool("compare_saved_builds","Native comparison of two exact source/set scopes or both complete planned builds. Supply metadata pins for each side.",actual_reads::compare_schema(),json!(["from","to","section"])));
+        list.push(tool("get_build_state","Read native saved build source/set with exact immutable read pins, bounded equipment, skills, passive/campaign, regex and compatibility pages. Start with metadata.", actual_reads::state_schema(), json!(["build_id","source","weapon_set","section"])));
+        list.push(tool("preview_build_calculations","Replay a validated proposal in a disposable native store and compare exact before/after calculation sections without submitting or modifying any saved build.",json!({"proposal":{"type":"object"},"source":{"enum":["planned","in_game"]},"weapon_set":{"enum":["I","II"]},"section":{"type":"string"},"offset":{"type":"integer","minimum":0},"limit":{"type":"integer","minimum":1,"maximum":10}}),json!(["proposal","source","weapon_set","section"])));
+        list.push(tool("calculate_saved_build","Native calculation for exact saved source and set. Supply expected pins from get_build_state metadata. No inferred whole-build DPS.",actual_reads::calc_schema(),json!(["build_id","source","weapon_set","section","expected"])));
         list.push(tool("calculate_build",
             "Calculate one bounded section of the verified saved workspace sheet for explicit set I/II and revision pins. No whole-build DPS.",
             saved_reads::schema(false), json!(["build_id","weapon_set","expected","section"])));
@@ -485,6 +511,16 @@ impl Server {
                             Err(()) => tool_error("Local catalog lookup failed."),
                         }
                     }
+                    Some(name) if craft_tools::handles(name) && self.catalog.is_some() => {
+                        let Some(catalog) = self.catalog.as_ref() else {
+                            return Some(err(id, -32602, "Missing verified catalog."));
+                        };
+                        let release = &catalog.1;
+                        match craft_tools::call(name, &a, release) {
+                            Ok(v) => tool_result(v),
+                            Err(e) => tool_error(&e),
+                        }
+                    }
                     Some("get_patch_diff") if self.patch_baseline.is_some() => {
                         if !only(&a, &["from_snapshot", "to_snapshot"]) {
                             return Some(err(
@@ -602,53 +638,50 @@ impl Server {
                             Err(e) => tool_error(&e),
                         }
                     }
-                    Some("validate_filter") if self.builds_ready() => {
-                        if !only(&a, &["target", "text", "ops"]) {
-                            return Some(err(
-                                id,
-                                -32602,
-                                "validate_filter accepts only: target, text, ops.",
-                            ));
-                        }
-                        let mut spec = a.clone();
-                        spec.insert("schema".into(), json!(builds::filter_proposals::SCHEMA));
-                        spec.insert("kind".into(), json!("filter"));
-                        match self.open_read_store().and_then(|store| {
-                            builds::filter_proposals::validate_managed_filter(
-                                &store,
-                                &Value::Object(spec),
-                            )
-                        }) {
-                            Ok(value) => tool_result(value),
+                    Some("stage_native_backup") if self.builds_ready() => {
+                        match self.stage_native_backup(&a) {
+                            Ok(v) => tool_result(v),
                             Err(e) => tool_error(&e),
                         }
                     }
-                    Some("propose_filter") if self.builds_ready() => {
-                        if !only(&a, &["target", "text", "agent_note", "ops"]) {
-                            return Some(err(
-                                id,
-                                -32602,
-                                "propose_filter accepts only: target, text, agent_note.",
-                            ));
+                    Some("get_native_backup") if self.builds_ready() => {
+                        match self.get_native_backup(&a) {
+                            Ok(v) => tool_result(v),
+                            Err(e) => tool_error(&e),
                         }
-                        let dir =
-                            builds::filter_proposals::inbox_dir(self.builds_db.as_ref().unwrap());
-                        // The tool stamps the protocol fields; clients send
-                        // target/text/agent_note only (matching the input
-                        // schema registered above).
-                        let mut spec = a.clone();
-                        spec.insert("schema".into(), json!(builds::filter_proposals::SCHEMA));
-                        spec.insert("kind".into(), json!("filter"));
-                        match self.open_read_store().and_then(|store| {
-                            builds::filter_proposals::submit_filter(
-                                &store,
-                                &dir,
-                                &Value::Object(spec),
-                                &self.client,
-                            )
-                        }) {
-                            Ok(doc) => tool_result(json!({"proposal": doc,
-                                "next": "The owner sees this proposal under Builds · Proposals and approves or rejects it in the app. Approval updates only the managed copy. Export remains manual."})),
+                    }
+                    Some("get_filter") if self.builds_ready() => match self.filter_read(&a) {
+                        Ok(v) => tool_result(v),
+                        Err(e) => tool_error(&e),
+                    },
+                    Some("stage_filter_text") if self.builds_ready() => match self.stage_filter(&a)
+                    {
+                        Ok(v) => tool_result(v),
+                        Err(e) => tool_error(&e),
+                    },
+                    Some("simulate_filter") if self.builds_ready() => {
+                        match self.filter_simulate(&a) {
+                            Ok(v) => tool_result(v),
+                            Err(e) => tool_error(&e),
+                        }
+                    }
+                    Some("validate_filter" | "propose_filter") if self.builds_ready() => {
+                        let submit = p["name"] == "propose_filter";
+                        if !only(
+                            &a,
+                            &[
+                                "target",
+                                "expected",
+                                "text",
+                                "ops",
+                                "upload_id",
+                                "agent_note",
+                            ],
+                        ) {
+                            return Some(err(id, -32602, "Unknown filter edit field."));
+                        }
+                        match self.filter_edit(&a, submit) {
+                            Ok(v) => tool_result(v),
                             Err(e) => tool_error(&e),
                         }
                     }
@@ -674,6 +707,43 @@ impl Server {
                                 "Proposal \"{}\" does not exist.",
                                 a.get("proposal_id").and_then(Value::as_str).unwrap_or("")
                             )),
+                            Err(e) => tool_error(&e),
+                        }
+                    }
+                    Some("preview_build_calculations") if self.saved_reads_ready() => {
+                        match self.preview_calculations(&a) {
+                            Ok(v) => tool_result(v),
+                            Err(e) => tool_error(&e),
+                        }
+                    }
+                    Some("explain_saved_stat") if self.saved_reads_ready() => {
+                        match self.open_read_store().and_then(|store| {
+                            actual_reads::explain(&store, self.release_path(), &a)
+                        }) {
+                            Ok(v) => tool_result(v),
+                            Err(e) => tool_error(&e),
+                        }
+                    }
+                    Some("compare_saved_builds") if self.saved_reads_ready() => {
+                        match self.open_read_store().and_then(|store| {
+                            actual_reads::compare(&store, self.release_path(), &a)
+                        }) {
+                            Ok(v) => tool_result(v),
+                            Err(e) => tool_error(&e),
+                        }
+                    }
+                    Some(name @ ("get_build_state" | "calculate_saved_build"))
+                        if self.saved_reads_ready() =>
+                    {
+                        let outcome = self.open_read_store().and_then(|store| {
+                            if name == "get_build_state" {
+                                actual_reads::state(&store, self.release_path(), &a)
+                            } else {
+                                actual_reads::calculate(&store, self.release_path(), &a)
+                            }
+                        });
+                        match outcome {
+                            Ok(v) => tool_result(v),
                             Err(e) => tool_error(&e),
                         }
                     }
@@ -795,9 +865,8 @@ impl Server {
             })?;
         let mut summary =
             builds::proposals::build_summary(&store, self.release_path(), &build, active)?;
-        summary["expect"] = json!({"workspace_rev": summary["workspace_rev"],
-            "route_rev": summary["route"]["rev"],
-            "hint": "propose_build_edits must pin these exact revisions."});
+        summary["expect"] = builds::proposals::edit_expectation(&store, &build, &summary)
+            .map_err(|e| e.to_string())?;
         if self.saved_reads_ready() {
             summary["calculation_expected"] =
                 saved_reads::pin_for_build(&store, self.release_path(), build_id)?
@@ -805,9 +874,72 @@ impl Server {
         }
         Ok(summary)
     }
+    fn preview_calculations(&self, a: &Map<String, Value>) -> Result<Value, String> {
+        if !only(
+            a,
+            &[
+                "proposal",
+                "source",
+                "weapon_set",
+                "section",
+                "offset",
+                "limit",
+            ],
+        ) {
+            return Err("Unknown preview field.".into());
+        }
+        let input = a
+            .get("proposal")
+            .ok_or("Expected a validate_build proposal object.")?;
+        let input = self.backup_upload.expand(input)?;
+        let spec =
+            builds::proposals::parse_spec("validate_build", &input).map_err(|e| e.to_string())?;
+        let owner = self.open_read_store()?;
+        let release = self.release_path();
+        let (scratch, id) =
+            builds::proposals::preview_store(&owner, release, &spec).map_err(|e| e.to_string())?;
+        let evaluate = |store: &builds::Store, id: i64| -> Result<Value, String> {
+            let mut args = json!({"build_id":id,"source":a.get("source"),"weapon_set":a.get("weapon_set"),"section":"metadata"});
+            let meta = actual_reads::state(
+                store,
+                release,
+                args.as_object().ok_or("Invalid preview scope.")?,
+            )?;
+            args["expected"] = meta["expected"].clone();
+            args["section"] = a
+                .get("section")
+                .cloned()
+                .ok_or("Expected calculation section.")?;
+            args["offset"] = a.get("offset").cloned().unwrap_or(json!(0));
+            args["limit"] = a.get("limit").cloned().unwrap_or(json!(3));
+            if args["limit"].as_u64().is_none_or(|n| n == 0 || n > 10) {
+                return Err("Preview limit must be 1..=10.".into());
+            }
+            actual_reads::calculate(
+                store,
+                release,
+                args.as_object().ok_or("Invalid preview calculation.")?,
+            )
+        };
+        let before = if let Some(source) = spec["build_id"].as_i64() {
+            evaluate(&owner, source)?
+        } else {
+            Value::Null
+        };
+        let after = evaluate(&scratch, id)?;
+        let (errors, _) = builds::proposals::validate(&owner, release, &spec);
+        if !errors.is_empty() {
+            return Err(errors.join(" "));
+        }
+        Ok(
+            json!({"before":before,"after":after,"note":"Disposable native replay; after build ID is temporary, submit the original proposal to make reviewed changes. No owner records changed."}),
+        )
+    }
+
     fn validate_spec(&self, tool: &str, a: &Value) -> Result<Value, String> {
         let store = self.open_store()?;
-        let spec = builds::proposals::parse_spec(tool, a).map_err(|e| e.to_string())?;
+        let expanded = self.backup_upload.expand(a)?;
+        let spec = builds::proposals::parse_spec(tool, &expanded).map_err(|e| e.to_string())?;
         let (errors, warnings) = builds::proposals::validate(&store, self.release_path(), &spec);
         Ok(
             json!({"valid": errors.is_empty(), "errors": errors, "warnings": warnings,
@@ -816,7 +948,8 @@ impl Server {
     }
     fn submit_spec(&self, tool: &str, a: &Value) -> Result<Value, String> {
         let store = self.open_store()?;
-        let spec = builds::proposals::parse_spec(tool, a).map_err(|e| e.to_string())?;
+        let expanded = self.backup_upload.expand(a)?;
+        let spec = builds::proposals::parse_spec(tool, &expanded).map_err(|e| e.to_string())?;
         let doc = builds::proposals::submit(
             &store,
             self.builds_db.as_ref().unwrap(),
@@ -825,8 +958,8 @@ impl Server {
             &self.client,
         )
         .map_err(|e| e.to_string())?;
-        if !self.auto_approve {
-            return Ok(json!({"proposal": doc,
+        if !self.auto_approve || builds::proposals::requires_explicit_approval(&doc) {
+            return Ok(json!({"proposal": backup_tools::summary(&doc),
                 "next": "The owner sees this proposal under Builds · Proposals and approves or rejects it in the app. Nothing changes until then; get_proposal reports the outcome."}));
         }
         // Trusted-agent mode: the owner enabled auto-approval in the MCP
@@ -865,6 +998,7 @@ impl Server {
         let dir = builds::proposals::inbox_dir(self.builds_db.as_ref().unwrap());
         builds::proposals::get_with_receipt(&self.open_store()?, &dir, pid)
             .map_err(|e| e.to_string())?
+            .map(|doc| backup_tools::summary(&doc))
             .ok_or_else(|| format!("Proposal \"{pid}\" does not exist."))
     }
 }

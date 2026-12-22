@@ -631,7 +631,7 @@ pub(crate) fn typed_basic_hit_with_inputs(
             return Err("Duplicate active minion equipment slot");
         }
         let name = item["name"].as_str().unwrap_or("Equipped item");
-        for field in ["fixed_implicit_stats", "craft_stats"] {
+        for field in ["fixed_implicit_stats", "craft_stats", "socket_stats"] {
             if field == "craft_stats" && item["craft_exact"] != true {
                 continue;
             }

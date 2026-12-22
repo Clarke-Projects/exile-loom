@@ -60,11 +60,26 @@ impl Endpoint {
         }
         if settings.catalog {
             a.extend(["--release".into(), self.catalog.as_os_str().to_owned()]);
+            // Operator-owned pinned release directory only. Never accept a
+            // patch path from a client or silently use the same snapshot twice.
+            if (catalog::verify_supported_100c(&self.catalog).is_ok()
+                || catalog::verify_supported_100c_v3(&self.catalog).is_ok())
+                && let Some(parent) = self.catalog.parent()
+            {
+                let baseline = parent.join(catalog::DATASET);
+                if baseline != self.catalog && catalog::verify_base(&baseline).is_ok() {
+                    a.extend(["--patch-baseline".into(), baseline.into_os_string()]);
+                }
+            }
+
             // The proposal tools validate against the pinned tree and the
             // owner's local build store; both live behind the same catalog
             // gate. Without --builds-db the child keeps its old surface.
             if let Some(db) = builds::path() {
                 a.extend(["--builds-db".into(), db.as_os_str().to_owned()]);
+                if settings.calculations {
+                    a.push("--with-saved-calculations".into());
+                }
             }
         }
         if settings.auto_approve {
@@ -91,7 +106,23 @@ impl Tool {
         match self.name.as_str() {
             "planned_profile" => "Core",
             "catalog_lookup" => "Catalog",
-            "planned_calculations" => "Calculations",
+            "planned_calculations"
+            | "calculate_build"
+            | "explain_stat"
+            | "compare_gear"
+            | "calculate_saved_build"
+            | "explain_saved_stat"
+            | "preview_build_calculations"
+            | "compare_saved_builds" => "Calculations",
+            name if name.starts_with("craft_") => "Crafting",
+            name if name.contains("filter") => "Loot Filters",
+            name if name.contains("build")
+                || name.contains("proposal")
+                || name.contains("backup") =>
+            {
+                "Builds"
+            }
+            name if name.contains("passive") => "Passive Tree",
             _ => "Other",
         }
     }
@@ -257,7 +288,7 @@ impl Service {
                             }
                             self.phase = Phase::Running;
                             self.detail = format!(
-                                "Connected · server v{version} · protocol {protocol} · {} read-only tools.",
+                                "Connected · server v{version} · protocol {protocol} · {} available tools (build and filter changes follow review settings).",
                                 tools.len()
                             );
                             self.tools = tools;
@@ -322,8 +353,8 @@ fn post(port: u16, msg: &Value, extra: &[(&str, &str)]) -> Result<(u16, String, 
             break;
         }
         reply.extend_from_slice(&buf[..n]);
-        if reply.len() > 32 * 1024 {
-            return Err("HTTP check response exceeded 32 KiB.".into());
+        if reply.len() > 136 * 1024 {
+            return Err("HTTP check response exceeded the bounded tool-list limit.".into());
         }
     }
     let cut = reply
@@ -386,7 +417,7 @@ fn check(port: u16) -> Result<Probe, String> {
     let tools = value["result"]["tools"]
         .as_array()
         .ok_or("No reported tools.")?;
-    if value["id"] != 2 || tools.len() > 32 {
+    if value["id"] != 2 || tools.len() > 64 {
         return Err("Invalid tools list.".into());
     }
     let tools = tools
@@ -405,7 +436,11 @@ fn check(port: u16) -> Result<Probe, String> {
                 // still refused.
                 if !matches!(
                     name,
-                    "propose_build" | "propose_build_edits" | "propose_filter"
+                    "propose_build"
+                        | "propose_build_edits"
+                        | "propose_filter"
+                        | "stage_filter_text"
+                        | "stage_native_backup"
                 ) {
                     return Err("Unexpected write-enabled tool.".into());
                 }

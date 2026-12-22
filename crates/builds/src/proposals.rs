@@ -23,27 +23,37 @@ use std::{
 
 use serde_json::{Map, Value, json};
 
-use crate::{Result, Store, drafts};
+use crate::{
+    Build, Result, Store, drafts, proposal_campaign, proposal_jewel, proposal_route,
+    proposal_workspace,
+};
+use crate::{captured_gems, proposal_lifecycle};
 use catalog::{self, Module};
 use loadout::Slot;
-use passives::{RouteGraph, RouteState};
+#[cfg(test)]
+use passives::RouteGraph;
+use passives::RouteState;
+use sha2::{Digest, Sha256};
 
 pub const SCHEMA: &str = "exile-loom-build-proposal-v1";
 pub const KINDS: [&str; 2] = ["new_build", "edit_build"];
 /// The v1 operation vocabulary. Gem-socket and crafting operations are
 /// deliberately absent: gem editing is owned elsewhere and will be routed
 /// through its own API in a later version instead of being duplicated here.
-pub const OPS: [&str; 5] = [
-    "equip",
-    "allocate_passive",
-    "set_level",
-    "set_budget",
-    "clear_equipment",
-];
+pub fn operation_names() -> Vec<&'static str> {
+    proposal_workspace::OPS
+        .iter()
+        .chain(proposal_route::OPS)
+        .chain(proposal_campaign::OPS)
+        .chain(proposal_jewel::OPS)
+        .chain(proposal_lifecycle::OPS)
+        .chain(captured_gems::OPS)
+        .copied()
+        .chain(["rename_build", "select_build", "import_native_backup"])
+        .collect()
+}
 const MAX_OPS: usize = 64;
 const MAX_NOTE: usize = 2_000;
-const MAX_ITEM_ID: usize = 256;
-const MAX_NODE_ID: usize = 64;
 const MAX_NAME: usize = 64;
 const MAX_CLIENT: usize = 128;
 const MAX_BUDGET: u16 = 999;
@@ -94,6 +104,7 @@ fn now_iso() -> String {
 
 /// The slot vocabulary of the rule/tool layers: the exact keys the loadout
 /// draft serialises. Kept in sync by `slot_keys_roundtrips_every_slot`.
+#[cfg(test)]
 fn slot_of(key: &str) -> Option<Slot> {
     Some(match key {
         "mainHand" => Slot::MainHand,
@@ -195,6 +206,33 @@ pub fn parse_spec(tool: &str, a: &Value) -> Result<Value> {
         other => return Err(format!("Unknown proposal tool \"{other}\".").into()),
     };
     let mut spec = json!({"schema": SCHEMA, "kind": kind});
+    let raw_ops = ops_field(a)?;
+    if kind == "new_build" && raw_ops.len() == 1 && raw_ops[0]["op"] == "import_native_backup" {
+        let op = proposal_lifecycle::parse_import(&raw_ops[0])?;
+        let profile = &op["backup"]["profile"];
+        for k in ["name", "class", "ascendancy"] {
+            if let Some(v) = a.get(k)
+                && v != &profile[k]
+            {
+                return Err(format!("Import {k} must match the backup.").into());
+            }
+        }
+        if a.contains_key("copy_source")
+            || a.contains_key("budget")
+            || a.contains_key("expected")
+            || a.contains_key("build_id")
+        {
+            return Err(
+                "Import accepts only backup content and optional matching profile labels.".into(),
+            );
+        }
+        spec["build"] = json!({"name":profile["name"],"class":profile["class"],"ascendancy":profile["ascendancy"]});
+        spec["ops"] = json!([op]);
+        if let Some(note) = note_field(a)? {
+            spec["note"] = json!(note);
+        }
+        return Ok(spec);
+    }
     match kind {
         "new_build" => {
             let name = str_field(a, "name", MAX_NAME)
@@ -238,7 +276,16 @@ pub fn parse_spec(tool: &str, a: &Value) -> Result<Value> {
                 .and_then(Value::as_object)
                 .ok_or("\"expected\" is required: {\"workspace_rev\": n, \"route_rev\": n}.")?;
             for key in expected.keys() {
-                if key != "workspace_rev" && key != "route_rev" {
+                if !matches!(
+                    key.as_str(),
+                    "workspace_rev"
+                        | "route_rev"
+                        | "snapshot_sha"
+                        | "campaign_rev"
+                        | "worksheet_rev"
+                        | "metadata_sha"
+                        | "capture_sha"
+                ) {
                     return Err(format!(
                         "Unknown field \"expected.{key}\"; expected carries workspace_rev and route_rev."
                     )
@@ -257,6 +304,20 @@ pub fn parse_spec(tool: &str, a: &Value) -> Result<Value> {
             spec["build_id"] = json!(build_id);
             spec["expected"] = json!({"workspace_rev": rev("workspace_rev")?,
                 "route_rev": rev("route_rev")?});
+            for k in ["campaign_rev", "worksheet_rev"] {
+                if expected.contains_key(k) {
+                    spec["expected"][k] = json!(rev(k)?);
+                }
+            }
+            for k in ["snapshot_sha", "metadata_sha", "capture_sha"] {
+                if let Some(v) = expected.get(k) {
+                    let hash = v
+                        .as_str()
+                        .filter(|s| s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit()))
+                        .ok_or("Expected a 64-digit revision SHA256.")?;
+                    spec["expected"][k] = json!(hash);
+                }
+            }
         }
     }
     let mut ops = Vec::new();
@@ -271,338 +332,477 @@ pub fn parse_spec(tool: &str, a: &Value) -> Result<Value> {
 }
 
 fn parse_op(op: &Value) -> Result<Value> {
-    let Some(op) = op.as_object() else {
-        return Err("Every operation must be a JSON object.".into());
-    };
-    let name = str_field(op, "op", 32)
-        .ok_or("Every operation needs an \"op\" name.")?
-        .to_owned();
-    if !OPS.contains(&name.as_str()) {
-        return Err(format!(
-            "Unknown operation \"{name}\"; v1 supports {}.",
-            OPS.join(", ")
-        )
-        .into());
+    if captured_gems::is_operation(op) {
+        return captured_gems::parse(op);
     }
-    let allowed: &[&str] = match name.as_str() {
-        "equip" => &["op", "slot", "item_id"],
-        "allocate_passive" => &["op", "node_id"],
-        "set_level" => &["op", "level"],
-        "set_budget" => &["op", "points"],
-        "clear_equipment" => &["op", "slot"],
-        _ => &[],
-    };
-    for key in op.keys() {
-        if !allowed.contains(&key.as_str()) {
-            return Err(format!(
-                "Unknown field \"{key}\" on operation \"{name}\"; it accepts {}.",
-                allowed.join(", ")
-            )
-            .into());
-        }
+    if proposal_workspace::is_operation(op) {
+        return proposal_workspace::parse(op);
     }
-    Ok(match name.as_str() {
-        "equip" => {
-            let slot = str_field(op, "slot", 16)
-                .and_then(slot_of)
-                .ok_or("\"equip\" needs a \"slot\" from the slot vocabulary.")?;
-            let item_id = str_field(op, "item_id", MAX_ITEM_ID).ok_or(
-                "\"equip\" needs an \"item_id\" — the exact catalog ID (catalog_lookup, mode \"id\" or \"name\" finds it).",
-            )?;
-            json!({"op": "equip", "slot": slot.key(), "item_id": item_id})
-        }
-        "allocate_passive" => {
-            let node_id = str_field(op, "node_id", MAX_NODE_ID)
-                .ok_or("\"allocate_passive\" needs a \"node_id\" from the pinned tree.")?;
-            json!({"op": "allocate_passive", "node_id": node_id})
-        }
-        "set_level" => {
-            let level = op
-                .get("level")
-                .and_then(Value::as_u64)
-                .and_then(|n| u8::try_from(n).ok())
-                .filter(|n| (1..=100).contains(n))
-                .ok_or("\"set_level\" needs an integer \"level\" in 1..=100.")?;
-            json!({"op": "set_level", "level": level})
-        }
-        "set_budget" => {
-            let points = op
-                .get("points")
-                .and_then(Value::as_u64)
-                .and_then(|n| u16::try_from(n).ok())
-                .filter(|n| *n <= MAX_BUDGET)
-                .ok_or("\"set_budget\" needs an integer \"points\" in 0..=999 (the planning point budget).")?;
-            json!({"op": "set_budget", "points": points})
-        }
-        _ => {
-            let slot = match op.get("slot") {
-                None | Some(Value::Null) => None,
-                Some(v) => {
-                    let key = bounded_str(v, 16)
-                        .ok_or("\"clear_equipment\" slot must be a known slot key.")?;
-                    Some(slot_of(key).ok_or_else(|| format!("Unknown slot \"{key}\"."))?)
-                }
-            };
-            match slot {
-                Some(s) => json!({"op": "clear_equipment", "slot": s.key()}),
-                None => json!({"op": "clear_equipment"}),
-            }
-        }
-    })
-}
-
-fn workspace_op(op: &Value) -> bool {
-    matches!(
-        op["op"].as_str(),
-        Some("equip" | "set_level" | "clear_equipment")
-    )
-}
-
-fn replay_workspace(
-    op: &Value,
-    ws: &mut drafts::Workspace,
-    cat: &drafts::Catalog<'_>,
-) -> Result<()> {
-    match op["op"].as_str() {
-        Some("equip") => {
-            let key = op["slot"].as_str().ok_or("Equipment slot is required.")?;
-            let slot = slot_of(key).ok_or_else(|| format!("Unknown slot \"{key}\"."))?;
-            let item = op["item_id"].as_str().ok_or("Exact item ID is required.")?;
-            ws.equip_base(slot, Some(item), cat)
-                .map_err(|e| format!("Item \"{item}\" does not fit slot \"{key}\": {e}.").into())
-        }
-        Some("clear_equipment") => {
-            if let Some(key) = op["slot"].as_str() {
-                let slot = slot_of(key).ok_or_else(|| format!("Unknown slot \"{key}\"."))?;
-                ws.equip_base(slot, None, cat)?;
-            } else {
-                for slot in Slot::ALL {
-                    ws.equip_base(slot, None, cat)?;
-                }
-            }
-            Ok(())
-        }
-        Some("set_level") => {
-            let level = op["level"]
-                .as_u64()
-                .and_then(|n| u8::try_from(n).ok())
-                .filter(|n| (1..=100).contains(n))
-                .ok_or("Level must be an integer in 1..=100.")?;
-            ws.level = Some(level);
-            Ok(())
-        }
-        _ => Err("Unknown workspace operation.".into()),
+    if proposal_route::is_operation(op) {
+        return proposal_route::parse(op);
     }
-}
-
-/// Validate a canonical spec against the store, the pinned catalog and the
-/// pinned tree. Pure: nothing is written. Errors refuse the proposal;
-/// warnings are informational (shown to the owner at approval time).
-pub fn validate(store: &Store, release: &Path, spec: &Value) -> (Vec<String>, Vec<String>) {
-    let mut errors = Vec::new();
-    let mut warnings = Vec::new();
-    if spec.get("schema").and_then(Value::as_str) != Some(SCHEMA) {
-        errors.push(format!("Unknown proposal schema; expected {SCHEMA}."));
-        return (errors, warnings);
+    if proposal_campaign::is_operation(op) {
+        return proposal_campaign::parse(op);
     }
-    if let Some(dataset) = spec.get("dataset").and_then(Value::as_str)
-        && dataset != catalog::DATASET
-    {
-        errors.push(format!(
-            "This proposal was written for dataset \"{dataset}\"; the installed pinned dataset is \"{}\".",
-            catalog::DATASET
-        ));
+    if proposal_jewel::is_operation(op) {
+        return proposal_jewel::parse(op);
     }
-    if let Some(release_name) = spec.get("release").and_then(Value::as_str) {
-        let current = release
-            .file_name()
-            .map(|n| n.to_string_lossy().to_string())
-            .unwrap_or_default();
-        if release_name != current {
-            errors.push(format!(
-                "This proposal was written for catalog release \"{release_name}\"; the active release is \"{current}\"."
-            ));
-        }
+    if proposal_lifecycle::is_operation(op) {
+        return proposal_lifecycle::parse(op);
     }
-    let kind = spec.get("kind").and_then(Value::as_str).unwrap_or_default();
-    // Resolve the target build's class/ascendancy and current revisions.
-    let (class, ascendancy, current_ws_rev, current_route_rev, target) = match kind {
-        "new_build" => {
-            let build = &spec["build"];
-            let class = build["class"].as_str().unwrap_or_default().to_owned();
-            let ascendancy = build["ascendancy"].as_str().unwrap_or_default().to_owned();
-            if !crate::CLASSES_BY_NAME.contains_key(class.as_str()) {
-                errors.push(format!(
-                    "Unknown class \"{class}\"; the pinned classes are {}.",
-                    crate::CLASSES_BY_NAME
-                        .keys()
-                        .cloned()
-                        .collect::<Vec<_>>()
-                        .join(", ")
-                ));
-            } else if !ascendancy.is_empty()
-                && !crate::CLASSES_BY_NAME[&class]
-                    .iter()
-                    .any(|a| a == &ascendancy)
-            {
-                errors.push(format!(
-                    "Unknown ascendancy \"{ascendancy}\" for class \"{class}\"."
-                ));
-            }
-            (class, ascendancy, 0, 0, None)
-        }
-        "edit_build" => {
-            let id = spec["build_id"].as_i64().unwrap_or(-1);
-            match store.list().ok().and_then(|l| {
-                l.into_iter()
-                    .find(|b| b.id == id && !b.archived)
-                    .map(|b| (b.class, b.ascendancy))
-            }) {
-                Some((class, asc)) => {
-                    let ws = store.load_workspace(id, release).ok().flatten();
-                    let route = store.load_route(id).ok().flatten();
-                    (
-                        class.clone(),
-                        asc.clone(),
-                        ws.as_ref().map(|(r, _)| *r).unwrap_or(0),
-                        route.as_ref().map(|(r, _)| *r).unwrap_or(0),
-                        Some((id, class.clone(), asc.clone())),
-                    )
-                }
-                None => {
-                    errors.push(format!(
-                        "Build {id} does not exist (or is archived); re-read the build list with list_builds."
-                    ));
-                    (String::new(), String::new(), 0, 0, None)
-                }
-            }
-        }
-        _ => {
-            errors.push(format!("Unknown proposal kind \"{kind}\"."));
-            (String::new(), String::new(), 0, 0, None)
-        }
-    };
-    if kind == "edit_build" && target.is_some() {
-        let expected = &spec["expected"];
-        let want_ws = expected["workspace_rev"].as_i64().unwrap_or(-1);
-        let want_route = expected["route_rev"].as_i64().unwrap_or(-1);
-        if want_ws != current_ws_rev {
-            errors.push(format!(
-                "Workspace revision is {current_ws_rev}, but the proposal expects {want_ws} — the build changed since; re-read it with get_build and re-propose."
-            ));
-        }
-        if want_route != current_route_rev {
-            errors.push(format!(
-                "Route revision is {current_route_rev}, but the proposal expects {want_route} — the tree changed since; re-read it with get_build and re-propose."
-            ));
-        }
+    if op["op"] == "import_native_backup" {
+        return proposal_lifecycle::parse_import(op);
     }
-    // Operation checks, simulated in order so later operations see earlier effects.
-    let tree = catalog::tree(release);
-    let graph = tree.as_ref().ok().and_then(|tree| {
-        RouteGraph::with_ascendancy(tree, &class, &ascendancy)
-            .map_err(|e| e.note().to_owned())
-            .ok()
-    });
-    if !class.is_empty() && tree.is_err() {
-        errors.push(format!(
-            "The pinned tree could not be loaded: {}",
-            tree.as_ref()
-                .err()
-                .map(|e| e.to_string())
-                .unwrap_or_default()
-        ));
-    }
-    let mut state = match kind {
-        "edit_build" => store
-            .load_route(spec["build_id"].as_i64().unwrap_or(-1))
-            .ok()
-            .flatten()
-            .and_then(|(_, v)| RouteState::from_json(&v).ok())
-            .unwrap_or_default(),
-        _ => RouteState {
-            budget: spec["build"]["budget"]
-                .as_u64()
-                .and_then(|n| u16::try_from(n).ok()),
-            ..Default::default()
-        },
-    };
-    let cat = drafts::Catalog::new(release);
-    let ops = spec["ops"].as_array();
-    let mut ws = drafts::Workspace::default();
-    if let Some((id, _, _)) = &target
-        && ops.is_some_and(|ops| ops.iter().any(workspace_op))
-    {
-        match store.load_workspace(*id, release) {
-            Ok(Some((_, working))) => ws = working,
-            Ok(None) => {}
-            Err(e) => errors.push(format!("The current workspace could not be checked: {e}.")),
+    if op["op"] == "rename_build" {
+        if op.as_object().is_none_or(|o| o.len() != 2) {
+            return Err("rename_build requires only op and name.".into());
         }
-    }
-    for op in ops.into_iter().flatten() {
-        if let Err(e) = parse_op(op) {
-            errors.push(e.to_string());
-            continue;
-        }
-        let name = op["op"].as_str().unwrap_or_default();
-        match name {
-            "equip" | "clear_equipment" | "set_level" => {
-                if name == "equip" {
-                    let item_id = op["item_id"].as_str().unwrap_or_default();
-                    if ![Module::Bases, Module::Uniques].iter().any(|m| {
-                        catalog::exact(release, *m, item_id)
-                            .ok()
-                            .flatten()
-                            .is_some()
-                    }) {
-                        errors.push(format!(
-                            "Item \"{item_id}\" is not in the pinned bases/uniques catalog; find the exact ID with catalog_lookup."
-                        ));
-                        continue;
-                    }
-                }
-                if let Err(e) = replay_workspace(op, &mut ws, &cat) {
-                    errors.push(e.to_string());
-                }
-            }
-            "allocate_passive" => {
-                let node_id = op["node_id"].as_str().unwrap_or_default();
-                let Some(graph) = &graph else {
-                    errors.push(format!(
-                        "Passive \"{node_id}\" cannot be validated: the pinned tree or the class graph for \"{class}\" / \"{ascendancy}\" did not load."
-                    ));
-                    continue;
-                };
-                if state.main_budget().is_none() {
-                    errors.push(format!(
-                        "Passive \"{node_id}\": a planning budget is required — a new build has no budget until one is stated (a set_budget operation, or \"budget\" on the proposal). Points are never guessed."
-                    ));
-                    continue;
-                }
-                match graph.toggle(&state, node_id) {
-                    Ok(next) => state = next,
-                    Err(e) => errors.push(format!("Passive \"{node_id}\": {}", e.note())),
-                }
-            }
-            "set_budget" => {
-                if let Some(points) = op["points"].as_u64().and_then(|n| u16::try_from(n).ok()) {
-                    state.budget = Some(points);
-                }
-            }
-            _ => errors.push(format!("Unknown operation \"{name}\".")),
-        }
-    }
-    if kind == "new_build"
-        && spec["ops"]
-            .as_array()
-            .is_some_and(|ops| ops.iter().any(|o| o["op"] == "allocate_passive"))
-        && state.main_budget().is_none()
-    {
-        warnings.push(
-            "Passive allocations on a new build were not budget-validated; state a planning budget (set_budget or \"budget\") if you want the points checked.".into(),
+        return Ok(
+            json!({"op":"rename_build","name":crate::clean_name(op["name"].as_str().ok_or("Missing build name.")?)?}),
         );
     }
-    (errors, warnings)
+    if op["op"] == "select_build" && op.as_object().is_some_and(|o| o.len() == 1) {
+        return Ok(op.clone());
+    }
+    Err(format!(
+        "Unknown operation \"{}\"; supports {}.",
+        op["op"].as_str().unwrap_or("?"),
+        operation_names().join(", ")
+    )
+    .into())
+}
+fn snapshot_sha(build: &Build) -> Result<String> {
+    let payload = if build.id == 0 && build.payload.is_none() {
+        Some(crate::current_plan_payload()?)
+    } else {
+        build.payload.clone()
+    };
+    Ok(format!(
+        "{:x}",
+        Sha256::digest(serde_json::to_vec(&payload)?)
+    ))
+}
+fn metadata_sha(build: &Build) -> String {
+    format!(
+        "{:x}",
+        Sha256::digest(
+            json!([
+                build.name,
+                build.class,
+                build.ascendancy,
+                build.archived,
+                build.snapshot
+            ])
+            .to_string()
+        )
+    )
+}
+pub fn edit_expectation(store: &Store, build: &Build, summary: &Value) -> Result<Value> {
+    let mut result = json!({"workspace_rev":summary["workspace_rev"],"route_rev":summary["route"]["rev"],
+        "campaign_rev":store.load_campaign(build.id)?.map_or(0,|(r,_)|r),
+        "worksheet_rev":store.load_worksheet(build.id)?.map_or(0,|(r,_)|r), "metadata_sha":metadata_sha(build)});
+    if build.snapshot {
+        result["snapshot_sha"] = json!(snapshot_sha(build)?);
+    }
+    if let Ok(capture) = store.capture_edit_draft(build.id) {
+        result["capture_sha"] = json!(capture.revision());
+    }
+    Ok(result)
+}
+struct Candidate {
+    build: Build,
+    workspace: drafts::Workspace,
+    ws_rev: i64,
+    route: RouteState,
+    route_rev: i64,
+    campaign: Value,
+    campaign_rev: i64,
+    payload: Option<Value>,
+    ws_changed: bool,
+    route_changed: bool,
+    campaign_changed: bool,
+    payload_changed: bool,
+    rename: Option<String>,
+    select: bool,
+    capture: Option<captured_gems::CaptureDraft>,
+    capture_sha: Option<String>,
+}
+fn prepare(
+    store: &Store,
+    release: &Path,
+    spec: &Value,
+) -> std::result::Result<Candidate, Vec<String>> {
+    let one = |e: Box<dyn std::error::Error>| vec![e.to_string()];
+    let mut errors = Vec::new();
+    if spec["schema"] != SCHEMA {
+        return Err(vec![format!("Unknown proposal schema; expected {SCHEMA}.")]);
+    }
+    if spec["dataset"]
+        .as_str()
+        .is_some_and(|v| v != catalog::DATASET)
+    {
+        return Err(vec![
+            "Proposal dataset differs from the pinned dataset.".into(),
+        ]);
+    }
+    if spec["release"]
+        .as_str()
+        .is_some_and(|v| release.file_name().and_then(|n| n.to_str()) != Some(v))
+    {
+        return Err(vec![
+            "Proposal catalog release differs from active release.".into(),
+        ]);
+    }
+    let new = spec["kind"] == "new_build";
+    let build = if new {
+        let b = &spec["build"];
+        let class = b["class"].as_str().unwrap_or_default();
+        let asc = b["ascendancy"].as_str().unwrap_or_default();
+        if !crate::CLASSES_BY_NAME.contains_key(class) {
+            return Err(vec![format!("Unknown class \"{class}\".")]);
+        }
+        if !asc.is_empty() && !crate::CLASSES_BY_NAME[class].iter().any(|a| a == asc) {
+            return Err(vec![format!(
+                "Unknown ascendancy \"{asc}\" for class \"{class}\"."
+            )]);
+        }
+        let payload = if b["copy_source"] == true {
+            if class != "Witch" || asc != "Infernalist" {
+                return Err(vec!["Bundled plan copy requires Witch/Infernalist.".into()]);
+            }
+            Some(crate::current_plan_payload().map_err(one)?)
+        } else {
+            None
+        };
+        Build {
+            id: -2,
+            name: crate::clean_name(b["name"].as_str().unwrap_or_default()).map_err(one)?,
+            class: class.into(),
+            ascendancy: asc.into(),
+            snapshot: payload.is_some(),
+            archived: false,
+            payload,
+        }
+    } else if spec["kind"] == "edit_build" {
+        let id = spec["build_id"].as_i64().unwrap_or(-1);
+        store
+            .list()
+            .map_err(one)?
+            .into_iter()
+            .find(|b| b.id == id && !b.archived)
+            .ok_or_else(|| vec![format!("Build {id} does not exist (or is archived).")])?
+    } else {
+        return Err(vec!["Unknown proposal kind.".into()]);
+    };
+    if build.is_reference() {
+        return Err(vec!["Imported reference is read-only.".into()]);
+    }
+    let (ws_rev, workspace) = if new {
+        (0, drafts::Workspace::default())
+    } else {
+        store
+            .load_workspace(build.id, release)
+            .map_err(one)?
+            .unwrap_or_default()
+    };
+    let (route_rev, mut route) = if new && !build.snapshot {
+        (0, RouteState::default())
+    } else if !build.snapshot {
+        match store.load_route(build.id).map_err(one)? {
+            Some((r, v)) => (r, RouteState::from_json(&v).map_err(|e| vec![e])?),
+            None => (0, RouteState::default()),
+        }
+    } else {
+        store
+            .passive_plan(&build, release, &build.model(calc::planned()))
+            .map_err(one)?
+    };
+    if new && let Some(n) = spec["build"]["budget"].as_u64() {
+        route.budget = Some(n as u16);
+    }
+    let (campaign_rev, campaign) = store.load_campaign(build.id).map_err(one)?.map_or_else(
+        || {
+            calc::campaign::empty(&Store::campaign_id(build.id))
+                .map(|v| (0, v))
+                .map_err(|e| vec![e.into()])
+        },
+        Ok,
+    )?;
+    let worksheet_rev = store
+        .load_worksheet(build.id)
+        .map_err(one)?
+        .map_or(0, |(r, _)| r);
+    let ops = spec["ops"]
+        .as_array()
+        .ok_or_else(|| vec!["Missing ops array.".into()])?;
+    if ops.len() > MAX_OPS {
+        return Err(vec!["Too many proposal operations.".into()]);
+    }
+    if !new {
+        let expected = &spec["expected"];
+        if expected["workspace_rev"].as_i64() != Some(ws_rev) {
+            errors.push(format!(
+                "Workspace revision is {ws_rev}, but proposal expects {}; re-read get_build.",
+                expected["workspace_rev"]
+            ));
+        }
+        if expected["route_rev"].as_i64() != Some(route_rev) {
+            errors.push(format!(
+                "Route revision is {route_rev}, but proposal expects {}; re-read get_build.",
+                expected["route_rev"]
+            ));
+        }
+        if build.snapshot
+            && expected["snapshot_sha"].as_str()
+                != Some(snapshot_sha(&build).map_err(one)?.as_str())
+        {
+            errors.push(
+                "Snapshot source changed or snapshot_sha not pinned; re-read get_build.".into(),
+            );
+        }
+        if (build.snapshot || expected.get("worksheet_rev").is_some())
+            && expected["worksheet_rev"].as_i64() != Some(worksheet_rev)
+        {
+            errors.push("Socket worksheet changed or unpinned; re-read get_build.".into());
+        }
+        if (build.snapshot
+            || ops.iter().any(proposal_campaign::is_operation)
+            || expected.get("campaign_rev").is_some())
+            && expected["campaign_rev"].as_i64() != Some(campaign_rev)
+        {
+            errors.push("Campaign ledger changed or unpinned; re-read get_build.".into());
+        }
+        if (expected.get("metadata_sha").is_some() || ops.iter().any(|o| o["op"] == "rename_build"))
+            && expected["metadata_sha"].as_str() != Some(metadata_sha(&build).as_str())
+        {
+            errors.push("Build metadata changed or unpinned; re-read get_build.".into());
+        }
+    }
+    if !errors.is_empty() {
+        return Err(errors);
+    }
+    let capture = if ops.iter().any(captured_gems::is_operation) {
+        let draft = store.capture_edit_draft(build.id).map_err(one)?;
+        if spec["expected"]["capture_sha"].as_str() != Some(draft.revision().as_str()) {
+            return Err(vec![
+                "Captured gem sets changed or capture_sha not pinned; re-read get_build.".into(),
+            ]);
+        }
+        Some(draft)
+    } else {
+        None
+    };
+    let capture_sha = capture.as_ref().map(|d| d.revision());
+    let original_ws = workspace.clone();
+    let original_route = route.clone();
+    let original_campaign = campaign.clone();
+    let original_payload = if build.id == 0 && build.snapshot && build.payload.is_none() {
+        Some(crate::current_plan_payload().map_err(one)?)
+    } else {
+        build.payload.clone()
+    };
+    let mut candidate = Candidate {
+        build,
+        workspace,
+        ws_rev,
+        route,
+        route_rev,
+        campaign,
+        campaign_rev,
+        payload: original_payload.clone(),
+        ws_changed: false,
+        route_changed: false,
+        campaign_changed: false,
+        payload_changed: false,
+        rename: None,
+        select: false,
+        capture,
+        capture_sha,
+    };
+    let tree = if ops.iter().any(proposal_route::is_operation) {
+        Some(
+            catalog::tree_for(
+                release,
+                &candidate.build.class,
+                Some(&candidate.build.ascendancy),
+            )
+            .map_err(|e| vec![e.to_string()])?,
+        )
+    } else {
+        None
+    };
+    for op in ops {
+        let parsed = match parse_op(op) {
+            Ok(v) => v,
+            Err(e) => {
+                errors.push(e.to_string());
+                continue;
+            }
+        };
+        let res = if captured_gems::is_operation(&parsed) {
+            if let Some(draft) = candidate.capture.as_mut() {
+                draft.replay(&parsed)
+            } else {
+                Err("No captured skill record.".into())
+            }
+        } else if proposal_workspace::is_operation(&parsed) {
+            if parsed["op"] == "equip"
+                && ![Module::Bases, Module::Uniques].iter().any(|m| {
+                    catalog::exact(release, *m, parsed["item_id"].as_str().unwrap_or(""))
+                        .ok()
+                        .flatten()
+                        .is_some()
+                })
+            {
+                Err("Item not in the pinned bases/uniques catalog.".into())
+            } else {
+                proposal_workspace::replay(
+                    &parsed,
+                    &candidate.build,
+                    &mut candidate.workspace,
+                    &mut candidate.payload,
+                    release,
+                )
+            }
+        } else if proposal_route::is_operation(&parsed) {
+            if parsed["op"] == "allocate_passive" && candidate.route.main_budget().is_none() {
+                Err("A planning budget is required before allocating.".into())
+            } else if let Some(tree) = tree.as_ref() {
+                proposal_route::replay(
+                    &parsed,
+                    &mut candidate.route,
+                    &mut candidate.workspace,
+                    tree,
+                    &candidate.build.class,
+                    &candidate.build.ascendancy,
+                )
+            } else {
+                Err("Missing pinned route graph.".into())
+            }
+        } else if proposal_campaign::is_operation(&parsed) {
+            proposal_campaign::replay(&parsed, &mut candidate.campaign)
+        } else if proposal_jewel::is_operation(&parsed) {
+            proposal_jewel::replay(
+                &parsed,
+                &mut candidate.workspace,
+                release,
+                &candidate.build.class,
+            )
+        } else if parsed["op"] == "rename_build" {
+            if candidate.build.id == 0 {
+                Err("The bundled build cannot be renamed.".into())
+            } else {
+                candidate.rename = parsed["name"].as_str().map(str::to_owned);
+                Ok(())
+            }
+        } else {
+            candidate.select = true;
+            Ok(())
+        };
+        if let Err(e) = res {
+            errors.push(format!(
+                "{} {}: {e}",
+                parsed["op"].as_str().unwrap_or("operation"),
+                parsed["node_id"].as_str().unwrap_or("")
+            ));
+        }
+    }
+    candidate.ws_changed = candidate.workspace != original_ws;
+    candidate.route_changed = candidate.route.to_json() != original_route.to_json();
+    // Explicit creation budget is a real route state, even absent route ops.
+    if new && spec["build"]["budget"].is_number() {
+        candidate.route_changed = true;
+    }
+    candidate.campaign_changed = candidate.campaign != original_campaign;
+    candidate.payload_changed = candidate.payload != original_payload;
+    if candidate.build.snapshot
+        && candidate.ws_changed
+        && let Err(e) = candidate.workspace.validate_snapshot_equipment()
+    {
+        errors.push(e.to_string());
+    }
+    if let Err(e) = drafts::Workspace::from_json(&candidate.workspace.to_json(), release) {
+        errors.push(e.to_string());
+    }
+    if errors.is_empty() {
+        Ok(candidate)
+    } else {
+        Err(errors)
+    }
+}
+fn exclusive_operation(spec: &Value) -> Result<Option<&Value>> {
+    let ops = spec["ops"].as_array().ok_or("Missing ops array.")?;
+    let count = ops
+        .iter()
+        .filter(|o| proposal_lifecycle::is_operation(o) || o["op"] == "import_native_backup")
+        .count();
+    if count == 0 {
+        return Ok(None);
+    }
+    if ops.len() != 1 {
+        return Err("Lifecycle and backup import operations must be exclusive proposals.".into());
+    }
+    Ok(ops.first())
+}
+fn lifecycle_target(store: &Store, spec: &Value) -> Result<Build> {
+    if spec["kind"] != "edit_build" {
+        return Err("Lifecycle edit requires edit_build.".into());
+    }
+    let id = spec["build_id"].as_i64().ok_or("Missing build ID.")?;
+    store
+        .list()?
+        .into_iter()
+        .find(|b| b.id == id)
+        .ok_or_else(|| "Build not found.".into())
+}
+/// Archive/import are explicitly reviewed even when ordinary build auto-approval is enabled.
+pub fn requires_explicit_approval(spec: &Value) -> bool {
+    spec["ops"].as_array().is_some_and(|ops| {
+        ops.iter().any(|o| {
+            matches!(
+                o["op"].as_str(),
+                Some("archive_build" | "restore_build" | "import_native_backup")
+            )
+        })
+    })
+}
+fn validate_exclusive(store: &Store, release: &Path, spec: &Value, op: &Value) -> Result<()> {
+    if spec["schema"] != SCHEMA
+        || spec["dataset"]
+            .as_str()
+            .is_some_and(|d| d != catalog::DATASET)
+        || spec["release"]
+            .as_str()
+            .is_some_and(|r| release.file_name().and_then(|n| n.to_str()) != Some(r))
+    {
+        return Err("Proposal schema, dataset or release changed.".into());
+    }
+    if op["op"] == "import_native_backup" {
+        if spec["kind"] != "new_build" {
+            return Err("Native import must create a new build.".into());
+        }
+        proposal_lifecycle::preview_import(release, op)?;
+        Ok(())
+    } else {
+        proposal_lifecycle::validate(store, release, &lifecycle_target(store, spec)?, op)
+    }
+}
+/// Validate by replaying the identical candidate that the approved writer uses.
+pub fn validate(store: &Store, release: &Path, spec: &Value) -> (Vec<String>, Vec<String>) {
+    match exclusive_operation(spec) {
+        Ok(Some(op)) => {
+            return match validate_exclusive(store, release, spec, op) {
+                Ok(()) => (vec![], vec![]),
+                Err(e) => (vec![e.to_string()], vec![]),
+            };
+        }
+        Err(e) => return (vec![e.to_string()], vec![]),
+        Ok(None) => {}
+    }
+    match prepare(store, release, spec) {
+        Ok(_) => (vec![], vec![]),
+        Err(e) => (e, vec![]),
+    }
 }
 
 fn write_atomic(dir: &Path, id: &str, doc: &Value) -> Result<()> {
@@ -875,122 +1075,147 @@ fn apply_in_transaction(
     release: &Path,
     doc: &Value,
 ) -> Result<Value> {
-    let (errors, _) = validate(store, release, doc);
-    if !errors.is_empty() {
-        return Err(errors.join(" ").into());
+    if let Some(op) = exclusive_operation(doc)? {
+        validate_exclusive(store, release, doc, op)?;
+        if op["op"] == "import_native_backup" {
+            return store.apply_native_backup_on(tx, release, op);
+        }
+        return proposal_lifecycle::apply(store, tx, release, &lifecycle_target(store, doc)?, op);
     }
-    let kind = doc["kind"].as_str().unwrap_or_default();
-    let cat = drafts::Catalog::new(release);
-    let ws_ops: Vec<_> = doc["ops"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter(|op| workspace_op(op))
-        .collect();
-    let route_ops: Vec<&Value> = doc["ops"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter(|o| {
-            matches!(
-                o["op"].as_str(),
-                Some("allocate_passive") | Some("set_budget")
-            )
-        })
-        .collect();
-    let (build, expected_ws) = if kind == "new_build" {
-        let b = doc["build"].clone();
-        let payload = if b["copy_source"] == true {
-            Some(crate::current_plan_payload()?)
-        } else {
-            None
-        };
-        let build = Store::insert_on(
+    let mut c = prepare(store, release, doc).map_err(|e| e.join(" "))?;
+    let new = doc["kind"] == "new_build";
+    if new {
+        c.build = Store::insert_on(
             tx,
-            b["name"].as_str().unwrap_or_default(),
-            b["class"].as_str().unwrap_or_default(),
-            b["ascendancy"].as_str().unwrap_or_default(),
-            payload,
+            c.rename.as_deref().unwrap_or(&c.build.name),
+            &c.build.class,
+            &c.build.ascendancy,
+            c.payload.clone(),
         )?;
-        (build, 0)
-    } else {
-        let id = doc["build_id"].as_i64().unwrap_or(-1);
-        let build = store
-            .list()?
-            .into_iter()
-            .find(|b| b.id == id && !b.archived)
-            .ok_or("The target build vanished or was archived; the proposal was not applied.")?;
-        (
-            build,
-            doc["expected"]["workspace_rev"].as_i64().unwrap_or(0),
-        )
-    };
-    let mut summary = json!({"build_id": build.id, "build_name": build.name});
-    let ws_pending = if ws_ops.is_empty() {
-        None
-    } else {
-        let mut ws = store
-            .load_workspace(build.id, release)?
-            .map(|(_, w)| w)
-            .unwrap_or_default();
-        for op in ws_ops {
-            replay_workspace(op, &mut ws, &cat)?;
-        }
-        Some(ws)
-    };
-    let mut route_pending = None;
-    if !route_ops.is_empty() {
-        let expected_route = if kind == "new_build" {
-            0
-        } else {
-            doc["expected"]["route_rev"].as_i64().unwrap_or(0)
-        };
-        let mut state = store
-            .load_route(build.id)?
-            .and_then(|(_, v)| RouteState::from_json(&v).ok())
-            .unwrap_or_default();
-        if kind == "new_build" {
-            state.budget = doc["build"]["budget"]
-                .as_u64()
-                .and_then(|n| u16::try_from(n).ok());
-        }
-        let tree = catalog::tree(release)?;
-        let graph = RouteGraph::with_ascendancy(&tree, &build.class, &build.ascendancy)
-            .map_err(|e| e.note().to_owned())?;
-        for op in &route_ops {
-            match op["op"].as_str().unwrap_or_default() {
-                "set_budget" => {
-                    state.budget = op["points"].as_u64().and_then(|n| u16::try_from(n).ok());
-                }
-                "allocate_passive" => {
-                    if state.main_budget().is_none() {
-                        return Err("A planning budget is required for allocations.".into());
-                    }
-                    state = graph
-                        .toggle(&state, op["node_id"].as_str().unwrap_or_default())
-                        .map_err(|e| e.note().to_owned())?;
-                }
-                _ => {}
-            }
-        }
-        route_pending = Some((state.to_json(), expected_route));
     }
-    if ws_pending.is_some() || route_pending.is_some() {
-        let (ws_rev, route_rev) = store.save_build_edit_on(
+    let id = c.build.id;
+    let mut summary = json!({"build_id":id,"build_name":c.rename.as_deref().unwrap_or(&c.build.name),"workspace_rev":c.ws_rev,"route_rev":c.route_rev,"campaign_rev":c.campaign_rev});
+    if c.ws_changed || c.route_changed {
+        let (w, r) = store.save_build_edit_on(
             tx,
-            build.id,
-            ws_pending.as_ref().map(|w| (w, expected_ws)),
-            route_pending.as_ref().map(|(r, e)| (r, *e)),
+            id,
+            c.ws_changed.then_some((&c.workspace, c.ws_rev)),
+            c.route_changed.then_some((&c.route.to_json(), c.route_rev)),
             release,
+            true,
         )?;
-        if let Some(rev) = ws_rev {
+        if let Some(rev) = w {
             summary["workspace_rev"] = json!(rev);
         }
-        if let Some(rev) = route_rev {
+        if let Some(rev) = r {
             summary["route_rev"] = json!(rev);
         }
     }
+    if !new && c.payload_changed {
+        let payload = c.payload.as_ref().ok_or("Missing candidate snapshot.")?;
+        if id == 0 {
+            if let Some(edits) = payload.get(crate::gem_picker::KEY) {
+                tx.execute("INSERT INTO builtin_gem_edits(singleton,payload) VALUES(0,?1) ON CONFLICT(singleton) DO UPDATE SET payload=excluded.payload",[edits.to_string()])?;
+            } else {
+                tx.execute("DELETE FROM builtin_gem_edits WHERE singleton=0", [])?;
+            }
+        } else {
+            let old = c
+                .build
+                .payload
+                .as_ref()
+                .ok_or("Missing original snapshot.")?;
+            if tx.execute(
+                "UPDATE builds SET payload=?1 WHERE id=?2 AND payload=?3 AND archived=0",
+                rusqlite::params![payload.to_string(), id, old.to_string()],
+            )? != 1
+            {
+                return Err("Snapshot changed since review.".into());
+            }
+            if doc["ops"]
+                .as_array()
+                .is_some_and(|ops| ops.iter().any(|o| o["op"] == "set_snapshot_roll"))
+            {
+                tx.execute(
+                    "INSERT INTO gear_history(build_id,payload) VALUES(?1,?2)",
+                    rusqlite::params![id, old.to_string()],
+                )?;
+            }
+            if doc["ops"].as_array().is_some_and(|ops| {
+                ops.iter()
+                    .any(|o| o["op"] != "set_snapshot_roll" && proposal_workspace::is_operation(o))
+            }) {
+                tx.execute(
+                    "INSERT INTO skill_history(build_id,payload) VALUES(?1,?2)",
+                    rusqlite::params![id, old.to_string()],
+                )?;
+            }
+        }
+        summary["snapshot_changed"] = json!(true);
+    }
+    if let (Some(draft), Some(pin)) = (c.capture.as_ref(), c.capture_sha.as_deref()) {
+        summary["capture_sha"] = json!(store.save_capture_edit_on(tx, id, pin, draft)?);
+    }
+    if c.campaign_changed {
+        c.campaign["character_id"] = json!(Store::campaign_id(id));
+        let rev = store.save_campaign_on(tx, &c.build, c.campaign_rev, &c.campaign)?;
+        summary["campaign_rev"] = json!(rev);
+    }
+    if !new
+        && let Some(name) = c.rename
+        && tx.execute(
+            "UPDATE builds SET name=?1 WHERE id=?2 AND archived=0",
+            rusqlite::params![name, id],
+        )? != 1
+    {
+        return Err("Build rename failed.".into());
+    }
+    if c.select {
+        tx.execute("UPDATE preferences SET active=?1 WHERE id=1", [id])?;
+        summary["selected"] = json!(true);
+    }
     Ok(summary)
+}
+
+/// Replay an already validated proposal in an isolated in-memory native store.
+/// The result is calculated through the exact same saved-build path as a real
+/// approval. The actual user's database and proposal inbox are never written.
+pub fn preview_store(store: &Store, release: &Path, spec: &Value) -> Result<(Store, i64)> {
+    let (errors, _) = validate(store, release, spec);
+    if !errors.is_empty() {
+        return Err(errors.join(" ").into());
+    }
+    if exclusive_operation(spec)?.is_some() {
+        return Err("Lifecycle operations do not have a combat preview.".into());
+    }
+    let scratch = Store::memory()?;
+    let mut staged = spec.clone();
+    if spec["kind"] == "edit_build" {
+        let source = spec["build_id"].as_i64().ok_or("Missing build ID.")?;
+        let backup = store.export_backup(source)?;
+        // Re-run full validation after the portable read: stale owner input does
+        // not become a fresh preview under a new revision.
+        let (errors, _) = validate(store, release, spec);
+        if !errors.is_empty() {
+            return Err(errors.join(" ").into());
+        }
+        let copied = scratch.import_backup_at(&backup, release)?;
+        scratch.select(copied.id)?;
+        let summary =
+            build_summary(&scratch, release, &copied, copied.id).map_err(|e| e.to_string())?;
+        staged["build_id"] = json!(copied.id);
+        staged["expected"] = edit_expectation(&scratch, &copied, &summary)?;
+    }
+    let tx = rusqlite::Transaction::new_unchecked(
+        &scratch.db,
+        rusqlite::TransactionBehavior::Immediate,
+    )?;
+    let applied = apply_in_transaction(&scratch, &tx, release, &staged)?;
+    tx.commit()?;
+    let id = applied["build_id"]
+        .as_i64()
+        .ok_or("Missing preview build ID.")?;
+    Ok((scratch, id))
 }
 
 /// A compact, honest summary of one build for the MCP read tools: current
@@ -1002,7 +1227,7 @@ pub fn build_summary(
     active: i64,
 ) -> std::result::Result<Value, String> {
     let mut equipment = Map::new();
-    let (workspace_rev, level) = match store
+    let (workspace_rev, mut level) = match store
         .load_workspace(build.id, release)
         .map_err(|e| e.to_string())?
     {
@@ -1016,12 +1241,35 @@ pub fn build_summary(
         }
         None => (json!(0), Value::Null),
     };
+    if build.snapshot && !build.is_reference() {
+        let mut model = build.model(calc::planned());
+        let workspace = store
+            .load_workspace(build.id, release)
+            .map_err(|e| e.to_string())?
+            .map(|(_, w)| w)
+            .unwrap_or_default();
+        crate::reference_equipment::project_planned(release, &mut model, &workspace);
+        equipment.clear();
+        let sets = crate::reference_equipment::planned_sets(&model);
+        for slot in Slot::ALL {
+            if let Some(id) = sets[0][slot.calculation_key()]["id"].as_str() {
+                equipment.insert(slot.key().into(), json!(id));
+            }
+        }
+        level = model["level"].clone();
+    }
     let route = match store.load_route(build.id).map_err(|e| e.to_string())? {
         Some((rev, v)) => {
             let state = RouteState::from_json(&v)?;
             json!({"rev": rev, "allocated": state.allocated.len(),
                 "ascendancy": state.ascendancy.len(), "marks": state.marks.len(),
                 "budget": state.budget})
+        }
+        None if build.snapshot && !build.is_reference() => {
+            let (_, state) = store
+                .passive_plan(build, release, &build.model(calc::planned()))
+                .map_err(|e| e.to_string())?;
+            json!({"rev":0,"allocated":state.allocated.len(),"ascendancy":state.ascendancy.len(),"marks":state.marks.len(),"budget":state.budget})
         }
         None => json!({"rev": 0, "allocated": 0, "ascendancy": 0, "marks": 0, "budget": null}),
     };
@@ -1030,7 +1278,7 @@ pub fn build_summary(
         "ascendancy": build.ascendancy, "active": build.id == active,
         "snapshot": build.snapshot, "archived": build.archived,
         "workspace_rev": workspace_rev, "level": level,
-        "equipment": equipment, "route": route}),
+        "equipment": equipment, "route": route, "lifecycle_sha":proposal_lifecycle::state_sha(store,build.id).map_err(|e|e.to_string())?}),
     )
 }
 
@@ -1079,6 +1327,124 @@ mod tests {
             "build": {"name": "Agent Test", "class": "Witch", "ascendancy": "Infernalist",
                 "copy_source": false, "budget": null},
             "ops": ops})
+    }
+
+    #[test]
+    fn snapshot_proposal_updates_rendered_gear_gems_and_keeps_other_source() {
+        let (store, db) = temp_store("snapshot-parity");
+        let release = release();
+        let build = store
+            .create("Snapshot parity", "Witch", "Infernalist", true)
+            .unwrap();
+        store.select(build.id).unwrap();
+        let summary = build_summary(&store, &release, &build, build.id).unwrap();
+        assert_eq!(summary["equipment"].as_object().unwrap().len(), 15);
+        let expected = edit_expectation(&store, &build, &summary).unwrap();
+        let model = build.model(calc::planned());
+        let target = crate::gem_picker::Target {
+            group: 2,
+            socket: Some(3),
+        };
+        let gem = crate::gem_picker::candidates(&model, target, "Shock Conduction II")
+            .into_iter()
+            .find(|r| r.name == "Shock Conduction II")
+            .unwrap();
+        let ops = json!([
+            {"op":"set_support","source":"planned","group":2,"socket":3,"support_id":gem.id},
+            {"op":"set_item_sockets","source":"planned","weapon_set":1,"slot":"mainHand","sockets":[{"state":"filled","id":"Metadata/Items/SoulCores/RuneEnhanceGreater"}]},
+            {"op":"set_item_sockets","source":"planned","weapon_set":1,"slot":"offHand","sockets":[{"state":"filled","id":"Metadata/Items/SoulCores/TalismanRabbit"}]},
+            {"op":"equip","source":"in_game","weapon_set":2,"slot":"mainHand","item_id":base_id()}
+        ]);
+        let spec = parse_spec(
+            "propose_build_edits",
+            &json!({"build_id":build.id,"expected":expected,"ops":ops}),
+        )
+        .unwrap();
+        assert!(
+            validate(&store, &release, &spec).0.is_empty(),
+            "{:?}",
+            validate(&store, &release, &spec)
+        );
+        let doc = submit(&store, &db, &release, &spec, "snapshot-test").unwrap();
+        let id = doc["id"].as_str().unwrap();
+        decide(&inbox_dir(&db), id, true, None).unwrap();
+        apply(&store, &db, &release, id).unwrap();
+        let after = store
+            .list()
+            .unwrap()
+            .into_iter()
+            .find(|b| b.id == build.id)
+            .unwrap();
+        let (_, ws) = store.load_workspace(build.id, &release).unwrap().unwrap();
+        assert!(ws.loadout.equipped(Slot::MainHand).is_none());
+        let mut after_model = after.model(calc::planned());
+        assert_eq!(after_model["gems"][2]["links"][3]["id"], gem.id);
+        crate::reference_equipment::project_planned(&release, &mut after_model, &ws);
+        let main = after_model["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|i| i["slot"] == "main")
+            .unwrap();
+        assert_eq!(
+            main["sockets"][0]["id"],
+            "Metadata/Items/SoulCores/RuneEnhanceGreater"
+        );
+        assert_eq!(
+            ws.equipment_edits[1]
+                .as_deref()
+                .unwrap()
+                .items_for_set(&release, 2)[0]["id"],
+            base_id()
+        );
+        let before_resources = calc::recovery::evaluate(&model, Default::default()).unwrap();
+        let checked = crate::socket_projection::evaluate(&after_model).unwrap();
+        let after_resources =
+            calc::recovery::evaluate(&checked.fixture, Default::default()).unwrap();
+        assert_eq!(
+            after_resources.spirit_total - before_resources.spirit_total,
+            15.0
+        );
+        assert!(
+            checked.fixture["items"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|r| r["slot"] == "main")
+                .unwrap()["stats"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|r| r[0] == "spell_damage_+%" && r[1] == 50)
+        );
+        assert!(!validate(&store, &release, &spec).0.is_empty());
+        fs::remove_dir_all(db.parent().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn repeated_allocation_does_not_refund_and_explicit_refund_does() {
+        let (store, db) = temp_store("explicit-allocate");
+        let release = release();
+        let b = store
+            .create("Idempotent", "Witch", "Infernalist", false)
+            .unwrap();
+        let node = frontier_node();
+        let edit = |ops| {
+            let summary = build_summary(&store, &release, &b, b.id).unwrap();
+            let spec=parse_spec("propose_build_edits",&json!({"build_id":b.id,"expected":edit_expectation(&store,&b,&summary).unwrap(),"ops":ops})).unwrap();
+            let doc = submit(&store, &db, &release, &spec, "test").unwrap();
+            let id = doc["id"].as_str().unwrap();
+            decide(&inbox_dir(&db), id, true, None).unwrap();
+            apply(&store, &db, &release, id).unwrap();
+        };
+        edit(json!([{"op":"set_budget","points":60},{"op":"allocate_passive","node_id":node}]));
+        let before = store.load_route(b.id).unwrap().unwrap();
+        edit(json!([{"op":"allocate_passive","node_id":node}]));
+        assert_eq!(store.load_route(b.id).unwrap().unwrap(), before);
+        edit(json!([{"op":"refund_passive","node_id":node}]));
+        let state = RouteState::from_json(&store.load_route(b.id).unwrap().unwrap().1).unwrap();
+        assert!(!state.allocated.contains(&node));
+        fs::remove_dir_all(db.parent().unwrap()).unwrap();
     }
 
     #[test]
@@ -1131,8 +1497,14 @@ mod tests {
                 rusqlite::TransactionBehavior::Immediate,
             )
             .unwrap();
-            let saved =
-                store.save_build_edit_on(&tx, build.id, Some((&next, expected)), None, &release)?;
+            let saved = store.save_build_edit_on(
+                &tx,
+                build.id,
+                Some((&next, expected)),
+                None,
+                &release,
+                false,
+            )?;
             tx.commit()?;
             Ok::<_, Box<dyn std::error::Error>>(saved)
         };

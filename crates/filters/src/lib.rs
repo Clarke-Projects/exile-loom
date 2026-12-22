@@ -581,3 +581,5 @@ mod tests {
 }
 
 pub mod controls;
+
+pub mod overlay;

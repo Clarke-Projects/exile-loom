@@ -98,6 +98,139 @@ pub fn workspace_minion_count(
     })
 }
 
+/// The same catalog and passive proof used by native planned gem groups.
+/// Missing rank/links are not promoted to known damage. Each returned result
+/// belongs to the selected saved workspace and its explicit weapon set.
+pub fn evaluate_workspace_groups(
+    workspace: &builds::drafts::Workspace,
+    release: &std::path::Path,
+    class: &str,
+    ascendancy: &str,
+    route: Option<&Value>,
+) -> Result<Vec<SkillReport>, Box<dyn std::error::Error>> {
+    use builds::drafts::{Catalog, skill_slots::SlotState};
+    use calc::skill_system::{self, ActiveWeaponSet};
+    let catalog = Catalog::new(release);
+    let tree = catalog::tree_for(release, class, Some(ascendancy))?;
+    let graph =
+        passives::RouteGraph::with_ascendancy(&tree, class, ascendancy).map_err(|e| e.note())?;
+    let route = route
+        .map(passives::RouteState::from_json)
+        .transpose()?
+        .unwrap_or_default();
+    graph.validate(&route).map_err(|e| e.note())?;
+    let weapon_graph = workspace
+        .weapon_scope
+        .as_ref()
+        .map(|_| passives::weapon_sets::WeaponGraph::new(&tree, class))
+        .transpose()?;
+    let set = ActiveWeaponSet::try_from(workspace.weapon_view)?;
+    let active =
+        crate::saved_calculation::active_passives(workspace, &route, weapon_graph.as_ref())?;
+    let items = crate::workspace_equipment::project(workspace, release, &tree, &active)?;
+    let mods = workspace_hit_modifiers(
+        workspace,
+        release,
+        &tree,
+        &active,
+        weapon_graph.as_ref(),
+        None,
+    )?;
+    let diagnostics = workspace.loadout.validate(&catalog)?;
+    let slots = workspace.skill_slots(&catalog);
+    let mut reports = Vec::new();
+    for (i, g) in workspace.loadout.groups().iter().enumerate() {
+        if slots.rows.get(i) != Some(&SlotState::Equipped) {
+            continue;
+        }
+        let minimum = catalog.planned_gem_minimum(g.gem());
+        // Unlike the native preview for missing base levels, this saved-model
+        // response promises verified saved ranks only.
+        let Some(level) = g.level().filter(|n| minimum.is_none_or(|m| *n >= m)) else {
+            continue;
+        };
+        let Some(detail) = catalog.skill_detail(g.gem()) else {
+            continue;
+        };
+        let verified = !diagnostics.iter().any(|e| e.group == i);
+        let exact = g
+            .supports()
+            .iter()
+            .map(|id| {
+                (
+                    id,
+                    catalog.gem_label(id, true).unwrap_or_else(|| id.clone()),
+                    catalog.support_detail(id),
+                )
+            })
+            .collect::<Vec<_>>();
+        let links = exact
+            .iter()
+            .map(|(id, name, detail)| calc::skill_resources::Support {
+                id,
+                name,
+                detail: detail.as_ref(),
+            })
+            .collect::<Vec<_>>();
+        let r = skill_system::evaluate_group_with_options(
+            g.gem(),
+            skill_system::Input {
+                detail: &detail,
+                base: u64::from(level),
+                equipment: items.context(),
+                links: verified.then_some(links.as_slice()),
+                passives: &mods,
+            },
+            Default::default(),
+        );
+        if let Ok(mut report) = r.damage {
+            if let Some(roster) = workspace_minion_count(workspace, set, &catalog, g.gem()) {
+                roster.attach(&mut report);
+            }
+            reports.push(report);
+        }
+    }
+    Ok(reports)
+}
+
+/// Shared active-node hit modifiers, with radius effects and exact catalog IDs.
+pub fn workspace_hit_modifiers(
+    workspace: &builds::drafts::Workspace,
+    release: &std::path::Path,
+    data: &catalog::Tree,
+    active: &std::collections::BTreeSet<String>,
+    graph: Option<&passives::weapon_sets::WeaponGraph>,
+    jewel_context: Option<&passives::jewels::JewelContext>,
+) -> Result<calc::skill_modifiers::HitModifiers, Box<dyn std::error::Error>> {
+    let radius = crate::saved_calculation::radius_passive_inputs(
+        workspace,
+        release,
+        graph,
+        active,
+        jewel_context,
+    )?;
+    let mut rows = Vec::new();
+    for node in data.nodes.iter().filter(|n| active.contains(&n.id)) {
+        let raw: Value = serde_json::from_str(&node.raw)?;
+        let lines = raw["stats"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .map(crate::game_text::clean_game_text)
+            .collect::<Vec<_>>();
+        rows.push((node.id.clone(), node.name.clone(), lines));
+    }
+    rows.extend(radius.into_iter().map(|effect| {
+        let s = effect.source;
+        (s.id, s.name, s.stats)
+    }));
+    Ok(calc::skill_modifiers::HitModifiers::from_allocated(
+        rows.iter()
+            .map(|(id, name, lines)| (id.as_str(), name.as_str(), lines.as_slice())),
+    ))
+}
+
 #[cfg(test)]
 mod roster_tests {
     use super::*;

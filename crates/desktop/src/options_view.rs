@@ -170,7 +170,22 @@ fn tool_lines(list: &gtk::Box, tools: &[Tool], running: bool) {
         ));
         return;
     }
-    for domain in ["Core", "Calculations", "Catalog", "Other"] {
+    let mut domains = vec![
+        "Core",
+        "Calculations",
+        "Catalog",
+        "Builds",
+        "Passive Tree",
+        "Crafting",
+        "Loot Filters",
+        "Other",
+    ];
+    for tool in tools {
+        if !domains.contains(&tool.domain()) {
+            domains.push(tool.domain());
+        }
+    }
+    for domain in domains {
         let mut entries = tools.iter().filter(|t| t.domain() == domain).peekable();
         if entries.peek().is_none() {
             continue;
@@ -181,6 +196,7 @@ fn tool_lines(list: &gtk::Box, tools: &[Tool], running: bool) {
         for tool in entries {
             let tx = crate::label(&format!("{} · {}", tool.name, tool.description));
             tx.set_selectable(true);
+            tx.set_widget_name(&format!("mcp-tool-{}", tool.name));
             list.append(&tx);
         }
     }
@@ -259,7 +275,7 @@ fn content(ep: Option<Endpoint>, path: Option<PathBuf>) -> gtk::Box {
 
     let settings = section(
         "Server settings",
-        "Streamable HTTP on this computer only. No telemetry, API key or remote access. Agents can read builds and submit proposals. Auto-approve builds applies only to build proposals; filter proposals always need your approval in the app.",
+        "Streamable HTTP on this computer only. No telemetry, API key or remote access. Agents can read builds and submit proposals. Auto-approve builds applies to ordinary validated build edits. Filter, archive/restore and backup import proposals always need your approval in the app.",
     );
     let line = gtk::Box::new(gtk::Orientation::Horizontal, 10);
     line.append(&crate::label("HTTP port"));
@@ -534,8 +550,19 @@ mod tests {
         };
         press("mcp-start-server");
         timed(&|| service(|s| s.phase == Phase::Running));
-        // 3 core/catalog tools + the 6 proposal tools and 3 filter tools behind --builds-db.
-        assert_eq!(service(|s| s.tools.len()), 12);
+        // Normal native launcher exposes real saved build calculations as well as proposals.
+        assert!(service(|s| s.tools.iter().any(|t| t.name == "get_build")));
+        assert!(service(|s| s
+            .tools
+            .iter()
+            .any(|t| t.name == "calculate_build")));
+        // Every advertised family must be rendered, including new domains.
+        let advertised = service(|s| s.tools.clone());
+        timed(&|| {
+            advertised
+                .iter()
+                .all(|tool| named(page.upcast_ref(), &format!("mcp-tool-{}", tool.name)).is_some())
+        });
         assert_eq!(service(|s| s.port), Some(first));
         let cat = widget("mcp-catalog-lookup")
             .downcast::<gtk::CheckButton>()

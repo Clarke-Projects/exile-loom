@@ -272,7 +272,20 @@ pub fn apply(base: &Value, overlay: &[ConfirmedSockets]) -> Result<Report, Error
             .ok_or_else(|| Error::MalformedSourceSocket(slot.into()))?;
         for s in rows {
             if s["state"] == "filled" {
-                return Err(Error::SourceAlreadyFilled(slot.into()));
+                // A distinct native-edited item is not an input to this old
+                // slot-specific worksheet. Reject overlapping writes, not
+                // independently checked sockets on other equipment slots.
+                if overlay.iter().any(|rec| rec.slot == slot) {
+                    return Err(Error::SourceAlreadyFilled(slot.into()));
+                }
+                if s.as_object().is_none_or(|a| a.len() != 2)
+                    || s["id"]
+                        .as_str()
+                        .is_none_or(|id| !id.starts_with("Metadata/Items/SoulCores/"))
+                {
+                    return Err(Error::MalformedSourceSocket(slot.into()));
+                }
+                continue;
             }
             if s.as_object().is_none_or(|a| a.len() != 1) {
                 return Err(Error::MalformedSourceSocket(slot.into()));

@@ -816,7 +816,7 @@ impl SpellGear {
             .iter()
             .filter(|item| item["catalog_base_units"] == true)
         {
-            for field in ["fixed_implicit_stats", "craft_stats"] {
+            for field in ["fixed_implicit_stats", "craft_stats", "socket_stats"] {
                 if field == "craft_stats" && item["craft_exact"] != true {
                     continue;
                 }

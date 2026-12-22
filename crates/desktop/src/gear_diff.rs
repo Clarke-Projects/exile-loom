@@ -22,37 +22,8 @@ const SLOTS: &[(&str, &str)] = &[
     ("charm3", "Charm 3"),
 ];
 
-pub fn captured_slots<'a>(c: &'a Value, active: &str) -> BTreeMap<&'a str, &'a Value> {
-    if let Some(rows) = c["_equipment_capture_sets"][usize::from(active == "II")].as_object() {
-        return rows
-            .iter()
-            .map(|(key, item)| (key.as_str(), item))
-            .collect();
-    }
-    let set = c["current"]["weaponSet"].as_str().unwrap_or("I");
-    let current = (active == set).then_some(&c["current"]);
-    let mut selected = BTreeMap::new();
-    for (key, value) in c["slots"].as_object().into_iter().flatten() {
-        if value["weaponSet"].as_str().is_none_or(|tag| tag == active)
-            && !current
-                .and_then(|m| m["omittedSlots"].as_array())
-                .is_some_and(|x| x.iter().any(|k| k.as_str() == Some(key.as_str())))
-        {
-            selected.insert(key.as_str(), value);
-        }
-    }
-    if let Some(m) = current {
-        selected.extend(
-            m["slots"]
-                .as_object()
-                .into_iter()
-                .flatten()
-                .map(|(key, value)| (key.as_str(), value)),
-        );
-    }
-    selected
-}
-
+#[cfg(test)]
+pub use builds::reference_equipment::captured_slots;
 #[cfg(test)]
 fn slots(model: &Value) -> BTreeMap<&str, &Value> {
     let mut out = BTreeMap::new();

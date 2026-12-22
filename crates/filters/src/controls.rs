@@ -497,6 +497,18 @@ pub fn move_rule(document: &str, from: usize, to: usize) -> Result<String, Error
     // clamp stays as a defensive bound against splice panics.
     at = at.min(lines.len());
     lines.splice(at..at, moved);
+    if !document.ends_with('\n')
+        && let Some(i) = lines.iter().position(|line| !line.ends_with('\n'))
+        && i + 1 < lines.len()
+    {
+        let last = lines.last_mut().ok_or(Error::Malformed)?;
+        let eol = if last.ends_with("\r\n") { "\r\n" } else { "\n" };
+        if !last.ends_with('\n') {
+            return Err(Error::Malformed);
+        }
+        last.truncate(last.len() - eol.len());
+        lines[i].push_str(eol);
+    }
     let mut out = bom;
     out.extend(lines);
     Ok(out)
@@ -508,6 +520,14 @@ pub fn duplicate_rule(document: &str, from: usize) -> Result<String, Error> {
     let (start, end) = owned_span(block).ok_or(Error::NotMovable(block.line))?;
     let (bom, mut lines) = body_lines(document);
     let copy: Vec<String> = lines[start..=end].to_vec();
+    if !lines[end].ends_with('\n') {
+        let eol = if lines[start].ends_with("\r\n") {
+            "\r\n"
+        } else {
+            "\n"
+        };
+        lines[end].push_str(eol);
+    }
     lines.splice((end + 1)..(end + 1), copy);
     let mut out = bom;
     out.extend(lines);
@@ -603,13 +623,13 @@ pub fn set_directive(
     name: &str,
     value: &str,
 ) -> Result<String, Error> {
-    if !EDITABLE.contains(&name) {
-        return Err(unsupported(name));
-    }
     if value.len() > MAX_DIRECTIVE_VALUE_BYTES {
         return Err(Error::Rejected(format!(
             "{name}: condition value exceeds {MAX_DIRECTIVE_VALUE_BYTES} bytes."
         )));
+    }
+    if !EDITABLE.contains(&name) {
+        return set_style_directive(document, rule_line, name, Some(value));
     }
     if value.chars().any(|c| c.is_control() && c != '\t') || comment_start(value).is_some() {
         return Err(Error::Rejected(format!(
@@ -699,11 +719,132 @@ pub fn set_directive(
     }
     Ok(out)
 }
+/// Explicit Continue edit with native parser validation; preserve trailing
+/// comment text and use the exact header/terminator for new lines.
+pub fn set_continue(document: &str, rule_line: usize, enabled: bool) -> Result<String, Error> {
+    let d = check(document)?;
+    let rule = find_block(&d, rule_line)?;
+    let raw: Vec<&str> = document.split_inclusive('\n').collect();
+    if let Some(line) = rule.directives.iter().find(|line| line.name == "Continue") {
+        if enabled {
+            return Ok(document.to_owned());
+        }
+        let entry = raw[line.line - 1];
+        let lead = entry.len() - entry.trim_start_matches([' ', '\t']).len();
+        let mut out = raw[..line.line - 1].concat();
+        if let Some(comment) = comment_start(entry) {
+            out.push_str(&entry[..lead]);
+            out.push_str(&entry[comment..]);
+        }
+        out.push_str(&raw[line.line..].concat());
+        return Ok(out);
+    }
+    if !enabled {
+        return Ok(document.to_owned());
+    }
+    let at = rule.directives.last().map_or(rule.line, |dir| dir.line);
+    let eol = if raw[rule.line - 1].ends_with("\r\n") {
+        "\r\n"
+    } else {
+        "\n"
+    };
+    let mut out = raw[..at].concat();
+    if !out.ends_with('\n') {
+        out.push_str(eol);
+    }
+    out.push_str("    Continue");
+    out.push_str(eol);
+    out.push_str(&raw[at..].concat());
+    Ok(out)
+}
+
+/// Native style form backed by the same typed Style editor: MCP cannot
+/// introduce arbitrary style tokens, paths, or unsupported values.
+pub fn set_style_directive(
+    document: &str,
+    rule_line: usize,
+    name: &str,
+    value: Option<&str>,
+) -> Result<String, Error> {
+    let args: Vec<_> = value.unwrap_or_default().split_whitespace().collect();
+    if value.is_some_and(|s| s.chars().any(|c| c.is_control() && c != '\t') || s.contains('#')) {
+        return Err(Error::Range);
+    }
+    let color = |x: &str| {
+        Color::ALL
+            .into_iter()
+            .find(|c| c.name() == x)
+            .ok_or(Error::Range)
+    };
+    let shape = |x: &str| {
+        Shape::ALL
+            .into_iter()
+            .find(|c| c.name() == x)
+            .ok_or(Error::Range)
+    };
+    let rgba = || -> Result<Edit<[u8; 4]>, Error> {
+        if value.is_none() {
+            return Ok(Edit::Remove);
+        }
+        if !(3..=4).contains(&args.len()) {
+            return Err(Error::Range);
+        }
+        let mut result = [255; 4];
+        for (i, x) in args.iter().enumerate() {
+            result[i] = x.parse().map_err(|_| Error::Range)?;
+        }
+        Ok(Edit::Apply(result))
+    };
+    let mut style = Style::default();
+    match name {
+        "SetFontSize" => {
+            style.font = if value.is_none() {
+                Edit::Remove
+            } else if let [v] = args.as_slice() {
+                Edit::Apply(v.parse().map_err(|_| Error::Range)?)
+            } else {
+                return Err(Error::Range);
+            }
+        }
+        "SetBorderColor" => style.border = rgba()?,
+        "SetTextColor" => style.text = rgba()?,
+        "SetBackgroundColor" => style.background = rgba()?,
+        "PlayEffect" => {
+            style.beam = if value.is_none() {
+                Edit::Remove
+            } else {
+                match args.as_slice() {
+                    [c] => Edit::Apply((color(c)?, false)),
+                    [c, "Temp"] => Edit::Apply((color(c)?, true)),
+                    _ => return Err(Error::Range),
+                }
+            }
+        }
+        "MinimapIcon" => {
+            style.icon = if value.is_none() {
+                Edit::Remove
+            } else if let [size, c, h] = args.as_slice() {
+                let size = match *size {
+                    "0" => IconSize::Large,
+                    "1" => IconSize::Medium,
+                    "2" => IconSize::Small,
+                    _ => return Err(Error::Range),
+                };
+                Edit::Apply((size, color(c)?, shape(h)?))
+            } else {
+                return Err(Error::Range);
+            }
+        }
+        _ => return Err(unsupported(name)),
+    }
+    edit_style(&Document::parse(document), rule_line, style)
+}
+
 /// Remove one condition directive line from a rule. A rule without the
 /// condition is a no-op; duplicates must be resolved in the source editor.
 pub fn remove_directive(document: &str, rule_line: usize, name: &str) -> Result<String, Error> {
     if !EDITABLE.contains(&name) {
-        return Err(unsupported(name));
+        return set_style_directive(document, rule_line, name, None);
     }
     let d = check(document)?;
     let b = find_block(&d, rule_line)?;
@@ -728,6 +869,27 @@ pub fn remove_directive(document: &str, rule_line: usize, name: &str) -> Result<
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn typed_style_continue_and_last_rule_surgery_are_lossless() {
+        let start = "Show\r\n    BaseType == \"Bone Wand\"\r\nHide\r\n    Rarity Normal";
+        let t = set_directive(start, 1, "SetFontSize", "35").unwrap();
+        assert_eq!(t, start.replace("Hide", "    SetFontSize 35\r\nHide"));
+        assert_eq!(remove_directive(&t, 1, "SetFontSize").unwrap(), start);
+        assert!(set_directive(start, 1, "SetFontSize", "100").is_err());
+        assert!(set_directive(start, 1, "MinimapIcon", "1 Cyan Fake").is_err());
+        assert!(set_directive(start, 1, "PlayEffect", "Cyan\nHide").is_err());
+        let t = set_continue(start, 1, true).unwrap();
+        assert_eq!(t, start.replace("Hide", "    Continue\r\nHide"));
+        assert_eq!(set_continue(&t, 1, false).unwrap(), start);
+        assert_eq!(
+            move_rule(start, 1, 0).unwrap(),
+            "Hide\r\n    Rarity Normal\r\nShow\r\n    BaseType == \"Bone Wand\""
+        );
+        let duplicated = duplicate_rule(start, 1).unwrap();
+        assert_eq!(duplicated, format!("{start}\r\nHide\r\n    Rarity Normal"));
+        assert_eq!(Document::parse(&duplicated).blocks().len(), 3);
+    }
+
     #[test]
     fn edit_keeps_comments_bom_and_other_blocks() {
         let source = "\u{feff}# notes\r\nShow # early\r\n    BaseType == \"Clasped Sceptre\"\r\n    PlayEffect Green # mine\r\n    Continue\r\nHide\r\n    Rarity Normal";

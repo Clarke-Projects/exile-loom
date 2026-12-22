@@ -1327,71 +1327,7 @@ pub(super) fn captured_overview_gear(source: &Value, plan: &Value, set: &str) ->
     captured_gear(&overview_release(), source, plan, set)
 }
 
-pub(super) fn captured_gear(release: &Path, source: &Value, plan: &Value, set: &str) -> Value {
-    let mut gear = crate::armory::capture_set(source, plan, set);
-    if let Some(items) = gear.as_object_mut() {
-        let equip_catalog = builds::drafts::Catalog::new(release);
-        for (slot, item) in items.iter_mut() {
-            let (module, exact) = if item["rarity"] == "Unique" {
-                (catalog::Module::Uniques, text(item, "name"))
-            } else {
-                (catalog::Module::Bases, text(item, "baseName"))
-            };
-            let id = text(item, "id").to_owned();
-            let row = if !id.is_empty()
-                && id.starts_with("Metadata/Items/")
-                && module == catalog::Module::Bases
-            {
-                catalog::exact(release, module, &id)
-                    .ok()
-                    .flatten()
-                    .filter(|r| exact.is_empty() || r.name == exact)
-            } else if !exact.is_empty() {
-                catalog::search(release, module, exact)
-                    .ok()
-                    .and_then(|entries| {
-                        let mut candidates = entries.into_iter().filter(|e| e.name == exact);
-                        candidates.next().filter(|_| candidates.next().is_none())
-                    })
-            } else {
-                None
-            };
-            if let Some(row) = row {
-                if item["id"].is_null() {
-                    item["id"] = serde_json::json!(&row.id);
-                }
-                if slot == "amulet"
-                    && module == catalog::Module::Uniques
-                    && row.id == calc::draft_sheet::IGNIFERIS_ID
-                    && (id.is_empty() || id == row.id)
-                {
-                    item["slot"] = serde_json::json!(slot);
-                    item["id"] = serde_json::json!(row.id);
-                    equip_catalog.annotate_igniferis(item);
-                }
-                // Add only catalog identity to the presentation. Recorded
-                // properties, quality, rolls, and socket evidence never change.
-                if module == catalog::Module::Bases {
-                    if text(item, "baseName").is_empty() {
-                        item["baseName"] = serde_json::json!(row.name);
-                    }
-                    if text(item, "category").is_empty() {
-                        item["category"] = serde_json::json!(row.category);
-                    }
-                }
-                if !item["art"].is_string()
-                    && !item["catalog_art"].is_string()
-                    && let Ok(v) = serde_json::from_str::<Value>(&row.detail)
-                    && let Some(binding) = v["art"].as_str()
-                    && crate::catalog_art::relative_path(binding).is_some()
-                {
-                    item["catalog_art"] = serde_json::json!(binding);
-                }
-            }
-        }
-    }
-    gear
-}
+pub(super) use builds::reference_equipment::captured_gear;
 pub(super) fn captured_sheet(source: &Value, set: &str) -> gtk::Box {
     let stats = &source["sheet"]["stats"];
     let recorded_set = text(&source["current"], "weaponSet");

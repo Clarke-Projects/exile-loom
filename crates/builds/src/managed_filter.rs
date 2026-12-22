@@ -146,6 +146,11 @@ pub(crate) fn apply_approved(store: &Store, id: &str, doc: &Value) -> crate::Res
         .as_str()
         .ok_or("The proposal has no replacement text.")?;
     checked(next)?;
+    if crate::filter_proposals::validate_filter_text(next)["valid"] != true {
+        return Err(
+            "The approved filter replacement does not pass local syntax validation.".into(),
+        );
+    }
     let new_rev = current
         .revision
         .checked_add(1)

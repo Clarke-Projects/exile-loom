@@ -274,6 +274,11 @@ fn filter_tools_round_trip_over_the_wire() {
     let denied = wire.call(2, "validate_filter", input.clone());
     assert_eq!(denied["result"]["isError"], true, "{denied}");
     builds::managed_filter::grant_copy(&store, "Show\n").unwrap();
+    let read = wire.call(30, "get_filter", json!({"target":handle}));
+    let pin = read["result"]["structuredContent"]["expected"].clone();
+    assert!(pin.is_object(), "{read}");
+    let mut input = input;
+    input["expected"] = pin.clone();
     let v = wire.call(3, "validate_filter", input.clone());
     assert_eq!(
         v["result"]["structuredContent"]["validation"]["parsed"],
@@ -283,7 +288,7 @@ fn filter_tools_round_trip_over_the_wire() {
         4,
         "propose_filter",
         json!({
-            "target":handle, "ops":[{"op":"set_action","rule_line":1,"action":"Hide"}]
+            "target":handle, "expected":pin, "ops":[{"op":"set_action","rule_line":1,"action":"Hide"}]
         }),
     );
     let proposal = &p["result"]["structuredContent"]["proposal"];
@@ -328,6 +333,169 @@ fn filter_tools_round_trip_over_the_wire() {
         Some("Hide\n")
     );
     drop(wire);
+    std::fs::remove_dir_all(db.parent().unwrap()).unwrap();
+}
+
+#[test]
+fn filter_grant_reads_revision_line_edits_styles_and_large_upload() {
+    let db = Wire::temp_db("filter-parity");
+    let store = builds::Store::open(&db).unwrap();
+    let mut w = Wire::launch(&["--builds-db", db.to_str().unwrap()]);
+    w.session("filter-parity");
+    let h = builds::managed_filter::HANDLE;
+    assert_eq!(
+        w.call(2, "get_filter", json!({"target":h}))["result"]["isError"],
+        true
+    );
+    let source = "Show\n    BaseType == \"Bone Wand\"\n\nHide\n    Rarity Normal\n";
+    builds::managed_filter::grant_copy(&store, source).unwrap();
+    let read = w.call(3, "get_filter", json!({"target":h}));
+    let result = &read["result"]["structuredContent"];
+    let pin = result["expected"].clone();
+    assert_eq!(result["text"], source);
+    assert_eq!(result["rules"][1]["rule_line"], 4);
+    let v = w.call(
+        4,
+        "validate_filter",
+        json!({"target":h,"expected":pin,
+        "text":"Show\n    BaseType == \"DefinitelyNotARealBase\"\n"}),
+    );
+    assert_eq!(
+        v["result"]["structuredContent"]["validation"]["lint_warnings"], 1,
+        "{v}"
+    );
+    let v = w.call(
+        5,
+        "validate_filter",
+        json!({"target":h,"expected":pin,
+        "text":"Show\n    BaseType == \"Bone Wand\"\n"}),
+    );
+    assert_eq!(
+        v["result"]["structuredContent"]["validation"]["lint_warnings"], 0,
+        "{v}"
+    );
+    let malformed = w.call(
+        6,
+        "propose_filter",
+        json!({"target":h,"expected":pin,"text":"Show\n    SetFontSize banana\n"}),
+    );
+    assert_eq!(malformed["result"]["isError"], true);
+    let invalid = w.call(
+        7,
+        "validate_filter",
+        json!({"target":h,"expected":pin,
+        "ops":[{"op":"duplicate_rule","rule_line":1,"garbage":true}]}),
+    );
+    assert_eq!(invalid["result"]["isError"], true);
+    let duplicate=w.call(8,"propose_filter",json!({"target":h,"expected":pin,
+        "ops":[{"op":"duplicate_rule","rule_line":1},{"op":"set_directive","rule_line":3,"name":"SetFontSize","value":"35"}]}));
+    let id = duplicate["result"]["structuredContent"]["proposal"]["id"]
+        .as_str()
+        .unwrap_or_else(|| panic!("{duplicate}"));
+    let dir = builds::filter_proposals::inbox_dir(&db);
+    let persisted = builds::filter_proposals::get(&dir, id).unwrap().unwrap();
+    assert_eq!(
+        persisted["text"],
+        "Show\n    BaseType == \"Bone Wand\"\nShow\n    BaseType == \"Bone Wand\"\n    SetFontSize 35\n\nHide\n    Rarity Normal\n"
+    );
+    assert_eq!(
+        builds::managed_filter::editor_copy(&store)
+            .unwrap()
+            .as_deref(),
+        Some(source)
+    );
+    let overlay=w.call(51,"propose_filter",json!({"target":h,"expected":pin,
+        "ops":[{"op":"set_overlay","base_names":["Bone Wand"]},{"op":"remove_overlay"},{"op":"move_rule","from_line":4,"to_line":1},{"op":"set_continue","rule_line":1,"enabled":true}]}));
+    let id = overlay["result"]["structuredContent"]["proposal"]["id"]
+        .as_str()
+        .unwrap_or_else(|| panic!("{overlay}"));
+    let doc = builds::filter_proposals::get(&dir, id).unwrap().unwrap();
+    // The move may leave a blank separator, but the rule header is always
+    // resolved against the intermediate text.
+    let text = doc["text"].as_str().unwrap();
+    assert!(text.contains("Continue"));
+    assert!(!text.contains("BEGIN NATIVE BUILD TARGETS"));
+    let inserted = w.call(
+        52,
+        "propose_filter",
+        json!({"target":h,"expected":pin,"ops":[
+        {"op":"insert_base_rule","base_name":"Bone Wand","min_ilvl":80,"action":"Show"}]}),
+    );
+    let id = inserted["result"]["structuredContent"]["proposal"]["id"]
+        .as_str()
+        .unwrap_or_else(|| panic!("{inserted}"));
+    assert!(
+        builds::filter_proposals::get(&dir, id).unwrap().unwrap()["text"]
+            .as_str()
+            .unwrap()
+            .starts_with("Show\n    BaseType == \"Bone Wand\"")
+    );
+    let sim = w.call(
+        9,
+        "simulate_filter",
+        json!({"target":h,"expected":pin,"item":{"name":"Bone Wand"}}),
+    );
+    assert_eq!(
+        sim["result"]["structuredContent"]["decision"]["action"], "Show",
+        "{sim}"
+    );
+    let large = format!(
+        "# {}\nShow\n    BaseType == \"Bone Wand\"\n",
+        "X".repeat(24000)
+    );
+    let mut upload = Value::Null;
+    let mut offset = 0;
+    for (i, buf) in large.as_bytes().chunks(2048).enumerate() {
+        let chunk = std::str::from_utf8(buf).unwrap();
+        let mut a = json!({"target":h,"expected":pin,"offset":offset,"chunk":chunk,"complete":offset+buf.len()==large.len()});
+        if !upload.is_null() {
+            a["upload_id"] = upload.clone();
+        }
+        let r = w.call(10 + i as i64, "stage_filter_text", a);
+        let r = &r["result"]["structuredContent"];
+        upload = r["upload_id"].clone();
+        offset += buf.len();
+        assert_eq!(r["next_offset"], offset);
+    }
+    let p = w.call(
+        40,
+        "propose_filter",
+        json!({"target":h,"expected":pin,"upload_id":upload}),
+    );
+    let id = p["result"]["structuredContent"]["proposal"]["id"]
+        .as_str()
+        .unwrap_or_else(|| panic!("{p}"));
+    builds::filter_proposals::decide_filter(&dir, id, true, None).unwrap();
+    builds::filter_proposals::apply_filter(&store, &dir, id).unwrap();
+    assert_eq!(
+        builds::managed_filter::editor_copy(&store)
+            .unwrap()
+            .as_deref(),
+        Some(large.as_str())
+    );
+    assert_eq!(
+        w.call(
+            41,
+            "get_filter",
+            json!({"target":h,"expected":pin,"offset":0})
+        )["result"]["isError"],
+        true
+    );
+    let read = w.call(42, "get_filter", json!({"target":h}));
+    let result = &read["result"]["structuredContent"];
+    assert_eq!(result["text"], &large[..4096]);
+    assert_eq!(result["next_offset"], 4096);
+    let fresh = result["expected"].clone();
+    builds::managed_filter::revoke_copy(&store).unwrap();
+    assert_eq!(
+        w.call(
+            43,
+            "get_filter",
+            json!({"target":h,"expected":fresh,"offset":4096})
+        )["result"]["isError"],
+        true
+    );
+    drop(w);
     std::fs::remove_dir_all(db.parent().unwrap()).unwrap();
 }
 
@@ -643,4 +811,274 @@ fn preview_passive_route_reuses_budget_graph_and_does_not_allocate() {
     assert_eq!(std::fs::read(&path).unwrap(), after);
     drop(wire);
     std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
+}
+
+#[test]
+#[ignore = "requires pinned dataset"]
+fn native_saved_reads_use_visible_snapshot_draft_and_explicit_sets() {
+    let release = catalog::default_release();
+    let db = Wire::temp_db("actual-reads");
+    let store = builds::Store::open(&db).unwrap();
+    let snapshot = store
+        .create("Actual snapshot", "Witch", "Infernalist", true)
+        .unwrap();
+    let draft = store
+        .create("Actual draft", "Witch", "Infernalist", false)
+        .unwrap();
+    let cat = builds::drafts::Catalog::new(&release);
+    let mut w = builds::drafts::Workspace::default();
+    w.level = Some(80);
+    w.equip_base(loadout::Slot::MainHand, Some(WAND), &cat)
+        .unwrap();
+    w.place_skill(0, "Metadata/Items/Gem/SkillGemEntangle", &cat)
+        .unwrap();
+    w.set_planned_gem_level(0, Some(20), &cat).unwrap();
+    store.save_workspace(draft.id, 0, &w, &release).unwrap();
+    let before = store.export_backup(snapshot.id).unwrap();
+    let mut wire = Wire::launch(&[
+        "--builds-db",
+        db.to_str().unwrap(),
+        "--with-saved-calculations",
+    ]);
+    wire.session("native-saved-read-parity");
+    let read = |wire: &mut Wire, id, set, source, section, expected: Option<&Value>| {
+        let mut input =
+            json!({"build_id":id,"weapon_set":set,"source":source,"section":section,"limit":3});
+        if let Some(expected) = expected {
+            input["expected"] = expected.clone();
+        }
+        let r = wire.call(2, "get_build_state", input);
+        assert_ne!(r["result"]["isError"], true, "{r}");
+        r["result"]["structuredContent"].clone()
+    };
+    let saved = read(&mut wire, snapshot.id, "I", "planned", "metadata", None);
+    assert_eq!(saved["output"]["equipment_count"], 15);
+    let pin = saved["expected"].clone();
+    let gear = read(
+        &mut wire,
+        snapshot.id,
+        "I",
+        "planned",
+        "equipment",
+        Some(&pin),
+    );
+    assert_eq!(gear["output"]["rows"].as_array().unwrap().len(), 3);
+    let swap = read(&mut wire, snapshot.id, "II", "planned", "metadata", None);
+    assert_eq!(swap["output"]["equipment_count"], 13);
+    let captured = read(&mut wire, snapshot.id, "I", "in_game", "metadata", None);
+    assert_eq!(captured["output"]["equipment_count"], 0);
+    let query = read(&mut wire, snapshot.id, "I", "planned", "regex", Some(&pin));
+    let expected =
+        app_core::gear_search::loadout_query(&app_core::gear_search::with_catalog_identities(
+            &builds::reference_equipment::planned(&snapshot.model(calc::planned())),
+            &cat,
+        ))
+        .unwrap();
+    assert_eq!(query["output"]["text"], expected.text);
+    let damage=wire.call(3,"calculate_saved_build",json!({"build_id":snapshot.id,"source":"planned","weapon_set":"I","section":"skill_damage","expected":pin,"limit":1}));
+    assert!(
+        damage["result"]["structuredContent"]["output"]["reports"]["total"]
+            .as_u64()
+            .unwrap()
+            > 0,
+        "{damage}"
+    );
+    let explain=wire.call(3,"explain_saved_stat",json!({"build_id":snapshot.id,"source":"planned","weapon_set":"I","stat":"maximum_mana","expected":pin}));
+    let row = &explain["result"]["structuredContent"]["output"];
+    assert!(row["value"].as_f64().unwrap() > 0.0, "{explain}");
+    assert_eq!(row["evidence_scope"], "native_snapshot_section");
+    let choices=wire.call(3,"get_build_state",json!({"build_id":snapshot.id,"source":"planned","weapon_set":"I","section":"socket_choices","slot":"head","query":"Iron","expected":pin}));
+    assert!(
+        choices["result"]["structuredContent"]["output"]["choices"]["total"]
+            .as_u64()
+            .unwrap()
+            > 0,
+        "{choices}"
+    );
+    let diff=wire.call(3,"compare_saved_builds",json!({"from":{"build_id":snapshot.id,"source":"planned","weapon_set":"I","expected":pin},"to":{"build_id":snapshot.id,"source":"planned","weapon_set":"II","expected":pin},"section":"equipment","limit":2}));
+    assert!(
+        diff["result"]["structuredContent"]["changes"]["total"]
+            .as_u64()
+            .unwrap()
+            > 0,
+        "{diff}"
+    );
+    let live = read(&mut wire, draft.id, "I", "planned", "metadata", None);
+    assert_eq!(live["output"]["equipment_count"], 1);
+    let d=wire.call(4,"calculate_saved_build",json!({"build_id":draft.id,"source":"planned","weapon_set":"I","section":"skill_damage","expected":live["expected"],"limit":1}));
+    assert_eq!(
+        d["result"]["structuredContent"]["output"]["reports"]["total"], 1,
+        "{d}"
+    );
+    let full=wire.call(4,"compare_saved_builds",json!({"from":{"build_id":snapshot.id,"source":"planned","weapon_set":"I","expected":pin},"to":{"build_id":draft.id,"source":"planned","weapon_set":"I","expected":live["expected"]},"section":"full_planned","limit":2}));
+    assert!(
+        full["result"]["structuredContent"]["changes"]["total"]
+            .as_u64()
+            .unwrap()
+            > 0,
+        "{full}"
+    );
+    let mut current =
+        builds::reference_equipment::planned_seed(&release, &snapshot.model(calc::planned()));
+    current.level = Some(70);
+    let mut root = builds::drafts::Workspace::default();
+    root.equipment_edits[0] = Some(Box::new(current));
+    store.select(snapshot.id).unwrap();
+    store
+        .save_workspace(snapshot.id, 0, &root, &release)
+        .unwrap();
+    store.select(draft.id).unwrap();
+    let stale = read(
+        &mut wire,
+        snapshot.id,
+        "I",
+        "planned",
+        "equipment",
+        Some(&pin),
+    );
+    assert_eq!(stale["status"], "stale");
+    let changed = read(&mut wire, snapshot.id, "I", "planned", "metadata", None);
+    assert_eq!(changed["output"]["level"], 70);
+    assert_ne!(before, store.export_backup(snapshot.id).unwrap());
+    assert_eq!(store.active().unwrap(), draft.id);
+}
+
+#[test]
+#[ignore = "requires pinned dataset"]
+fn full_snapshot_preview_and_owner_approved_gem_and_socket_write() {
+    let db = Wire::temp_db("snapshot-preview");
+    let store = builds::Store::open(&db).unwrap();
+    let build = store
+        .create("Synthetic Magus", "Witch", "Infernalist", true)
+        .unwrap();
+    let before = store.export_backup(build.id).unwrap();
+    let mut wire = Wire::launch(&[
+        "--builds-db",
+        db.to_str().unwrap(),
+        "--with-saved-calculations",
+    ]);
+    wire.session("snapshot-preview");
+    let read = wire.call(2, "get_build", json!({"build_id":build.id}));
+    let expect = read["result"]["structuredContent"]["expect"].clone();
+    assert!(expect["snapshot_sha"].is_string(), "{read}");
+    let gem = builds::gem_picker::candidates(
+        &build.model(calc::planned()),
+        builds::gem_picker::Target {
+            group: 2,
+            socket: Some(3),
+        },
+        "Shock Conduction II",
+    )
+    .into_iter()
+    .find(|r| r.name == "Shock Conduction II")
+    .unwrap();
+    let spec = json!({"kind":"edit_build","build_id":build.id,"expected":expect,"ops":[{"op":"set_support","source":"planned","group":2,"socket":3,"support_id":gem.id},{"op":"set_item_sockets","source":"planned","weapon_set":1,"slot":"mainHand","sockets":[{"state":"filled","id":"Metadata/Items/SoulCores/RuneEnhanceGreater"}]}]});
+    let preview=wire.call(3,"preview_build_calculations",json!({"proposal":spec,"source":"planned","weapon_set":"I","section":"skill_damage","limit":1}));
+    let p = &preview["result"]["structuredContent"];
+    assert!(p["before"]["output"]["reports"].is_object(), "{preview}");
+    assert!(p["after"]["output"]["reports"].is_object(), "{preview}");
+    assert_ne!(p["before"]["output"], p["after"]["output"], "{preview}");
+    assert_eq!(store.export_backup(build.id).unwrap(), before);
+    let mut edit = spec;
+    edit.as_object_mut().unwrap().remove("kind");
+    let proposal = wire.call(4, "propose_build_edits", edit);
+    let doc = &proposal["result"]["structuredContent"]["proposal"];
+    assert_eq!(doc["status"], "pending", "{proposal}");
+    assert_eq!(store.export_backup(build.id).unwrap(), before);
+    let id = doc["id"].as_str().unwrap();
+    builds::proposals::decide(&builds::proposals::inbox_dir(&db), id, true, None).unwrap();
+    builds::proposals::apply(&store, &db, &catalog::default_release(), id).unwrap();
+    let after = store
+        .list()
+        .unwrap()
+        .into_iter()
+        .find(|b| b.id == build.id)
+        .unwrap();
+    assert_eq!(
+        after.model(calc::planned())["gems"][2]["links"][3]["id"],
+        gem.id
+    );
+    let ws = store
+        .load_workspace(build.id, &catalog::default_release())
+        .unwrap()
+        .unwrap()
+        .1;
+    assert!(ws.loadout.equipped(loadout::Slot::MainHand).is_none());
+    assert!(ws.equipment_edits[0].is_some());
+    assert_eq!(store.active().unwrap(), 0);
+    drop(wire);
+    std::fs::remove_dir_all(db.parent().unwrap()).unwrap();
+}
+
+#[test]
+fn native_backup_exchange_is_bounded_and_import_is_owner_reviewed() {
+    let db = Wire::temp_db("backup-exchange");
+    let store = builds::Store::open(&db).unwrap();
+    let b = store
+        .create("Backup QA", "Witch", "Infernalist", true)
+        .unwrap();
+    let expected = store.export_backup(b.id).unwrap();
+    assert!(expected.len() > 16384);
+    let mut wire = Wire::launch(&["--builds-db", db.to_str().unwrap(), "--auto-approve"]);
+    wire.session("backup-exchange");
+    let read = wire.call(2, "get_build", json!({"build_id":b.id}));
+    let pin = read["result"]["structuredContent"]["lifecycle_sha"].clone();
+    assert!(pin.is_string(), "{read}");
+    let mut offset = 0;
+    let mut uploaded = String::new();
+    let mut upload_id = Value::Null;
+    for i in 0..1000 {
+        let chunk = wire.call(
+            100 + i * 2,
+            "get_native_backup",
+            json!({"build_id":b.id,"lifecycle_sha":pin,"offset":offset}),
+        );
+        let c = &chunk["result"]["structuredContent"];
+        let text = c["chunk"].as_str().unwrap_or_else(|| panic!("{chunk}"));
+        uploaded.push_str(text);
+        let done = c["complete"].as_bool().unwrap();
+        let mut arg = json!({"offset":offset,"chunk":text,"complete":done});
+        if !upload_id.is_null() {
+            arg["upload_id"] = upload_id.clone();
+        }
+        let stage = wire.call(101 + i * 2, "stage_native_backup", arg);
+        let result = &stage["result"]["structuredContent"];
+        upload_id = result["upload_id"].clone();
+        assert!(upload_id.is_string(), "{stage}");
+        offset = c["next_offset"].as_u64().unwrap();
+        if done {
+            break;
+        }
+    }
+    assert_eq!(uploaded.as_bytes(), expected);
+    let spec = json!({"ops":[{"op":"import_native_backup","backup_id":upload_id}]});
+    let p = wire.call(3000, "propose_build", spec);
+    let doc = &p["result"]["structuredContent"]["proposal"];
+    assert_eq!(doc["status"], "pending", "{p}");
+    assert!(doc["ops"][0]["backup"].is_null());
+    assert_eq!(
+        store
+            .list()
+            .unwrap()
+            .iter()
+            .filter(|x| x.name == "Backup QA")
+            .count(),
+        1
+    );
+    let id = doc["id"].as_str().unwrap();
+    builds::proposals::decide(&builds::proposals::inbox_dir(&db), id, true, None).unwrap();
+    let applied = builds::proposals::apply(&store, &db, &catalog::default_release(), id).unwrap();
+    assert_eq!(applied["imported_native_backup"], true);
+    assert_eq!(
+        store
+            .list()
+            .unwrap()
+            .iter()
+            .filter(|x| x.name == "Backup QA")
+            .count(),
+        2
+    );
+    assert_eq!(store.active().unwrap(), 0);
+    drop(wire);
+    std::fs::remove_dir_all(db.parent().unwrap()).unwrap();
 }

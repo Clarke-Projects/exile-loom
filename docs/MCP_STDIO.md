@@ -41,7 +41,7 @@ explicit `--release`, both startup-only and not exposed as tool arguments — th
 owner-approval proposal workflow is enabled. These tools read the owner's local
 build store and write only proposal documents in the inbox directory next to
 that database. No tool mutates a build: applying a proposal happens only when
-the owner approves it in the app.
+the owner approves it in the app (or explicitly enables trusted ordinary build auto-approval).
 
 - `list_builds`: the owner's saved builds with their current revisions.
 - `get_build`: one build — level, equipped base IDs, route summary and the
@@ -54,10 +54,66 @@ the owner approves it in the app.
 - `get_proposal`: a proposal's status (pending, approved, rejected, applied,
   failed) and the recorded owner decision.
 
-Operations v1: `equip`, `allocate_passive`, `set_level`, `set_budget`,
-`clear_equipment`. Unknown items, nodes or slots, stale revisions, dataset or
-release changes and missing planning budgets are refused with reasons. Gem and
-crafting operations are not part of v1.
+### Native editor parity
+
+Read `get_build` before editing. Copy its **whole `expect` object**, including
+snapshot SHA, workspace/route, worksheet and campaign revisions, metadata SHA,
+and capture SHA when present. `get_build_state` provides separate pins for
+read/calculation requests; do not interchange the two. New builds use native
+validated operations in order; an approved candidate is committed in one SQLite
+transaction. Repeated `allocate_passive` is idempotent; `refund_passive` is explicit.
+
+| Operation | Exact fields (in addition to `op`) |
+|---|---|
+| `equip` | `slot`, exact `item_id`, `source`, `weapon_set` |
+| `clear_equipment` | optional `slot` (omitted clears selected set), `source`, `weapon_set` |
+| `equip_crafted` | `slot`, native portable `document`, `source`, `weapon_set` |
+| `set_item_sockets` | `slot`, `sockets` array of `{state:empty}`, `{state:unknown}`, `{state:filled,id:<exact augment ID>}` or null, `source`, `weapon_set` |
+| `set_unique_roll` | `slot`, exact `variant`, `modifier`, integer `value` or null, `source`, `weapon_set` |
+| `set_snapshot_roll` | `slot`, exact `modifier`, `field` index, integer `value`, planned source, set 1 |
+| `set_level` | `level` (1–100), explicit `source` for snapshots |
+| `set_gem` / `set_gem_level` | `group`, `gem_id` for placement, `level`; planned source; null gem removes an ordinary draft group |
+| `set_support` | `group`, `socket` (zero-based), `support_id` or null; planned source |
+| `set_linked_skill` | `group`, `socket`, `gem_id` or null, `level`; planned source |
+| `bind_spectre` | `monster_id` or null; ordinary draft planned source |
+| `set_reservation` | `gem_id`, `count` or null, `weapon_set`; ordinary draft planned source |
+| `set_captured_gem` | explicit `source:in_game`, `weapon_set`, `group`, `socket` index or null, `gem_id` or null, `displayed_level` |
+| `allocate_passive` / `refund_passive` | exact `node_id` string |
+| `allocate_passive_path` | `from` exact node ID, `nodes` ordered IDs |
+| `set_budget` | `points` |
+| `set_passive_mark` / `set_attribute` / `set_ascendancy_variant` | `node_id` plus `marked`, `attribute` (Strength/Dexterity/Intelligence/null), or `effect_id` |
+| `reset_passives` | no fields |
+| `set_scoped_budget` | `shared_pool`, `per_set_cap` |
+| `assign_passive_scope` / `refund_scoped_passive` / `set_scoped_attribute` | `node_id`, plus `scope` (shared/set1/set2) or `attribute` when applicable |
+| `equip_jewel` / `remove_jewel` | `node_id`, `jewel:{id,rarity,mods:[{id,roll}]}` on equip |
+| `set_campaign_reward` | `reward_id`, `state` (unknown/unclaimed/claimed), exact `choice_id` only for claimed |
+| `rename_build` / `select_build` | `name` for rename; no fields for select |
+| `duplicate_build` / `archive_build` / `restore_build` | exact `state_sha` from `get_build.lifecycle_sha`, `name` for duplicate; exclusive edits |
+| `import_native_backup` | native `backup` object or staged `backup_id` (exclusive new-build proposal) |
+
+Editor source is `planned` or `in_game`; equipment/captured/reservation edits
+use integer weapon set **1 or 2**, while saved read scopes use **"I" or "II"**.
+Planned gems are a shared board; explicit set is not accepted for planned gem
+edits. Exact native constraints apply: imported references stay read-only,
+fixed snapshots cannot add/remove arbitrary groups, observed captures are notes
+rather than an inferred combat model, and unverified rare/unique/Timeless effects
+are not invented. Ordinary draft legacy equip defaults to planned Set I; every
+snapshot equipment edit must specify its source and set. Archive/restore and
+import require explicit owner review even with trusted mode enabled. Permanent
+deletion remains in the native UI.
+
+`get_native_backup` reads native backup bytes in 2048-byte UTF-8 chunks pinned
+to `lifecycle_sha`; `stage_native_backup` stages ordered chunks with `offset`,
+`chunk`, `complete` and returned `upload_id`. On completion use the ID in an
+exclusive `import_native_backup` operation. The original source is unchanged.
+The server accepts no arbitrary paths, and large text stays in bounded memory
+until the user reviews a proposal. See [crafting tools](MCP_CRAFTING.md) for
+verified deterministic crafting and native portable recipes.
+
+`preview_build_calculations` takes a `proposal` in `validate_build` form,
+`source`, `weapon_set`, `section` and optional pagination. It replays the
+proposal in a disposable native store and calculates exact before/after using
+the saved-read engine. No owner record or inbox is modified.
 
 No network, process execution, writable catalog access, arbitrary paths, or
 install behavior. With `--builds-db`, the endpoint may read build metadata and
@@ -92,13 +148,44 @@ open or compose the filter you want to share, then explicitly choose
 filter alone does not grant anything. **Revoke MCP copy** removes the
 grant and invalidates pending proposals tied to it.
 
-Use the exact `target: "managed-filter"` with `validate_filter` and
-`propose_filter`. Filesystem paths are not accepted. Send complete
-replacement `text`, or a bounded ordered `ops` list to run against the
-current managed copy. If you also send base `text` with ops, it must match
-the copy exactly. The owner can inspect the complete replacement in
-**Builds → Proposals**. Approval checks that the original grant and revision
-still match. Filter proposals never use build auto-approval.
+Call `get_filter` with `{"target":"managed-filter"}` first. It returns an
+`expected` pin (grant generation, revision, exact SHA-256), up to 4096 UTF-8
+bytes, and up to 64 rule headers. Repeat with that pin and returned
+`next_offset` / `next_rule_offset` for subsequent pages. Missing grants,
+stale pins, invalid byte offsets and non-exact handles are refused.
+
+Supply the pin to `validate_filter` and `propose_filter`. Send replacement
+`text`, or up to 64 ordered `ops` applied to the pinned copy. All rule
+addresses are **one-based header lines in the current intermediate document**:
+`set_action`, `set_directive`, `remove_directive`, `duplicate_rule`,
+`delete_rule`, and `set_continue` (Boolean `enabled`) use `rule_line`; `move_rule` uses `from_line` and `to_line`
+(the moved rule lands at the destination's original position). Old zero-based
+`from`/`to` are refused. Intermediate operations that insert/delete lines
+change later addresses. Unknown operation fields are refused.
+`insert_base_rule` takes exact catalog `base_name`, Show/Hide `action` and optional
+`min_ilvl`. `set_overlay` accepts explicit 1–15 verified `base_names` selected by
+the agent from the intended build, and `remove_overlay` removes only the native
+marked block. These operations share the native exact-base editor; selection
+is explicit, not a live build binding, and the owner reviews the exact names.
+The supported condition fields and typed font, text/background/border color,
+beam and minimap icons use the native filter editor; unknown conditions and
+unsupported sound semantics are not invented. Exact BaseType checks use the
+same pinned catalog as GTK. Local lint is conservative, not game validation;
+syntax errors refuse submissions.
+
+For text exceeding the transport frame limit, use `stage_filter_text` with
+the same grant pin, `offset:0`, a UTF-8 chunk of at most 2048 bytes and
+`complete:false`. Its returned `upload_id` and `next_offset` identify each
+subsequent chunk. End with `complete:true`, then use `upload_id` instead of
+`text` in validate/propose. Only one bounded upload (2 MB maximum) lives in
+server memory; a new upload replaces it. Revocation or changed revision
+invalidates it. No chunks touch the copy or filesystem. `simulate_filter`
+checks one exact catalog base and explicit item properties using the shared
+native conservative order matcher; missing facts can yield indeterminate.
+
+The owner sees complete replacement text in **Builds → Proposals**.
+Approval checks the grant, revision and original bytes. Filter proposals
+never use build auto-approval.
 
 Approval updates only the SQLite-backed copy and keeps its prior text in
 the internal receipt. To write a file yourself, use **Load MCP copy** and
@@ -109,8 +196,7 @@ original filter file.
 
 `--with-saved-calculations` enables `calculate_build` and `explain_stat`
 only with the explicitly supplied `--release` and existing `--builds-db`.
-It is off by default and incompatible with `--without-calculations`. No
-launcher behavior or approval settings change.
+It is opt-in for standalone stdio and incompatible with `--without-calculations`. The native server enables it when both catalog and calculations are enabled.
 
 Pass an explicit saved `build_id`, `weapon_set` of I or II, and the exact
 `calculation_expected` object returned by `get_build`. It includes the
@@ -118,8 +204,7 @@ workspace, route and campaign revisions and pinned catalog identity.
 `calculate_build` returns one bounded section: attributes, resources,
 defences, resistances, or spirit. `explain_stat` returns one typed row
 with the native evidence scope and bounded source/limit lists. A stale
-pin never returns fresh values under an old revision. Native snapshots,
-references, unknown values and whole-build DPS are not inferred.
+pin never returns fresh values under an old revision. The legacy workspace tools do not infer snapshots or captured values. For actual native snapshots use `get_build_state` and `calculate_saved_build` with the returned `expected` pin. The latter provides `skill_damage`, `attributes`, `resources`, `defences`, `resistances`, `spirit` and `requirements` where verified. `explain_saved_stat` labels native section-level evidence; `compare_saved_builds` compares exact sources/sets or two full planned builds. `get_build_state` includes equipment, skills, passive/campaign, exact approved regex and compatible support/socket/equipment/Spectre/tree choices with pagination. No missing value is substituted with zero or a bundled build.
 
 With the same opt-in, `compare_gear` takes `from` and `to` objects
 (each with `build_id` and the full `expected` calculation pins), and one

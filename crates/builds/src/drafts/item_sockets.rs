@@ -420,8 +420,13 @@ impl Workspace {
                 let full_id = row["id"].as_str().unwrap_or_default();
                 let rune = &calc::socket_effects::catalog()["runes"][full_id];
                 let level = a.required_level;
-                let target = "Armour";
-                let effect = &rune["targets"][target];
+                let chosen = rune["targets"]
+                    .as_object()
+                    .into_iter()
+                    .flatten()
+                    .filter(|(target, _)| rating(target, &item.category) >= 0)
+                    .max_by_key(|(target, _)| rating(target, &item.category));
+                let effect = chosen.map(|(_, effect)| effect).unwrap_or(&Value::Null);
                 if let Some(resource) = a.resource_effect
                     && !item.runeforged
                     && i < item.modeled_limit
@@ -440,23 +445,18 @@ impl Workspace {
                     row["ineligible_resource_effect"] = json!(resource.label);
                 }
                 match (effect["stat_id"].as_str(), effect["amount"].as_i64(), level) {
-                    (
-                        Some(
-                            stat @ ("base_fire_damage_resistance_%"
-                            | "base_cold_damage_resistance_%"),
-                        ),
-                        Some(amount),
-                        Some(level),
-                    ) if self.level.is_some_and(|actual| u64::from(actual) >= level)
-                        && (!item.runeforged
+                    (Some(stat), Some(amount), Some(level))
+                        if self.level.is_some_and(|actual| u64::from(actual) >= level)
+                            && (!item.runeforged
                             // Independently replayed in the offline planner:
                             // only this ordinary first-slot effect is verified.
                             || (record.item == RUNEFORGED_RINGMAIL_GAUNTLETS
                                 && i == 0
                                 && id == "RuneFireGreater"))
-                        && i < item.modeled_limit
-                        && effect["local"] == false
-                        && a.lines.iter().any(|line| effect["label"] == *line) =>
+                            && i < item.modeled_limit
+                            && rune["required_level"].as_u64() == Some(level)
+                            && effect["local"].is_boolean()
+                            && a.lines.iter().any(|line| effect["label"] == *line) =>
                     {
                         stats.push(json!([
                             stat,

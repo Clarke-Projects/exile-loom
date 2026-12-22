@@ -45,100 +45,19 @@ fn weapon(slot: Slot) -> bool {
 }
 impl GearView {
     fn open(root: &Controller, source: Source, rows: [Value; 2], level: Option<u8>) -> Self {
-        let c = Catalog::new(root.release());
-        let mut seed = super::Workspace::default();
-        seed.level = level.filter(|n| (1..=100).contains(n));
-        for (i, data) in rows.iter().enumerate() {
-            seed.weapon_view = i as u8 + 1;
-            for slot in Slot::ALL {
-                if i == 1 && !weapon(slot) {
-                    continue;
-                }
-                let row = &data[armory_slot(slot)];
-                let Some(id) = row["id"].as_str() else {
-                    continue;
-                };
-                if seed.equip_base(slot, Some(id), &c).is_err() {
-                    continue;
-                }
-                let sockets = row["sockets"]
-                    .as_array()
-                    .and_then(|rows| {
-                        rows.iter()
-                            .map(|v| sockets::Socket::from_json(v).ok())
-                            .collect::<Option<Vec<_>>>()
-                    })
-                    .or_else(|| {
-                        row["applied_sockets"].as_array().map(|rows| {
-                            rows.iter()
-                                .map(|v| match v.as_str() {
-                                    Some("unknown") => sockets::Socket::Unknown,
-                                    Some(id) => sockets::Socket::Filled(id.into()),
-                                    None => sockets::Socket::Empty,
-                                })
-                                .collect()
-                        })
-                    });
-                if sockets.is_some() {
-                    // Unsupported historical socket evidence stays on the original card.
-                    let _ = seed.set_item_sockets(slot, sockets, &c);
-                }
-            }
-        }
-        seed.weapon_view = 1;
+        let seed = builds::reference_equipment::seed(root.release(), &rows, level);
         let ctrl = root.for_equipment(source.index(), &seed);
         Self { ctrl, seed, rows }
     }
     fn items(&self, set: u8) -> Value {
         let current = self.ctrl.snapshot();
-        if current == self.seed {
-            return self.rows[usize::from(set - 1)].clone();
-        }
-        let base = armory::planned(
-            &serde_json::json!({"items":self.seed.items_for_set(self.ctrl.release(),set)}),
-        );
-        let edited = armory::planned(
-            &serde_json::json!({"items":current.items_for_set(self.ctrl.release(),set)}),
-        );
-        let mut out = self.rows[usize::from(set - 1)].clone();
-        for slot in Slot::ALL {
-            let k = armory_slot(slot);
-            if base[k] == edited[k] {
-                continue;
-            }
-            if edited[k].is_null() {
-                if let Some(rows) = out.as_object_mut() {
-                    rows.remove(k);
-                }
-            } else if out[k].is_object()
-                && base[k]["id"] == edited[k]["id"]
-                && out[k]["id"] == edited[k]["id"]
-                && !edited[k]["craft_exact"].is_boolean()
-                && !edited[k]["checked_unique_rolls"].is_array()
-            {
-                // Socket-only edits keep the original tooltip and affixes.
-                let Some(row) = out[k].as_object_mut() else {
-                    continue;
-                };
-                for field in [
-                    "sockets",
-                    "socket_details",
-                    "socket_stats",
-                    "socket_notes",
-                    "applied_sockets",
-                    "applied_socket",
-                ] {
-                    if let Some(value) = edited[k].get(field) {
-                        row.insert(field.into(), value.clone());
-                    } else {
-                        row.remove(field);
-                    }
-                }
-            } else {
-                out[k] = edited[k].clone();
-            }
-        }
-        out
+        builds::reference_equipment::items(
+            self.ctrl.release(),
+            &self.rows,
+            &self.seed,
+            &current,
+            set,
+        )
     }
 }
 pub struct References {
@@ -312,37 +231,8 @@ pub(crate) fn reference_model(
     if saved.equipment_edits.iter().all(Option::is_none) {
         return (model, capture);
     }
-    let (planned, observed) = gear_views(ctrl, Some(references));
-    if let Some(view) = planned.filter(|_| saved.equipment_edits[Source::Planned.index()].is_some())
-    {
-        let first = view.items(1);
-        let second = view.items(2);
-        // Existing worksheet effects still run on untouched slots; changed
-        // placements come exclusively from the shared equipment editor.
-        let key = builds::socket_projection::KEY;
-        if let Some(placements) = model[key]["placements"].as_array_mut() {
-            placements.retain(|p| {
-                p["slot"].as_str().is_some_and(|k| {
-                    first[k]["id"] == view.rows[0][k]["id"]
-                        && first[k]["sockets"] == view.rows[0][k]["sockets"]
-                        && first[k]["applied_sockets"] == view.rows[0][k]["applied_sockets"]
-                })
-            });
-        }
-        model["items"] = Value::Array(
-            first
-                .as_object()
-                .into_iter()
-                .flat_map(|m| m.iter())
-                .map(|(slot, item)| {
-                    let mut row = item.clone();
-                    row["slot"] = serde_json::json!(slot);
-                    row
-                })
-                .collect(),
-        );
-        model["_equipment_plan_set_ii"] = second;
-    }
+    let (_, observed) = gear_views(ctrl, Some(references));
+    builds::reference_equipment::project_planned(ctrl.release(), &mut model, &saved);
     if saved.equipment_edits[Source::Capture.index()].is_some()
         && let Some(record) = capture.as_mut()
     {
@@ -1053,6 +943,12 @@ impl Screen {
                 &self.stats,
                 &build_view::planned_reference_sheet(&{
                     let mut model = reference.plan.clone();
+                    if let Some(view) = &self.planned {
+                        let current = view.ctrl.snapshot();
+                        if current.level != view.seed.level {
+                            model["level"] = serde_json::json!(current.level);
+                        }
+                    }
                     model["items"] = Value::Array(
                         data.as_object()
                             .into_iter()

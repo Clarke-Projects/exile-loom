@@ -54,10 +54,10 @@ pub fn parse_filter_spec(value: &Value) -> Result<Value, String> {
         .ok_or("A filter proposal spec must be a JSON object.".to_owned())?;
     for key in obj.keys() {
         match key.as_str() {
-            "schema" | "kind" | "target" | "text" | "agent_note" | "ops" => {}
+            "schema" | "kind" | "target" | "text" | "agent_note" | "ops" | "expected" => {}
             other => {
                 return Err(format!(
-                    "Unknown field \"{other}\"; a filter proposal accepts schema, kind, target, text and agent_note only."
+                    "Unknown field \"{other}\"; a filter proposal accepts schema, kind, target, expected, text, ops and agent_note only."
                 ));
             }
         }
@@ -86,12 +86,16 @@ pub fn parse_filter_spec(value: &Value) -> Result<Value, String> {
     if text.is_some_and(|t| t.len() > MAX_BYTES || t.contains('\0')) {
         return Err("Proposed filter text exceeds the cap or contains a NUL.".into());
     }
-    let note = obj.get("agent_note").and_then(Value::as_str).unwrap_or("");
+    let note = obj
+        .get("agent_note")
+        .map(|v| v.as_str().ok_or("agent_note must be a string."))
+        .transpose()?
+        .unwrap_or("");
     if note.chars().count() > 500 {
         return Err("agent_note exceeds 500 characters.".into());
     }
     Ok(
-        json!({"target": crate::managed_filter::HANDLE, "text": text, "agent_note": note, "ops": ops}),
+        json!({"target": crate::managed_filter::HANDLE, "text": text, "agent_note": note, "ops": ops, "expected": obj.get("expected")}),
     )
 }
 
@@ -118,6 +122,9 @@ fn parse_ops(value: Option<&Value>) -> Result<Vec<Value>, String> {
             Some(_) => Err("\"ops\" must be an array of rule operations.".to_owned()),
         };
     };
+    if list.len() > 64 {
+        return Err("At most 64 rule operations are permitted.".into());
+    }
     let mut out = Vec::new();
     for (i, op) in list.iter().enumerate() {
         let o = op
@@ -127,6 +134,21 @@ fn parse_ops(value: Option<&Value>) -> Result<Vec<Value>, String> {
             .get("op")
             .and_then(Value::as_str)
             .ok_or_else(|| format!("ops[{i}] is missing \"op\"."))?;
+        let keys: &[&str] = match kind {
+            "set_action" => &["op", "rule_line", "action"],
+            "set_directive" => &["op", "rule_line", "name", "value"],
+            "remove_directive" => &["op", "rule_line", "name"],
+            "move_rule" => &["op", "from_line", "to_line"],
+            "duplicate_rule" | "delete_rule" => &["op", "rule_line"],
+            "insert_base_rule" => &["op", "base_name", "action", "min_ilvl"],
+            "set_overlay" => &["op", "base_names"],
+            "remove_overlay" => &["op"],
+            "set_continue" => &["op", "rule_line", "enabled"],
+            other => return Err(format!("ops[{i}] has unknown op \"{other}\".")),
+        };
+        if let Some(key) = o.keys().find(|k| !keys.contains(&k.as_str())) {
+            return Err(format!("ops[{i}] has unknown field \"{key}\"."));
+        }
         match kind {
             "set_action" => out.push(json!({"op": kind,
                 "rule_line": u64_field(o, "rule_line", i)?,
@@ -139,10 +161,44 @@ fn parse_ops(value: Option<&Value>) -> Result<Vec<Value>, String> {
                 "rule_line": u64_field(o, "rule_line", i)?,
                 "name": str_field(o, "name", i)?})),
             "move_rule" => out.push(json!({"op": kind,
-                "from": u64_field(o, "from", i)?,
-                "to": u64_field(o, "to", i)?})),
+                "from_line": u64_field(o, "from_line", i)?,
+                "to_line": u64_field(o, "to_line", i)?})),
             "duplicate_rule" | "delete_rule" => out.push(json!({"op": kind,
                 "rule_line": u64_field(o, "rule_line", i)?})),
+            "insert_base_rule" => {
+                let name = str_field(o, "base_name", i)?;
+                let action = str_field(o, "action", i)?;
+                let level = o
+                    .get("min_ilvl")
+                    .map(|v| {
+                        v.as_u64()
+                            .filter(|n| (1..=100).contains(n))
+                            .ok_or("min_ilvl must be an integer from 1 to 100.")
+                    })
+                    .transpose()?;
+                let mut normalized = json!({"op":kind,"base_name":name,"action":action});
+                if let Some(level) = level {
+                    normalized["min_ilvl"] = json!(level);
+                }
+                out.push(normalized);
+            }
+            "set_overlay" => {
+                let names = o
+                    .get("base_names")
+                    .and_then(Value::as_array)
+                    .filter(|v| !v.is_empty() && v.len() <= 15)
+                    .ok_or("base_names must list 1–15 exact names.")?;
+                if names
+                    .iter()
+                    .any(|v| v.as_str().is_none_or(|s| s.is_empty() || s.len() > 256))
+                {
+                    return Err("Invalid exact base name in overlay.".into());
+                }
+                out.push(json!({"op":kind,"base_names":names}));
+            }
+            "remove_overlay" => out.push(json!({"op":kind})),
+            "set_continue" => out.push(json!({"op":kind,"rule_line":u64_field(o,"rule_line",i)?,
+                "enabled":o.get("enabled").and_then(Value::as_bool).ok_or("enabled must be Boolean.")?})),
             other => {
                 return Err(format!(
                     "ops[{i}] has unknown op \"{other}\"; v1.1 supports set_action, set_directive, remove_directive, move_rule, duplicate_rule, delete_rule."
@@ -157,11 +213,27 @@ fn parse_ops(value: Option<&Value>) -> Result<Vec<Value>, String> {
 /// comes back with the filters crate's exact reason; nothing is guessed and
 /// nothing is written.
 pub fn apply_filter_ops(base: &str, ops: &Value) -> Result<String, String> {
+    apply_filter_ops_catalog(base, ops, None)
+}
+fn apply_filter_ops_catalog(
+    base: &str,
+    ops: &Value,
+    names: Option<&std::collections::BTreeSet<String>>,
+) -> Result<String, String> {
     let mut text = base.to_owned();
-    let list = ops.as_array().cloned().unwrap_or_default();
+    let list = parse_ops(Some(ops))?;
     for (i, op) in list.iter().enumerate() {
         let kind = op["op"].as_str().unwrap_or_default();
         let line = op["rule_line"].as_u64().unwrap_or(0) as usize;
+        let doc = filters::Document::parse(&text);
+        let index = |line: usize| {
+            doc.blocks()
+                .iter()
+                .position(|b| b.line == line)
+                .ok_or_else(|| {
+                    format!("ops[{i}] ({kind}) was refused: no rule header on line {line}.")
+                })
+        };
         let result = match kind {
             "set_action" => {
                 let action = match op["action"].as_str().unwrap_or_default() {
@@ -188,14 +260,59 @@ pub fn apply_filter_ops(base: &str, ops: &Value) -> Result<String, String> {
             ),
             "move_rule" => filters::controls::move_rule(
                 &text,
-                op["from"].as_u64().unwrap_or(0) as usize,
-                op["to"].as_u64().unwrap_or(0) as usize,
+                index(op["from_line"].as_u64().unwrap_or(0) as usize)?,
+                index(op["to_line"].as_u64().unwrap_or(0) as usize)?,
             ),
-            "duplicate_rule" => filters::controls::duplicate_rule(&text, line),
-            "delete_rule" => filters::controls::delete_rule(&text, line),
+            "duplicate_rule" => filters::controls::duplicate_rule(&text, index(line)?),
+            "delete_rule" => filters::controls::delete_rule(&text, index(line)?),
+            "insert_base_rule" => {
+                let known =
+                    names.ok_or("Verified base catalog is required for inserting a rule.")?;
+                let action = match op["action"].as_str() {
+                    Some("Show") => filters::Action::Show,
+                    Some("Hide") => filters::Action::Hide,
+                    _ => return Err("Use Show or Hide for the inserted rule.".into()),
+                };
+                filters::controls::insert_base_rule(
+                    &text,
+                    op["base_name"].as_str().unwrap_or_default(),
+                    |n| known.contains(n),
+                    op["min_ilvl"].as_u64().map(|n| n as u16),
+                    action,
+                    filters::controls::Style::default(),
+                )
+            }
+            "set_overlay" => {
+                let known = names.ok_or("Verified base catalog is required for an overlay.")?;
+                let selected: std::collections::BTreeSet<String> = op["base_names"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|v| v.as_str().unwrap().to_owned())
+                    .collect();
+                if selected.iter().any(|name| !known.contains(name)) {
+                    return Err(
+                        "Overlay contains a base name missing from the installed catalog.".into(),
+                    );
+                }
+                filters::overlay::derive(&text, &selected)
+                    .map_err(|e| filters::controls::Error::Rejected(e.into()))
+            }
+            "set_continue" => filters::controls::set_continue(
+                &text,
+                line,
+                op["enabled"].as_bool().ok_or("enabled must be Boolean.")?,
+            ),
+            "remove_overlay" => filters::overlay::remove(&text)
+                .map_err(|e| filters::controls::Error::Rejected(e.into())),
             other => return Err(format!("ops[{i}] has unknown op \"{other}\".")),
         };
         text = result.map_err(|e| format!("ops[{i}] ({kind}) was refused: {e}"))?;
+        if text.len() > MAX_BYTES || text.contains('\0') {
+            return Err(format!(
+                "ops[{i}] exceeded the managed filter byte limit or produced a NUL."
+            ));
+        }
     }
     Ok(text)
 }
@@ -204,21 +321,97 @@ pub fn apply_filter_ops(base: &str, ops: &Value) -> Result<String, String> {
 /// record honest advisory lint counts. The MCP validate_filter tool uses
 /// this for a true dry run; submit_filter re-runs it through the same path.
 pub fn validate_filter_text(text: &str) -> Value {
-    validate_text(text)
+    validate_text(text, None)
 }
 
-/// Validate the proposed text against the filters parser and record honest
-/// advisory results (parse is non-failing; lint diagnostics are the owner's
-/// signal, not a hard gate).
-fn validate_text(text: &str) -> Value {
+/// Use the same exact catalog check as native Loot Filters. Diagnostics are
+/// bounded in the response, but totals include every line.
+fn validate_text(text: &str, names: Option<&std::collections::BTreeSet<String>>) -> Value {
     let doc = filters::Document::parse(text);
-    let diagnostics = doc.lint(|_| false);
+    let diagnostics = doc.lint(|n| names.is_none_or(|known| known.contains(n)));
     let errors = diagnostics
         .iter()
-        .filter(|d| matches!(d.severity, filters::Severity::Error))
+        .filter(|d| d.severity == filters::Severity::Error)
         .count();
     let warnings = diagnostics.len().saturating_sub(errors);
-    json!({"parsed": true, "lint_errors": errors, "lint_warnings": warnings})
+    let details: Vec<_> = diagnostics
+        .iter()
+        .take(32)
+        .map(|d| {
+            json!({
+                "line":d.line,"column":d.column,"severity":format!("{:?}",d.severity),
+                "message":d.message.chars().take(256).collect::<String>()
+            })
+        })
+        .collect();
+    json!({"parsed": true, "valid": errors == 0 && !doc.blocks().is_empty(),
+        "lint_errors": errors, "lint_warnings": warnings, "rule_count": doc.blocks().len(),
+        "catalog_checked": names.is_some(), "diagnostics":details,
+        "diagnostics_truncated":diagnostics.len()>details.len(),
+        "scope":"Local conservative lint; not game validation."})
+}
+
+pub fn validate_filter_catalog(text: &str, names: &std::collections::BTreeSet<String>) -> Value {
+    validate_text(text, Some(names))
+}
+
+pub fn current_pin(store: &crate::Store, target: &str) -> Result<Value, String> {
+    let current =
+        crate::managed_filter::require_target(store, target).map_err(|e| e.to_string())?;
+    Ok(pin(&current))
+}
+fn pin(state: &crate::managed_filter::CopyState) -> Value {
+    json!({"grant":state.grant,"revision":state.revision,"sha256":state.fingerprint()})
+}
+pub fn read_filter_chunk(
+    store: &crate::Store,
+    target: &str,
+    expected: Option<&Value>,
+    offset: usize,
+    rule_offset: usize,
+) -> Result<Value, String> {
+    let state = crate::managed_filter::require_target(store, target).map_err(|e| e.to_string())?;
+    let actual = pin(&state);
+    if expected.is_some_and(|p| p != &actual)
+        || (expected.is_none() && (offset != 0 || rule_offset != 0))
+    {
+        return Err("Filter revision changed or missing expected pin.".into());
+    }
+    if offset > state.text.len() || !state.text.is_char_boundary(offset) {
+        return Err("Invalid UTF-8 byte offset.".into());
+    }
+    let mut end = offset.saturating_add(4096).min(state.text.len());
+    while !state.text.is_char_boundary(end) {
+        end -= 1;
+    }
+    let doc = filters::Document::parse(&state.text);
+    if rule_offset > doc.blocks().len() {
+        return Err("Invalid rule offset.".into());
+    }
+    let rules: Vec<_> = doc
+        .blocks()
+        .iter()
+        .skip(rule_offset)
+        .take(64)
+        .map(|b| {
+            json!({
+                "rule_line":b.line,"action":format!("{:?}",b.action),"continues":b.continues
+            })
+        })
+        .collect();
+    Ok(
+        json!({"target":target,"expected":actual,"bytes":state.text.len(),"offset":offset,
+        "text": &state.text[offset..end],"next_offset":if end<state.text.len(){Some(end)}else{None},
+        "rule_count":doc.blocks().len(),"rules":rules,
+        "next_rule_offset":if rule_offset+rules.len()<doc.blocks().len(){Some(rule_offset+rules.len())}else{None}}),
+    )
+}
+pub fn pinned_text(store: &crate::Store, target: &str, expected: &Value) -> Result<String, String> {
+    let state = crate::managed_filter::require_target(store, target).map_err(|e| e.to_string())?;
+    if &pin(&state) != expected {
+        return Err("Filter revision changed; reread the managed copy.".into());
+    }
+    Ok(state.text)
 }
 
 struct Prepared {
@@ -228,10 +421,17 @@ struct Prepared {
     validation: Value,
 }
 
-fn prepare(store: &crate::Store, spec: &Value) -> Result<Prepared, String> {
+fn prepare(
+    store: &crate::Store,
+    spec: &Value,
+    names: Option<&std::collections::BTreeSet<String>>,
+) -> Result<Prepared, String> {
     let payload = parse_filter_spec(spec)?;
     let current = crate::managed_filter::require_target(store, crate::managed_filter::HANDLE)
         .map_err(|e| e.to_string())?;
+    if !payload["expected"].is_null() && payload["expected"] != pin(&current) {
+        return Err("Filter revision changed; reread the managed copy.".into());
+    }
     let text = if payload["ops"].as_array().is_some_and(|v| !v.is_empty()) {
         if payload["text"]
             .as_str()
@@ -239,7 +439,7 @@ fn prepare(store: &crate::Store, spec: &Value) -> Result<Prepared, String> {
         {
             return Err("The supplied rule-operation base does not match the managed copy.".into());
         }
-        apply_filter_ops(&current.text, &payload["ops"])?
+        apply_filter_ops_catalog(&current.text, &payload["ops"], names)?
     } else {
         payload["text"]
             .as_str()
@@ -249,7 +449,7 @@ fn prepare(store: &crate::Store, spec: &Value) -> Result<Prepared, String> {
     if text.len() > MAX_BYTES || text.contains('\0') {
         return Err("Proposed filter text exceeds the cap or contains a NUL.".into());
     }
-    let validation = validate_text(&text);
+    let validation = validate_text(&text, names);
     Ok(Prepared {
         payload,
         current,
@@ -259,11 +459,18 @@ fn prepare(store: &crate::Store, spec: &Value) -> Result<Prepared, String> {
 }
 
 pub fn validate_managed_filter(store: &crate::Store, spec: &Value) -> Result<Value, String> {
+    validate_managed_filter_catalog(store, spec, None)
+}
+pub fn validate_managed_filter_catalog(
+    store: &crate::Store,
+    spec: &Value,
+    names: Option<&std::collections::BTreeSet<String>>,
+) -> Result<Value, String> {
     let Prepared {
         current,
         validation,
         ..
-    } = prepare(store, spec)?;
+    } = prepare(store, spec, names)?;
     Ok(
         json!({"target": crate::managed_filter::HANDLE, "revision": current.revision,
         "validation": validation, "note": "Dry run. Neither the managed copy nor filesystem changed."}),
@@ -277,12 +484,27 @@ pub fn submit_filter(
     spec: &Value,
     client: &str,
 ) -> Result<Value, String> {
+    submit_filter_catalog(store, dir, spec, client, None)
+}
+pub fn submit_filter_catalog(
+    store: &crate::Store,
+    dir: &Path,
+    spec: &Value,
+    client: &str,
+    names: Option<&std::collections::BTreeSet<String>>,
+) -> Result<Value, String> {
     let Prepared {
         payload,
         current,
         text,
         validation,
-    } = prepare(store, spec)?;
+    } = prepare(store, spec, names)?;
+    if validation["valid"] != true {
+        return Err(format!(
+            "Filter replacement must pass local syntax validation ({} errors, {} rules).",
+            validation["lint_errors"], validation["rule_count"]
+        ));
+    }
     let id = make_id();
     let doc = json!({
         "schema": SCHEMA, "id": id, "kind": "filter", "status": "pending",

@@ -340,7 +340,7 @@ struct Side {
 }
 
 fn read(store: &Store, release: &Path, b: &Build) -> Side {
-    let model = b.model(calc::planned());
+    let mut model = b.model(calc::planned());
     let workspace = store
         .load_workspace(b.id, release)
         .map(|w| w.map(|(_, d)| d))
@@ -351,6 +351,12 @@ fn read(store: &Store, release: &Path, b: &Build) -> Side {
         profile.set("Ascendancy", &b.ascendancy);
     }
     let draft = workspace.as_ref().ok().and_then(Option::as_ref);
+    if b.snapshot
+        && !b.is_reference()
+        && let Some(draft) = draft
+    {
+        builds::reference_equipment::project_planned(release, &mut model, draft);
+    }
     if !b.snapshot
         && let Some(level) = draft.and_then(|d| d.level)
     {
@@ -373,6 +379,19 @@ fn read(store: &Store, release: &Path, b: &Build) -> Side {
         if let Some(rows) = model["items"].as_array() {
             out.equipment = Ok(gear(rows, false));
         }
+        if let Some(rows) = model["_equipment_plan_set_ii"].as_object() {
+            out.alternate_weapons = Ok(gear(
+                &rows
+                    .iter()
+                    .map(|(slot, item)| {
+                        let mut item = item.clone();
+                        item["slot"] = serde_json::json!(slot);
+                        item
+                    })
+                    .collect::<Vec<_>>(),
+                true,
+            ));
+        }
         if model["gems"].is_array() {
             out.skills = Ok(gems(&model, None, &Catalog::new(release)));
         }
@@ -393,6 +412,27 @@ fn read(store: &Store, release: &Path, b: &Build) -> Side {
         }
     }
     out
+}
+
+/// Compare two canonical equipment slot maps with the existing native diff vocabulary.
+pub fn compare_recorded_gear(before: &Value, after: &Value) -> Section {
+    let rows = |items: &Value| {
+        items
+            .as_object()
+            .into_iter()
+            .flatten()
+            .map(|(slot, item)| {
+                let mut item = item.clone();
+                item["slot"] = serde_json::json!(slot);
+                item
+            })
+            .collect::<Vec<_>>()
+    };
+    delta(
+        "Selected equipment",
+        Ok(gear(&rows(before), false)),
+        Ok(gear(&rows(after), false)),
+    )
 }
 
 /// Compare two already-pinned planned workspaces in the same weapon scope,

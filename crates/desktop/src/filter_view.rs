@@ -15,8 +15,9 @@ use std::{
 mod overlay_review;
 mod revision_compare;
 
-const BEGIN: &str = "# BEGIN NATIVE BUILD TARGETS";
-const END: &str = "# END NATIVE BUILD TARGETS";
+#[cfg(test)]
+use filters::overlay::BEGIN;
+use filters::overlay::{derive, split_overlay};
 const MAX_BYTES: usize = 2_000_000;
 pub type Active = Rc<RefCell<Value>>;
 
@@ -56,71 +57,6 @@ fn target_slots(m: &Value, names: &BTreeSet<String>) -> BTreeMap<String, BTreeSe
 #[cfg(test)]
 fn targets(m: &Value, names: &BTreeSet<String>) -> BTreeSet<String> {
     target_slots(m, names).into_keys().collect()
-}
-
-fn managed_range(clean: &str) -> Result<Option<std::ops::Range<usize>>, &'static str> {
-    let mut markers = Vec::new();
-    let mut at = 0;
-    for l in clean.split_inclusive('\n') {
-        match l.trim_end_matches(['\r', '\n']) {
-            BEGIN => markers.push((true, at, at + l.len())),
-            END => markers.push((false, at, at + l.len())),
-            _ => {}
-        }
-        at += l.len();
-    }
-    match markers.as_slice() {
-        [] => Ok(None),
-        [(true, start, _), (false, _, end)] => Ok(Some(*start..*end)),
-        _ => Err(
-            "The planner rule markers are incomplete or duplicated. Repair them before changing the build overlay.",
-        ),
-    }
-}
-
-fn split_overlay(src: &str) -> Result<(&str, Option<&str>, String), &'static str> {
-    let clean = src.strip_prefix('\u{feff}').unwrap_or(src);
-    let bom = &src[..src.len() - clean.len()];
-    let Some(range) = managed_range(clean)? else {
-        return Ok((bom, None, clean.to_owned()));
-    };
-    let rest = format!("{}{}", &clean[..range.start], &clean[range.end..]);
-    Ok((bom, Some(&clean[range]), rest))
-}
-
-/// Preserve unrelated bytes verbatim and replace only the marked build block.
-fn derive(src: &str, names: &BTreeSet<String>) -> Result<String, &'static str> {
-    if names.is_empty() {
-        return Err("The active build has no verified rare equipment bases.");
-    }
-    let (bom, _, rest) = split_overlay(src)?;
-    let clean = src.strip_prefix('\u{feff}').unwrap_or(src);
-    let eol = if clean.contains("\r\n") { "\r\n" } else { "\n" };
-    let mut body = Vec::new();
-    body.push(BEGIN.into());
-    for name in names {
-        body.push("Show".into());
-        body.push(format!("    BaseType == \"{name}\""));
-        body.extend(
-            [
-                "    Rarity Normal Magic Rare",
-                "    Corrupted False",
-                "    Mirrored False",
-                "    SetFontSize 45",
-                "    SetTextColor 175 244 255 255",
-                "    SetBorderColor 89 221 247 255",
-                "    SetBackgroundColor 9 37 53 239",
-                "    MinimapIcon 1 Cyan Triangle",
-                "    PlayEffect Cyan",
-                "",
-            ]
-            .map(str::to_owned),
-        );
-    }
-    body.push(END.into());
-    body.push(String::new());
-    let prefix = body.join(eol);
-    Ok(format!("{bom}{prefix}{rest}"))
 }
 
 fn read_local(p: &Path) -> Result<String, Box<dyn std::error::Error>> {

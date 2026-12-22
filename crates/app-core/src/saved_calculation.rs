@@ -335,35 +335,14 @@ pub fn calculate_build(
         ActiveWeaponSet::I => 1,
         ActiveWeaponSet::II => 2,
     };
-    let saved_route = selected
-        .route
-        .map(|(_, r)| RouteState::from_json(&r))
-        .transpose()?
-        .unwrap_or_default();
-    let campaign = selected
-        .campaign
-        .map(|(_, c)| calc::campaign::evaluate(&c).map(|p| p.totals))
-        .transpose()?
-        .unwrap_or_default();
-    let tree = catalog::tree_for(release, &build.class, Some(&build.ascendancy))?;
-    let route_graph = RouteGraph::with_ascendancy(&tree, &build.class, &build.ascendancy)
-        .map_err(|e| e.note())?;
-    let weapon_graph = workspace
-        .weapon_scope
-        .as_ref()
-        .map(|_| WeaponGraph::new(&tree, &build.class))
-        .transpose()?;
-    let (sheet, spirit) = evaluate_workspace(WorkspaceInput {
-        workspace: &workspace,
+    let (sheet, spirit) = evaluate_saved_workspace(
+        &workspace,
         release,
-        tree: &tree,
-        route_graph: &route_graph,
-        weapon_graph: weapon_graph.as_ref(),
-        jewel_context: None,
-        saved_route: &saved_route,
-        base_attributes: catalog::class_attributes(release, &build.class)?,
-        campaign,
-    })?;
+        &build.class,
+        &build.ascendancy,
+        selected.route.as_ref().map(|(_, r)| r),
+        selected.campaign.as_ref().map(|(_, c)| c),
+    )?;
     Ok(Calculation::Workspace(Box::new(Calculated {
         saved_id,
         set,
@@ -372,6 +351,46 @@ pub fn calculate_build(
         sheet,
         spirit,
     })))
+}
+
+/// Evaluate a selected draft or an in-memory proposal candidate without
+/// storing it. The caller supplies the same explicit set on `workspace` as
+/// used for gear, passives, and active reservations.
+pub fn evaluate_saved_workspace(
+    workspace: &Workspace,
+    release: &Path,
+    class: &str,
+    ascendancy: &str,
+    route: Option<&Value>,
+    campaign: Option<&Value>,
+) -> Result<(Sheet, crate::spirit_budget::Budget)> {
+    let saved_route = route
+        .map(RouteState::from_json)
+        .transpose()?
+        .unwrap_or_default();
+    let campaign = campaign
+        .map(|c| calc::campaign::evaluate(c).map(|p| p.totals))
+        .transpose()?
+        .unwrap_or_default();
+    let tree = catalog::tree_for(release, class, Some(ascendancy))?;
+    let route_graph =
+        RouteGraph::with_ascendancy(&tree, class, ascendancy).map_err(|e| e.note())?;
+    let weapon_graph = workspace
+        .weapon_scope
+        .as_ref()
+        .map(|_| WeaponGraph::new(&tree, class))
+        .transpose()?;
+    evaluate_workspace(WorkspaceInput {
+        workspace,
+        release,
+        tree: &tree,
+        route_graph: &route_graph,
+        weapon_graph: weapon_graph.as_ref(),
+        jewel_context: None,
+        saved_route: &saved_route,
+        base_attributes: catalog::class_attributes(release, class)?,
+        campaign,
+    })
 }
 
 #[cfg(test)]

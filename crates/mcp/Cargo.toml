@@ -10,6 +10,11 @@ app-core = { path = "../app-core" }
 builds = { path = "../builds" }
 calc = { path = "../calc" }
 catalog = { path = "../catalog" }
+crafting = { path = "../crafting" }
+loadout = { path = "../loadout" }
 serde_json.workspace = true
 rusqlite.workspace = true
 httparse = "1.10.1"
+
+[dev-dependencies]
+passives = { path = "../passives" }

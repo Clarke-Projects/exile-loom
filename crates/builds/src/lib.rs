@@ -1,5 +1,7 @@
 //! Native build directory. Built-in content is protected. User workspaces currently
 //! hold a blank model or a copy of the pinned source; they don't change legacy files.
+pub mod actual_read;
+pub mod reference_equipment;
 use rusqlite::{Connection, OptionalExtension, params};
 mod deletion;
 pub use deletion::DeletedBuild;
@@ -9,6 +11,11 @@ pub mod gem_picker;
 pub mod managed_filter;
 mod passive_edits;
 mod planned_hound;
+pub mod proposal_campaign;
+pub mod proposal_jewel;
+pub mod proposal_lifecycle;
+pub mod proposal_route;
+pub mod proposal_workspace;
 pub mod proposals;
 pub mod readings;
 pub mod rolls;
@@ -524,7 +531,21 @@ impl Store {
         self.duplicate_at(source, name, &catalog::default_release())
     }
     pub fn duplicate_at(&self, source: &Build, name: &str, release: &Path) -> Result<Build> {
-        let tx = self.db.unchecked_transaction()?;
+        let tx = rusqlite::Transaction::new_unchecked(
+            &self.db,
+            rusqlite::TransactionBehavior::Immediate,
+        )?;
+        let copy = self.duplicate_on(&tx, source, name, release)?;
+        tx.commit()?;
+        Ok(copy)
+    }
+    fn duplicate_on(
+        &self,
+        tx: &Connection,
+        source: &Build,
+        name: &str,
+        release: &Path,
+    ) -> Result<Build> {
         // Obtain the current snapshot inside the same transaction, rather than
         // copying an earlier UI card that may predate a roll edit.
         let current = self
@@ -542,9 +563,9 @@ impl Store {
         if let Some(ref w) = worksheet {
             validate_worksheet(release, w)?;
         }
-        let captured = captured_gems::portable_export(&tx, current.id)?;
+        let captured = captured_gems::portable_export(tx, current.id)?;
         let new = Self::insert_on(
-            &tx,
+            tx,
             name,
             &current.class,
             &current.ascendancy,
@@ -554,12 +575,11 @@ impl Store {
                 current.payload
             },
         )?;
-        Self::insert_route(&tx, new.id, route.as_ref())?;
-        Self::insert_worksheet(&tx, new.id, worksheet.as_ref())?;
-        Self::insert_workspace(&tx, new.id, draft.as_ref())?;
-        Self::insert_campaign(&tx, new.id, campaign.as_ref())?;
-        captured_gems::write_portable(&tx, new.id, captured.as_ref())?;
-        tx.commit()?;
+        Self::insert_route(tx, new.id, route.as_ref())?;
+        Self::insert_worksheet(tx, new.id, worksheet.as_ref())?;
+        Self::insert_workspace(tx, new.id, draft.as_ref())?;
+        Self::insert_campaign(tx, new.id, campaign.as_ref())?;
+        captured_gems::write_portable(tx, new.id, captured.as_ref())?;
         Ok(new)
     }
     pub fn campaign_id(id: i64) -> String {
@@ -598,54 +618,13 @@ impl Store {
         .transpose()
     }
     pub fn save_campaign(&self, build: &Build, expected_rev: i64, next: &Value) -> Result<i64> {
-        if build.id < 0 || build.is_reference() || build.archived {
-            return Err("Choose an editable local build to record campaign claims.".into());
-        }
-        let text = next.to_string();
-        calc::campaign::parse(text.as_bytes(), &Self::campaign_id(build.id))?;
-        let tx = self.db.unchecked_transaction()?;
-        let editable = if build.id == 0 {
-            tx.query_row(
-                "SELECT builtin_visible=1 FROM preferences WHERE id=1",
-                [],
-                |r| r.get::<_, bool>(0),
-            )?
-        } else {
-            tx.query_row(
-                "SELECT archived=0 FROM builds WHERE id=?1",
-                [build.id],
-                |r| r.get::<_, bool>(0),
-            )
-            .optional()?
-                == Some(true)
-        };
-        if !editable {
-            return Err("This workspace is no longer editable.".into());
-        }
-        let rev = tx
-            .query_row(
-                "SELECT rev FROM campaign_ledgers WHERE build_id=?1",
-                [build.id],
-                |r| r.get::<_, i64>(0),
-            )
-            .optional()?
-            .unwrap_or(0);
-        if rev != expected_rev {
-            return Err(
-                "Campaign claims changed in another window. Reopen this build before editing."
-                    .into(),
-            );
-        }
-        let next = rev
-            .checked_add(1)
-            .ok_or("Campaign ledger revision exhausted.")?;
-        tx.execute(
-            "INSERT INTO campaign_ledgers(build_id,rev,payload) VALUES(?1,?2,?3)
-           ON CONFLICT(build_id) DO UPDATE SET rev=excluded.rev,payload=excluded.payload",
-            params![build.id, next, text],
+        let tx = rusqlite::Transaction::new_unchecked(
+            &self.db,
+            rusqlite::TransactionBehavior::Immediate,
         )?;
+        let rev = self.save_campaign_on(&tx, build, expected_rev, next)?;
         tx.commit()?;
-        Ok(next)
+        Ok(rev)
     }
     fn workspace_row(db: &Connection, id: i64) -> Result<Option<(i64, Value)>> {
         let row: Option<(i64, String)> = db
@@ -914,6 +893,11 @@ impl Store {
     /// source, verified tree draft and validated worksheet are portable.
     pub fn export_backup(&self, id: i64) -> Result<Vec<u8>> {
         let tx = self.db.unchecked_transaction()?;
+        let document = self.export_backup_on(&tx, id)?;
+        tx.commit()?;
+        Ok(document)
+    }
+    fn export_backup_on(&self, tx: &Connection, id: i64) -> Result<Vec<u8>> {
         let b = self
             .list()?
             .into_iter()
@@ -926,7 +910,7 @@ impl Store {
         };
         let draft = self.load_route(id)?.map(|(_, r)| r);
         let worksheet = self.load_worksheet(id)?.map(|(_, w)| w);
-        let workspace = Self::workspace_row(&self.db, id)?.map(|(_, w)| w);
+        let workspace = Self::workspace_row(tx, id)?.map(|(_, w)| w);
         let campaign = self.load_campaign(id)?.map(|(_, mut v)| {
             v["character_id"] = json!("portable");
             v
@@ -945,7 +929,7 @@ impl Store {
                     .collect::<Vec<_>>()
             );
         }
-        if let Some(captured) = captured_gems::portable_export(&tx, id)? {
+        if let Some(captured) = captured_gems::portable_export(tx, id)? {
             doc["schema"] = json!(7);
             doc["profile"]["captured_gem_edits"] = captured;
             if records.is_empty() {
@@ -956,7 +940,6 @@ impl Store {
         if document.len() > MAX_BACKUP {
             return Err("Build backup exceeds the 2 MB limit.".into());
         }
-        tx.commit()?;
         Ok(document)
     }
     /// Accept only the reviewed native format. An unreviewed item/skill payload
@@ -965,6 +948,15 @@ impl Store {
         self.import_backup_at(bytes, &catalog::default_release())
     }
     pub fn import_backup_at(&self, bytes: &[u8], release: &Path) -> Result<Build> {
+        let tx = rusqlite::Transaction::new_unchecked(
+            &self.db,
+            rusqlite::TransactionBehavior::Immediate,
+        )?;
+        let build = self.import_backup_on(&tx, bytes, release)?;
+        tx.commit()?;
+        Ok(build)
+    }
+    fn import_backup_on(&self, tx: &Connection, bytes: &[u8], release: &Path) -> Result<Build> {
         if bytes.len() > MAX_BACKUP {
             return Err("Build backup exceeds the 2 MB limit.".into());
         }
@@ -1111,15 +1103,13 @@ impl Store {
             None
         };
         // Always allocates a different workspace, and never switches the active ID.
-        let tx = self.db.unchecked_transaction()?;
-        let b = Self::insert_on(&tx, name, class, asc, payload)?;
-        Self::insert_route(&tx, b.id, route)?;
-        Self::insert_worksheet(&tx, b.id, worksheet)?;
-        Self::insert_workspace(&tx, b.id, workspace.as_ref())?;
-        Self::insert_campaign(&tx, b.id, campaign.as_ref())?;
-        readings::write_to(&tx, b.id, &measured)?;
-        captured_gems::write_portable(&tx, b.id, captured)?;
-        tx.commit()?;
+        let b = Self::insert_on(tx, name, class, asc, payload)?;
+        Self::insert_route(tx, b.id, route)?;
+        Self::insert_worksheet(tx, b.id, worksheet)?;
+        Self::insert_workspace(tx, b.id, workspace.as_ref())?;
+        Self::insert_campaign(tx, b.id, campaign.as_ref())?;
+        readings::write_to(tx, b.id, &measured)?;
+        captured_gems::write_portable(tx, b.id, captured)?;
         Ok(b)
     }
     /// Read the local route overlay; the original snapshot remains separate.
@@ -1209,7 +1199,7 @@ impl Store {
             &self.db,
             rusqlite::TransactionBehavior::Immediate,
         )?;
-        let result = self.save_build_edit_on(&tx, id, workspace, route, release)?;
+        let result = self.save_build_edit_on(&tx, id, workspace, route, release, false)?;
         tx.commit()?;
         Ok(result)
     }
@@ -1221,6 +1211,7 @@ impl Store {
         workspace: Option<(&drafts::Workspace, i64)>,
         route: Option<(&Value, i64)>,
         release: &Path,
+        reviewed_snapshot: bool,
     ) -> Result<(Option<i64>, Option<i64>)> {
         // Pure validation first; nothing is written unless everything passes.
         let checked_ws = if let Some((next, _)) = workspace {
@@ -1247,7 +1238,7 @@ impl Store {
         };
         if let Some((_, checked)) = checked_ws.as_ref() {
             if snapshot {
-                if id != 0 && self.active()? != id {
+                if !reviewed_snapshot && id != 0 && self.active()? != id {
                     return Err(
                         "Choose this snapshot as the active build to edit My loadout.".into(),
                     );
@@ -1576,10 +1567,29 @@ impl Store {
         Ok(())
     }
     pub fn archive(&self, id: i64, archived: bool) -> Result<()> {
+        let tx = rusqlite::Transaction::new_unchecked(
+            &self.db,
+            rusqlite::TransactionBehavior::Immediate,
+        )?;
+        self.archive_on(&tx, id, archived, true)?;
+        tx.commit()?;
+        Ok(())
+    }
+    fn archive_on(
+        &self,
+        tx: &Connection,
+        id: i64,
+        archived: bool,
+        allow_active: bool,
+    ) -> Result<()> {
         if id == 0 {
             return Err("The bundled build cannot be archived.".into());
         }
-        let tx = self.db.unchecked_transaction()?;
+        if archived && !allow_active && self.active()? == id {
+            return Err(
+                "Select another build explicitly before archiving the active build.".into(),
+            );
+        }
         if tx.execute(
             "UPDATE builds SET archived=?1 WHERE id=?2",
             params![archived, id],
@@ -1593,7 +1603,6 @@ impl Store {
                 params![id, self.fallback_id()?],
             )?;
         }
-        tx.commit()?;
         Ok(())
     }
 }

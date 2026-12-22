@@ -288,23 +288,38 @@ pub fn read(
             json!({"status":"stale","reason":"Re-read get_build for current calculation pins."}),
         );
     }
-    let output = if let Some((_, stat, _)) = selected_stat.filter(|_| detail) {
-        stat_json(saved_calculation::explain_stat(&calc, *stat), true)
-    } else {
-        Value::Object(
-            ROWS.iter()
-                .filter(|row| row.2 == selected)
-                .map(|(name, stat, _)| {
-                    (
-                        (*name).into(),
-                        stat_json(saved_calculation::explain_stat(&calc, *stat), false),
-                    )
-                })
-                .collect(),
-        )
-    };
+    let output = project_calculation(&calc, selected, detail)?;
     Ok(
         json!({"status":"calculated","build_id":id,"weapon_set":set_name,"pins":actual,(key):selected,
         "output":output,"scope":"typed native saved workspace sheet; whole-build DPS not modeled here"}),
+    )
+}
+
+/// Serialize the same native stat explanation for an in-memory saved or candidate report.
+pub(super) fn project_calculation(
+    calc: &Calculation,
+    selected: &str,
+    detail: bool,
+) -> Result<Value, String> {
+    let selected_stat = ROWS.iter().find(|row| row.0 == selected);
+    if detail && selected_stat.is_none() || !detail && !SECTIONS.contains(&selected) {
+        return Err("Unknown workspace stat scope".into());
+    }
+    Ok(
+        if let Some((_, stat, _)) = selected_stat.filter(|_| detail) {
+            stat_json(saved_calculation::explain_stat(calc, *stat), true)
+        } else {
+            Value::Object(
+                ROWS.iter()
+                    .filter(|row| row.2 == selected)
+                    .map(|(name, stat, _)| {
+                        (
+                            (*name).into(),
+                            stat_json(saved_calculation::explain_stat(calc, *stat), false),
+                        )
+                    })
+                    .collect(),
+            )
+        },
     )
 }

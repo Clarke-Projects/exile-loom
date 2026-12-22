@@ -194,8 +194,11 @@ dependencies = [
  "builds",
  "calc",
  "catalog",
+ "crafting",
  "filters",
  "httparse",
+ "loadout",
+ "passives",
  "rusqlite",
  "serde_json",
 ]

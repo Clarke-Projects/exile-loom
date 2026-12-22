@@ -143,7 +143,6 @@ fn skill_damage(
     native_catalog: Option<&std::path::Path>,
     target: Option<calc::target_hit::Defences>,
 ) -> Value {
-    use calc::damage::{Actor, DpsKind, RateKind};
     let reports = match native_catalog {
         Some(root) => app_core::skills::evaluate_snapshot_groups(v, root, Default::default()),
         None => calc::damage::evaluate(v, Default::default()),
@@ -178,6 +177,18 @@ fn skill_damage(
             })
             .collect::<Vec<_>>()
     });
+    let skills = serialize_skills(&reports, target);
+    json!({"skills":skills,"withoutModeledDamage":unavailable,"baseActionTiming":timing,
+        "projection":if native_catalog.is_some() {"sharedNative"} else {"bundledReference"},
+        "scope":"Bundled planned build, baseline conditions. Hit bounds are before criticals and enemy mitigation. No cross-skill sum, overlap, target uptime or encounter DPS. Null means not reported, never zero."})
+}
+
+/// Same per-part serialization for bundled and saved reports.
+pub fn serialize_skills(
+    reports: &[calc::damage::SkillReport],
+    target: Option<calc::target_hit::Defences>,
+) -> Vec<Value> {
+    use calc::damage::{Actor, DpsKind, RateKind};
     let skills: Vec<_> = reports.iter().map(|r| {
         let actor = match r.actor {
             Actor::Player => "player",
@@ -217,7 +228,5 @@ fn skill_damage(
         json!({"skill":r.name,"skillId":r.group_id,"actor":actor,"effectiveLevel":r.effective_level,
             "count":r.count,"parts":parts,"sources":r.sources})
     }).collect();
-    json!({"skills":skills,"withoutModeledDamage":unavailable,"baseActionTiming":timing,
-        "projection":if native_catalog.is_some() {"sharedNative"} else {"bundledReference"},
-        "scope":"Bundled planned build, baseline conditions. Hit bounds are before criticals and enemy mitigation. No cross-skill sum, overlap, target uptime or encounter DPS. Null means not reported, never zero."})
+    skills
 }

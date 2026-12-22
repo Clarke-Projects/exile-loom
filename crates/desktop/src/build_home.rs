@@ -1190,9 +1190,11 @@ fn proposal_card(
     for op in doc["ops"].as_array().into_iter().flatten() {
         let line = match op["op"].as_str().unwrap_or_default() {
             "equip" => format!(
-                "Equip {} in {}",
+                "Equip {} in {} ({}, set {})",
                 op["item_id"].as_str().unwrap_or("?"),
-                op["slot"].as_str().unwrap_or("?")
+                op["slot"].as_str().unwrap_or("?"),
+                op["source"].as_str().unwrap_or("planned"),
+                op["weapon_set"].as_u64().unwrap_or(1)
             ),
             "allocate_passive" => {
                 format!("Allocate passive {}", op["node_id"].as_str().unwrap_or("?"))
@@ -1203,8 +1205,16 @@ fn proposal_card(
                 Some(slot) => format!("Clear slot {slot}"),
                 None => "Clear all equipment".to_owned(),
             },
+            "import_native_backup" => format!(
+                "Import native backup: {} ({}/{})",
+                op["backup"]["profile"]["name"].as_str().unwrap_or("?"),
+                op["backup"]["profile"]["class"].as_str().unwrap_or("?"),
+                op["backup"]["profile"]["ascendancy"]
+                    .as_str()
+                    .unwrap_or("?")
+            ),
             _ if doc["kind"] == "filter" => op.to_string(),
-            _ => "Unknown operation".to_owned(),
+            _ => op.to_string(),
         };
         card.append(&styled(&format!("· {line}"), "planner-note"));
     }

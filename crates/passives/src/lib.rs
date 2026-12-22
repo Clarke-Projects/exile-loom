@@ -607,6 +607,16 @@ impl RouteGraph {
         self.validate(&next)?;
         Ok(next)
     }
+    /// Exact allocatable node membership, excluding class and ascendancy starts.
+    /// Unlike frontier, this does not depend on adjacency or current budget.
+    pub fn allows(&self, id: &str) -> bool {
+        (id != self.root && self.ordinary.contains_key(id))
+            || self
+                .ascendancy
+                .as_ref()
+                .is_some_and(|graph| id != graph.root && graph.adjacency.contains_key(id))
+    }
+
     pub fn toggle(&self, state: &RouteState, id: &str) -> Result<RouteState, Error> {
         self.validate(state)?;
         if let Some(graph) = self

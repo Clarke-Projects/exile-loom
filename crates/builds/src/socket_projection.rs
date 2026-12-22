@@ -13,16 +13,56 @@ fn plain(v: &Value) -> Value {
     }
     raw
 }
+/// Merge the checked native per-item socket rows into the snapshot calculator's
+/// typed roll representation exactly once. Native draft rows retain their own
+/// typed fields; existing snapshot cards preserve all original rolls in the UI.
+fn normalize_native_sockets(base: &Value) -> Value {
+    let mut fixture = base.clone();
+    if let Some(items) = fixture["items"].as_array_mut() {
+        for item in items {
+            if item["stats"].is_array()
+                && let Some(rows) = item["socket_stats"].as_array().cloned()
+            {
+                if let Some(stats) = item["stats"].as_array_mut() {
+                    stats.extend(rows);
+                }
+                if let Some(fields) = item.as_object_mut() {
+                    fields.remove("socket_stats");
+                }
+            }
+        }
+    }
+    fixture
+}
+/// Retain only still-applicable legacy placements, without synthesizing a
+/// malformed object or persisting an empty legacy projection.
+pub fn retain_placements(model: &mut Value, keep: impl FnMut(&Value) -> bool) {
+    let empty = if let Some(rows) = model
+        .get_mut(KEY)
+        .and_then(|v| v.get_mut("placements"))
+        .and_then(Value::as_array_mut)
+    {
+        rows.retain(keep);
+        rows.is_empty()
+    } else {
+        false
+    };
+    if empty && let Some(obj) = model.as_object_mut() {
+        obj.remove(KEY);
+    }
+}
 pub fn evaluate(base: &Value) -> Result<Report> {
     let placements = socket_effects::decode_projection(&base[KEY])?;
     if placements.is_empty() {
         return Ok(Report {
-            fixture: base.clone(),
+            fixture: normalize_native_sockets(base),
             effects: vec![],
             notes: vec![],
         });
     }
-    Ok(socket_effects::apply(&plain(base), &placements)?)
+    let mut report = socket_effects::apply(&plain(base), &placements)?;
+    report.fixture = normalize_native_sockets(&report.fixture);
+    Ok(report)
 }
 pub(super) fn rebuild_into(source: &Value, baseline: &mut Value) -> Result<()> {
     if source.get(KEY).is_some() {

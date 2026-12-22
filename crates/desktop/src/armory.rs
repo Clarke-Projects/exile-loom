@@ -1,7 +1,9 @@
 use crate::{build_view::boxed_art_scaled, content, label, vertical};
 use gtk::prelude::*;
 use gtk4 as gtk;
-use serde_json::{Value, json};
+use serde_json::Value;
+#[cfg(test)]
+use serde_json::json;
 use std::rc::Rc;
 
 #[derive(Clone, Copy)]
@@ -1156,65 +1158,11 @@ fn view_inner(
         detail: render,
     }
 }
-pub fn planned(model: &Value) -> Value {
-    let mut slots = serde_json::Map::new();
-    for i in model["items"].as_array().into_iter().flatten() {
-        if let Some(s) = i["slot"].as_str() {
-            let mut item = i.clone();
-            if let Some(record) = builds::socket_projection::slot_record(model, s)
-                && record["item"] == i["id"]
-            {
-                let ids = builds::socket_projection::socket_states(&record)
-                    .into_iter()
-                    .map(|s| match s {
-                        sockets::Socket::Unknown => Some("unknown".to_owned()),
-                        sockets::Socket::Empty => None,
-                        sockets::Socket::Filled(id) => Some(id),
-                    })
-                    .collect::<Vec<_>>();
-                item["applied_sockets"] = json!(ids);
-                if model["_checked_socket_effect_projection"].is_string() {
-                    item["_checked_socket_modifier_lines"] = json!(true);
-                }
-                if let [Some(id)] = ids.as_slice() {
-                    item["applied_socket"] = json!(id);
-                }
-            }
-            slots.insert(s.to_owned(), item);
-        }
-    }
-    Value::Object(slots)
-}
+pub use builds::reference_equipment::planned;
 pub fn capture(source: &Value, plan: &Value) -> Value {
     capture_set(source, plan, "I")
 }
-pub fn capture_set(source: &Value, plan: &Value, set: &str) -> Value {
-    let mut slots = serde_json::Map::new();
-    for (slot, i) in crate::gear_diff::captured_slots(source, set) {
-        let mut item = i.clone();
-        let latest = source["current"]["weaponSet"].as_str() == Some(set)
-            && source["current"]["slots"].get(slot).is_some();
-        let provenance = if latest {
-            "Current Set I capture"
-        } else {
-            "Earlier recorded gear"
-        };
-        item["captured_kind"] = json!(provenance);
-        // Same exact unique or an independently recorded exact base name only.
-        let name = text(i, "baseName");
-        let record = &plan[slot];
-        if (!name.is_empty() && name == text(record, "name"))
-            || (!text(i, "name").is_empty() && text(i, "name") == text(record, "name"))
-        {
-            item["art"] = record["art"].clone();
-            if item["category"].is_null() && record["category"].is_string() {
-                item["category"] = record["category"].clone();
-            }
-        }
-        slots.insert(slot.to_owned(), item);
-    }
-    Value::Object(slots)
-}
+pub use builds::reference_equipment::capture_set;
 
 #[cfg(test)]
 mod tests {

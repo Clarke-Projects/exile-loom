@@ -264,37 +264,14 @@ impl Controller {
             .transpose()?;
         let active = app_core::saved_calculation::active_passives(draft, &route, graph.as_deref())?;
         let jewel_context = self.jewel_context(draft)?;
-        let radius = app_core::saved_calculation::radius_passive_inputs(
+        app_core::skills::workspace_hit_modifiers(
             draft,
             self.release(),
-            graph.as_deref(),
+            self.tree_data()?.as_ref(),
             &active,
+            graph.as_deref(),
             jewel_context.as_deref(),
-        )?;
-        if active.is_empty() {
-            return Ok(Default::default());
-        }
-        let data = self.tree_data()?;
-        let mut rows = Vec::new();
-        for node in data.nodes.iter().filter(|n| active.contains(&n.id)) {
-            let raw: Value = serde_json::from_str(&node.raw)?;
-            let lines = raw["stats"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .filter_map(Value::as_str)
-                .map(crate::clean_game_text)
-                .collect::<Vec<_>>();
-            rows.push((node.id.clone(), node.name.clone(), lines));
-        }
-        rows.extend(radius.into_iter().map(|effect| {
-            let source = effect.source;
-            (source.id, source.name, source.stats)
-        }));
-        Ok(calc::skill_modifiers::HitModifiers::from_allocated(
-            rows.iter()
-                .map(|(id, name, lines)| (id.as_str(), name.as_str(), lines.as_slice())),
-        ))
+        )
     }
     pub fn snapshot(&self) -> Workspace {
         self.workspace.borrow().clone()

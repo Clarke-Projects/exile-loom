@@ -367,6 +367,82 @@ impl Store {
             groups,
         })
     }
+    /// Read the exact captured notes for both sets without modifying the store.
+    /// A native snapshot alone is not evidence that an in-game record exists.
+    pub fn capture_edit_draft(&self, build: i64) -> Result<CaptureDraft> {
+        self.capture_edit_draft_on(&self.db, build)
+    }
+
+    fn capture_edit_draft_on(&self, db: &Connection, build: i64) -> Result<CaptureDraft> {
+        if (build == 0 && !self.example_visible()?)
+            || (build != 0
+                && (!restored(db, build)?
+                    || db.query_row(
+                        "SELECT archived FROM builds WHERE id=?1",
+                        [build],
+                        |row| row.get::<_, bool>(0),
+                    )?))
+        {
+            return Err("This build has no editable in-game gem record.".into());
+        }
+        // Read both sets in one SQLite statement; no mixed two-read revision.
+        let mut edits = [json!({}), json!({})];
+        let mut stmt =
+            db.prepare("SELECT weapon_set,payload FROM captured_gem_edits WHERE build_id=?1")?;
+        let rows = stmt.query_map([build], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+        })?;
+        for row in rows {
+            let (set, payload) = row?;
+            let set = WeaponSet::from_label(&set).ok_or("Unknown captured weapon set.")?;
+            if payload.len() > 64_000 {
+                return Err("Captured gem edits exceed the storage limit.".into());
+            }
+            edits[set_index(set)] = serde_json::from_str(&payload)?;
+        }
+        for set in WeaponSet::ALL {
+            render(set, &edits[set_index(set)])?;
+        }
+        Ok(CaptureDraft { build, edits })
+    }
+
+    /// Persist the exact reviewed candidate inside the caller's transaction.
+    /// Both set revisions must still match, even for an edit of one set only.
+    pub fn save_capture_edit_on(
+        &self,
+        tx: &Transaction<'_>,
+        build: i64,
+        expected_capture_sha: &str,
+        draft: &CaptureDraft,
+    ) -> Result<String> {
+        let current = self.capture_edit_draft_on(tx, build)?;
+        if draft.build != build || current.revision() != expected_capture_sha {
+            return Err(
+                "The in-game record changed in another window. Reopen this view to edit.".into(),
+            );
+        }
+        let payloads = [draft.edits[0].to_string(), draft.edits[1].to_string()];
+        for set in WeaponSet::ALL {
+            let i = set_index(set);
+            render(set, &draft.edits[i])?;
+            if payloads[i].len() > 64_000 {
+                return Err("Captured gem edits exceed the storage limit.".into());
+            }
+        }
+        for set in WeaponSet::ALL {
+            let i = set_index(set);
+            if draft.edits[i] == current.edits[i] {
+                continue;
+            }
+            tx.execute(
+                "INSERT INTO captured_gem_edits(build_id,weapon_set,payload) VALUES(?1,?2,?3)
+                 ON CONFLICT(build_id,weapon_set) DO UPDATE SET payload=excluded.payload",
+                params![build, set.label(), payloads[i]],
+            )?;
+        }
+        Ok(draft.revision())
+    }
+
     pub fn edit_captured_gem(
         &self,
         build: i64,
@@ -377,24 +453,48 @@ impl Store {
         displayed_level: u8,
     ) -> Result<()> {
         let tx = Transaction::new_unchecked(&self.db, TransactionBehavior::Immediate)?;
-        if (build == 0 && !self.example_visible()?)
-            || (build != 0
-                && (!restored(&tx, build)?
-                    || tx.query_row(
-                        "SELECT archived FROM builds WHERE id=?1",
-                        [build],
-                        |row| row.get::<_, bool>(0),
-                    )?))
-        {
-            return Err("This build has no editable in-game gem record.".into());
-        }
-        let mut edits = stored(&tx, build, set)?;
-        let current = render(set, &edits)?;
-        if current != expected_rows {
+        let mut draft = self.capture_edit_draft_on(&tx, build)?;
+        if draft.groups(set)? != expected_rows {
             return Err(
                 "The in-game record changed in another window. Reopen this view to edit.".into(),
             );
         }
+        let revision = draft.revision();
+        draft.edit(set, target, selected, displayed_level)?;
+        self.save_capture_edit_on(&tx, build, &revision, &draft)?;
+        tx.commit()?;
+        Ok(())
+    }
+}
+
+/// An immutable-source, build-specific candidate. This is separate from all
+/// planned calculator inputs and can only be persisted with an exact pin.
+#[derive(Clone, Debug)]
+pub struct CaptureDraft {
+    build: i64,
+    edits: [Value; 2],
+}
+fn set_index(set: WeaponSet) -> usize {
+    usize::from(set == WeaponSet::II)
+}
+impl CaptureDraft {
+    pub fn revision(&self) -> String {
+        let identity = json!({"build_id":self.build,"source_sha256":&*SOURCE_SHA,
+                              "I":self.edits[0],"II":self.edits[1]});
+        format!("{:x}", Sha256::digest(identity.to_string().as_bytes()))
+    }
+    pub fn groups(&self, set: WeaponSet) -> Result<Vec<Value>> {
+        render(set, &self.edits[set_index(set)])
+    }
+    pub fn edit(
+        &mut self,
+        set: WeaponSet,
+        target: gem_picker::Target,
+        selected: Option<&str>,
+        displayed_level: u8,
+    ) -> Result<()> {
+        let mut edits = self.edits[set_index(set)].clone();
+        let current = render(set, &edits)?;
         let base = baseline(set)
             .get(target.group)
             .ok_or("Unknown captured skill group.")?;
@@ -406,12 +506,14 @@ impl Store {
         let edit_key = target.group.to_string();
         let entry = edits
             .as_object_mut()
-            .unwrap()
+            .ok_or("Malformed captured gem edits.")?
             .entry(edit_key)
             .or_insert_with(|| json!({"source":base["id"],"active":null,"sockets":{}}));
         match target.socket {
             Some(i) => {
-                let old = &row["links"][i];
+                let old = row["links"]
+                    .get(i)
+                    .ok_or("This socket was not visible in the capture.")?;
                 let key = selected.unwrap_or("");
                 if (selected.is_none() && old.is_null())
                     || (key == id(old)
@@ -454,20 +556,174 @@ impl Store {
             }
         }
         render(set, &edits)?;
-        tx.execute(
-            "INSERT INTO captured_gem_edits(build_id,weapon_set,payload) VALUES(?1,?2,?3)
-             ON CONFLICT(build_id,weapon_set) DO UPDATE SET payload=excluded.payload",
-            params![build, set.label(), edits.to_string()],
-        )?;
-        tx.commit()?;
+        if edits.to_string().len() > 64_000 {
+            return Err("Captured gem edits exceed the storage limit.".into());
+        }
+        self.edits[set_index(set)] = edits;
         Ok(())
     }
+    pub fn replay(&mut self, op: &Value) -> Result<()> {
+        let (set, target, selected, level) = parse_operation(op)?;
+        self.edit(set, target, selected, level)
+    }
+}
+
+/// The captured editor has its own vocabulary: displayed levels are not
+/// planned base levels, and a visible socket cannot be invented from capacity.
+pub const OPS: &[&str] = &["set_captured_gem"];
+pub fn is_operation(op: &Value) -> bool {
+    op["op"].as_str().is_some_and(|s| OPS.contains(&s))
+}
+fn parse_operation(op: &Value) -> Result<(WeaponSet, gem_picker::Target, Option<&str>, u8)> {
+    if !object_keys(
+        op,
+        &[
+            "op",
+            "source",
+            "weapon_set",
+            "group",
+            "socket",
+            "gem_id",
+            "displayed_level",
+        ],
+    ) || !is_operation(op)
+        || op["source"] != "in_game"
+    {
+        return Err("Captured gem operation requires explicit in_game source, weapon_set, group, socket, gem_id and displayed_level.".into());
+    }
+    let set = match op["weapon_set"].as_u64() {
+        Some(1) => WeaponSet::I,
+        Some(2) => WeaponSet::II,
+        _ => return Err("Expected weapon_set 1 or 2.".into()),
+    };
+    let pos = |v: &Value| {
+        v.as_u64()
+            .and_then(|n| usize::try_from(n).ok())
+            .filter(|n| *n <= 1000)
+    };
+    let group = pos(&op["group"]).ok_or("Invalid captured group index.")?;
+    let socket = if op["socket"].is_null() {
+        None
+    } else {
+        Some(pos(&op["socket"]).ok_or("Invalid captured socket index.")?)
+    };
+    let selected = if op["gem_id"].is_null() && socket.is_some() {
+        None
+    } else {
+        Some(
+            op["gem_id"]
+                .as_str()
+                .filter(|s| !s.is_empty() && s.len() <= 512 && !s.chars().any(char::is_control))
+                .ok_or("Expected an exact gem ID; null only clears a captured socket.")?,
+        )
+    };
+    let level = op["displayed_level"]
+        .as_u64()
+        .filter(|n| (1..=100).contains(n))
+        .ok_or("Displayed gem level must be 1..=100.")? as u8;
+    Ok((set, gem_picker::Target { group, socket }, selected, level))
+}
+pub fn parse(op: &Value) -> Result<Value> {
+    parse_operation(op)?;
+    Ok(op.clone())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use gem_picker::Target;
+
+    #[test]
+    fn captured_draft_requires_exact_scope_and_preserves_original_model() {
+        let store = Store::memory().unwrap();
+        let original_model = store.builtin_plan().unwrap().model(calc::planned());
+        let draft = store.capture_edit_draft(0).unwrap();
+        let orig_i = draft.groups(WeaponSet::I).unwrap();
+        let orig_ii = draft.groups(WeaponSet::II).unwrap();
+        let target = Target {
+            group: 0,
+            socket: Some(0),
+        };
+        let candidate = gem_picker::candidates(&picker_model(&orig_i), target, "Rapid Attacks II")
+            .into_iter()
+            .find(|r| r.name == "Rapid Attacks II")
+            .unwrap();
+        let op = json!({"op":"set_captured_gem","source":"in_game","weapon_set":1,
+            "group":0,"socket":0,"gem_id":candidate.id,"displayed_level":1});
+        let mut next = draft.clone();
+        let mut invalid = op.clone();
+        invalid["source"] = json!("planned");
+        assert!(next.replay(&invalid).is_err());
+        let mut invalid = op.clone();
+        invalid["socket"] = json!(1000);
+        assert!(next.replay(&invalid).is_err());
+        let mut invalid = op.clone();
+        invalid["extraneous"] = json!(1);
+        assert!(next.replay(&invalid).is_err());
+        assert_eq!(next.revision(), draft.revision());
+        next.replay(&op).unwrap();
+        assert_ne!(next.revision(), draft.revision());
+        assert_eq!(
+            store.capture_edit_draft(0).unwrap().revision(),
+            draft.revision()
+        );
+        assert_eq!(next.groups(WeaponSet::II).unwrap(), orig_ii);
+        // A separate Set II edit invalidates the combined revision despite Set I being untouched.
+        let other = gem_picker::candidates(&picker_model(&orig_ii), target, "Rapid Attacks I")
+            .into_iter()
+            .find(|r| r.name == "Rapid Attacks I")
+            .unwrap();
+        store
+            .edit_captured_gem(0, WeaponSet::II, &orig_ii, target, Some(&other.id), 1)
+            .unwrap();
+        let tx = Transaction::new_unchecked(&store.db, TransactionBehavior::Immediate).unwrap();
+        assert!(
+            store
+                .save_capture_edit_on(&tx, 0, &draft.revision(), &next)
+                .is_err()
+        );
+        tx.rollback().unwrap();
+        assert_eq!(store.captured_gem_groups(0, WeaponSet::I).unwrap(), orig_i);
+        let mut reviewed = store.capture_edit_draft(0).unwrap();
+        let rev = reviewed.revision();
+        let kept_ii = reviewed.groups(WeaponSet::II).unwrap();
+        reviewed.replay(&op).unwrap();
+        let tx = Transaction::new_unchecked(&store.db, TransactionBehavior::Immediate).unwrap();
+        let committed = store.save_capture_edit_on(&tx, 0, &rev, &reviewed).unwrap();
+        tx.commit().unwrap();
+        let after = store.capture_edit_draft(0).unwrap();
+        assert_eq!(after.revision(), committed);
+        assert_eq!(
+            after.groups(WeaponSet::I).unwrap()[0]["links"][0]["id"],
+            candidate.id
+        );
+        assert_eq!(after.groups(WeaponSet::II).unwrap(), kept_ii);
+        assert_eq!(
+            store.builtin_plan().unwrap().model(calc::planned()),
+            original_model
+        );
+        assert!(store.capture_edit_draft(42).is_err());
+        let plain = store
+            .create("No capture", "Witch", "Infernalist", true)
+            .unwrap();
+        assert!(store.capture_edit_draft(plain.id).is_err());
+        let copy = store
+            .duplicate(&store.builtin_plan().unwrap(), "Captured copy")
+            .unwrap();
+        assert_ne!(
+            store.capture_edit_draft(copy.id).unwrap().revision(),
+            after.revision()
+        );
+        let tx = Transaction::new_unchecked(&store.db, TransactionBehavior::Immediate).unwrap();
+        assert!(
+            store
+                .save_capture_edit_on(&tx, copy.id, &after.revision(), &after)
+                .is_err()
+        );
+        tx.rollback().unwrap();
+        store.archive(copy.id, true).unwrap();
+        assert!(store.capture_edit_draft(copy.id).is_err());
+    }
 
     #[test]
     fn captured_backup_restores_two_sets_without_changing_calculation_inputs() {

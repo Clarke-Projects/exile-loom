@@ -374,12 +374,13 @@ fn verified_catalog_exact_and_prefix() {
     let mut c = Client::launch(true);
     assert!(c.initialize("2025-11-25")["result"].is_object());
     c.ready();
-    assert_eq!(
-        c.rpc(2, "tools/list", json!({}))["result"]["tools"]
+    let listed = c.rpc(2, "tools/list", json!({}));
+    assert!(
+        listed["result"]["tools"]
             .as_array()
             .unwrap()
-            .len(),
-        3
+            .iter()
+            .any(|t| t["name"] == "catalog_lookup")
     );
     let result = c.call(
         3,
@@ -426,5 +427,249 @@ fn verified_catalog_exact_and_prefix() {
             .as_array()
             .unwrap()
             .is_empty()
+    );
+}
+
+#[test]
+#[ignore = "uses the local project-built catalog release"]
+fn native_crafting_tools_check_all_ordinary_branches_and_replay() {
+    fn result(v: Value) -> Value {
+        assert!(
+            v["error"].is_null() && v["result"]["isError"].is_null(),
+            "{v}"
+        );
+        let out = v["result"]["structuredContent"].clone();
+        assert_eq!(out["verified_server_odds"], false);
+        out
+    }
+    fn refused(v: Value, why: &str) {
+        assert_eq!(v["result"]["isError"], true, "{v}");
+        assert!(
+            v["result"]["content"][0]["text"]
+                .as_str()
+                .unwrap()
+                .contains(why),
+            "{v}"
+        );
+    }
+    let base = "Metadata/Items/Weapons/OneHandWeapons/Wands/FourWand2";
+    let level = 84;
+    let cast_speed = json!({"id":"mod:IncreasedCastSpeed6","rolls":[27]});
+    let spell_damage = json!({"id":"mod:MoreSpellDamageOnWeapon8","rolls":[57]});
+    let mut c = Client::launch(true);
+    assert!(c.initialize("2025-11-25")["result"].is_object());
+    c.ready();
+    let listed = c.rpc(2, "tools/list", json!({}));
+    for n in [
+        "craft_base_pool",
+        "craft_prepare_item",
+        "craft_preview",
+        "craft_choose",
+        "craft_replay",
+        "craft_hazard",
+    ] {
+        let t = listed["result"]["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|t| t["name"] == n)
+            .unwrap();
+        assert_eq!(t["annotations"]["readOnlyHint"], true);
+    }
+    refused(
+        c.call(
+            3,
+            "craft_base_pool",
+            json!({"base_id":base,"item_level":level,"path":"/tmp/forbidden"}),
+        ),
+        "Unexpected",
+    );
+    refused(
+        c.call(
+            4,
+            "craft_base_pool",
+            json!({"base_id":base,"item_level":level,"limit":1000}),
+        ),
+        "pagination",
+    );
+    let begun = result(c.call(
+        5,
+        "craft_base_pool",
+        json!({"base_id":base,"item_level":level,"side":"prefix","limit":1}),
+    ));
+    assert_eq!(begun["context"]["native_pool"], "519");
+    assert_eq!(begun["affixes"]["rows"][0]["side"], "prefix");
+    assert_eq!(begun["affixes"]["next_offset"], 1);
+    let begun2 = result(c.call(
+        6,
+        "craft_base_pool",
+        json!({"base_id":base,"item_level":level,"side":"prefix","limit":1,"offset":1}),
+    ));
+    assert_ne!(
+        begun["affixes"]["rows"][0]["id"],
+        begun2["affixes"]["rows"][0]["id"]
+    );
+    let search = result(c.call(
+        60,
+        "craft_base_pool",
+        json!({"base_id":base,"item_level":level,
+        "side":"suffix","query":"IncreasedCastSpeed6"}),
+    ));
+    assert_eq!(search["affixes"]["total"], 1);
+    assert_eq!(search["affixes"]["rows"][0]["id"], cast_speed["id"]);
+    let normal = begun["item"].clone();
+    assert_eq!(normal["item"]["rarity"], "normal");
+    let initial_preview = result(c.call(
+        7,
+        "craft_preview",
+        json!({"item":normal,"operation":"transmutation","limit":2}),
+    ));
+    assert_eq!(initial_preview["result_rarity"], "magic");
+    assert_eq!(
+        initial_preview["candidates"]["rows"]
+            .as_array()
+            .unwrap()
+            .len(),
+        2
+    );
+    refused(c.call(8,"craft_choose",json!({"item":normal,"operation":"transmutation","add":{"id":"mod:IncreasedCastSpeed6","rolls":[9999]}})),"outside");
+    let magic = result(c.call(
+        9,
+        "craft_choose",
+        json!({"item":normal,"operation":"transmutation","add":cast_speed}),
+    ));
+    assert_eq!(magic["item"]["item"]["explicits"], json!([cast_speed]));
+    assert_eq!(magic["verified_rolls"][0]["id"], cast_speed["id"]);
+    assert_eq!(magic["verified_rolls"][0]["stats"][0][1], 27);
+    refused(
+        c.call(
+            61,
+            "craft_choose",
+            json!({"item":normal,"operation":"transmutation","add":cast_speed,
+        "previous_recipe":magic["recipe"]}),
+        ),
+        "differs from current scratch",
+    );
+
+    let aug = result(c.call(10,"craft_choose",json!({"item":magic["item"],"operation":"augmentation","add":spell_damage,"previous_recipe":magic["recipe"]})));
+    assert_eq!(aug["item"]["item"]["rarity"], "magic");
+    assert_eq!(
+        aug["item"]["item"]["explicits"],
+        json!([cast_speed, spell_damage])
+    );
+    refused(
+        c.call(
+            11,
+            "craft_choose",
+            json!({"item":aug["item"],"operation":"regal","add":spell_damage}),
+        ),
+        "not eligible",
+    );
+    let pick = |p: &Value| {
+        p["candidates"]["rows"].as_array().unwrap().iter().find(|r|r["can_choose_exact"]==true)
+          .map(|r|json!({"id":r["id"],"rolls":r["roll_bounds"].as_array().unwrap().iter().map(|b|b["max"].clone()).collect::<Vec<_>>()}))
+    };
+    let choose_at = |c: &mut Client, mut rpc_id, item: &Value, op: &str, remove: Option<&Value>| {
+        let mut offset = 0;
+        loop {
+            let mut args = json!({"item":item,"operation":op,"offset":offset,"limit":20});
+            if let Some(remove) = remove {
+                args["remove_id"] = remove.clone();
+            }
+            let p = result(c.call(rpc_id, "craft_preview", args));
+            if let Some(a) = pick(&p) {
+                return a;
+            }
+            offset = p["candidates"]["next_offset"]
+                .as_u64()
+                .expect("verified eligible row");
+            rpc_id += 1;
+        }
+    };
+    let regal_add = choose_at(&mut c, 20, &aug["item"], "regal", None);
+    let regal = result(c.call(30,"craft_choose",json!({"item":aug["item"],"operation":"regal","add":regal_add,"previous_recipe":aug["recipe"]})));
+    assert_eq!(regal["item"]["item"]["rarity"], "rare");
+    let exalt_add = choose_at(&mut c, 31, &regal["item"], "exalted", None);
+    let exalt = result(c.call(40,"craft_choose",json!({"item":regal["item"],"operation":"exalted","add":exalt_add,"previous_recipe":regal["recipe"]})));
+    assert_eq!(
+        exalt["item"]["item"]["explicits"].as_array().unwrap().len(),
+        4
+    );
+    let removals = result(c.call(
+        41,
+        "craft_preview",
+        json!({"item":exalt["item"],"operation":"chaos"}),
+    ));
+    assert_eq!(removals["removals"].as_array().unwrap().len(), 4);
+    let chaos_add = choose_at(&mut c, 42, &exalt["item"], "chaos", Some(&cast_speed["id"]));
+    let chaos = result(c.call(50,"craft_choose",json!({"item":exalt["item"],"operation":"chaos","remove_id":cast_speed["id"],"add":chaos_add,"previous_recipe":exalt["recipe"]})));
+    assert_eq!(
+        chaos["item"]["item"]["explicits"].as_array().unwrap().len(),
+        4
+    );
+    let annul = result(c.call(51,"craft_choose",json!({"item":chaos["item"],"operation":"annulment","remove_id":chaos_add["id"],"previous_recipe":chaos["recipe"]})));
+    let replayed = result(c.call(52, "craft_replay", json!({"recipe":annul["recipe"]})));
+    assert_eq!(replayed["steps"], 6);
+    assert_eq!(replayed["currency_counts"].as_object().unwrap().len(), 6);
+    assert_eq!(replayed["item"], annul["item"]);
+    assert_eq!(replayed["applied_to_build"], false);
+    let native =
+        crafting::workbench::recipe::validate(&annul["recipe"], &catalog::default_release())
+            .unwrap();
+    assert_eq!(native.frames.len(), 7);
+    let mut forged = annul["recipe"].clone();
+    forged["result"] = magic["item"].clone();
+    refused(
+        c.call(53, "craft_replay", json!({"recipe":forged})),
+        "final item",
+    );
+    // Omen is derived only from a single affix on that side. The client cannot
+    // submit an alternative removal or misreport the sole-active scenario.
+    let omen = result(c.call(54,"craft_choose",json!({"item":aug["item"],"operation":"annulment","active_omen":"sinistral_annulment","previous_recipe":aug["recipe"]})));
+    assert_eq!(omen["recipe"]["schema"], 2);
+    assert_eq!(omen["item"]["item"]["explicits"], json!([cast_speed]));
+    assert_eq!(
+        omen["currency_counts"]["Metadata/Items/Currency/OmenOnAnnulRemovePrefixes"],
+        1
+    );
+    refused(c.call(55,"craft_choose",json!({"item":omen["item"],"operation":"annulment","active_omen":"sinistral_annulment"})),"found 0");
+    let rec = result(c.call(56,"craft_hazard",json!({"item":normal,"hazard":"vaal","corrupted":false,"mirrored":false,"special_or_unknown_state":false})));
+    assert_eq!(rec["status"], "reference_only");
+    let rec = result(c.call(57,"craft_hazard",json!({"item":magic["item"],"hazard":"chance","corrupted":false,"mirrored":false,"special_or_unknown_state":false})));
+    assert_eq!(rec["status"], "blocked");
+    let rec = result(c.call(58,"craft_hazard",json!({"item":normal,"hazard":"architect","corrupted":true,"mirrored":false,"special_or_unknown_state":false})));
+    assert_eq!(rec["status"], "unverified");
+}
+
+#[test]
+#[ignore = "uses the local project-built catalog release"]
+fn native_crafting_prepare_exact_planned_item_without_currency_claim() {
+    let mut c = Client::launch(true);
+    assert!(c.initialize("2025-11-25")["result"].is_object());
+    c.ready();
+    let base = "Metadata/Items/Weapons/OneHandWeapons/Wands/FourWand2";
+    let p = json!({"base_id":base,"item_level":84,"rarity":"rare","explicits":[
+        {"id":"mod:IncreasedCastSpeed6","rolls":[27]},{"id":"mod:MoreSpellDamageOnWeapon8","rolls":[57]}
+    ]});
+    let v = c.call(2, "craft_prepare_item", p.clone());
+    let out = &v["result"]["structuredContent"];
+    assert_eq!(out["status"], "checked_planned_item");
+    assert_eq!(out["recipe"], Value::Null);
+    assert_eq!(out["applied_to_build"], false);
+    assert_eq!(out["verified_server_odds"], false);
+    assert_eq!(out["verified_rolls"].as_array().unwrap().len(), 2);
+    let native = crafting::workbench::portable::validate(&out["item"], &catalog::default_release())
+        .unwrap()
+        .0;
+    assert_eq!(native.explicits.len(), 2);
+    let mut forged = p.clone();
+    forged["item_level"] = json!(79);
+    let v = c.call(3, "craft_prepare_item", forged);
+    assert_eq!(v["result"]["isError"], true);
+    let mut duplicate = p;
+    duplicate["explicits"][1] = duplicate["explicits"][0].clone();
+    assert_eq!(
+        c.call(4, "craft_prepare_item", duplicate)["result"]["isError"],
+        true
     );
 }
