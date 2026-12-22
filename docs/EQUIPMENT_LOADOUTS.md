@@ -25,7 +25,8 @@ searches are for English vendor and stash search boxes, not the trade website.
 **Copy loadout search** in Equipment and Overview copies one single-line
 query, including its quotation marks. In the compact search, each occupied
 slot contributes at least one wanted modifier, exact unique, or base-only
-target. Alternative stats are ORed, so it is a broad shortlisting search,
+target, and every slot is then deepened with its remaining modifiers
+round-robin while the box allows. Alternative stats are ORed, so it is a broad shortlisting search,
 not one exact item query per slot. Ordinary stat-only loadouts also constrain
 item class and rarity; a mixed loadout cannot use a global magic/rare filter
 without masking its named uniques. Extra modifiers are omitted only to fit

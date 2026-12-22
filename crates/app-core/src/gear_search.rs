@@ -504,12 +504,27 @@ pub fn loadout_query(items: &Value) -> Result<Query, Error> {
     if used > QUERY_LIMIT {
         return Err(Error::TooLong);
     }
-    let mut extra: Vec<_> = all_affixes.iter().collect();
-    extra.sort_by_key(|s| (len(s), *s));
-    for fragment in extra {
-        if used + len(fragment) < QUERY_LIMIT && selected.insert(fragment.clone()) {
-            used += len(fragment) + 1;
+    // Owner reference 2026-12-22: keep ALL stats per occupied slot as the
+    // box allows — deepen every slot round-robin (each slot's next
+    // alternative before any slot advances twice) instead of flooding with
+    // globally shortest fragments. Shared fragments are never duplicated.
+    let mut rank = 0;
+    loop {
+        let mut any = false;
+        for choices in &groups {
+            let Some(fragment) = choices.iter().nth(rank) else {
+                continue;
+            };
+            any = true;
+            if !selected.contains(fragment) && used + len(fragment) < QUERY_LIMIT {
+                selected.insert(fragment.clone());
+                used += len(fragment) + 1;
+            }
         }
+        if !any {
+            break;
+        }
+        rank += 1;
     }
     let omitted_affixes = unsupported + all_affixes.difference(&selected).count();
     Ok(Query {
@@ -909,6 +924,29 @@ mod tests {
             &q,
             "Item Class: Amulets\nRarity: Unique\n+28 to Spirit"
         ));
+    }
+
+    #[test]
+    fn loadout_depth_deepens_every_slot_before_dropping() {
+        let fragment = |c: char| format!("to {}$", c.to_string().repeat(55));
+        let line = |c: char, n: u8| format!("+{n} to {}", c.to_string().repeat(55));
+        let items = json!({
+            "head": {"rarity": "Rare", "lines": [line('a', 1), line('b', 2), line('c', 3), line('d', 4)]},
+            "body": {"rarity": "Rare", "lines": [line('e', 5)]},
+        });
+        let q = loadout_query(&items).unwrap();
+        // Coverage picks one fragment per slot; the depth pass then gives
+        // head its second and third stats (b, c) before dropping the fourth
+        // (d) when the 250-character box is exhausted — and reports the
+        // dropped line honestly instead of pretending everything fit.
+        assert!(q.text.contains(fragment('a').as_str()));
+        assert!(q.text.contains(fragment('b').as_str()));
+        assert!(q.text.contains(fragment('c').as_str()));
+        assert!(q.text.contains(fragment('e').as_str()));
+        assert!(!q.text.contains(fragment('d').as_str()));
+        assert!(len(&q.text) <= QUERY_LIMIT);
+        assert_eq!(q.omitted_affixes, 1);
+        assert_eq!(q.kind, Kind::Affixes);
     }
 
     #[test]
