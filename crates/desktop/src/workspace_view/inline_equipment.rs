@@ -906,7 +906,7 @@ impl Screen {
         let scope = if stat_scan {
             STAT_SCAN_SCOPE
         } else {
-            "Each part matches any of its selected item bases or named uniques."
+            "Each part is one paste-ready piece of the loadout search: similar rare and magic items by stat first, then the planned bases and named uniques."
         };
         let details = label(&format!(
             "Paste one part at a time, including the quotes, into an English PoE2 vendor or stash search box. {scope}{}",

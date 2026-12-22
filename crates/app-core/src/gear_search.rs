@@ -30,7 +30,6 @@ pub enum Error {
     NoAffixes,
     MissingIdentity,
     UnsearchableText,
-    UnsearchableSlot(String),
     TooLong,
 }
 
@@ -47,10 +46,6 @@ impl fmt::Display for Error {
             }
             Self::UnsearchableText => out
                 .write_str("The recorded name cannot be safely quoted for the game's search box."),
-            Self::UnsearchableSlot(slot) => write!(
-                out,
-                "A searchable item identity is missing or invalid for slot {slot}."
-            ),
             Self::TooLong => write!(
                 out,
                 "This search does not fit the {QUERY_LIMIT}-character game textbox."
@@ -397,10 +392,32 @@ pub fn slot_query(row: &Value) -> Result<Query, Error> {
     })
 }
 
+/// The loadout regex is the full composition of every equipment slot's
+/// search (owner architecture, 2026-12-22): stat-composition parts first —
+/// the planned classes + rarity + roll-independent affix patterns, so one
+/// paste finds *similar* rare/magic items — then the identity parts with the
+/// exact planned unique names and base unions. Every part stays within
+/// QUERY_LIMIT, and the whole composition is regenerated from the current
+/// loadout on every change. A slot without a usable identity is skipped
+/// instead of failing the whole composition.
+pub fn loadout_queries(items: &Value) -> Result<Vec<Query>, Error> {
+    let mut queries = Vec::new();
+    if let Ok(mut stat) = loadout_stat_queries(items) {
+        queries.append(&mut stat);
+    }
+    queries.append(&mut identity_batches(items)?);
+    if queries.is_empty() {
+        return Err(Error::NoLoadout);
+    }
+    Ok(queries)
+}
+
 /// One OR over exact target names/base types, not an AND across different
 /// items' classes or rolls. Split only between complete alternatives.
-pub fn loadout_queries(items: &Value) -> Result<Vec<Query>, Error> {
-    let items = items.as_object().ok_or(Error::NoLoadout)?;
+fn identity_batches(items: &Value) -> Result<Vec<Query>, Error> {
+    let Some(items) = items.as_object() else {
+        return Ok(Vec::new());
+    };
     let mut seen = BTreeSet::new();
     let mut batches = Vec::new();
     let mut pending = Vec::new();
@@ -410,10 +427,11 @@ pub fn loadout_queries(items: &Value) -> Result<Vec<Query>, Error> {
         let Some(row) = items.get(key).filter(|row| !row.is_null()) else {
             continue;
         };
-        let (_, pattern) = identity(row).map_err(|e| match e {
-            Error::TooLong => e,
-            _ => Error::UnsearchableSlot(key.into()),
-        })?;
+        // Tolerant composition: a slot without a usable identity is skipped;
+        // the rest of the loadout still searches.
+        let Ok((_, pattern)) = identity(row) else {
+            continue;
+        };
         let n = len(&pattern);
         if n + 2 > QUERY_LIMIT {
             return Err(Error::TooLong);
@@ -439,9 +457,6 @@ pub fn loadout_queries(items: &Value) -> Result<Vec<Query>, Error> {
             kind: Kind::Bases,
             omitted_affixes: 0,
         });
-    }
-    if batches.is_empty() {
-        return Err(Error::NoLoadout);
     }
     Ok(batches)
 }
@@ -559,9 +574,15 @@ mod tests {
                 .map(|item| (item["slot"].as_str().unwrap().to_owned(), item.clone()))
                 .collect(),
         );
-        assert_eq!(
-            loadout_queries(&source),
-            Err(Error::UnsearchableSlot("main".into()))
+        // Tolerant composition: the unprojected source still yields the stat
+        // parts (classes + lines are present) and the two unique identities;
+        // the unprojectable main slot is skipped, not fatal.
+        let source_queries = loadout_queries(&source).unwrap();
+        assert!(source_queries.iter().any(|q| q.kind == Kind::Affixes));
+        assert!(
+            source_queries
+                .iter()
+                .any(|q| highlights(q, "Bones of Ullr"))
         );
         let release = catalog::default_release();
         let catalog = builds::drafts::Catalog::new(&release);
@@ -788,6 +809,46 @@ mod tests {
     }
 
     #[test]
+    fn loadout_composition_pairs_stat_parts_with_skipped_identities() {
+        let items = json!({
+            "head": {"category": "Helmets", "rarity": "Rare", "baseName": "Ancestral Tiara",
+                     "lines": ["+(170-185) to maximum Life", "100% increased Energy Shield"]},
+            "boots": {"rarity": "Unique", "name": "Bones of Ullr", "category": "Boots"},
+            "amulet": {"rarity": "Unique", "name": "Bad\nname"},
+        });
+        let queries = loadout_queries(&items).unwrap();
+        // Stat part: a similar rare helmet with a DIFFERENT Life roll matches.
+        let stat = queries
+            .iter()
+            .find(|q| q.kind == Kind::Affixes)
+            .expect("stat composition part");
+        assert!(highlights(
+            stat,
+            "Item Class: Helmets\nRarity: Rare\n+181 to maximum Life"
+        ));
+        assert!(highlights(
+            stat,
+            "Item Class: Helmets\nRarity: Rare\n100% increased Energy Shield"
+        ));
+        assert!(!highlights(
+            stat,
+            "Item Class: Gloves\nRarity: Rare\n+181 to maximum Life"
+        ));
+        // Identity part: the planned unique by exact name; the unquotable
+        // slot is skipped without killing the composition.
+        let ident = queries
+            .iter()
+            .find(|q| q.kind == Kind::Bases)
+            .expect("identity part");
+        assert!(highlights(
+            ident,
+            "Item Class: Boots\nRarity: Unique\nBones of Ullr"
+        ));
+        assert!(!queries.iter().any(|q| q.text.contains("Bad")));
+        assert!(queries.iter().all(|q| len(&q.text) <= QUERY_LIMIT));
+    }
+
+    #[test]
     fn bounds_include_quotes_and_never_cut_an_alternative() {
         let value = |n| json!({"baseName": format!("Base {n} {}", "Extended".repeat(12)), "category":"Helmets"});
         let rows = json!({"head": value(1), "body":value(2), "gloves":value(3), "boots":value(4), "ring1":value(5)});
@@ -823,9 +884,11 @@ mod tests {
             slot_query(&json!({"rarity":"Unique","name":"Bad\"|.*"})),
             Err(Error::UnsearchableText)
         );
+        // A slot with an unquotable name is skipped; with nothing left, the
+        // composition reports NoLoadout instead of failing on one slot.
         assert_eq!(
             loadout_queries(&json!({"head":{"rarity":"Unique","name":"Bad\nname"}})),
-            Err(Error::UnsearchableSlot("head".into()))
+            Err(Error::NoLoadout)
         );
         assert_eq!(
             affix_pattern("(-20--5)% to all Elemental Resistances", false).as_deref(),
