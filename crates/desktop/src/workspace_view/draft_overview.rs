@@ -562,12 +562,9 @@ pub fn overview(
     search_box.append(&note(
         "English PoE2 vendor or stash search for the items in this set. Paste it with the quotes. It finds candidates, not guaranteed upgrades.",
     ));
-    let search_text = gtk::Label::new(None);
-    search_text.set_selectable(true);
-    search_text.set_wrap(true);
-    search_text.set_xalign(0.0);
-    search_text.set_widget_name("overview-loadout-regex");
-    search_box.append(&search_text);
+    let search_parts = vertical(6);
+    search_parts.set_widget_name("overview-loadout-parts");
+    search_box.append(&search_parts);
     gear.append(&search_box);
 
     let skill_title = vertical(4);
@@ -656,7 +653,7 @@ pub fn overview(
             number.downgrade(),
             set_i.downgrade(),
             set_ii.downgrade(),
-            search_text.downgrade(),
+            search_parts.downgrade(),
         );
         let (b, c) = (build.clone(), ctrl.clone());
         let (edit_slot, selected) = (edit_slot.clone(), selected.clone());
@@ -716,23 +713,61 @@ pub fn overview(
             replace(&board, &inventory);
             replace(&sheet, &known_sheet(&b, &c));
             replace(&summary_cell, &summary(&c));
-            if let Some(search_text) = search_cell.upgrade() {
+            if let Some(parts) = search_cell.upgrade() {
                 let items = app_core::gear_search::with_catalog_identities(
                     &plan,
                     &builds::drafts::Catalog::new(c.release()),
                 );
+                // The game's search box accepts 250 characters and no
+                // newlines: never present joined batches. Show every part
+                // with its own copy button so a paste always works.
+                let built = vertical(6);
+                let message = |text: &str| {
+                    let label = gtk::Label::new(None);
+                    label.set_selectable(true);
+                    label.set_wrap(true);
+                    label.set_xalign(0.0);
+                    label.set_text(text);
+                    label.set_widget_name("overview-loadout-regex");
+                    label
+                };
                 match app_core::gear_search::loadout_queries(&items) {
                     Ok(queries) if !queries.is_empty() => {
-                        let text = queries
-                            .iter()
-                            .map(|q| q.text.as_str())
-                            .collect::<Vec<_>>()
-                            .join("\n");
-                        search_text.set_text(&text);
+                        let total = queries.len();
+                        for (index, query) in queries.iter().enumerate() {
+                            let n = index + 1;
+                            let label = gtk::Label::new(None);
+                            label.set_selectable(true);
+                            label.set_wrap(true);
+                            label.set_xalign(0.0);
+                            label.set_text(&query.text);
+                            if index == 0 {
+                                label.set_widget_name("overview-loadout-regex");
+                            } else {
+                                label.set_widget_name(&format!("overview-loadout-regex-part-{n}"));
+                            }
+                            built.append(&label);
+                            if total > 1 {
+                                let copy =
+                                    gtk::Button::with_label(&format!("Copy part {n} of {total}"));
+                                copy.set_widget_name(&format!("overview-copy-loadout-part-{n}"));
+                                let qtext = query.text.clone();
+                                copy.connect_clicked(move |button| {
+                                    button.clipboard().set_text(&qtext);
+                                });
+                                built.append(&copy);
+                            }
+                        }
+                        if total > 1 {
+                            built.append(&note(&format!(
+                                "The game's search box accepts 250 characters — this set needs {total} parts. Paste one part at a time, including the quotes."
+                            )));
+                        }
                     }
-                    Ok(_) => search_text.set_text("No equipped items to search for in this set."),
-                    Err(e) => search_text.set_text(&format!("Loadout search unavailable: {e}")),
+                    Ok(_) => built.append(&message("No equipped items to search for in this set.")),
+                    Err(e) => built.append(&message(&format!("Loadout search unavailable: {e}"))),
                 }
+                replace(&parts, &built);
             }
             update_graph();
         })

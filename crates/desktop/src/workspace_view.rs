@@ -2146,4 +2146,116 @@ mod gtk_tests {
         narrow.close();
         win.close();
     }
+
+    #[test]
+    #[ignore = "requires a local GTK display"]
+    fn native_overview_loadout_search_renders_parts_never_joined_text() {
+        gtk::init().unwrap();
+        let db = Rc::new(Store::memory().unwrap());
+        let build = db
+            .create("Loadout parts QA", "Witch", "Infernalist", false)
+            .unwrap();
+        let path = catalog::default_release();
+        let ctrl = Controller::open(&build, &path, db.clone(), Rc::new(|_| {})).unwrap();
+        // A full 15-slot loadout with catalog ids only (shape taken from a
+        // real owner draft): far beyond the game's 250-character box, so the
+        // Overview must render one paste-ready part per batch — never joined
+        // multi-line text the game box would truncate or reject.
+        ctrl.edit(|w, repo| {
+            for (slot, id) in [
+                (
+                    Slot::MainHand,
+                    "Metadata/Items/Weapons/OneHandWeapons/Wands/FourWand4",
+                ),
+                (
+                    Slot::OffHand,
+                    "Metadata/Items/Weapons/OneHandWeapons/Sceptres/FourSceptre8",
+                ),
+                (
+                    Slot::Helmet,
+                    "Metadata/Items/Armours/Helmets/FourHelmetInt8Endgame",
+                ),
+                (
+                    Slot::Body,
+                    "Metadata/Items/Armours/BodyArmours/FourBodyInt8Endgame",
+                ),
+                (
+                    Slot::Gloves,
+                    "Metadata/Items/Armours/Gloves/FourGlovesInt6Endgame",
+                ),
+                (Slot::Boots, "unique:110"),
+                (Slot::Belt, "Metadata/Items/Belts/FourBelt10"),
+                (Slot::Amulet, "Metadata/Items/Amulets/FourAmulet6"),
+                (Slot::RingLeft, "Metadata/Items/Rings/FourRing6"),
+                (Slot::RingRight, "Metadata/Items/Rings/FourRing6"),
+                (Slot::LifeFlask, "Metadata/Items/Flasks/FourFlaskLife9"),
+                (Slot::ManaFlask, "Metadata/Items/Flasks/FourFlaskMana9"),
+                (Slot::Charm1, "Metadata/Items/Flasks/FourCharm6"),
+                (Slot::Charm2, "Metadata/Items/Flasks/FourCharm1"),
+                (Slot::Charm3, "Metadata/Items/Flasks/FourCharm2"),
+            ] {
+                w.loadout = w.loadout.equip(slot, Some(id), repo)?;
+            }
+            Ok(())
+        })
+        .unwrap();
+        let links = std::array::from_fn(|i| gtk::Button::with_label(&format!("jump {i}")));
+        let page = overview(
+            &build,
+            ctrl.clone(),
+            links,
+            Rc::new(|_| {}),
+            crate::passive_view::HubAccess {
+                store: ctrl.store.clone(),
+                build: build.clone(),
+                changed: Rc::new(|_| {}),
+            },
+            &OnceCell::new(),
+        );
+        let win = gtk::Window::builder()
+            .default_width(1350)
+            .default_height(900)
+            .build();
+        crate::build_view::install_theme(&win);
+        win.set_child(Some(&page));
+        win.present();
+        while gtk::glib::MainContext::default().pending() {
+            gtk::glib::MainContext::default().iteration(false);
+        }
+        let label = |name: &str| find::<gtk::Label>(page.upcast_ref(), |l| l.widget_name() == name);
+        let button =
+            |name: &str| find::<gtk::Button>(page.upcast_ref(), |b| b.widget_name() == name);
+        let check_part = |text: String, what: &str| {
+            assert!(
+                !text.is_empty()
+                    && !text.contains('\n')
+                    && text.starts_with('"')
+                    && text.ends_with('"')
+                    && text.chars().count() <= 250,
+                "{what} must be one paste-ready quoted term <= 250 chars, got {text:?}"
+            );
+        };
+        check_part(
+            label("overview-loadout-regex")
+                .expect("part 1 label")
+                .text()
+                .to_string(),
+            "part 1",
+        );
+        // 15 equipped slots overflow the 250-char box: part 2 and the
+        // per-part copy buttons must exist.
+        check_part(
+            label("overview-loadout-regex-part-2")
+                .expect("a full loadout needs at least 2 parts")
+                .text()
+                .to_string(),
+            "part 2",
+        );
+        assert!(
+            button("overview-copy-loadout-part-1").is_some()
+                && button("overview-copy-loadout-part-2").is_some(),
+            "multi-part loadout must offer per-part copy buttons"
+        );
+        win.close();
+    }
 }
