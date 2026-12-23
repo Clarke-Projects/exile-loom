@@ -1106,6 +1106,81 @@ mod tests {
 
     #[test]
     #[ignore = "requires a local GTK display"]
+    fn native_loot_filter_rule_continue_toggle_is_reflected_and_byte_exact() {
+        gtk::init().unwrap();
+        fn widgets(w: &gtk::Widget) -> Vec<gtk::Widget> {
+            let mut out = vec![w.clone()];
+            let mut child = w.first_child();
+            while let Some(c) = child {
+                out.extend(widgets(&c));
+                child = c.next_sibling();
+            }
+            out
+        }
+        fn named(all: &[gtk::Widget], name: &str) -> gtk::Widget {
+            all.iter()
+                .find(|w| w.widget_name() == name)
+                .unwrap_or_else(|| panic!("missing widget {name}"))
+                .clone()
+        }
+        fn button(all: &[gtk::Widget], label: &str) -> gtk::Button {
+            all.iter()
+                .filter_map(|w| w.downcast_ref::<gtk::Button>())
+                .find(|b| b.label().as_deref() == Some(label))
+                .unwrap_or_else(|| panic!("missing button {label}"))
+                .clone()
+        }
+        let win = gtk::ApplicationWindow::builder()
+            .default_width(1076)
+            .default_height(766)
+            .build();
+        let view = page(
+            &win,
+            &catalog::default_release(),
+            Rc::new(RefCell::new(Value::Null)),
+        );
+        win.set_child(Some(&view));
+        win.present();
+        let all = widgets(view.upcast_ref());
+        let source = all
+            .iter()
+            .filter_map(|w| w.downcast_ref::<gtk::TextView>())
+            .next()
+            .unwrap()
+            .clone();
+        let original = "Show\n    BaseType == \"Clasped Sceptre\"\nHide\n";
+        source.buffer().set_text(original);
+        button(&all, "Rule tools").emit_clicked();
+        // The first rule is terminal, so the form reflects "Stop here".
+        let cont = named(&all, "filter-rule-continue")
+            .downcast::<gtk::DropDown>()
+            .unwrap();
+        assert_eq!(cont.selected(), 2);
+        cont.set_selected(1);
+        button(&all, "Apply rule conditions").emit_clicked();
+        let text = buffer_text(&source);
+        let doc = filters::Document::parse(&text);
+        assert_eq!(doc.blocks().len(), 2);
+        assert!(doc.blocks()[0].continues);
+        assert!(!doc.blocks()[1].continues);
+        assert!(text.contains("    BaseType == \"Clasped Sceptre\"\n    Continue\n"));
+        assert!(text.ends_with("Hide\n"));
+        // After the refresh the form reflects the new continuation state.
+        let cont = named(&all, "filter-rule-continue")
+            .downcast::<gtk::DropDown>()
+            .unwrap();
+        assert_eq!(cont.selected(), 1);
+        // Toggling back removes only the Continue line: byte-exact restore.
+        cont.set_selected(2);
+        button(&all, "Apply rule conditions").emit_clicked();
+        assert_eq!(buffer_text(&source), original);
+        let doc = filters::Document::parse(&buffer_text(&source));
+        assert!(!doc.blocks()[0].continues);
+        win.close();
+    }
+
+    #[test]
+    #[ignore = "requires a local GTK display"]
     fn native_review_build_overlay_applies_only_after_review_and_can_remove_it() {
         gtk::init().unwrap();
         fn widgets(w: &gtk::Widget) -> Vec<gtk::Widget> {

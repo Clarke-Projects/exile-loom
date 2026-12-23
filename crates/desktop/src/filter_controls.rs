@@ -582,6 +582,11 @@ pub fn panel(
     let cmodes = ["Keep existing", "Set", "Remove"];
     let vis = choices(&["Keep existing", "Show", "Hide"], "Rule visibility");
     vis.set_widget_name("filter-rule-visibility");
+    let cont = choices(
+        &["Keep existing", "Continue", "Stop here"],
+        "Rule continuation",
+    );
+    cont.set_widget_name("filter-rule-continue");
     let bt_mode = choices(&cmodes, "BaseType edit action");
     bt_mode.set_widget_name("filter-rule-basetype-mode");
     let bt_entry = gtk::Entry::builder()
@@ -644,18 +649,19 @@ pub fn panel(
         .build();
     for (r, title, widgets) in [
         (0, "Visibility", vec![vis.upcast_ref::<gtk::Widget>()]),
+        (1, "Continue", vec![cont.upcast_ref::<gtk::Widget>()]),
         (
-            1,
+            2,
             "BaseType",
             vec![bt_mode.upcast_ref::<gtk::Widget>(), bt_entry.upcast_ref()],
         ),
         (
-            2,
+            3,
             "Class",
             vec![cls_mode.upcast_ref::<gtk::Widget>(), cls_entry.upcast_ref()],
         ),
         (
-            3,
+            4,
             "Item level",
             vec![
                 il_mode.upcast_ref::<gtk::Widget>(),
@@ -664,7 +670,7 @@ pub fn panel(
             ],
         ),
         (
-            4,
+            5,
             "Area level",
             vec![
                 ar_mode.upcast_ref::<gtk::Widget>(),
@@ -673,19 +679,19 @@ pub fn panel(
             ],
         ),
         (
-            5,
+            6,
             "Rarity",
             vec![rar_mode.upcast_ref::<gtk::Widget>(), rar_box.upcast_ref()],
         ),
-        (6, "Corrupted", vec![cor.upcast_ref::<gtk::Widget>()]),
-        (7, "Mirrored", vec![mir.upcast_ref::<gtk::Widget>()]),
+        (7, "Corrupted", vec![cor.upcast_ref::<gtk::Widget>()]),
+        (8, "Mirrored", vec![mir.upcast_ref::<gtk::Widget>()]),
         (
-            8,
+            9,
             "Identified",
             vec![identified.upcast_ref::<gtk::Widget>()],
         ),
         (
-            9,
+            10,
             "Quality",
             vec![
                 quality_mode.upcast_ref::<gtk::Widget>(),
@@ -717,8 +723,9 @@ pub fn panel(
             status.clone(),
             list.downgrade(),
         );
-        let (vis, bt_mode, bt_entry, cls_mode, cls_entry, il_mode, il_op, il_value) = (
+        let (vis, cont, bt_mode, bt_entry, cls_mode, cls_entry, il_mode, il_op, il_value) = (
             vis.clone(),
+            cont.clone(),
             bt_mode.clone(),
             bt_entry.clone(),
             cls_mode.clone(),
@@ -769,6 +776,17 @@ pub fn panel(
                 }
                 2 => {
                     let r = set_action(&doc, line, Action::Hide);
+                    attempt(&mut failed, &mut doc, r);
+                }
+                _ => {}
+            }
+            match cont.selected() {
+                1 => {
+                    let r = set_continue(&doc, line, true);
+                    attempt(&mut failed, &mut doc, r);
+                }
+                2 => {
+                    let r = set_continue(&doc, line, false);
                     attempt(&mut failed, &mut doc, r);
                 }
                 _ => {}
@@ -888,6 +906,7 @@ pub fn panel(
         let (list, source) = (list.downgrade(), source.clone());
         let reflect: Rc<dyn Fn()> = Rc::new(move || {
             vis.set_selected(0);
+            cont.set_selected(0);
             bt_mode.set_selected(0);
             bt_entry.set_text("");
             cls_mode.set_selected(0);
@@ -921,6 +940,7 @@ pub fn panel(
                 return;
             };
             vis.set_selected(if b.action == Action::Show { 1 } else { 2 });
+            cont.set_selected(if b.continues { 1 } else { 2 });
             let args_of = |d: &filters::Directive| -> Vec<String> {
                 d.args.iter().map(|t| t.text.clone()).collect()
             };
