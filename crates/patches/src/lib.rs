@@ -816,3 +816,5 @@ pub mod current;
 pub mod replay;
 
 pub mod client_source;
+
+pub mod source_tables;

@@ -1,0 +1,237 @@
+//! Strict verified reading of a versioned game-source ZIP. No archive member
+//! is extracted to a filesystem path. Only known source tables are returned
+//! for normalization, while every minified member must pass its manifest pin.
+use super::client_source::{SourceRelease, manifest};
+use serde_json::Value;
+use sha2::{Digest, Sha256};
+use std::collections::{BTreeMap, BTreeSet};
+use std::io::{Cursor, Read};
+
+const MAX_MEMBER: u64 = 64 * 1024 * 1024;
+const MAX_UNCOMPRESSED: u64 = 512 * 1024 * 1024;
+const MAX_MEMBERS: usize = 8192;
+const TABLES: &[&str] = &[
+    "base_items.min.json",
+    "item_classes.min.json",
+    "skill_gems.min.json",
+    "skills.min.json",
+    "uniques.min.json",
+    "unique_details.min.json",
+    "augments.min.json",
+    "mods.min.json",
+    "mods_by_base.min.json",
+    "stats.min.json",
+    "minion_stats.min.json",
+    "characters.min.json",
+    "ascendancies.min.json",
+    "game_constants.min.json",
+    "character_constants.min.json",
+    "passive_skill_trees/Default.min.json",
+    "passive_skill_trees/Atlas.min.json",
+];
+
+#[derive(Debug)]
+pub struct VerifiedSourceTables {
+    pub release: SourceRelease,
+    pub verified_members: usize,
+    pub tables: BTreeMap<String, Value>,
+}
+struct Member {
+    bytes: u64,
+    sha: String,
+}
+fn sha(raw: &[u8]) -> String {
+    format!("{:x}", Sha256::digest(raw))
+}
+fn safe_name(n: &str) -> bool {
+    n.ends_with(".min.json")
+        && !n.contains('\\')
+        && !n.contains(':')
+        && n.split('/')
+            .all(|c| !c.is_empty() && c != "." && c != ".." && !c.chars().any(char::is_control))
+}
+fn members(raw: &[u8]) -> Result<BTreeMap<String, Member>, String> {
+    let v: Value = serde_json::from_slice(raw).map_err(|e| e.to_string())?;
+    let list = v["files"]
+        .as_array()
+        .ok_or("Missing source manifest member list.")?;
+    if list.len() > MAX_MEMBERS {
+        return Err("Source manifest exceeds member limit.".into());
+    }
+    let mut expected = BTreeMap::new();
+    let mut total = 0_u64;
+    for file in list {
+        let Some(m) = file.get("min") else {
+            continue;
+        };
+        let name = m["path"]
+            .as_str()
+            .filter(|n| safe_name(n))
+            .ok_or("Invalid minified source member name.")?;
+        let bytes = m["bytes"]
+            .as_u64()
+            .filter(|n| *n <= MAX_MEMBER)
+            .ok_or("Source member exceeds size limit.")?;
+        let hash = m["sha256"]
+            .as_str()
+            .filter(|h| {
+                h.len() == 64
+                    && h.bytes()
+                        .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+            })
+            .ok_or("Invalid member SHA-256.")?;
+        total = total
+            .checked_add(bytes)
+            .filter(|n| *n <= MAX_UNCOMPRESSED)
+            .ok_or("Source manifest exceeds uncompressed size budget.")?;
+        if expected
+            .insert(
+                name.to_owned(),
+                Member {
+                    bytes,
+                    sha: hash.into(),
+                },
+            )
+            .is_some()
+        {
+            return Err("Duplicate source manifest path.".into());
+        }
+    }
+    if expected.is_empty() {
+        return Err("No minified data files in source manifest.".into());
+    }
+    Ok(expected)
+}
+fn read_members(
+    release: &SourceRelease,
+    raw_manifest: &[u8],
+    raw_archive: &[u8],
+    needed: &[&str],
+) -> Result<VerifiedSourceTables, String> {
+    if manifest(&release.version, raw_manifest)? != *release
+        || raw_archive.len() as u64 != release.bytes
+        || sha(raw_archive) != release.sha256
+    {
+        return Err("Source receipt or archive changed before normalization.".into());
+    }
+    let expected = members(raw_manifest)?;
+    if needed.iter().any(|name| !expected.contains_key(*name)) {
+        return Err("A required normalization table is absent in this source version.".into());
+    }
+    let mut zip = zip::ZipArchive::new(Cursor::new(raw_archive)).map_err(|e| e.to_string())?;
+    if zip.len() != expected.len() {
+        return Err("ZIP inventory differs from the exact source manifest.".into());
+    }
+    let prefix = format!("poe2-{}/", release.version);
+    let mut seen = BTreeSet::new();
+    let mut tables = BTreeMap::new();
+    for i in 0..zip.len() {
+        let mut f = zip.by_index(i).map_err(|e| e.to_string())?;
+        let name = f
+            .name()
+            .map_err(|e| e.to_string())?
+            .strip_prefix(&prefix)
+            .filter(|n| safe_name(n))
+            .ok_or("Unexpected or unsafe archive member.")?
+            .to_owned();
+        if !seen.insert(name.clone()) || !f.is_file() || f.enclosed_name().is_none() {
+            return Err("Duplicate or non-regular source archive member.".into());
+        }
+        let info = expected
+            .get(&name)
+            .ok_or("Unlisted source archive member.")?;
+        if f.size() != info.bytes {
+            return Err(format!("Source member size mismatch: {name}."));
+        }
+        let mut raw = Vec::new();
+        (&mut f)
+            .take(info.bytes + 1)
+            .read_to_end(&mut raw)
+            .map_err(|e| e.to_string())?;
+        if raw.len() as u64 != info.bytes || sha(&raw) != info.sha {
+            return Err(format!("Source member SHA-256 mismatch: {name}."));
+        }
+        if needed.contains(&name.as_str()) {
+            let v =
+                serde_json::from_slice(&raw).map_err(|e| format!("Invalid JSON in {name}: {e}"))?;
+            tables.insert(name, v);
+        }
+    }
+    if tables.len() != needed.len() || seen.len() != expected.len() {
+        return Err("Incomplete verified source archive.".into());
+    }
+    Ok(VerifiedSourceTables {
+        release: release.clone(),
+        verified_members: seen.len(),
+        tables,
+    })
+}
+
+pub fn read_verified(
+    release: &SourceRelease,
+    raw_manifest: &[u8],
+    raw_archive: &[u8],
+) -> Result<VerifiedSourceTables, String> {
+    read_members(release, raw_manifest, raw_archive, TABLES)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+    use std::io::Write;
+    fn fixture(
+        name: &str,
+        expected_name: &str,
+        expected_bytes: &[u8],
+        actual_bytes: &[u8],
+    ) -> (SourceRelease, Vec<u8>, Vec<u8>) {
+        let mut writer = zip::ZipWriter::new(Cursor::new(Vec::new()));
+        writer
+            .start_file(
+                format!("poe2-1.0.1.1/{name}"),
+                zip::write::SimpleFileOptions::default(),
+            )
+            .unwrap();
+        writer.write_all(actual_bytes).unwrap();
+        let data = writer.finish().unwrap().into_inner();
+        let m=serde_json::to_vec(&json!({"game":"poe2","gameVersion":"1.0.1.1","archive":{"path":"poe2-1.0.1.1.zip","bytes":data.len(),"sha256":sha(&data)},"files":[{"min":{"path":expected_name,"bytes":expected_bytes.len(),"sha256":sha(expected_bytes)}}]})).unwrap();
+        let release = manifest("1.0.1.1", &m).unwrap();
+        (release, m, data)
+    }
+    #[test]
+    fn member_identity_hash_and_inventory_are_checked() {
+        let name = "skills.min.json";
+        let (r, m, z) = fixture(name, name, b"{}", b"{}");
+        let o = read_members(&r, &m, &z, &[name]).unwrap();
+        assert_eq!(o.verified_members, 1);
+        assert_eq!(o.tables[name], json!({}));
+        let (r, m, z) = fixture(name, name, b"{}", b"[]");
+        assert!(read_members(&r, &m, &z, &[name]).is_err());
+        let (r, m, z) = fixture("../skills.min.json", name, b"{}", b"{}");
+        assert!(read_members(&r, &m, &z, &[name]).is_err());
+        let (r, m, z) = fixture(name, name, b"{}", b"{}");
+        assert!(read_members(&r, &m, &z, &["mods.min.json"]).is_err());
+    }
+    #[test]
+    #[ignore = "requires exact recorded versioned source package"]
+    fn actual_source_archive_all_members_and_required_tables() {
+        let root = std::env::var("EXILE_VERIFIED_SOURCE_DIR").unwrap();
+        let p = std::path::Path::new(&root);
+        let m = std::fs::read(p.join("exiledata-manifest.json")).unwrap();
+        let z = std::fs::read(p.join("exiledata-1.0.1.1.zip")).unwrap();
+        let r = manifest("1.0.1.1", &m).unwrap();
+        let data = read_verified(&r, &m, &z).unwrap();
+        assert_eq!(data.verified_members, 989);
+        assert_eq!(
+            data.tables["skill_gems.min.json"]["Metadata/Items/Gem/SupportGemToxicResidue"]["base_item"]
+                ["display_name"],
+            "Toxic Residue"
+        );
+        println!(
+            "{} members; {} selected tables",
+            data.verified_members,
+            data.tables.len()
+        );
+    }
+}

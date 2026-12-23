@@ -9,3 +9,6 @@ sha2 = "0.10"
 rusqlite.workspace = true
 html5ever = "=0.40.1"
 serde_json.workspace = true
+
+zip = { version = "=9.10.1", default-features = false, features = ["deflate-flate2"] }
+flate2.workspace = true

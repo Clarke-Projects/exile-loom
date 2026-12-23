@@ -79,7 +79,7 @@ pub fn official_version() -> Result<String, String> {
     frame_version(&mut s)
 }
 
-fn manifest(official: &str, raw: &[u8]) -> Result<SourceRelease, String> {
+pub(crate) fn manifest(official: &str, raw: &[u8]) -> Result<SourceRelease, String> {
     let p: Value = serde_json::from_slice(raw).map_err(|e| e.to_string())?;
     // Public mirror metadata can lag the live official server. Require an
     // exact version and constrained path, bounded size and complete digest.
