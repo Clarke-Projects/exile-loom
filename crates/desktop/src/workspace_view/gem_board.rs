@@ -2649,13 +2649,22 @@ mod tests {
             .default_height(870)
             .build();
         crate::build_view::install_theme(&window);
-        let views = gtk::Stack::new();
+        // The real pages are mounted in a scrolling surface. A bare stack
+        // requires its entire skill board to fit into the virtual output,
+        // which produces a sizing warning unrelated to the gem-level logic.
+        let views = gtk::Stack::builder()
+            .hhomogeneous(false)
+            .vhomogeneous(false)
+            .build();
         views.add_named(&board, Some("Overview"));
         views.add_named(&alternate_board, Some("Skill Gems"));
-        window.set_child(Some(&views));
+        window.set_child(Some(&crate::scrolled(&views)));
         window.present();
         let drain = || {
-            while gtk::glib::MainContext::default().iteration(false) {}
+            for _ in 0..16 {
+                gtk::glib::MainContext::default().iteration(false);
+                std::thread::sleep(std::time::Duration::from_millis(6));
+            }
         };
         let check = |w: &gtk::Widget, group, name: &str, source: &str| {
             let card = find(w, &format!("draft-main-gem-{group}")).unwrap();
@@ -2999,7 +3008,14 @@ mod tests {
             "{recorded}"
         );
         assert!(recorded.contains("85 base Mana before links"));
-        assert!(recorded.contains("Separate from the Sniper’s basic attack"));
+        assert!(
+            recorded.contains("Separate from the minion’s basic attack"),
+            "{recorded}"
+        );
+        assert!(
+            recorded.contains("not included in basic attack DPS"),
+            "{recorded}"
+        );
         assert_eq!(
             before,
             db.load_workspace(build.id, &release).unwrap().unwrap().1
