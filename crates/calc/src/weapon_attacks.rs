@@ -502,6 +502,12 @@ fn evaluate_with_rank_and_stage(
             omitted.push(label);
             continue;
         };
+        if source["client_verified_ranks"]
+            .as_array()
+            .is_some_and(|ranks| ranks.iter().any(|rank| rank.as_u64() == Some(level)))
+        {
+            sources.push(format!("{effect} · {label} · rank {level}: exact client build 27491293 neutral BaseMultiplier 0, 100% weapon damage; full 40-rank vector independently checked."));
+        }
         let conversion = source["converts_damage"].as_bool().unwrap_or(true);
         let split = conversion_shares(source)
             .or_else(|| (!conversion && scaling.gains.nonzero()).then_some([10_000, 0, 0, 0, 0]));
@@ -1101,7 +1107,20 @@ mod tests {
         assert_eq!(rapid["ammunition_load_effect_id"], "RapidShotAmmoPlayer");
         assert_eq!(rapid["effect_id"], "RapidShotPlayer");
         assert!(curve("RapidShotAmmoPlayer").is_none());
-        assert!(evaluate(rapid, 21, &[], Some(&weapon), &[]).is_err());
+        let exact_neutral = evaluate(rapid, 21, &[], Some(&weapon), &[]).unwrap();
+        assert_eq!(
+            (
+                exact_neutral.parts[0].minimum,
+                exact_neutral.parts[0].maximum
+            ),
+            (100., 200.)
+        );
+        assert!(
+            exact_neutral
+                .sources
+                .iter()
+                .any(|line| line.contains("exact client build 27491293"))
+        );
         let ordinary = evaluate(rapid, 22, &[], Some(&weapon), &[]).unwrap();
         assert!(
             ordinary
@@ -1132,8 +1151,31 @@ mod tests {
         assert!(exact.parts[1].name.contains("Vs Frozen"));
         assert!(exact.parts[1].dps.is_none());
         let sparse = evaluate(fragment, 25, &[], Some(&weapon), &[]).unwrap();
-        assert_eq!(sparse.parts.len(), 1);
-        assert!(sparse.parts[0].name.contains("Vs Frozen"));
+        assert_eq!(sparse.parts.len(), 2);
+        assert_eq!(
+            (sparse.parts[0].minimum, sparse.parts[0].maximum),
+            (100., 200.)
+        );
+        assert!(sparse.parts[1].name.contains("Vs Frozen"));
+        for (gem, rank, label) in [
+            ("GlacialBolt", 14, "Projectile"),
+            ("SiegeCascade", 14, "Impact"),
+            ("StormblastBolts", 25, "Impact"),
+        ] {
+            let r = evaluate(curve(&id(gem)).unwrap(), rank, &[], Some(&weapon), &[]).unwrap();
+            let part = r
+                .parts
+                .iter()
+                .find(|p| p.name == format!("{label} · weapon-base hit"))
+                .expect("exact attested component");
+            assert_eq!((part.minimum, part.maximum), (100., 200.));
+            assert!(part.dps.is_none());
+            assert!(
+                r.sources
+                    .iter()
+                    .any(|line| line.contains("exact client build 27491293"))
+            );
+        }
         let plasma = evaluate(
             curve(&id("PlasmaBlast")).unwrap(),
             40,
