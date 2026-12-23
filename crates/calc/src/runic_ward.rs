@@ -311,6 +311,12 @@ fn evaluate(gear: GearContext<'_>, passives: &[PassiveInput], snapshot: bool) ->
                 total.record_unknown(name, text);
             }
         }
+        if item["sockets"]
+            .as_array()
+            .is_some_and(|sockets| sockets.iter().any(|row| row["state"] == "unknown"))
+        {
+            total.notes.push(format!("{name}: unrecorded sockets are not assumed to contribute Ward; selected known subtotal only."));
+        }
         let quality = item["quality"].as_i64().unwrap_or(0);
         if !(0..=30).contains(&quality) || (!item["quality"].is_null() && !item["quality"].is_i64())
         {
