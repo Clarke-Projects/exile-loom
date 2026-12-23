@@ -61,6 +61,7 @@ pub struct Report {
     pub low: f64,
     pub high: f64,
     pub typed_damage: Vec<damage::TypedDamage>,
+    pub hit_basis: damage::PlayerHitBasis,
     pub crit: f64,
     pub crit_bonus: f64,
     pub average: f64,
@@ -324,29 +325,20 @@ pub(crate) fn evaluate_entangle(b: &Value, fissure: bool) -> Result<Report, &'st
     } else {
         pinned_vine.ok_or("Missing skill damage level")?
     };
-    let component = |share, increased| {
-        hit_rules::Component {
-            share,
-            increased_multiplier: 1. + increased / 100.,
-            more,
-            maximum_only: 1.,
-        }
-        .hit(base)
-    };
     use skill_modifiers::DamageType;
     gains.add(None, DamageType::Physical, phys_gain);
     gains.add(None, DamageType::Cold, cold);
-    let shares = gains.after_conversion([1., 0., 0., 0., 0.]);
-    let increased = [phys, fire_inc, cold_inc, lightning_inc, chaos_inc];
-    let typed_damage = DamageType::ALL
-        .into_iter()
-        .filter(|ty| shares[*ty as usize] > 0.)
-        .map(|ty| damage::TypedDamage {
-            kind: ty,
-            share_bps: None,
-            bounds: component(shares[ty as usize], inc + increased[ty as usize]),
-        })
-        .collect::<Vec<_>>();
+    let hit_basis = damage::PlayerHitBasis {
+        base,
+        converted: [1., 0., 0., 0., 0.],
+        gains,
+        increased: [phys, fire_inc, cold_inc, lightning_inc, chaos_inc]
+            .map(|typed| 1. + (inc + typed) / 100.),
+        more: [more; 5],
+        maximum_only: [1.; 5],
+        attack_shares: None,
+    };
+    let typed_damage = hit_basis.project(0.);
     let [low, high] = damage::total_typed(&typed_damage);
     let rate = (1000.
         / part["tooltip"]["castMs"]
@@ -373,6 +365,7 @@ pub(crate) fn evaluate_entangle(b: &Value, fissure: bool) -> Result<Report, &'st
         low,
         high,
         typed_damage,
+        hit_basis,
         crit,
         crit_bonus,
         average,

@@ -20,6 +20,7 @@ pub struct Range {
 pub struct Hit {
     /// Individually rounded display-style endpoints, before crit or mitigation.
     pub physical: Range,
+    pub hit_basis: crate::damage::PlayerHitBasis,
     pub fire: Range,
     pub chaos: Range,
     pub cold: Range,
@@ -331,8 +332,18 @@ pub fn evaluate(b: &Value, spell: PlayerSpell) -> Result<SpellReport, &'static s
         let mut gains = m.gains;
         gains.add(None, DamageType::Physical, m.extra_physical);
         gains.add(None, DamageType::Cold, m.extra_cold);
-        let shares =
-            gains.after_conversion([f64::from(is_vines), 0., 0., f64::from(!is_vines), 0.]);
+        let converted = [f64::from(is_vines), 0., 0., f64::from(!is_vines), 0.];
+        let hit_basis = crate::damage::PlayerHitBasis {
+            base: [base.low, base.high],
+            converted,
+            gains,
+            increased: [m.physical, m.fire, m.cold, m.lightning, m.chaos]
+                .map(|typed| 1. + (m.inc + typed) / 100.),
+            more: [more; 5],
+            maximum_only: [if heft { 1.3 } else { 1. }, 1., 1., 1., 1.],
+            attack_shares: None,
+        };
+        let shares = gains.after_conversion(converted);
         let physical = range(shares[0], m.physical, if heft { 1.3 } else { 1. });
         let fire = range(shares[1], m.fire, 1.);
         let cold = range(shares[2], m.cold, 1.);
@@ -344,6 +355,7 @@ pub fn evaluate(b: &Value, spell: PlayerSpell) -> Result<SpellReport, &'static s
         };
         let crit_free_average = (total.low + total.high) * 0.5;
         Hit {
+            hit_basis,
             physical,
             fire,
             chaos,

@@ -27,7 +27,8 @@ fn effect_rows(parent: &gtk::Box, e: &Effects) {
             Metric::PhysicalDamageAsArmourBreak
             | Metric::FireDamageAsArmourBreak
             | Metric::PoisonDamageAsArmourBreak
-            | Metric::ChaosDamageAsArmourBreak => format!("{:.1}%", m.added),
+            | Metric::ChaosDamageAsArmourBreak
+            | Metric::DamageGainAsPhysical => format!("{:.1}%", m.added),
             Metric::FasterDamage => format!("{:+.1}%", m.increased),
             Metric::MaxStacks
             | Metric::FlatArmourReduction
@@ -128,7 +129,10 @@ fn preview_text(
         lines.push(format!("Target mitigation unavailable: {e}"));
     }
     if v["conditional_hit_damage_requires_recalculation"] == true {
-        lines.push("Conditional hit damage changes are identified; this reference does not recompute the hit itself.".into());
+        lines.push(
+            "Some conditional hit changes are identified but not yet included in this reference."
+                .into(),
+        );
     }
     let range = |v: &serde_json::Value| {
         format!(
@@ -137,6 +141,12 @@ fn preview_text(
             v[1].as_f64().unwrap_or_default()
         )
     };
+    if v["conditional_gain_hit"].is_array() {
+        lines.push(format!(
+            "Conditional gain-as-extra hit (before mitigation) · {}",
+            range(&v["conditional_gain_hit"])
+        ));
+    }
     for r in v["poise_by_outcome"].as_array().into_iter().flatten() {
         let b = &r["buildup"];
         lines.push(format!(
@@ -632,6 +642,84 @@ mod tests {
         path::PathBuf,
         time::{Duration, Instant},
     };
+    #[test]
+    #[ignore = "requires isolated Wayland/GTK display"]
+    fn native_pinned_gain_condition_toggle_recomputes_and_restores() {
+        gtk::init().unwrap();
+        let release = catalog::default_release();
+        let tree = catalog::tree_for(&release, "Witch", Some("Infernalist")).unwrap();
+        let graph = passives::RouteGraph::with_ascendancy(&tree, "Witch", "Infernalist").unwrap();
+        let initial = graph
+            .set_budget(&passives::RouteState::default(), 120)
+            .unwrap();
+        let route = graph
+            .apply_route(
+                &initial,
+                &graph.shortest_route(&initial, "58183").unwrap().unwrap(),
+            )
+            .unwrap();
+        let c = builds::drafts::Catalog::new(&release);
+        let mut w = builds::drafts::Workspace::default();
+        w.place_skill(0, "Metadata/Items/Gem/SkillGemEntangle", &c)
+            .unwrap();
+        w.set_planned_gem_level(0, Some(20), &c).unwrap();
+        let report = app_core::condition_report::workspace(
+            &w,
+            &release,
+            "Witch",
+            "Infernalist",
+            Some(&route.to_json()),
+        )
+        .unwrap();
+        let b = panel(Ok(report));
+        fn descend(w: &gtk::Widget, rows: &mut Vec<gtk::Widget>) {
+            if rows.contains(w) {
+                return;
+            }
+            rows.push(w.clone());
+            let mut child = w.first_child();
+            while let Some(c) = child {
+                child = c.next_sibling();
+                descend(&c, rows);
+            }
+            if let Some(exp) = w.downcast_ref::<gtk::Expander>()
+                && let Some(c) = exp.child()
+            {
+                descend(&c, rows);
+            }
+        }
+        let mut rows = vec![];
+        descend(b.upcast_ref(), &mut rows);
+        let toggle = rows
+            .iter()
+            .filter_map(|w| w.downcast_ref::<gtk::CheckButton>())
+            .find(|c| c.label().as_deref() == Some("Enemy pinned"))
+            .unwrap();
+        let result = || {
+            rows.iter()
+                .filter(|w| w.widget_name() == "condition-target-result")
+                .filter_map(|w| w.downcast_ref::<gtk::Label>())
+                .map(|l| l.text().to_string())
+                .collect::<Vec<_>>()
+        };
+        let before = result();
+        assert!(
+            !before
+                .iter()
+                .any(|r| r.contains("Conditional gain-as-extra hit"))
+        );
+        toggle.set_active(true);
+        assert!(
+            result()
+                .iter()
+                .any(|r| r.contains("Conditional gain-as-extra hit")),
+            "{:?}",
+            result()
+        );
+        toggle.set_active(false);
+        assert_eq!(result(), before);
+    }
+
     #[test]
     #[ignore = "requires isolated Wayland/GTK display"]
     fn native_condition_panel_snapshot_and_workspace_parity() {

@@ -992,6 +992,76 @@ fn native_free_hound_grant_is_visible_over_stdio_without_a_gem_slot() {
 
 #[test]
 #[ignore = "requires pinned dataset"]
+fn native_ossification_gain_is_replayed_over_stdio_in_both_sets() {
+    let release = catalog::default_release();
+    let db = Wire::temp_db("ossification");
+    let store = builds::Store::open(&db).unwrap();
+    let build = store
+        .create("Pin fixture", "Witch", "Infernalist", false)
+        .unwrap();
+    let tree = catalog::tree_for(&release, "Witch", Some("Infernalist")).unwrap();
+    let graph = passives::RouteGraph::with_ascendancy(&tree, "Witch", "Infernalist").unwrap();
+    let initial = graph
+        .set_budget(&passives::RouteState::default(), 120)
+        .unwrap();
+    let route = graph
+        .apply_route(
+            &initial,
+            &graph.shortest_route(&initial, "58183").unwrap().unwrap(),
+        )
+        .unwrap();
+    store.save_route(build.id, 0, &route.to_json()).unwrap();
+    let c = builds::drafts::Catalog::new(&release);
+    let mut w = builds::drafts::Workspace::default();
+    w.level = Some(90);
+    w.place_skill(0, "Metadata/Items/Gem/SkillGemEntangle", &c)
+        .unwrap();
+    w.set_planned_gem_level(0, Some(20), &c).unwrap();
+    store.save_workspace(build.id, 0, &w, &release).unwrap();
+    let before = store.export_backup(build.id).unwrap();
+    let mut wire = Wire::launch(&[
+        "--builds-db",
+        db.to_str().unwrap(),
+        "--with-saved-calculations",
+    ]);
+    wire.session("native-ossification");
+    for set in ["I", "II"] {
+        let meta = wire.call(
+            2,
+            "get_build_state",
+            json!({"build_id":build.id,"source":"planned","weapon_set":set,"section":"metadata"}),
+        );
+        let pin = meta["result"]["structuredContent"]["expected"].clone();
+        let mut args = json!({"build_id":build.id,"source":"planned","weapon_set":set,"section":"conditions","expected":pin});
+        let baseline = wire.call(3, "calculate_saved_build", args.clone());
+        let base =
+            &baseline["result"]["structuredContent"]["output"]["groups"]["rows"][0]["hits"][0];
+        assert!(base["condition_scenario"].is_object(), "{baseline}");
+        assert!(base["condition_scenario"]["conditional_gain_hit"].is_null());
+        args["condition_facts"] = json!(["enemy_pinned"]);
+        let pinned = wire.call(4, "calculate_saved_build", args);
+        let hit = &pinned["result"]["structuredContent"]["output"]["groups"]["rows"][0]["hits"][0]
+            ["condition_scenario"];
+        let baseline_total: f64 = base["damage_types"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|d| d["hit_range"][0].as_f64().unwrap())
+            .sum();
+        assert!(
+            hit["conditional_gain_hit"][0].as_f64().unwrap() > baseline_total,
+            "{pinned}"
+        );
+        assert_eq!(hit["conditional_hit_damage_requires_recalculation"], false);
+    }
+    assert_eq!(store.export_backup(build.id).unwrap(), before);
+    drop(wire);
+    drop(store);
+    std::fs::remove_dir_all(db.parent().unwrap()).unwrap();
+}
+
+#[test]
+#[ignore = "requires pinned dataset"]
 fn native_condition_target_is_pinned_and_shared_over_stdio() {
     let release = catalog::default_release();
     let db = Wire::temp_db("condition-target");

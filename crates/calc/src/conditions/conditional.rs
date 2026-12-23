@@ -318,6 +318,22 @@ pub(super) fn parse(out: &mut Effects, line: &str, source: &str) -> bool {
         .collect::<Vec<_>>()
         .join(" ")
         .to_ascii_lowercase();
+    if let Some(number) = l
+        .strip_prefix("gain ")
+        .and_then(|v| v.strip_suffix("% of damage as extra physical damage against pinned enemies"))
+        && let Ok(value) = number.parse::<f64>()
+        && (0. ..=100.).contains(&value)
+    {
+        out.conditional.push(Rule {
+            requires: vec![EnemyPinned],
+            condition: Pin,
+            metric: DamageGainAsPhysical,
+            operation: Mode::Added,
+            value,
+            source: source.into(),
+        });
+        return true;
+    }
     let mut t = l.as_str();
     let mut facts = Vec::new();
     for (prefix, flags) in [

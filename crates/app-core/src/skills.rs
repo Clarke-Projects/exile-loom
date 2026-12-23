@@ -985,6 +985,7 @@ pub(crate) fn catalog_groups_projected(
                     minimum,
                     maximum,
                     typed_damage: row.typed_damage,
+                    hit_basis: row.hit_basis,
                     average: None,
                     dps,
                     dps_kind,

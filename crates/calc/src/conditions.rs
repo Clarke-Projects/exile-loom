@@ -100,6 +100,7 @@ pub enum Metric {
     Damage,
     CriticalChance,
     CriticalDamageBonus,
+    DamageGainAsPhysical,
     AdditionalResistanceReduction,
     ChaosDamageAsArmourBreak,
     OwnThreshold,
@@ -133,6 +134,7 @@ impl Metric {
             Self::Damage => "Conditional damage",
             Self::CriticalChance => "Conditional critical chance",
             Self::CriticalDamageBonus => "Conditional critical damage bonus",
+            Self::DamageGainAsPhysical => "Damage gained as extra Physical",
             Self::AdditionalResistanceReduction => "Additional resistance reduction (pp)",
             Self::ChaosDamageAsArmourBreak => "Chaos damage as armour break",
             Self::OwnThreshold => "Own threshold (defensive)",
@@ -172,6 +174,7 @@ impl Modifier {
             | Metric::ChaosDamageAsArmourBreak => {
                 format!("{:.1}% of qualifying damage dealt", self.added)
             }
+            Metric::DamageGainAsPhysical => format!("{:.1}% of converted base damage", self.added),
             Metric::MaxStacks => format!(
                 "{:+.0} additional · ×{:.2} limit multiplier",
                 self.added,

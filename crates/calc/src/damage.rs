@@ -152,6 +152,81 @@ pub(crate) fn total_typed(parts: &[TypedDamage]) -> [f64; 2] {
     })
 }
 
+/// Reconstruct a verified player hit from its unscaled converted shares and
+/// destination multipliers. Never derive new gains from rounded hit damage.
+#[derive(Clone, Debug)]
+pub struct PlayerHitBasis {
+    pub(crate) base: [f64; 2],
+    pub(crate) converted: [f64; 5],
+    pub(crate) gains: crate::skill_modifiers::GainMatrix,
+    pub(crate) increased: [f64; 5],
+    pub(crate) more: [f64; 5],
+    pub(crate) maximum_only: [f64; 5],
+    pub(crate) attack_shares: Option<[u64; 5]>,
+}
+
+impl PlayerHitBasis {
+    pub(crate) fn project(&self, extra_physical: f64) -> Vec<TypedDamage> {
+        let mut gains = self.gains;
+        gains.add(None, DamageType::Physical, extra_physical);
+        let shares = gains.after_conversion(self.converted);
+        DamageType::ALL
+            .into_iter()
+            .filter_map(|kind| {
+                let i = kind as usize;
+                let share = shares[i];
+                let bounds = if self.attack_shares.is_some() {
+                    self.base.map(|base| {
+                        let v = base * share * self.increased[i];
+                        (v + 8. * f64::EPSILON * v.abs().max(1.)).round()
+                    })
+                } else {
+                    crate::hit_rules::Component {
+                        share,
+                        increased_multiplier: self.increased[i],
+                        more: self.more[i],
+                        maximum_only: self.maximum_only[i],
+                    }
+                    .hit(self.base)
+                };
+                let share_bps = self.attack_shares.and_then(|s| (s[i] > 0).then_some(s[i]));
+                let visible = if self.attack_shares.is_some() {
+                    share_bps.is_some() || bounds[1] > 0.
+                } else {
+                    share > 0.
+                };
+                visible.then_some(TypedDamage {
+                    kind,
+                    bounds,
+                    share_bps,
+                })
+            })
+            .collect()
+    }
+
+    /// Refuse a stale, incomplete or altered baseline even when the caller
+    /// provides a seemingly compatible projection.
+    pub(crate) fn with_extra_physical(
+        &self,
+        original: &[TypedDamage],
+        pct: f64,
+    ) -> Option<Vec<TypedDamage>> {
+        if self.project(0.) != original || !pct.is_finite() || !(0. ..=10000.).contains(&pct) {
+            return None;
+        }
+        let parts = self.project(pct);
+        parts
+            .iter()
+            .all(|p| {
+                p.bounds[0].is_finite()
+                    && p.bounds[1].is_finite()
+                    && p.bounds[0] >= 0.
+                    && p.bounds[0] <= p.bounds[1]
+            })
+            .then_some(parts)
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct PartReport {
     pub name: String,
@@ -160,6 +235,7 @@ pub struct PartReport {
     pub maximum: f64,
     /// Present only when the shown subtotal has verified per-type contributions.
     pub typed_damage: Vec<TypedDamage>,
+    pub hit_basis: Option<PlayerHitBasis>,
     /// Modeled crit-weighted mean, or raw midpoint for a base reference.
     pub average: Option<f64>,
     pub dps: Option<f64>,
@@ -497,6 +573,7 @@ pub fn base_reference(name_or_id: &str, level: u64) -> Option<SkillReport> {
             name: raw["label"].as_str()?.into(),
             minimum, maximum,
             typed_damage: Vec::new(),
+            hit_basis: None,
             average: Some((minimum + maximum) / 2.),
             dps: None, dps_kind: None,
         timed_dot: None, scheduled_hit: None, rate: None, rate_kind: None, mana_per_use: None,
@@ -942,33 +1019,16 @@ struct SpellHitScale<'a> {
 }
 
 impl SpellHitScale<'_> {
-    fn breakdown(&self, primary: DamageType, base: [f64; 2]) -> Vec<TypedDamage> {
-        let mut typed = Vec::new();
-        let mut gain = self.passives.gains();
-        gain.add(None, DamageType::Physical, self.gear.extra_physical);
-        gain.add(None, DamageType::Cold, self.extra_cold);
-        let converted = DamageType::ALL.map(|ty| f64::from(primary == ty));
-        let shares = gain.after_conversion(converted);
-        for ty in [
-            DamageType::Physical,
-            DamageType::Fire,
-            DamageType::Cold,
-            DamageType::Lightning,
-            DamageType::Chaos,
-        ] {
-            let share = shares[ty as usize];
-            if share == 0. {
-                continue;
-            }
-            let more = self.more
-                * if matches!(ty, DamageType::Fire | DamageType::Lightning) {
-                    self.less_fire_lightning
-                } else {
-                    1.
-                };
-            let bounds = crate::hit_rules::Component {
-                share,
-                increased_multiplier: self.passives.scoped_spell_multiplier(
+    fn basis(&self, primary: DamageType, base: [f64; 2]) -> PlayerHitBasis {
+        let mut gains = self.passives.gains();
+        gains.add(None, DamageType::Physical, self.gear.extra_physical);
+        gains.add(None, DamageType::Cold, self.extra_cold);
+        PlayerHitBasis {
+            base,
+            converted: DamageType::ALL.map(|ty| f64::from(primary == ty)),
+            gains,
+            increased: DamageType::ALL.map(|ty| {
+                self.passives.scoped_spell_multiplier(
                     ty,
                     self.plant,
                     self.area,
@@ -979,22 +1039,25 @@ impl SpellHitScale<'_> {
                         } else {
                             0.
                         },
-                ),
-                more,
-                maximum_only: if ty == DamageType::Physical {
+                )
+            }),
+            more: DamageType::ALL.map(|ty| {
+                self.more
+                    * if matches!(ty, DamageType::Fire | DamageType::Lightning) {
+                        self.less_fire_lightning
+                    } else {
+                        1.
+                    }
+            }),
+            maximum_only: DamageType::ALL.map(|ty| {
+                if ty == DamageType::Physical {
                     self.maximum_physical
                 } else {
                     1.
-                },
-            }
-            .hit(base);
-            typed.push(TypedDamage {
-                kind: ty,
-                share_bps: None,
-                bounds,
-            });
+                }
+            }),
+            attack_shares: None,
         }
-        typed
     }
 }
 
@@ -1091,13 +1154,13 @@ impl IntrinsicSpellScale {
         self.gear.sources.iter().chain(&self.mods.sources)
     }
 
-    pub fn breakdown(
+    pub fn basis(
         &self,
         base: [f64; 2],
         ty: DamageType,
         action: &crate::catalog_skill::Action,
         passives: &HitModifiers,
-    ) -> Vec<TypedDamage> {
+    ) -> PlayerHitBasis {
         let plant = action.has_type("Plant");
         let storm_or_plant = plant || action.has_type("Storm");
         SpellHitScale {
@@ -1116,7 +1179,7 @@ impl IntrinsicSpellScale {
             less_fire_lightning: if self.cold_attunement { 0.5 } else { 1. },
             maximum_physical: self.mods.physical_maximum_more,
         }
-        .breakdown(ty, base)
+        .basis(ty, base)
     }
 }
 fn spell_tooltip(
@@ -1467,7 +1530,7 @@ fn draft_calculation(
                 less_fire_lightning: if cold { 0.5 } else { 1. },
                 maximum_physical: additional.physical_maximum_more * if heft { 1.3 } else { 1. },
             }
-            .breakdown(primary, base)
+            .basis(primary, base)
         };
         let crit_bonus = (100. + gear.critical_bonus + passive_hits.critical_bonus()).max(0.);
         let crit_increase = gear.critical_chance + passive_hits.critical_chance();
@@ -1477,7 +1540,9 @@ fn draft_calculation(
             .or(profile.supplemental_crit)
             .or_else(|| (!additional.can_crit).then_some(0.));
         let hit_report = |part: &mut PartReport, multiplier| {
-            part.typed_damage = calculate_types(multiplier);
+            let basis = calculate_types(multiplier);
+            part.typed_damage = basis.project(0.);
+            part.hit_basis = Some(basis);
             [part.minimum, part.maximum] = total_typed(&part.typed_damage);
             part.average = Some((part.minimum + part.maximum) / 2.);
             part.kind = Basis::DraftSubtotal;
@@ -1495,12 +1560,14 @@ fn draft_calculation(
                     .map(|avg| avg * (1. + crit * crit_bonus / 10000.));
             }
         };
-        let baseline_types = calculate_types(1.);
+        let baseline_basis = calculate_types(1.);
+        let baseline_types = baseline_basis.project(0.);
         let bounds_changed = total_typed(&baseline_types) != base;
         if bounds_changed || effective != level || passive_change || base_crit.is_some() {
             hit_report(p, 1.);
         } else {
             p.typed_damage = baseline_types;
+            p.hit_basis = Some(baseline_basis);
         }
         if let Some(condition) = reviewed.and_then(|component| component.condition) {
             p.note = Some(condition.note().into());
@@ -1681,6 +1748,7 @@ pub(crate) fn hit(name: String, minimum: f64, maximum: f64, average: Option<f64>
         minimum,
         maximum,
         typed_damage: Vec::new(),
+        hit_basis: None,
         average,
         dps: None,
         dps_kind: None,
@@ -1704,6 +1772,7 @@ pub fn evaluate(b: &Value, options: minions::MinionOptions) -> Vec<SkillReport> 
     if let Ok(r) = crate::evaluate(b) {
         let mut p = hit("Fissure".into(), r.low, r.high, Some(r.average));
         p.typed_damage = r.typed_damage;
+        p.hit_basis = Some(r.hit_basis);
         p.dps = Some(r.dps);
         p.dps_kind = Some(DpsKind::Tooltip);
         p.rate = Some(r.cast_rate);
@@ -1719,6 +1788,7 @@ pub fn evaluate(b: &Value, options: minions::MinionOptions) -> Vec<SkillReport> 
         if let Ok(vine) = crate::evaluate_entangle(b, false) {
             let mut p = hit("Vine".into(), vine.low, vine.high, None);
             p.typed_damage = vine.typed_damage;
+            p.hit_basis = Some(vine.hit_basis);
             p.note = Some("Non-area vine hit. No verified Vine crit or per-target hit rate in the pinned curve.".into());
             parts.push(p);
         }
@@ -1757,16 +1827,8 @@ fn legacy_player_spell_reports(b: &Value) -> Vec<SkillReport> {
         if let Ok(r) = spell_parts::evaluate(b, skill) {
             let project = |name, h: &spell_parts::Hit| {
                 let mut p = hit(name, h.total.low, h.total.high, Some(h.expected_average));
-                p.typed_damage = DamageType::ALL
-                    .into_iter()
-                    .zip([h.physical, h.fire, h.cold, h.lightning, h.chaos])
-                    .filter(|(_, r)| r.high > 0.)
-                    .map(|(kind, r)| TypedDamage {
-                        kind,
-                        share_bps: None,
-                        bounds: [r.low, r.high],
-                    })
-                    .collect();
+                p.typed_damage = h.hit_basis.project(0.);
+                p.hit_basis = Some(h.hit_basis.clone());
                 p.mana_per_use = Some(r.mana_per_use as f64);
                 p.crit_chance = Some(r.crit_chance);
                 p.crit_bonus = Some(r.crit_damage_bonus);

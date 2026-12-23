@@ -565,6 +565,15 @@ fn evaluate_with_rank_and_stage(
                         bounds: ranges[i],
                     })
                     .collect();
+                part.hit_basis = Some(super::PlayerHitBasis {
+                    base: [lo, hi].map(base_hit),
+                    converted: shares.map(|n| n as f64 / 10000.),
+                    gains: scaling.gains,
+                    increased: scaling.typed,
+                    more: [1.; 5],
+                    maximum_only: [1.; 5],
+                    attack_shares: Some(shares),
+                });
                 let contributions = part
                     .typed_damage
                     .iter()

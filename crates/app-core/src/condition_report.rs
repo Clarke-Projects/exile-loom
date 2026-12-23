@@ -622,6 +622,11 @@ fn assemble(
                         };
                         let scenario = hit_effects.map(|e| conditions::scenario::HitInput {
                             parts: p.typed_damage.clone(),
+                            hit_basis: if r.actor == Actor::Player {
+                                p.hit_basis.clone()
+                            } else {
+                                None
+                            },
                             effects: e.clone(),
                             action_facts: facts,
                             minion: minion_hit,
@@ -957,6 +962,104 @@ pub fn workspace(
 mod tests {
     use super::*;
     use calc::conditions::{Condition, Metric};
+    #[test]
+    fn exact_ossification_route_recalculates_player_hits_not_minions() {
+        let root = catalog::default_release();
+        let tree = catalog::tree_for(&root, "Witch", Some("Infernalist")).unwrap();
+        let node = tree.nodes.iter().find(|n| n.id == "58183").unwrap();
+        let raw: Value = serde_json::from_str(&node.raw).unwrap();
+        let lines: Vec<String> = raw["stats"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|v| crate::game_text::clean_game_text(v.as_str().unwrap()))
+            .collect();
+        assert!(
+            lines.iter().any(|l| l.eq_ignore_ascii_case(
+                "Gain 15% of Damage as Extra Physical Damage against Pinned Enemies"
+            )),
+            "{lines:?}"
+        );
+        let graph = passives::RouteGraph::with_ascendancy(&tree, "Witch", "Infernalist").unwrap();
+        let initial = graph
+            .set_budget(&passives::RouteState::default(), 120)
+            .unwrap();
+        let route = graph
+            .apply_route(
+                &initial,
+                &graph.shortest_route(&initial, "58183").unwrap().unwrap(),
+            )
+            .unwrap();
+        let c = builds::drafts::Catalog::new(&root);
+        let mut w = builds::drafts::Workspace::default();
+        for (i, id) in [
+            "Metadata/Items/Gem/SkillGemEntangle",
+            "Metadata/Items/Gems/SkillGemSkeletalSniper",
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            w.place_skill(i, id, &c).unwrap();
+            w.set_planned_gem_level(i, Some(20), &c).unwrap();
+        }
+        let r = workspace(&w, &root, "Witch", "Infernalist", Some(&route.to_json())).unwrap();
+        let p = r
+            .groups
+            .iter()
+            .find(|g| g.actor == "player" && g.name == "Entangle")
+            .unwrap();
+        let h = p.hits[0].scenario.as_ref().unwrap();
+        let unpinned = h.preview(&[], None).unwrap();
+        let pinned = h
+            .preview(&[conditions::conditional::Fact::EnemyPinned], None)
+            .unwrap();
+        assert!(unpinned["conditional_gain_hit"].is_null());
+        let total: f64 = h.parts.iter().map(|d| d.bounds[0]).sum();
+        assert!(
+            pinned["conditional_gain_hit"][0].as_f64().unwrap() > total,
+            "{pinned}"
+        );
+        assert_eq!(
+            pinned["conditional_hit_damage_requires_recalculation"],
+            false
+        );
+        for minion in r.groups.iter().filter(|g| g.actor == "minion") {
+            assert!(
+                minion
+                    .effects
+                    .conditional
+                    .iter()
+                    .all(|m| m.metric != Metric::DamageGainAsPhysical)
+            );
+            for h in minion.hits.iter().filter_map(|h| h.scenario.as_ref()) {
+                assert!(
+                    h.preview(&[conditions::conditional::Fact::EnemyPinned], None)
+                        .unwrap()["conditional_gain_hit"]
+                        .is_null()
+                );
+            }
+        }
+        let mut model = calc::planned();
+        model["tree"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"id":node.id,"name":node.name,"stats":lines}));
+        let s = snapshot(&model, &root).unwrap();
+        let h = s
+            .groups
+            .iter()
+            .find(|g| g.actor == "player" && g.name == "Entangle")
+            .unwrap()
+            .hits[0]
+            .scenario
+            .as_ref()
+            .unwrap();
+        assert!(
+            h.preview(&[conditions::conditional::Fact::EnemyPinned], None)
+                .unwrap()["conditional_gain_hit"]
+                .is_array()
+        );
+    }
     #[test]
     fn native_planned_freeze_and_draft_supports_share_rules() {
         let root = catalog::default_release();

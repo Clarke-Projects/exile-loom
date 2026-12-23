@@ -96,6 +96,7 @@ pub fn evaluate(
             minimum: hit.minimum,
             maximum: hit.maximum,
             typed_damage: TypedDamage::minion(&hit),
+            hit_basis: None,
             average: hit.average,
             dps: None,
             scheduled_hit: None,

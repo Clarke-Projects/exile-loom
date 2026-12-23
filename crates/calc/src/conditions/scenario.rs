@@ -85,6 +85,7 @@ fn defended(
 #[derive(Clone, Debug)]
 pub struct HitInput {
     pub parts: Vec<TypedDamage>,
+    pub hit_basis: Option<crate::damage::PlayerHitBasis>,
     pub effects: Effects,
     pub action_facts: Vec<Fact>,
     pub minion: bool,
@@ -117,26 +118,42 @@ impl HitInput {
         let normal = self.effects.scenario(&facts)?;
         facts.push(Fact::CriticalHit);
         let critical = self.effects.scenario(&facts)?;
-        let nrefs = hit_references(&normal, &self.parts, self.minion, self.melee);
-        let defended_normal = target.defences.map(|d| defended(&self.parts, d));
+        let gain = normal
+            .modifier(Condition::Pin, Metric::DamageGainAsPhysical)
+            .map(|m| m.added);
+        let crit_gain = critical
+            .modifier(Condition::Pin, Metric::DamageGainAsPhysical)
+            .map(|m| m.added);
+        let gained = gain
+            .filter(|_| !self.minion && gain == crit_gain)
+            .and_then(|pct| {
+                self.hit_basis
+                    .as_ref()?
+                    .with_extra_physical(&self.parts, pct)
+            });
+        let gain_unresolved = (gain.is_some() || crit_gain.is_some()) && gained.is_none();
+        let normal_parts = gained.as_deref().unwrap_or(&self.parts);
+        let nrefs = hit_references(&normal, normal_parts, self.minion, self.melee);
+        let defended_normal = target.defences.map(|d| defended(normal_parts, d));
         let effective_normal = match &defended_normal {
             Some(Ok(parts)) => Some(parts.as_slice()),
             Some(Err(_)) => None,
-            None => Some(self.parts.as_slice()),
+            None => Some(normal_parts),
         };
-        // If a conditional hit/crit modifier changes damage itself, the baseline
-        // typed bounds are not enough to reconstruct exact modified damage.
+        // Unsupported conditional changes must never be treated as a fully
+        // recalculated hit. Baseline references remain distinct.
         let hit_changes = |e: &Effects| {
-            e.modifiers().any(|m| {
-                matches!(
-                    m.metric,
-                    Metric::HitDamage
-                        | Metric::Damage
-                        | Metric::PhysicalHitDamage
-                        | Metric::CriticalChance
-                        | Metric::CriticalDamageBonus
-                )
-            })
+            gain_unresolved
+                || e.modifiers().any(|m| {
+                    matches!(
+                        m.metric,
+                        Metric::HitDamage
+                            | Metric::Damage
+                            | Metric::PhysicalHitDamage
+                            | Metric::CriticalChance
+                            | Metric::CriticalDamageBonus
+                    )
+                })
         };
         let crit = self.crit_chance.zip(self.crit_bonus).filter(|(p, b)| {
             p.is_finite()
@@ -147,7 +164,7 @@ impl HitInput {
                 && !hit_changes(&critical)
         });
         let crit_parts = crit.map(|(_, b)| {
-            self.parts
+            normal_parts
                 .iter()
                 .map(|p| TypedDamage {
                     bounds: p.bounds.map(|v| v * (1. + b / 100.)),
@@ -266,7 +283,7 @@ impl HitInput {
                 let ntypes = super::eligibility::types(&normal, c);
                 let ctypes = super::eligibility::types(&critical, c);
                 let outcomes = math::HitOutcomes {
-                    normal: sum(&self.parts, &ntypes),
+                    normal: sum(normal_parts, &ntypes),
                     critical: sum(cp, &ctypes),
                     crit_chance_percent: p,
                 };
@@ -369,7 +386,7 @@ impl HitInput {
             }
             if let Some(t) = target.threshold(Condition::Ignite, threshold) {
                 let outcomes = |c| math::HitOutcomes {
-                    normal: sum(&self.parts, &super::eligibility::types(&normal, c)),
+                    normal: sum(normal_parts, &super::eligibility::types(&normal, c)),
                     critical: sum(cp, &super::eligibility::types(&critical, c)),
                     crit_chance_percent: p,
                 };
@@ -442,13 +459,71 @@ impl HitInput {
             }
         }
         Ok(
-            json!({"scope":"Hypothetical reference from verified baseline damage; explicit effective target defences apply to poise/shock/chill and hit-based armour break only. Damaging ailments use pre-mitigation source damage and are unmitigated application references. No conditional hit recomputation, monster defaults, proc uptime or automatic enemy debuffs.","target":target,"effective_normal_hit":target.defences.and(effective_normal).map(crate::damage::total_typed),"effective_critical_hit":target.defences.and(effective_critical).map(crate::damage::total_typed),"mitigation_unavailable":defended_normal.as_ref().and_then(|v|v.as_ref().err()).or_else(||defended_critical.as_ref().and_then(|v|v.as_ref().err())),"armour_break_per_hit":armour_break,"facts":user,"action_facts":self.action_facts,"normal_modifiers":normal.json(),"critical_modifiers":critical.json(),"normal_hit_references":nrefs,"critical_hit_references":crefs,"poise_by_outcome":poise,"damaging_applications":damaging,"chance_references":chance_refs,"crit_chance":crit.map(|(p,_)|p),"conditional_hit_damage_requires_recalculation":hit_changes(&normal)||hit_changes(&critical)}),
+            json!({"scope":"Hypothetical reference from verified baseline damage; explicit effective target defences apply to poise/shock/chill and hit-based armour break only. Damaging ailments use pre-mitigation source damage and are unmitigated application references. Only verified gain-as-extra damage is recomputed; other conditional hit changes remain unresolved. No monster defaults, proc uptime or automatic enemy debuffs.","target":target,"conditional_gain_hit":gained.as_ref().map(|p| crate::damage::total_typed(p)),"effective_normal_hit":target.defences.and(effective_normal).map(crate::damage::total_typed),"effective_critical_hit":target.defences.and(effective_critical).map(crate::damage::total_typed),"mitigation_unavailable":defended_normal.as_ref().and_then(|v|v.as_ref().err()).or_else(||defended_critical.as_ref().and_then(|v|v.as_ref().err())),"armour_break_per_hit":armour_break,"facts":user,"action_facts":self.action_facts,"normal_modifiers":normal.json(),"critical_modifiers":critical.json(),"normal_hit_references":nrefs,"critical_hit_references":crefs,"poise_by_outcome":poise,"damaging_applications":damaging,"chance_references":chance_refs,"crit_chance":crit.map(|(p,_)|p),"conditional_hit_damage_requires_recalculation":hit_changes(&normal)||hit_changes(&critical)}),
         )
     }
 }
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn pinned_gain_replays_verified_converted_base_without_chaining() {
+        let mut a = super::super::ActorEffects::default();
+        super::super::passive(
+            &mut a,
+            "Ossification",
+            "Gain 15% of Damage as Extra Physical Damage against Pinned Enemies",
+        );
+        assert!(a.minion.conditional.is_empty());
+        let mut gains = crate::skill_modifiers::GainMatrix::default();
+        gains.add(Some(DamageType::Physical), DamageType::Chaos, 8.);
+        let basis = crate::damage::PlayerHitBasis {
+            base: [100., 200.],
+            converted: [0.2, 0.8, 0., 0., 0.],
+            gains,
+            increased: [2., 1., 1., 1., 3.],
+            more: [1.; 5],
+            maximum_only: [1.; 5],
+            attack_shares: None,
+        };
+        let mut h = HitInput {
+            parts: basis.project(0.),
+            hit_basis: Some(basis),
+            effects: a.player,
+            action_facts: vec![Fact::Spell],
+            minion: false,
+            melee: false,
+            crit_chance: Some(10.),
+            crit_bonus: Some(100.),
+            repeatable: None,
+        };
+        let baseline = h.preview(&[], None).unwrap();
+        assert!(baseline["conditional_gain_hit"].is_null());
+        let pinned = h.preview(&[Fact::EnemyPinned], None).unwrap();
+        assert_eq!(pinned["conditional_gain_hit"], json!([155., 310.]));
+        assert_eq!(
+            pinned["conditional_hit_damage_requires_recalculation"],
+            false
+        );
+        // A checked converted weapon hit keeps its intrinsic shares distinct
+        // from the gained portion and receives the same post-conversion rule.
+        let mut weapon_basis = h.hit_basis.clone().unwrap();
+        weapon_basis.attack_shares = Some([2000, 8000, 0, 0, 0]);
+        h.parts = weapon_basis.project(0.);
+        h.hit_basis = Some(weapon_basis);
+        h.action_facts = vec![Fact::Attack];
+        assert_eq!(
+            h.preview(&[Fact::EnemyPinned], None).unwrap()["conditional_gain_hit"],
+            json!([155., 310.])
+        );
+        h.parts[0].bounds[0] += 1.;
+        let missing = h.preview(&[Fact::EnemyPinned], None).unwrap();
+        assert!(missing["conditional_gain_hit"].is_null());
+        assert_eq!(
+            missing["conditional_hit_damage_requires_recalculation"],
+            true
+        );
+    }
     #[test]
     fn crit_only_stun_does_not_scale_normal_and_target_is_explicit() {
         let mut a = super::super::ActorEffects::default();
@@ -459,6 +534,7 @@ mod tests {
                 bounds: [100., 100.],
                 share_bps: None,
             }],
+            hit_basis: None,
             effects: a.player,
             action_facts: vec![Fact::Attack],
             minion: false,
@@ -506,6 +582,7 @@ mod tests {
                 share_bps: None,
             })
             .collect(),
+            hit_basis: None,
             effects: a.player,
             action_facts: vec![Fact::Attack],
             minion: false,

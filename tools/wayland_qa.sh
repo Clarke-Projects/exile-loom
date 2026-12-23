@@ -84,6 +84,8 @@ env GDK_DISABLE=vulkan cargo test --locked --offline -p desktop native_hound_gra
 grep -q "1 passed" "$1/hound-grant.log" || exit 17
 env GDK_DISABLE=vulkan cargo test --locked --offline -p desktop native_pinned_gain_node_shows_chaos_on_both_shared_skill_boards -- --ignored > "$1/gain-matrix.log" 2>&1 || exit 18
 grep -q "1 passed" "$1/gain-matrix.log" || exit 18
+env GDK_DISABLE=vulkan cargo test --locked --offline -p desktop native_pinned_gain_condition_toggle_recomputes_and_restores -- --ignored > "$1/pinned-gain.log" 2>&1 || exit 19
+grep -q "1 passed" "$1/pinned-gain.log" || exit 19
 env GDK_DISABLE=vulkan cargo test --locked --offline -p desktop native_action_timing_evidence_never_claims_hit_frequency -- --ignored > "$1/action-timing.log" 2>&1 || exit 14
 grep -q "1 passed" "$1/action-timing.log" || exit 14
 env GDK_DISABLE=vulkan cargo test --locked --offline -p desktop native_meta_skill_editor_validates_persists_and_removes_child -- --ignored > "$1/meta-sockets.log" 2>&1 || exit 15

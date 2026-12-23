@@ -160,6 +160,7 @@ pub struct IntrinsicPart {
     pub amount: IntrinsicDamage,
     pub hit_subtotal: Option<[f64; 2]>,
     pub typed_damage: Vec<crate::damage::TypedDamage>,
+    pub hit_basis: Option<crate::damage::PlayerHitBasis>,
     pub dot_subtotal: Option<f64>,
     pub timed_dot: Option<crate::timed_dot::Output>,
     pub scheduled_hit: Option<crate::scheduled_hit::Output>,
@@ -523,22 +524,21 @@ fn evaluate_for_id(id: Option<&str>, input: Input<'_>) -> Report {
                     continue;
                 }
                 for &amount in &component.damage {
+                    let mut hit_basis = None;
                     let typed_damage = match amount {
                         IntrinsicDamage::Hit { element, low, high }
                             if player_spell
                                 && component.damage.len() == 1
                                 && input.detail["state"] == "released" =>
                         {
-                            scale
+                            let basis = scale
                                 .get_or_insert_with(|| {
                                     crate::damage::IntrinsicSpellScale::from_inputs(&input)
                                 })
-                                .breakdown(
-                                    [low, high],
-                                    damage_type(element),
-                                    &action,
-                                    input.passives,
-                                )
+                                .basis([low, high], damage_type(element), &action, input.passives);
+                            let typed = basis.project(0.);
+                            hit_basis = Some(basis);
+                            typed
                         }
                         IntrinsicDamage::Hit { element, low, high } => {
                             let kind = damage_type(element);
@@ -636,6 +636,7 @@ fn evaluate_for_id(id: Option<&str>, input: Input<'_>) -> Report {
                         amount,
                         hit_subtotal,
                         typed_damage,
+                        hit_basis,
                         dot_subtotal,
                         timed_dot,
                         scheduled_hit,
