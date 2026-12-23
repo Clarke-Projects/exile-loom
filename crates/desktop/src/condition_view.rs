@@ -54,6 +54,12 @@ pub fn panel(result: Result<Report, Box<dyn std::error::Error>>) -> gtk::Box {
     // individual sources and skill roles depend exclusively on the inputs.
     let content = crate::vertical(6);
     content.append(&crate::label(SCOPE));
+    let threshold = gtk::SpinButton::with_range(0., 1000000000., 1000.);
+    threshold.set_value(0.);
+    let target = crate::vertical(3);
+    target.append(&crate::label("Optional reference poise threshold · 0 = unknown. Enter the effective threshold for the condition; no enemy mitigation assumed."));
+    target.append(&threshold);
+    content.append(&target);
     match result {
         Err(err) => content.append(&crate::label(&format!(
             "Condition calculations unavailable: {err}"
@@ -95,6 +101,39 @@ pub fn panel(result: Result<Report, Box<dyn std::error::Error>>) -> gtk::Box {
                     )));
                     if let Some([a, z]) = h.freeze_cold_input {
                         body.append(&crate::label(&format!("Freeze · weighted cold hit {a:.1}–{z:.1} before target threshold (non-critical, group modifiers).")));
+                    }
+                    for reference in &h.condition_references {
+                        let [a, z] = reference.range;
+                        let name = reference.condition.label();
+                        let chance = reference
+                            .known_chance_percent
+                            .map_or(String::new(), |c| format!(" · {c:.1}% known chance"));
+                        let duration = reference
+                            .duration_seconds
+                            .map_or(String::new(), |d| format!(" · {d:.2}s base/mod duration"));
+                        let desc = match reference.quantity {
+                            "poise_numerator" => {
+                                format!("{name} · poise numerator {a:.1}–{z:.1}{duration}")
+                            }
+                            "per_application_damage_per_second" => format!(
+                                "{name} · {a:.1}–{z:.1}/s per applied ailment{chance}{duration}"
+                            ),
+                            _ => format!("{name} · {a:.1}–{z:.1} per unmitigated hit"),
+                        };
+                        body.append(&crate::label(&desc));
+                        if reference.quantity == "poise_numerator" {
+                            let l = crate::label("Enter a reference threshold for buildup %.");
+                            body.append(&l);
+                            let r = reference.clone();
+                            let weak = l.downgrade();
+                            threshold.connect_value_changed(move|spin|{
+                                if let Some(l)=weak.upgrade() {
+                                    if let Some([a,z])=r.reference_buildup_percent(spin.value()) {
+                                        l.set_text(&format!("Unmitigated non-critical reference buildup: {a:.2}–{z:.2}%"));
+                                    } else {l.set_text("Enter a reference threshold for buildup %.");}
+                                }
+                            });
+                        }
                     }
                     if let Some([a, z]) = h.roster_freeze_cold_input_per_second {
                         body.append(&crate::label(&format!("Planned minion roster · weighted cold input {a:.1}–{z:.1}/s (if all basic actions hit).")));

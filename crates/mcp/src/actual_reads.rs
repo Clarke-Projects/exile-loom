@@ -12,7 +12,7 @@ pub fn state_schema() -> Value {
     json!({"build_id":{"type":"integer","minimum":0},"source":{"type":"string","enum":["planned","in_game"]},"weapon_set":{"type":"string","enum":["I","II"]},"section":{"type":"string","enum":["metadata","equipment","skills","passives","campaign","regex","support_choices","socket_choices","spectre_choices","equipment_choices","passive_nodes"]},"expected":{"type":"object"},"offset":{"type":"integer","minimum":0},"limit":{"type":"integer","minimum":1,"maximum":20},"slot":{"type":"string"},"group":{"type":"integer","minimum":0},"socket":{"type":"integer","minimum":0,"maximum":4},"query":{"type":"string","maxLength":128}})
 }
 pub fn calc_schema() -> Value {
-    json!({"build_id":{"type":"integer","minimum":0},"source":{"type":"string","enum":["planned","in_game"]},"weapon_set":{"type":"string","enum":["I","II"]},"expected":{"type":"object"},"section":{"type":"string","enum":["skill_damage","conditions","attributes","resources","defences","resistances","spirit","requirements"]},"offset":{"type":"integer","minimum":0},"limit":{"type":"integer","minimum":1,"maximum":20}})
+    json!({"build_id":{"type":"integer","minimum":0},"source":{"type":"string","enum":["planned","in_game"]},"weapon_set":{"type":"string","enum":["I","II"]},"expected":{"type":"object"},"condition_threshold":{"type":"number","exclusiveMinimum":0,"maximum":1000000000,"description":"Explicit effective poise threshold for a non-mitigating non-critical reference target; conditions section only."},"section":{"type":"string","enum":["skill_damage","conditions","attributes","resources","defences","resistances","spirit","requirements"]},"offset":{"type":"integer","minimum":0},"limit":{"type":"integer","minimum":1,"maximum":20}})
 }
 struct Scope {
     actual: ActualRead,
@@ -391,6 +391,19 @@ pub fn calculate(
     if s.stale(args) {
         return Ok(stale());
     }
+    let condition_threshold = if let Some(value) = args.get("condition_threshold") {
+        if s.section != "conditions" || !s.planned {
+            return Err("Reference poise threshold applies only to planned conditions.".into());
+        }
+        Some(
+            value
+                .as_f64()
+                .filter(|n| n.is_finite() && *n > 0. && *n <= 1e9)
+                .ok_or("Invalid reference poise threshold")?,
+        )
+    } else {
+        None
+    };
     let result = if s.actual.build.is_reference() {
         unavailable("Imported reference is not a verified native calculation model")
     } else if !s.planned {
@@ -425,9 +438,10 @@ pub fn calculate(
             report
                 .groups
                 .iter()
-                .map(app_core::condition_report::Group::json)
+                .map(|group| group.json_at(condition_threshold))
                 .collect(),
         );
+        result["condition_threshold"] = json!(condition_threshold);
         result
     } else if s.section == "skill_damage" {
         let reports = if s.actual.build.snapshot {
@@ -616,6 +630,7 @@ pub fn explain_schema() -> Value {
     map.remove("section");
     map.remove("offset");
     map.remove("limit");
+    map.remove("condition_threshold");
     map.insert("stat".into(),json!({"type":"string","enum":["strength","dexterity","intelligence","maximum_life","maximum_mana","mana_regeneration","mana_flask_recovery","energy_shield","energy_shield_recharge","energy_shield_recharge_delay","energy_shield_regeneration","armour","evasion","spirit_pool","known_spirit_reservation","available_spirit","fire_resistance_contribution","cold_resistance_contribution","lightning_resistance_contribution","chaos_resistance_contribution"]}));
     schema
 }

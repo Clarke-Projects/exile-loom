@@ -730,3 +730,172 @@ mod tests {
         assert_eq!(a.player.unresolved.len(), 1);
     }
 }
+
+/// Pre-mitigation, non-critical references for a single verified hit. Exact
+/// base constants and default eligible damage types are cross-checked against
+/// PathOfBuilding-PoE2 v0.26.0 Data/Misc.lua and Modules/Data.lua, formula
+/// attribution CalcOffence.lua poise and per-ailment calculations.
+/// These are not sustained DPS, actual enemy buildup %, or proc predictions.
+#[derive(Clone, Debug, Serialize)]
+pub struct HitCondition {
+    pub condition: Condition,
+    pub quantity: &'static str,
+    pub range: [f64; 2],
+    pub known_chance_percent: Option<f64>,
+    pub duration_seconds: Option<f64>,
+}
+impl HitCondition {
+    /// Explicit non-mitigating reference enemy. Different conditions can have
+    /// different effective thresholds; no level/rarity/cap is guessed.
+    pub fn reference_buildup_percent(&self, threshold: f64) -> Option<[f64; 2]> {
+        (self.quantity == "poise_numerator" && threshold.is_finite() && threshold > 0.)
+            .then(|| self.range.map(|v| v * 100. / threshold))
+    }
+}
+pub fn hit_references(e: &Effects, parts: &[crate::damage::TypedDamage]) -> Vec<HitCondition> {
+    use crate::skill_modifiers::DamageType::*;
+    use Condition::*;
+    let sum = |kinds: &[crate::skill_modifiers::DamageType]| {
+        parts
+            .iter()
+            .filter(|p| kinds.contains(&p.kind))
+            .fold([0., 0.], |[a, z], p| [a + p.bounds[0], z + p.bounds[1]])
+    };
+    let mult = |c, m| e.modifier(c, m).map_or(1., |m| m.multiplier());
+    let mut out = Vec::new();
+    let mut poise = |c,
+                     types: &[crate::skill_modifiers::DamageType],
+                     scale: f64,
+                     base_duration: Option<f64>| {
+        if e.disabled.contains(&c) {
+            return;
+        }
+        let range = sum(types).map(|v| v * scale * mult(c, Metric::Buildup));
+        if range[1] > 0. && range.iter().all(|v| v.is_finite()) {
+            out.push(HitCondition {
+                condition: c,
+                quantity: "poise_numerator",
+                range,
+                known_chance_percent: None,
+                duration_seconds: base_duration.map(|d: f64| d * mult(c, Metric::Duration)),
+            });
+        }
+    };
+    poise(Freeze, &[Cold], 2.1, Some(4.));
+    poise(Stun, &[Physical, Fire, Cold, Lightning, Chaos], 0.58, None);
+    // Pin and Electrocution do not have default eligible damage types.
+    // Only explicit checked enabling rules count, never a generic modifier.
+    if e.rules.iter().any(|r| {
+        r.to_ascii_lowercase()
+            .ends_with("physical damage from supported skill is pinning")
+    }) {
+        poise(Pin, &[Physical], 4.2, Some(3.));
+    }
+    if e.rules.iter().any(|r| {
+        r.to_ascii_lowercase().ends_with(
+            "lightning damage from supported skills contributes to electrocution buildup",
+        )
+    }) {
+        poise(Electrocute, &[Lightning], 1.7, Some(5.));
+    }
+    for (c, types, ratio, duration) in [
+        (Poison, &[Physical, Chaos][..], 0.2, 4.),
+        (Bleeding, &[Physical][..], 0.3, 8.),
+    ] {
+        if e.disabled.contains(&c) {
+            continue;
+        }
+        let Some(chance) = e.modifier(c, Metric::Chance).filter(|m| m.added > 0.) else {
+            continue;
+        };
+        let faster = e
+            .modifier(c, Metric::FasterDamage)
+            .map_or(1., |m| m.multiplier());
+        if faster <= 0. {
+            continue;
+        }
+        let range = sum(types).map(|v| v * ratio * mult(c, Metric::Magnitude) * faster);
+        if range[1] > 0. && range.iter().all(|v| v.is_finite()) {
+            out.push(HitCondition {
+                condition: c,
+                quantity: "per_application_damage_per_second",
+                range,
+                known_chance_percent: Some((chance.added * chance.multiplier()).clamp(0., 100.)),
+                duration_seconds: Some(duration * mult(c, Metric::Duration) / faster),
+            });
+        }
+    }
+    // Damage-dealt coefficients, applied to this explicit unmitigated reference.
+    if !e.disabled.contains(&ArmourBreak) {
+        let mut range = [0., 0.];
+        for (ty, metric) in [
+            (Physical, Metric::PhysicalDamageAsArmourBreak),
+            (Fire, Metric::FireDamageAsArmourBreak),
+        ] {
+            if let Some(m) = e.modifier(ArmourBreak, metric) {
+                let [a, z] = sum(&[ty]);
+                range[0] += a * m.added / 100.;
+                range[1] += z * m.added / 100.;
+            }
+        }
+        if range[1] > 0. && range.iter().all(|v| v.is_finite()) {
+            out.push(HitCondition {
+                condition: ArmourBreak,
+                quantity: "unmitigated_break_per_hit",
+                range,
+                known_chance_percent: None,
+                duration_seconds: None,
+            });
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod reference_tests {
+    use super::*;
+    use crate::{damage::TypedDamage, skill_modifiers::DamageType};
+    #[test]
+    fn exact_condition_reference_math_and_distinct_damage_owners() {
+        let mut e = Effects::default();
+        support(
+            &mut e,
+            "Freeze",
+            "Supported Skills cause 50% more Freeze Buildup",
+        );
+        support(
+            &mut e,
+            "Poison II",
+            "Supported Skills have 60% chance to Poison on Hit",
+        );
+        support(
+            &mut e,
+            "Deadly Poison",
+            "100% more Magnitude of Poison inflicted with Supported Skills",
+        );
+        let p = [
+            TypedDamage {
+                kind: DamageType::Cold,
+                bounds: [100., 200.],
+                share_bps: None,
+            },
+            TypedDamage {
+                kind: DamageType::Physical,
+                bounds: [300., 400.],
+                share_bps: None,
+            },
+        ];
+        let r = hit_references(&e, &p);
+        let f = r.iter().find(|r| r.condition == Condition::Freeze).unwrap();
+        assert_eq!(f.reference_buildup_percent(1000.), Some([31.5, 63.]));
+        assert_eq!(f.reference_buildup_percent(0.), None);
+        let poison = r.iter().find(|r| r.condition == Condition::Poison).unwrap();
+        assert_eq!(poison.range, [120., 160.]);
+        assert_eq!(poison.known_chance_percent, Some(60.));
+        assert_eq!(poison.duration_seconds, Some(4.));
+        assert!(
+            !r.iter()
+                .any(|r| r.condition == Condition::Pin || r.condition == Condition::Electrocute)
+        );
+    }
+}

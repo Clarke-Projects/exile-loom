@@ -7,7 +7,7 @@ use calc::{
 use serde_json::{Value, json};
 use std::path::Path;
 
-pub const SCOPE: &str = "Verified outgoing modifier subtotals and pre-mitigation hit damage types. No target threshold, proc uptime, ailment DPS, application order or simultaneous skills assumed. Unresolved rules are not zero.";
+pub const SCOPE: &str = "Verified outgoing modifier subtotals and pre-mitigation hit damage types. Reference single-hit poise numerators and per-application ailment subtotals use pinned base constants; actual threshold, mitigation, proc uptime, application order and simultaneous skills are not assumed. Unresolved rules are not zero.";
 
 #[derive(Clone, Debug)]
 pub struct Group {
@@ -42,11 +42,15 @@ pub struct Hit {
     /// modifiers. Not a percentage of the enemy's threshold.
     pub freeze_cold_input: Option<[f64; 2]>,
     pub roster_freeze_cold_input_per_second: Option<[f64; 2]>,
+    pub condition_references: Vec<conditions::HitCondition>,
 }
 impl Group {
     pub fn json(&self) -> Value {
+        self.json_at(None)
+    }
+    pub fn json_at(&self, threshold: Option<f64>) -> Value {
         json!({"skill_id":self.id,"name":self.name,"actor":self.actor,"effects":self.effects.json(),
-            "hits":self.hits.iter().map(|h|json!({"action":h.action,"damage_types":h.types.iter().map(|(kind,bounds)|json!({"type":kind,"hit_range":bounds})).collect::<Vec<_>>(),"action_rate":h.rate,"minion_count":h.count,"freeze_cold_input":h.freeze_cold_input,"roster_freeze_cold_input_per_second":h.roster_freeze_cold_input_per_second})).collect::<Vec<_>>(),"notes":self.notes,"action_conditions":self.actions.iter().map(Action::json).collect::<Vec<_>>()})
+            "hits":self.hits.iter().map(|h|json!({"action":h.action,"damage_types":h.types.iter().map(|(kind,bounds)|json!({"type":kind,"hit_range":bounds})).collect::<Vec<_>>(),"action_rate":h.rate,"minion_count":h.count,"freeze_cold_input":h.freeze_cold_input,"roster_freeze_cold_input_per_second":h.roster_freeze_cold_input_per_second,"condition_references":h.condition_references.iter().map(|r|{let mut v=serde_json::to_value(r).expect("serializable finite hit reference");v["reference_buildup_percent"]=json!(threshold.and_then(|t|r.reference_buildup_percent(t)));v}).collect::<Vec<_>>()})).collect::<Vec<_>>(),"notes":self.notes,"action_conditions":self.actions.iter().map(Action::json).collect::<Vec<_>>()})
     }
 }
 #[derive(Default, Debug)]
@@ -302,6 +306,13 @@ fn assemble(
                             count: r.count,
                             freeze_cold_input,
                             roster_freeze_cold_input_per_second,
+                            condition_references: if actions.is_empty()
+                                && matches!(r.actor, Actor::Player | Actor::Minion)
+                            {
+                                conditions::hit_references(&effects, &p.typed_damage)
+                            } else {
+                                vec![]
+                            },
                         }
                     })
                     .collect();
