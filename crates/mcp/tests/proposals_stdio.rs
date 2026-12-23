@@ -1765,7 +1765,6 @@ fn native_condition_target_is_pinned_and_shared_over_stdio() {
 #[test]
 #[ignore = "requires pinned dataset"]
 fn native_snapshot_item_grant_is_not_reused_on_empty_alternate_set() {
-    let release = catalog::default_release();
     let db = Wire::temp_db("snapshot-grant-ownership");
     let store = builds::Store::open(&db).unwrap();
     let snapshot = store
