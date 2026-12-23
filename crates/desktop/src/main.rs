@@ -1100,7 +1100,23 @@ fn render_window(
                         let pending = deferred_tree_refresh.clone();
                         Rc::new(move |id| pending.set(Some(id))) as PassiveSaved
                     };
-                    *filter_active.borrow_mut() = model.clone();
+                    let mut filter_model = model.clone();
+                    if chosen.snapshot {
+                        let mut sets = if chosen.is_reference() {
+                            [
+                                builds::reference_equipment::planned(&model),
+                                serde_json::Value::Null,
+                            ]
+                        } else {
+                            builds::reference_equipment::planned_sets(&model)
+                        };
+                        if !chosen.is_reference() && model["_equipment_plan_set_ii"].is_object() {
+                            sets[1] = model["_equipment_plan_set_ii"].clone();
+                        }
+                        filter_model["_filter_planned_sets"] = serde_json::json!(sets);
+                        filter_model["_filter_build_id"] = serde_json::json!(chosen.id);
+                    }
+                    *filter_active.borrow_mut() = filter_model;
                     context.set_text(&format!(
                         "Active build: {}  ·  {}{}  ·  Offline{release_label}",
                         chosen.name,
@@ -1154,9 +1170,11 @@ fn render_window(
                     }
                     if persistent && !chosen.snapshot {
                         campaign_target.replace(None);
-                        let (active, release) = (filter_active.clone(), p.clone());
+                        let (active, release, build_id) =
+                            (filter_active.clone(), p.clone(), chosen.id);
                         let change = Rc::new(move |w: &builds::drafts::Workspace| {
-                            *active.borrow_mut() = workspace_view::target_items(w, &release);
+                            *active.borrow_mut() =
+                                workspace_view::filter_target_items(w, &release, build_id);
                         });
                         match workspace_view::Controller::open_with_view(
                             &chosen,
@@ -1166,8 +1184,11 @@ fn render_window(
                             draft_skill_view.clone(),
                         ) {
                             Ok(controller) => {
-                                *filter_active.borrow_mut() =
-                                    workspace_view::target_items(&controller.snapshot(), &p);
+                                *filter_active.borrow_mut() = workspace_view::filter_target_items(
+                                    &controller.snapshot(),
+                                    &p,
+                                    chosen.id,
+                                );
                                 let follow = |name: &'static str, title: &str| {
                                     let w = gtk::Button::with_label(title);
                                     let s = stack.downgrade();

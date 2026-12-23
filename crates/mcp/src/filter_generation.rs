@@ -161,7 +161,7 @@ pub fn schema() -> Value {
         .into_iter()
         .map(|x| (x.label().to_owned(), category.clone()))
         .collect::<Map<_, _>>();
-    json!({"profile":{"type":"object","additionalProperties":false,"required":["name"],"properties":{"name":{"type":"string","minLength":1,"maxLength":128},"strictness":{"enum":Strictness::ALL.map(Strictness::label)},"progression":{"enum":ProgressionStage::ALL.map(ProgressionStage::label)},"categories":{"type":"object","additionalProperties":false,"properties":categories},"styles":{"type":"object","additionalProperties":false,"properties":{"protected":style,"unique":style,"highlight":style,"build_target":style}},"audio":{"type":"object","additionalProperties":false,"properties":{"protected_alert":alert,"unique_alert":alert,"highlight_alert":alert,"build_target_alert":alert,"volume":{"type":"integer","minimum":0,"maximum":300},"silence_junk":{"type":"boolean"}}}}},"planned_build":{"type":"object","additionalProperties":false,"required":["build_id","weapon_set","expected"],"properties":{"build_id":{"type":"integer","minimum":0},"weapon_set":{"enum":["I","II"]},"expected":{"type":"object"}}}})
+    json!({"profile":{"type":"object","additionalProperties":false,"required":["name"],"properties":{"name":{"type":"string","minLength":1,"maxLength":128},"strictness":{"enum":Strictness::ALL.map(Strictness::label)},"progression":{"enum":ProgressionStage::ALL.map(ProgressionStage::label)},"categories":{"type":"object","additionalProperties":false,"properties":categories},"styles":{"type":"object","additionalProperties":false,"properties":{"protected":style,"unique":style,"highlight":style,"build_target":style}},"audio":{"type":"object","additionalProperties":false,"properties":{"protected_alert":alert,"unique_alert":alert,"highlight_alert":alert,"build_target_alert":alert,"volume":{"type":"integer","minimum":0,"maximum":300},"silence_junk":{"type":"boolean"}}}}},"planned_build":{"type":"object","additionalProperties":false,"required":["build_id","weapon_set","expected"],"properties":{"build_id":{"type":"integer","minimum":0},"weapon_set":{"enum":["I","II","Both"]},"expected":{"type":"object"}}}})
 }
 pub fn preview(
     store: &builds::Store,
@@ -180,25 +180,26 @@ pub fn preview(
             .and_then(Value::as_i64)
             .filter(|n| *n >= 0)
             .ok_or("Explicit saved build ID required")?;
-        let set = match m.get("weapon_set").and_then(Value::as_str) {
-            Some("I") => 0,
-            Some("II") => 1,
-            _ => return Err("Explicit weapon set I or II required".into()),
-        };
+        let set = app_core::filter_generator::PlannedScope::ALL
+            .into_iter()
+            .find(|s| m.get("weapon_set").and_then(Value::as_str) == Some(s.label()))
+            .ok_or("Explicit weapon set I, II or Both required")?;
         let actual = store.actual_read(id, release).map_err(|e| e.to_string())?;
         if m.get("expected") != Some(&actual.pin) {
             return Ok(
                 json!({"status":"stale","reason":"Re-read get_build_state metadata for the exact saved pins."}),
             );
         }
-        let rows = actual.planned[set]
-            .as_object()
-            .ok_or("No planned gear available")?;
-        let model = json!({"items":rows.iter().map(|(slot,row)| {let mut r=row.clone();r["slot"]=json!(slot);r}).collect::<Vec<_>>()});
+        let mut sets = actual.planned;
+        if actual.build.is_reference() {
+            sets[1] = Value::Null;
+        }
+        let model = app_core::filter_generator::planned_scope_model(&sets, set)
+            .map_err(|e| e.to_string())?;
         (
             Some(model),
             actual.pin,
-            json!({"build_id":id,"source":"planned","weapon_set":if set==0{"I"}else{"II"}}),
+            json!({"build_id":id,"source":"planned","weapon_set":set.label()}),
         )
     } else {
         (None, Value::Null, Value::Null)

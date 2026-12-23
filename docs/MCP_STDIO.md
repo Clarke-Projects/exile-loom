@@ -189,7 +189,7 @@ Supply `profile` with `name`, optional `strictness` and `progression` (choose th
 exact tool-schema labels), category policy/level/protection overrides, the four
 style tiers (`protected`, `unique`, `highlight`, `build_target`) and audio
 settings (alert sound 1–6, volume 0–300). Optional `planned_build` requires
-`build_id`, `weapon_set` (`I` or `II`), and the exact `expected` pin from
+`build_id`, `weapon_set` (`I`, `II` or `Both`), and the exact `expected` pin from
 `get_build_state` metadata; stale pins refuse generation. The result contains
 paste-ready `text`, coverage, and explicit source/set scope. An unidentified
 unique-base candidate is not an exact unique or affix match. Unmapped classes

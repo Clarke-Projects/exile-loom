@@ -704,7 +704,13 @@ mod tests {
             .default_height(800)
             .build();
         crate::build_view::install_theme(&win);
-        let model = serde_json::json!({"items":[{"id":"Metadata/Items/Weapons/OneHandWeapons/Wands/FourWand2","slot":"main","rarity":"Rare"},{"id":"unique:110","slot":"boots","rarity":"Unique"}]});
+        let mut model = serde_json::json!({"items":[{"id":"Metadata/Items/Weapons/OneHandWeapons/Wands/FourWand2","slot":"main","rarity":"Rare"},{"id":"unique:110","slot":"boots","rarity":"Unique"}]});
+        let first = builds::reference_equipment::planned(&model);
+        let mut second = first.clone();
+        second["main"]["id"] =
+            serde_json::json!("Metadata/Items/Weapons/OneHandWeapons/Sceptres/FourSceptre8");
+        model["_filter_planned_sets"] = serde_json::json!([first, second]);
+        model["_filter_build_id"] = serde_json::json!(1);
         let active = Rc::new(RefCell::new(model.clone()));
         let view = page(&win, &catalog::default_release(), active.clone());
         win.set_child(Some(&view));
@@ -775,6 +781,23 @@ mod tests {
                 .contains("Planned unique-base candidate (identity unconfirmed): Lattice Sandals")
         );
         assert!(buffer_text(generated).contains("PlayAlertSound 5 222"));
+        assert!(buffer_text(generated).contains("Planned craft/base candidate: Clasped Sceptre"));
+        let scope = named("wizard-build-scope")
+            .downcast_ref::<gtk::DropDown>()
+            .unwrap();
+        scope.set_selected(0);
+        press("wizard-apply");
+        assert!(buffer_text(source).is_empty());
+        assert!(status.text().contains("changed"));
+        await_preview();
+        assert!(buffer_text(generated).contains("Planned craft/base candidate: Bone Wand"));
+        assert!(!buffer_text(generated).contains("Planned craft/base candidate: Clasped Sceptre"));
+        scope.set_selected(1);
+        await_preview();
+        assert!(!buffer_text(generated).contains("Planned craft/base candidate: Bone Wand"));
+        assert!(buffer_text(generated).contains("Planned craft/base candidate: Clasped Sceptre"));
+        scope.set_selected(2);
+        await_preview();
         source.buffer().set_text("Show\n    Rarity Rare\n");
         press("wizard-apply");
         assert_eq!(buffer_text(source), "Show\n    Rarity Rare\n");

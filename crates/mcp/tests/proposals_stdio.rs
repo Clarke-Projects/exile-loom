@@ -448,6 +448,19 @@ fn native_generated_filter_preview_uses_exact_planned_set_and_is_read_only() {
         assert_eq!(result["writes"], false);
         assert_eq!(result["game_reload_verified"], false);
     }
+    let both=wire.call(8,"preview_generated_filter",json!({"profile":profile,"planned_build":{"build_id":build.id,"weapon_set":"Both","expected":pin}}));
+    let both_result = &both["result"]["structuredContent"];
+    assert_eq!(both_result["status"], "preview", "{both}");
+    assert_eq!(both_result["scope"]["weapon_set"], "Both");
+    let both_text = both_result["text"].as_str().unwrap();
+    assert!(both_text.contains("Planned craft/base candidate: Bone Wand"));
+    assert!(both_text.contains("Planned craft/base candidate: Clasped Sceptre"));
+    assert_eq!(
+        both_text
+            .matches("Planned unique-base candidate (identity unconfirmed): Lattice Sandals")
+            .count(),
+        1
+    );
     let stale=wire.call(5,"preview_generated_filter",json!({"profile":profile,"planned_build":{"build_id":build.id,"weapon_set":"I","expected":{}}}));
     assert_eq!(stale["result"]["structuredContent"]["status"], "stale");
     let invalid = wire.call(

@@ -147,6 +147,7 @@ struct Controls {
     strictness: gtk::DropDown,
     progression: gtk::DropDown,
     include_build: gtk::CheckButton,
+    build_scope: gtk::DropDown,
     protected: StyleControls,
     unique: StyleControls,
     highlight: StyleControls,
@@ -184,6 +185,11 @@ impl Controls {
             gtk::CheckButton::with_label("Highlight planned equipment base candidates");
         include_build.set_widget_name("wizard-build-targets");
         page.append(&include_build);
+        let build_scope = choose(&["I", "II", "Both"], "Both");
+        build_scope.set_widget_name("wizard-build-scope");
+        let scope_grid = grid();
+        grid_field(&scope_grid, 0, "Planned weapon set", &build_scope);
+        page.append(&scope_grid);
         page.append(&label("Unidentified items cannot be assumed to have exact planned affixes or unique identities. Candidate rules use verified base names and rarity; all unmatched items remain visible."));
         let category_grid = grid();
         for (i, text) in [
@@ -266,6 +272,7 @@ impl Controls {
             strictness,
             progression,
             include_build,
+            build_scope,
             protected,
             unique,
             highlight,
@@ -278,6 +285,12 @@ impl Controls {
             silence,
             categories,
         }
+    }
+    fn scope(&self) -> Result<app_core::filter_generator::PlannedScope, String> {
+        app_core::filter_generator::PlannedScope::ALL
+            .get(self.build_scope.selected() as usize)
+            .copied()
+            .ok_or_else(|| "Choose a planned weapon set".into())
     }
     fn value(&self) -> Result<GeneratorConfig, String> {
         let mut config = GeneratorConfig::new(self.name.text().as_str());
@@ -330,6 +343,7 @@ impl Controls {
 struct Reviewed {
     config: GeneratorConfig,
     build: Option<Value>,
+    scope: Option<app_core::filter_generator::PlannedScope>,
     source_before: String,
     text: String,
 }
@@ -403,10 +417,15 @@ pub(super) fn mount(
             reviewed.take();confirm.set_sensitive(false);coverage.buffer().set_text("");preview.buffer().set_text("");
             let config=match controls.value(){Ok(config)=>config,Err(e)=>{status.set_text(&e);return;}};
             let model=controls.include_build.is_active().then(||active.borrow().clone());
+            let scope=if model.is_some(){match controls.scope(){Ok(s)=>Some(s),Err(e)=>{status.set_text(&e);return;}}}else{None};
+            let target=match (model.as_ref(),scope){
+                (Some(model),Some(scope))=> match model["_filter_planned_sets"].as_array().ok_or_else(||"No exact planned equipment sets available".to_owned()).and_then(|sets|app_core::filter_generator::planned_scope_model(sets,scope).map_err(|e|e.to_string())){Ok(t)=>Some(t),Err(e)=>{status.set_text(&e);return;}},
+                _=>None,
+            };
             let before=source();
             button.set_sensitive(false);status.set_text("Generating and checking catalog-confirmed rules…");
             let (tx,rx)=mpsc::sync_channel(1);
-            let (release,worker_config,worker_model)=(release.clone(),config.clone(),model.clone());
+            let (release,worker_config,worker_model)=(release.clone(),config.clone(),target);
             std::thread::spawn(move ||{let _=tx.send(generate(&release,worker_config,worker_model.as_ref()));});
             let (button,confirm,status,coverage,preview)=(button.downgrade(),confirm.downgrade(),status.downgrade(),coverage.downgrade(),preview.downgrade());
             let (reviewed,config,model,before)=(reviewed.clone(),config.clone(),model.clone(),before.clone());
@@ -420,7 +439,7 @@ pub(super) fn mount(
                     match result{
                         Ok((text,summary))=>{
                             coverage.buffer().set_text(&summary);preview.buffer().set_text(&text);
-                            reviewed.replace(Some(Reviewed{config:config.clone(),build:model.clone(),source_before:before.clone(),text}));
+                            reviewed.replace(Some(Reviewed{config:config.clone(),build:model.clone(),scope,source_before:before.clone(),text}));
                             confirm.set_sensitive(true);status.set_text("Preview ready. Review coverage and exact rules before loading.");
                         }
                         Err(e)=>status.set_text(&e),
@@ -441,6 +460,7 @@ pub(super) fn mount(
             }
             if controls.value().ok().as_ref()!=Some(&r.config)
                 || controls.include_build.is_active()!=r.build.is_some()
+                || (r.scope.is_some() && controls.scope().ok()!=r.scope)
                 || r.build.as_ref().is_some_and(|model|model!=&*active.borrow()){
                 status.set_text("Configuration or planned equipment changed. Generate a fresh preview.");return;
             }

@@ -324,6 +324,14 @@ impl Controller {
 pub fn target_items(w: &Workspace, release: &Path) -> Value {
     json!({"items":w.items(release)})
 }
+/// Preserve current overlay behavior while supplying both exact planned sets to the wizard.
+pub fn filter_target_items(w: &Workspace, release: &Path, build_id: i64) -> Value {
+    let sets = [1, 2].map(|set| {
+        builds::reference_equipment::planned(&json!({"items": w.items_for_set(release,set)}))
+    });
+    json!({"items":w.items(release),"_filter_planned_sets":sets,"_filter_build_id":build_id})
+}
+
 fn styled(s: &str, css: &str) -> gtk::Label {
     let b = label(s);
     b.add_css_class(css);

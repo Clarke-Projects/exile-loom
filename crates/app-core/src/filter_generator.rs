@@ -244,6 +244,67 @@ impl BuildTargets {
     }
 }
 
+/// Explicit planned source selection. A missing set is not an empty set.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum PlannedScope {
+    I,
+    II,
+    Both,
+}
+impl PlannedScope {
+    pub const ALL: [Self; 3] = [Self::I, Self::II, Self::Both];
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::I => "I",
+            Self::II => "II",
+            Self::Both => "Both",
+        }
+    }
+}
+/// Derive filter target input from the exact set maps also used by equipment and MCP.
+/// Shared base identities are deduplicated, while divergent weapon sets retain provenance.
+pub fn planned_scope_model(
+    sets: &[serde_json::Value],
+    scope: PlannedScope,
+) -> Result<serde_json::Value> {
+    use serde_json::{Value, json};
+    let mut items: Vec<Value> = Vec::new();
+    let selected: &[usize] = match scope {
+        PlannedScope::I => &[0],
+        PlannedScope::II => &[1],
+        PlannedScope::Both => &[0, 1],
+    };
+    for &set in selected {
+        let label = if set == 0 { "I" } else { "II" };
+        let rows = sets.get(set).and_then(Value::as_object).ok_or_else(|| {
+            BridgeError::Catalog(format!("Planned weapon set {label} is not available"))
+        })?;
+        for (slot, row) in rows {
+            if !row.is_object() {
+                return Err(BridgeError::Catalog(format!(
+                    "Invalid planned row {slot} in {label}"
+                )));
+            }
+            // Matching is identity and rarity only: rolls do not imply an unidentified item has the affix.
+            let projected =
+                json!({"slot":slot,"id":row["id"],"rarity":row["rarity"],"weapon_set":label});
+            if row["id"].is_string()
+                && row["rarity"].is_string()
+                && let Some(existing) = items.iter_mut().find(|r| {
+                    r["slot"] == projected["slot"]
+                        && r["id"] == projected["id"]
+                        && r["rarity"] == projected["rarity"]
+                })
+            {
+                existing["weapon_set"] = json!("I + II");
+            } else {
+                items.push(projected);
+            }
+        }
+    }
+    Ok(json!({"items":items,"planned_scope":scope.label()}))
+}
+
 pub fn planned_build_targets(
     release: &Path,
     model: &serde_json::Value,
@@ -326,8 +387,12 @@ pub fn planned_build_targets(
             ));
             continue;
         };
+        let slot = row["weapon_set"]
+            .as_str()
+            .filter(|s| matches!(*s, "I" | "II" | "I + II"))
+            .map_or_else(|| slot.to_owned(), |set| format!("{slot} · set {set}"));
         result.found.push(BuildTarget {
-            slot: slot.into(),
+            slot,
             item: entry.name,
             base,
             unique,
@@ -397,6 +462,9 @@ pub fn generate_preview(
             .iter()
             .map(|x| format!("{}: {}", x.category.label(), x.emission)),
     );
+    if let Some(scope) = build.and_then(|m| m["planned_scope"].as_str()) {
+        summary.push(format!("Planned equipment scope: {scope}"));
+    }
     if !notes.is_empty() {
         summary.push("Planned equipment targets:".into());
         summary.extend(notes);
@@ -423,6 +491,55 @@ mod tests {
     use super::*;
     use filters::generator::{GeneratorConfig, Strictness, coverage, emit};
     use filters::{Action, Document, Severity};
+
+    #[test]
+    fn builtin_exact_fifteen_planned_slots_and_both_scope_without_invented_items() {
+        let release = catalog::default_release();
+        let view = build_catalog_view(&release).unwrap();
+        let builtin = calc::planned();
+        let sets = builds::reference_equipment::planned_sets(&builtin);
+        let one = planned_scope_model(&sets, PlannedScope::I).unwrap();
+        let both = planned_scope_model(&sets, PlannedScope::Both).unwrap();
+        let two = planned_scope_model(&sets, PlannedScope::II).unwrap();
+        assert_eq!(one["items"].as_array().unwrap().len(), 15);
+        assert_eq!(both["items"].as_array().unwrap().len(), 15);
+        assert_eq!(two["items"].as_array().unwrap().len(), 13);
+        let targets = planned_build_targets(&release, &both, &view).unwrap();
+        assert_eq!(targets.found.len() + targets.held.len(), 15);
+        assert!(targets.held.is_empty(), "{:?}", targets.held);
+        assert!(targets.found.iter().any(|t| t.base == "Bone Wand"));
+        assert!(
+            targets
+                .found
+                .iter()
+                .any(|t| t.item == "Bones of Ullr" && t.unique)
+        );
+        assert!(
+            targets
+                .found
+                .iter()
+                .any(|t| t.item == "Lavianga's Spirits" && t.unique)
+        );
+        let mut config = GeneratorConfig::new("Built-in exact planned targets");
+        targets.apply_to(&mut config);
+        assert!(
+            config
+                .protection
+                .planned_base_types
+                .contains(&"Amethyst Ring".into())
+        );
+        assert!(
+            config
+                .protection
+                .planned_unique_base_types
+                .contains(&"Lattice Sandals".into())
+        );
+        let filter = emit(&config, &view).unwrap();
+        assert!(filter.contains("Planned craft/base candidate: Bone Wand"));
+        let missing = [sets[0].clone(), serde_json::Value::Null];
+        assert!(planned_scope_model(&missing, PlannedScope::Both).is_err());
+        assert!(planned_scope_model(&missing, PlannedScope::II).is_err());
+    }
 
     #[test]
     fn planned_targets_resolve_exact_base_and_unique_catalog_identity() {
