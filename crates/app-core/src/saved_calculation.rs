@@ -248,9 +248,22 @@ pub fn evaluate_workspace(
             "Active shared + {scope} route. Nodes from the other set are not counted."
         ));
     }
-    let unknown_grant = ordinary.iter().flat_map(|node| &node.stats).any(|line| {
-        let lower = line.to_ascii_lowercase();
-        lower.contains("grants skill") || lower.contains("grants the skill")
+    let hound_roster = crate::ascendancy_grants::infernal_hound_roster(
+        data,
+        saved,
+        &builds::drafts::Catalog::new(release),
+    );
+    let unknown_grant = ordinary.iter().any(|node| {
+        node.stats.iter().any(|line| {
+            if hound_roster.is_some()
+                && node.id == crate::ascendancy_grants::HOUND_NODE
+                && line == crate::ascendancy_grants::HOUND_GRANT_STAT
+            {
+                return false;
+            }
+            let lower = line.to_ascii_lowercase();
+            lower.contains("grants skill") || lower.contains("grants the skill")
+        })
     });
     let passives = calc::skill_modifiers::HitModifiers::from_passives(
         &ordinary
@@ -271,6 +284,7 @@ pub fn evaluate_workspace(
         &passives,
         &result,
         unknown_grant,
+        hound_roster,
         &variant_grants,
     );
     Ok((result, budget))
@@ -533,6 +547,60 @@ mod tests {
                 assert!(spirit.unresolved[0].contains("No unique checked skill grant"));
             }
         }
+    }
+
+    #[test]
+    fn free_infernal_hound_grant_and_loyal_pack_never_spend_spirit() {
+        let release = catalog::default_release();
+        let tree = catalog::tree_for(&release, "Witch", Some("Infernalist")).unwrap();
+        let graph = RouteGraph::with_ascendancy(&tree, "Witch", "Infernalist").unwrap();
+        let mut route = RouteState::default();
+        let w = Workspace::default();
+        let calc = |route: &RouteState| {
+            evaluate_workspace(WorkspaceInput {
+                workspace: &w,
+                release: &release,
+                tree: &tree,
+                route_graph: &graph,
+                weapon_graph: None,
+                jewel_context: None,
+                saved_route: route,
+                base_attributes: catalog::class_attributes(&release, "Witch").unwrap(),
+                campaign: Totals {
+                    spirit: 42,
+                    ..Totals::default()
+                },
+            })
+            .unwrap()
+            .1
+        };
+        assert_eq!(calc(&route).available, Some(42.));
+        for id in ["39470", "17754"] {
+            route = graph.toggle(&route, id).unwrap();
+        }
+        let one = calc(&route);
+        assert_eq!(one.available, Some(42.), "{:?}", one.unresolved);
+        assert!(one.lines.iter().any(|s| s.contains("granted roster 1")));
+        for id in ["770", "10694"] {
+            route = graph.toggle(&route, id).unwrap();
+        }
+        let three = calc(&route);
+        assert_eq!(three.available, Some(42.), "{:?}", three.unresolved);
+        assert!(three.lines.iter().any(|s| s.contains("granted roster 3")));
+        assert_eq!(three.known_reserved, Some(0.));
+        let mut altered = tree.clone();
+        let node = altered.nodes.iter_mut().find(|n| n.id == "17754").unwrap();
+        let mut raw: serde_json::Value = serde_json::from_str(&node.raw).unwrap();
+        raw["grantedSkill"]["baseType"] = serde_json::Value::from("Other skill");
+        node.raw = raw.to_string();
+        assert!(
+            crate::ascendancy_grants::infernal_hound_roster(
+                &altered,
+                &route,
+                &Catalog::new(&release)
+            )
+            .is_none()
+        );
     }
 
     #[test]

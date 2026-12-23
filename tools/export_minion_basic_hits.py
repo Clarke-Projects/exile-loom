@@ -83,6 +83,7 @@ def project(root: Path) -> dict:
         rows[name] = {
             "name": "Basic Attack", "aliases": aliases, "actor": actor,
             "action": basic, "attack": True, "crit": scalar(definition, "critChance"),
+            "seconds": scalar(definition, "attackTime"),
             "note": note, "levels": {i: damage(level, factor, spread) for i, level in enumerate(curve, 1)},
         }
     return {"schema": 1, "source": "PathOfBuilding-PoE2 v0.26.0", "sha256": PINS, "rows": rows}

@@ -143,7 +143,7 @@ fn player_rank(
     })
     .effective;
 }
-fn effects(c: &builds::drafts::Catalog<'_>, g: &GroupInput) -> Effects {
+fn effects(c: &builds::drafts::Catalog<'_>, g: &GroupInput, checked_rank: Option<u64>) -> Effects {
     let mut effects = Effects::default();
     let Some(links) = &g.links else {
         effects
@@ -168,6 +168,35 @@ fn effects(c: &builds::drafts::Catalog<'_>, g: &GroupInput) -> Effects {
             .flatten()
             .filter(|e| e["supportRules"].is_object())
         {
+            // The pinned support is rank-scaled by the supported active skill.
+            // Its effect is a source-specific Pin debuff, not a generic hit bonus.
+            if id == "Metadata/Items/Gems/SupportGemBreakingPin"
+                && effect["id"] == "SupportBreakingPinPlayer"
+            {
+                let lines = checked_rank
+                    .and_then(|rank| effect["levels"][rank.to_string()]["effects"].as_array())
+                    .and_then(|sets| {
+                        let [set] = sets.as_slice() else {
+                            return None;
+                        };
+                        (set["set"] == "SupportBreakingPinPlayer")
+                            .then(|| set["lines"].as_array())
+                            .flatten()
+                    });
+                if let Some(lines) = lines {
+                    for line in lines.iter().filter_map(Value::as_str) {
+                        conditions::support(
+                            &mut effects,
+                            &name,
+                            &crate::game_text::clean_game_text(line),
+                        );
+                    }
+                } else {
+                    effects
+                        .unresolved
+                        .push("Breaking Pin: no verified supported-skill rank row.".into());
+                }
+            }
             for line in effect["always"]
                 .as_array()
                 .into_iter()
@@ -364,7 +393,7 @@ fn assemble(
         let minion = g.detail["tags"]
             .as_array()
             .is_some_and(|tags| tags.iter().any(|v| v == "minion"));
-        let linked = effects(c, &g);
+        let linked = effects(c, &g, None);
         let matching = damage
             .iter()
             .filter(|r| r.group_id == g.id)
@@ -400,6 +429,9 @@ fn assemble(
             });
         } else {
             for r in matching {
+                let checked_rank =
+                    matches!(r.actor, Actor::Player | Actor::Minion).then_some(r.effective_level);
+                let linked = effects(c, &g, checked_rank);
                 let (actor, mut effects) = match r.actor {
                     Actor::Player => ("player", report.global.player.clone()),
                     Actor::Minion => ("minion", report.global.minion.clone()),
@@ -535,9 +567,15 @@ fn assemble(
                         } else {
                             let mut candidates = actions.iter().filter(|a| {
                                 a.merged
-                                    && (a.component == p.name
-                                        || (a.component == "Always" && a.name == p.name))
-                                    && action.is_some_and(|x| x.id == a.id)
+                                    && action.is_some_and(|x| {
+                                        x.id == a.id
+                                            && (a.component == p.name
+                                                || (a.component == "Always" && a.name == p.name)
+                                                // If the exact skill has one hit action, one stat
+                                                // set and one modeled part, its descriptive part
+                                                // label need not match the catalog stat-set ID.
+                                                || (r.parts.len() == 1 && x.components.len() <= 1))
+                                    })
                             });
                             let first = candidates.next();
                             if candidates.next().is_none() {
@@ -939,7 +977,7 @@ mod tests {
             Some(vec!["Metadata/Items/Gems/SupportGemGlaciation".into()]),
         )
         .unwrap();
-        e.merge(&effects(&c, &input));
+        e.merge(&effects(&c, &input, Some(20)));
         assert_eq!(e.modifiers().next().unwrap().multiplier(), 1.5);
         let r = workspace(&w, &root, "Sorceress", "", None).unwrap();
         assert!(r.groups.iter().any(|r| r.name == "Entangle"));
@@ -1023,6 +1061,81 @@ mod tests {
         );
         assert!(group.hits[0].rate.is_none());
     }
+    #[test]
+    fn breaking_pin_uses_checked_rank_but_requires_pin_from_this_skill() {
+        let root = catalog::default_release();
+        let c = builds::drafts::Catalog::new(&root);
+        let id = "Metadata/Items/Gems/SkillGemSkeletalSniper";
+        let input = group(
+            &c,
+            id,
+            20,
+            Some(vec!["Metadata/Items/Gems/SupportGemBreakingPin".into()]),
+        )
+        .unwrap();
+        for (rank, amount) in [(20, 1639.), (30, 3090.)] {
+            let effects = effects(&c, &input, Some(rank));
+            assert_eq!(
+                effects
+                    .modifier(
+                        Condition::ArmourBreak,
+                        Metric::ArmourBreakWhilePinnedBySkill
+                    )
+                    .unwrap()
+                    .added,
+                amount
+            );
+            let target = conditions::target::standard(&effects);
+            assert!(
+                target
+                    .iter()
+                    .any(|r| r.amount == amount && r.stacking.contains("this supported skill"))
+            );
+            assert!(
+                effects
+                    .modifier(Condition::ArmourBreak, Metric::PhysicalDamageAsArmourBreak)
+                    .is_none()
+            );
+        }
+        let no_rank = effects(&c, &input, None);
+        assert!(
+            no_rank
+                .modifier(
+                    Condition::ArmourBreak,
+                    Metric::ArmourBreakWhilePinnedBySkill
+                )
+                .is_none()
+        );
+        assert!(
+            no_rank
+                .unresolved
+                .iter()
+                .any(|s| s.contains("Breaking Pin"))
+        );
+    }
+
+    #[test]
+    fn bone_cage_intrinsic_pin_is_assigned_to_the_actual_explosion() {
+        let root = catalog::default_release();
+        let c = builds::drafts::Catalog::new(&root);
+        let id = "Metadata/Items/Gem/SkillGemBoneCage";
+        let mut w = builds::drafts::Workspace::default();
+        w.place_skill(0, id, &c).unwrap();
+        w.set_planned_gem_level(0, Some(20), &c).unwrap();
+        let report = workspace(&w, &root, "Witch", "Infernalist", None).unwrap();
+        let g = report.groups.iter().find(|g| g.id == id).unwrap();
+        assert!(g.hits.iter().any(|h| {
+            h.condition_references
+                .iter()
+                .any(|r| r.condition == Condition::Pin)
+        }));
+        assert!(g.actions.iter().any(|a| {
+            a.effects
+                .modifier(Condition::Pin, Metric::Buildup)
+                .is_some_and(|m| (m.multiplier() - 1.5).abs() < 1e-9)
+        }));
+    }
+
     #[test]
     fn exact_rank_conditions_for_unrelated_catalog_skills() {
         let root = catalog::default_release();

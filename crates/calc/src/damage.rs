@@ -394,7 +394,7 @@ pub(crate) fn checked_minion_basic(
     {
         return None;
     }
-    let (_, raw, extra) = minion_curve(skill_id)?;
+    let (_, raw, _) = minion_curve(skill_id)?;
     let mut report = minion_base_reference(skill_id, rank.effective)?;
     if report.name == "Summon Infernal Hound" {
         // The separate class grant depends on the actual character level.
@@ -406,7 +406,7 @@ pub(crate) fn checked_minion_basic(
         bounds,
         raw["crit"].as_f64(),
         attack,
-        (!extra).then(|| raw["seconds"].as_f64()).flatten(),
+        raw["seconds"].as_f64(),
         input,
         options,
     )

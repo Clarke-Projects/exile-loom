@@ -94,6 +94,7 @@ pub enum Metric {
     MaxStacks,
     EnemyThreshold,
     FlatArmourReduction,
+    ArmourBreakWhilePinnedBySkill,
     HitDamage,
     PhysicalHitDamage,
     Damage,
@@ -124,6 +125,9 @@ impl Metric {
             Self::MaxStacks => "Additional stacks",
             Self::EnemyThreshold => "Enemy threshold while in presence",
             Self::FlatArmourReduction => "Armour while cursed",
+            Self::ArmourBreakWhilePinnedBySkill => {
+                "Armour break per hit while pinned by this skill"
+            }
             Self::HitDamage => "Conditional hit damage",
             Self::PhysicalHitDamage => "Conditional physical hit damage",
             Self::Damage => "Conditional damage",
@@ -173,7 +177,9 @@ impl Modifier {
                 self.added,
                 self.multiplier()
             ),
-            Metric::FlatArmourReduction | Metric::AdditionalResistanceReduction => {
+            Metric::FlatArmourReduction
+            | Metric::AdditionalResistanceReduction
+            | Metric::ArmourBreakWhilePinnedBySkill => {
                 format!("{:+.0}", self.added)
             }
             Metric::BaseDuration => format!("{:.1} s", self.added),
@@ -747,6 +753,24 @@ pub fn support(out: &mut Effects, name: &str, line: &str) {
         .join(" ")
         .to_ascii_lowercase();
     let src = format!("{name}: {line}");
+    if let Some(amount) = normalized
+        .strip_prefix(
+            "pinned inflicted by supported skills also causes hits against enemies to break ",
+        )
+        .and_then(|v| v.strip_suffix(" armour"))
+        .and_then(|v| v.parse::<f64>().ok())
+        .filter(|v| (0. ..=10_000.).contains(v))
+    {
+        out.add(
+            ArmourBreak,
+            ArmourBreakWhilePinnedBySkill,
+            Added,
+            amount,
+            src.clone(),
+        );
+        out.rules.push(format!("{src}. Requires a Pin inflicted by this supported action; any hit against that enemy can break armour while that Pin remains. Not an unconditional per-hit effect."));
+        return;
+    }
     if eligibility::parse(out, line, &src)
         || application::defense(out, line, &src)
         || application::special(out, name, line, &src)
@@ -858,6 +882,13 @@ pub fn intrinsic(out: &mut Effects, source: &str, line: &str) {
         .to_ascii_lowercase();
     let src = format!("{source}: {line}");
     if eligibility::parse(out, line, &src) || application::special(out, source, line, &src) {
+        return;
+    }
+    if let Some((n, "more damage")) = l
+        .strip_prefix("pins enemies as though dealing ")
+        .and_then(numeric)
+    {
+        out.add(Condition::Pin, Metric::Buildup, Operation::More, n, src);
         return;
     }
     if let Some((n, "less freeze threshold")) = l

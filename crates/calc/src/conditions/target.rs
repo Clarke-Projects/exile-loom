@@ -101,6 +101,21 @@ pub fn standard(e: &Effects) -> Vec<TargetEffect> {
             }
         }
     }
+    if !e.disabled.contains(&Condition::ArmourBreak)
+        && !e.disabled.contains(&Condition::Pin)
+        && let Some(m) = e.modifier(
+            Condition::ArmourBreak,
+            Metric::ArmourBreakWhilePinnedBySkill,
+        )
+    {
+        add(
+            Condition::ArmourBreak,
+            None,
+            "flat armour break per hit",
+            m.added,
+            "requires a Pin inflicted by this supported skill; no uptime or overlap assumed",
+        );
+    }
     if !e.disabled.contains(&Condition::Exposure) {
         for a in &e.applications {
             // Only explicit standard elemental applications, not unknown

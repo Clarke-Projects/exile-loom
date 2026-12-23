@@ -91,6 +91,7 @@ pub fn draft_budget(
     passive_hits: &HitModifiers,
     sheet: &Sheet,
     unknown_passive_grant: bool,
+    hound_roster: Option<u64>,
     variant_grants: &[VariantGrant],
 ) -> Budget {
     let catalog = Catalog::new(root);
@@ -210,6 +211,23 @@ pub fn draft_budget(
             budget.unresolved.push(format!(
                 "{name}: unique skill grant is not modeled in this Spirit plan."
             ));
+        }
+    }
+    if let Some(count) = hound_roster {
+        // A direct free grant occupies no ordinary gem slot. Never infer a
+        // current live roster, or the cost of unverified legacy support links.
+        if draft
+            .loadout
+            .groups()
+            .iter()
+            .any(|g| g.gem() == crate::ascendancy_grants::HOUND_GEM)
+        {
+            budget
+                .unresolved
+                .push("Infernal Hound: recorded grant links require verification.".into());
+        } else {
+            budget.lines.push(format!("Summon Infernal Hound: granted roster {count} · 0 base Spirit reservation (no planned links)."));
+            counted = true;
         }
     }
     if unknown_passive_grant {
@@ -389,7 +407,16 @@ mod tests {
             gear: calc::skill_system::GearContext::from_recorded(&gear),
         })
         .unwrap();
-        draft_budget(w, root, &gear, &HitModifiers::default(), &sheet, false, &[])
+        draft_budget(
+            w,
+            root,
+            &gear,
+            &HitModifiers::default(),
+            &sheet,
+            false,
+            None,
+            &[],
+        )
     }
 
     #[test]

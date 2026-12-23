@@ -24,6 +24,16 @@ fn normalize_gem_id(id: &str) -> String {
     id.replace("/Items/Gems/", "/Items/Gem/")
 }
 
+/// Pinned ordinary ascendancy grant: a zero-base-reservation roster.
+/// The application must prove the exact selected grant; never generalize to
+/// an arbitrary skill whose reservation data is absent.
+pub fn infernal_hound_grant_roster() -> Option<u64> {
+    let row = &TABLES["hound"];
+    (row["base_reservation"].as_f64()? == 0.)
+        .then(|| row["count"].as_u64())
+        .flatten()
+}
+
 /// Derive the free tree skill's base from the pinned character-level track;
 /// +minion item levels remain separate and don't modify the grant requirement.
 pub(crate) fn infernal_hound_base(b: &Value, g: &Value) -> Result<(u64, f64), &'static str> {

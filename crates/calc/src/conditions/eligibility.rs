@@ -28,6 +28,7 @@ pub(super) fn parse(out: &mut Effects, line: &str, source: &str) -> bool {
             (&[Freeze], &[Chaos], true, &[])
         }
         "physical damage from supported skill is pinning" => (&[Pin], &[Physical], true, &[]),
+        "hits are pinning" => (&[Pin], &DamageType::ALL, true, &[]),
         "lightning damage from supported skills contributes to electrocution buildup" => {
             (&[Electrocute], &[Lightning], true, &[])
         }

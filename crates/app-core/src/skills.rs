@@ -252,6 +252,36 @@ mod roster_tests {
     const MAGE: &str = "Metadata/Items/Gems/SkillGemSkeletalFrostMage";
 
     #[test]
+    fn sniper_uses_verified_actor_attack_time_and_explicit_set_roster() {
+        const SNIPER: &str = "Metadata/Items/Gems/SkillGemSkeletalSniper";
+        let root = catalog::default_release();
+        let c = Catalog::new(&root);
+        let mut w = Workspace::default();
+        w.place_skill(0, SNIPER, &c).unwrap();
+        w.set_planned_gem_level(0, Some(20), &c).unwrap();
+        w.record_reservation(1, SNIPER, Some(5), &c).unwrap();
+        w.record_reservation(2, SNIPER, Some(2), &c).unwrap();
+        for (set, count) in [(1, 5), (2, 2)] {
+            w.weapon_view = set;
+            let reports =
+                evaluate_workspace_groups(&w, &root, "Witch", "Infernalist", None).unwrap();
+            let report = reports.iter().find(|r| r.group_id == SNIPER).unwrap();
+            let part = &report.parts[0];
+            assert_eq!(report.count, Some(count));
+            // Shared minion action-rate contract retains the displayed two-decimal rate.
+            assert_eq!(part.rate.unwrap(), 0.67);
+            assert_eq!(part.dps_kind, Some(DpsKind::PerMinionAction));
+            assert!((part.dps.unwrap() - part.average.unwrap() * 0.67).abs() < 1e-8);
+            assert!(report.parts.iter().all(|p| p.name == "Basic Attack"));
+        }
+        w.record_reservation(2, SNIPER, None, &c).unwrap();
+        assert_eq!(
+            evaluate_workspace_groups(&w, &root, "Witch", "Infernalist", None).unwrap()[0].count,
+            None
+        );
+    }
+
+    #[test]
     fn exact_planned_minion_counts_accept_zero_and_do_not_mix_sets_or_commands() {
         let root = catalog::default_release();
         let data = Catalog::new(&root);

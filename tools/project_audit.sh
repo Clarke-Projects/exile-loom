@@ -64,6 +64,7 @@ source_integrity() {
     python3 tools/export_weapon_attack_curves.py --check &&
     python3 tools/export_skill_damage_curves.py --check &&
     python3 tools/export_ascendancy_skill_grants.py --check &&
+    python3 tools/verify_minion_basic_timing.py "$PWD/../My build/skill-editor/Minions.lua" "$PWD/../My build/skill-editor/pob-skill-sources.tar.gz" &&
     python3 tools/export_minion_conditions.py "$PWD/../My build/skill-editor/Minions.lua" "$PWD/../My build/skill-editor/pob-skill-sources.tar.gz" --check &&
     python3 tools/export_minion_commands.py \
         --pob-archive "$PWD/../My build/skill-editor/pob-skill-sources.tar.gz" \
