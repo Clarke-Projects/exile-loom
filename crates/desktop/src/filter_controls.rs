@@ -617,6 +617,20 @@ pub fn panel(
     let ar_value = spin(1., 100., 65.);
     ar_value.set_widget_name("filter-rule-arealevel");
     ar_value.update_property(&[gtk::accessible::Property::Label("Area level value")]);
+    let dl_mode = choices(&cmodes, "Drop level edit action");
+    dl_mode.set_widget_name("filter-rule-droplevel-mode");
+    let dl_op = choices(&[">=", "=", "<="], "Drop level operator");
+    dl_op.set_widget_name("filter-rule-droplevel-op");
+    let dl_value = spin(1., 100., 60.);
+    dl_value.set_widget_name("filter-rule-droplevel");
+    dl_value.update_property(&[gtk::accessible::Property::Label("Drop level value")]);
+    let sk_mode = choices(&cmodes, "Socket count edit action");
+    sk_mode.set_widget_name("filter-rule-sockets-mode");
+    let sk_op = choices(&[">=", "=", "<="], "Socket count operator");
+    sk_op.set_widget_name("filter-rule-sockets-op");
+    let sk_value = spin(0., 100., 4.);
+    sk_value.set_widget_name("filter-rule-sockets");
+    sk_value.update_property(&[gtk::accessible::Property::Label("Socket count value")]);
     let quality_mode = choices(&cmodes, "Quality edit action");
     quality_mode.set_widget_name("filter-rule-quality-mode");
     let quality_op = choices(&[">=", "=", "<="], "Quality operator");
@@ -671,6 +685,24 @@ pub fn panel(
         ),
         (
             5,
+            "Drop level",
+            vec![
+                dl_mode.upcast_ref::<gtk::Widget>(),
+                dl_op.upcast_ref::<gtk::Widget>(),
+                dl_value.upcast_ref(),
+            ],
+        ),
+        (
+            6,
+            "Socket count",
+            vec![
+                sk_mode.upcast_ref::<gtk::Widget>(),
+                sk_op.upcast_ref::<gtk::Widget>(),
+                sk_value.upcast_ref(),
+            ],
+        ),
+        (
+            7,
             "Area level",
             vec![
                 ar_mode.upcast_ref::<gtk::Widget>(),
@@ -679,19 +711,19 @@ pub fn panel(
             ],
         ),
         (
-            6,
+            8,
             "Rarity",
             vec![rar_mode.upcast_ref::<gtk::Widget>(), rar_box.upcast_ref()],
         ),
-        (7, "Corrupted", vec![cor.upcast_ref::<gtk::Widget>()]),
-        (8, "Mirrored", vec![mir.upcast_ref::<gtk::Widget>()]),
+        (9, "Corrupted", vec![cor.upcast_ref::<gtk::Widget>()]),
+        (10, "Mirrored", vec![mir.upcast_ref::<gtk::Widget>()]),
         (
-            9,
+            11,
             "Identified",
             vec![identified.upcast_ref::<gtk::Widget>()],
         ),
         (
-            10,
+            12,
             "Quality",
             vec![
                 quality_mode.upcast_ref::<gtk::Widget>(),
@@ -741,6 +773,8 @@ pub fn panel(
             mir.clone(),
         );
         let (ar_mode, ar_op, ar_value) = (ar_mode.clone(), ar_op.clone(), ar_value.clone());
+        let (dl_mode, dl_op, dl_value) = (dl_mode.clone(), dl_op.clone(), dl_value.clone());
+        let (sk_mode, sk_op, sk_value) = (sk_mode.clone(), sk_op.clone(), sk_value.clone());
         let (quality_mode, quality_op, quality, identified) = (
             quality_mode.clone(),
             quality_op.clone(),
@@ -816,6 +850,8 @@ pub fn panel(
             }
             for (name, mode, condition, value) in [
                 ("ItemLevel", &il_mode, &il_op, &il_value),
+                ("DropLevel", &dl_mode, &dl_op, &dl_value),
+                ("Sockets", &sk_mode, &sk_op, &sk_value),
                 ("AreaLevel", &ar_mode, &ar_op, &ar_value),
                 ("Quality", &quality_mode, &quality_op, &quality),
             ] {
@@ -917,6 +953,12 @@ pub fn panel(
             ar_mode.set_selected(0);
             ar_op.set_selected(0);
             ar_value.set_value(65.);
+            dl_mode.set_selected(0);
+            dl_op.set_selected(0);
+            dl_value.set_value(60.);
+            sk_mode.set_selected(0);
+            sk_op.set_selected(0);
+            sk_value.set_value(4.);
             quality_mode.set_selected(0);
             quality_op.set_selected(0);
             quality.set_value(20.);
@@ -964,6 +1006,8 @@ pub fn panel(
             }
             for (name, mode, op_widget, value, minimum) in [
                 ("ItemLevel", &il_mode, &il_op, &il_value, 1),
+                ("DropLevel", &dl_mode, &dl_op, &dl_value, 1),
+                ("Sockets", &sk_mode, &sk_op, &sk_value, 0),
                 ("AreaLevel", &ar_mode, &ar_op, &ar_value, 1),
                 ("Quality", &quality_mode, &quality_op, &quality, 0),
             ] {

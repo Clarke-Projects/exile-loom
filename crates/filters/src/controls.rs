@@ -550,12 +550,15 @@ pub fn delete_rule(document: &str, from: usize) -> Result<String, Error> {
 /// it and the engine refuses it with a reason. AreaLevel is the PoE2-native
 /// leveling-section condition: the syntax family has no character-level-relative
 /// or affix-tier conditions (verified against the GGG filter guide), so
-/// AreaLevel is the only leveling tool the form exposes.
+/// AreaLevel and DropLevel are the leveling tools; Sockets completes the
+/// numeric conditions the typed rule editor can write.
 const MAX_DIRECTIVE_VALUE_BYTES: usize = 4096;
-const EDITABLE: [&str; 9] = [
+const EDITABLE: [&str; 11] = [
     "BaseType",
     "Class",
     "ItemLevel",
+    "DropLevel",
+    "Sockets",
     "AreaLevel",
     "Quality",
     "Rarity",
