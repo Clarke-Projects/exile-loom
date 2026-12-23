@@ -119,6 +119,12 @@ pub(crate) fn manifest(official: &str, raw: &[u8]) -> Result<SourceRelease, Stri
 pub struct StagedSource {
     pub release: SourceRelease,
     pub archive: PathBuf,
+    pub verified_members: usize,
+    pub verified_tables: usize,
+    /// Optional later-stage normalization receipt. A skill projection is
+    /// not proof of a complete catalog or calculation engine migration.
+    pub normalized_gems: Option<usize>,
+    pub normalized_items: Option<usize>,
 }
 
 /// User-triggered Pull acquires the exact package independently of installed
@@ -163,7 +169,16 @@ pub fn discover_and_stage() -> Result<StagedSource, String> {
         let _ = std::fs::remove_file(&tmp);
         result.map_err(|e| e.to_string())?;
     }
-    Ok(StagedSource { release, archive })
+    let bytes = std::fs::read(&archive).map_err(|e| e.to_string())?;
+    let verified = crate::source_tables::read_verified(&release, &raw, &bytes)?;
+    Ok(StagedSource {
+        release,
+        archive,
+        verified_members: verified.verified_members,
+        verified_tables: verified.tables.len(),
+        normalized_gems: None,
+        normalized_items: None,
+    })
 }
 
 pub fn discover() -> Result<SourceRelease, String> {

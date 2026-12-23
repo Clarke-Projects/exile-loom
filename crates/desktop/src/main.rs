@@ -2329,6 +2329,78 @@ mod session_tests {
     }
 
     #[test]
+    #[ignore = "requires live GGG patch-version server and mirror in disposable Wayland profile"]
+    fn native_live_patch_pull_stages_verified_source_sqlite_modules() {
+        gtk::init().unwrap();
+        let data =
+            PathBuf::from(std::env::var_os("XDG_DATA_HOME").expect("disposable XDG_DATA_HOME"));
+        assert!(data.starts_with(std::env::temp_dir()));
+        let archive = patches::store::path().unwrap();
+        assert!(!archive.exists());
+        let version = patches::client_source::official_version().unwrap();
+        let app = gtk::Application::builder()
+            .application_id("io.github.demonmagus.LivePatchSourceQA")
+            .flags(gtk::gio::ApplicationFlags::NON_UNIQUE)
+            .build();
+        app.register(None::<&gtk::gio::Cancellable>).unwrap();
+        let win = planner_window(&app);
+        let pin = catalog::default_release();
+        let panel = crate::patch_view::page(
+            &win,
+            &pin,
+            &pin,
+            Rc::new(|_| panic!("Incomplete source must not activate automatically")),
+        );
+        win.set_child(Some(&scrolled(&panel)));
+        win.present();
+        let button = |label: &str| {
+            find(&panel.clone().upcast(), |w| {
+                w.downcast_ref::<gtk::Button>()
+                    .is_some_and(|b| b.label().as_deref() == Some(label))
+            })
+            .unwrap()
+            .downcast::<gtk::Button>()
+            .unwrap()
+        };
+        button("Pull patch notes").emit_clicked();
+        let end = std::time::Instant::now() + std::time::Duration::from_secs(240);
+        let status = loop {
+            settle();
+            if let Some(label) = find(&panel.clone().upcast(), |w| {
+                w.downcast_ref::<gtk::Label>().is_some_and(|l| {
+                    l.text().contains("official notes pulled:")
+                        && l.text().contains("GGG live client")
+                })
+            }) {
+                break label.downcast::<gtk::Label>().unwrap().text().to_string();
+            }
+            assert!(
+                std::time::Instant::now() < end,
+                "Live patch pull never reported the verified source stages"
+            );
+        };
+        println!("LIVE SOURCE UI: {status}");
+        let dir = data
+            .join("demon-magus/patch-source-data")
+            .join(&version)
+            .join("normalized-modules");
+        let receipt: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(dir.join("source-candidate.json")).unwrap())
+                .unwrap();
+        assert_eq!(receipt["identity"]["version"], version);
+        assert_eq!(receipt["identity"]["activation_ready"], false);
+        assert_eq!(receipt["module_hashes"].as_object().unwrap().len(), 10);
+        assert!(!data.join("demon-magus/active-game-data").exists());
+        if version == "1.0.1.1" {
+            assert_eq!(receipt["identity"]["gem_rows"], 1494);
+            assert_eq!(receipt["identity"]["item_rows"], 23330);
+            assert_eq!(receipt["identity"]["base_pool_links"], 2143);
+            assert!(!button("Apply").is_sensitive());
+        }
+        win.close();
+    }
+
+    #[test]
     #[ignore = "requires a local GTK display and disposable XDG_DATA_HOME"]
     fn native_patch_update_is_inline_and_installs_active_catalog() {
         gtk::init().unwrap();

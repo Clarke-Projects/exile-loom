@@ -941,7 +941,7 @@ impl PatchUpdate {
                         t.buffer().set_text(&report_text);
                         let count = report.notes.len();
                         let client_source = report.client_source.as_ref().map(|source| match source {
-                            Ok(staged) => format!(" GGG live client {}: verified versioned source archive staged ({} bytes). Catalog and calculation migration must complete before applying that version.", staged.release.version, staged.release.bytes),
+                            Ok(staged) => format!(" GGG live client {}: verified source archive staged ({} bytes, {} individually verified files, {} normalization tables; {} exact gem rows and {} item/modifier rows staged in native SQLite modules). Catalog and calculation migration must complete before applying that version.", staged.release.version, staged.release.bytes, staged.verified_members, staged.verified_tables, staged.normalized_gems.map_or_else(||"not yet".into(),|n|n.to_string()), staged.normalized_items.map_or_else(||"not yet".into(),|n|n.to_string())),
                             Err(err) => format!(" Versioned game-data source unavailable: {err}"),
                         });
                         let verified_current=report.verified_current();
@@ -1084,7 +1084,52 @@ pub fn page(
         Arc::new(|scope, stop| {
             let mut pulled = pull_history(scope, || stop.load(Ordering::Relaxed));
             if !pulled.cancelled && !stop.load(Ordering::Relaxed) {
-                pulled.client_source = Some(patches::client_source::discover_and_stage());
+                pulled.client_source = Some(patches::client_source::discover_and_stage().and_then(
+                    |mut source| {
+                        let verified = patches::source_tables::load_staged(&source)?;
+                        let gems = catalog::source_skills::normalize_gems(
+                            &verified.tables["skill_gems.min.json"],
+                            &verified.tables["skills.min.json"],
+                        )?;
+                        let dir = source
+                            .archive
+                            .parent()
+                            .ok_or("Missing staged game-data directory.")?;
+                        source.normalized_gems = Some(catalog::source_skills::stage_projection(
+                            &dir.join("normalized-skill-rows.json"),
+                            &source.release.version,
+                            &source.release.sha256,
+                            &gems,
+                        )?);
+                        let table = |name| {
+                            verified
+                                .tables
+                                .get(name)
+                                .ok_or("Required source normalization table is absent.")
+                        };
+                        let items =
+                            catalog::source_items::normalize(catalog::source_items::Inputs {
+                                bases: table("base_items.min.json")?,
+                                classes: table("item_classes.min.json")?,
+                                gems: table("skill_gems.min.json")?,
+                                mods: table("mods.min.json")?,
+                                pools: table("mods_by_base.min.json")?,
+                                augments: table("augments.min.json")?,
+                                uniques: table("uniques.min.json")?,
+                                unique_details: table("unique_details.min.json")?,
+                            })?;
+                        catalog::source_snapshot::stage_modules(
+                            &dir.join("normalized-modules"),
+                            &source.release.version,
+                            &source.release.sha256,
+                            &gems,
+                            &items,
+                        )
+                        .map_err(|e| e.to_string())?;
+                        source.normalized_items = Some(items.rows.len());
+                        Ok(source)
+                    },
+                ));
             }
             pulled
         }),

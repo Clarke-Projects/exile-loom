@@ -274,6 +274,52 @@ pub fn normalize_gems(gems: &Value, skills: &Value) -> Result<BTreeMap<String, S
     Ok(result)
 }
 
+/// Persist the deterministic candidate rows with their source receipt. This
+/// is an immutable staging artifact, not a catalog snapshot or Apply token.
+pub fn stage_projection(
+    target: &std::path::Path,
+    version: &str,
+    source_sha256: &str,
+    rows: &BTreeMap<String, SourceGem>,
+) -> Result<usize, String> {
+    use std::io::Write;
+    if rows.is_empty()
+        || source_sha256.len() != 64
+        || !source_sha256.bytes().all(|x| x.is_ascii_hexdigit())
+    {
+        return Err("Missing exact normalized skill source receipt.".into());
+    }
+    let data = json!({"schema":1,"version":version,"source_sha256":source_sha256,"scope":"normalized skill gem source only; not a complete catalog","rows":rows.values().map(|r|json!({"id":r.id,"name":r.name,"kind":r.kind,"category":r.category,"module":r.module.file(),"detail":r.detail,"icon_dds_file":r.icon_dds_file})).collect::<Vec<_>>()});
+    let raw = serde_json::to_vec(&data).map_err(|e| e.to_string())?;
+    if target.exists() {
+        let meta = std::fs::symlink_metadata(target).map_err(|e| e.to_string())?;
+        if !meta.is_file()
+            || meta.len() != raw.len() as u64
+            || std::fs::read(target).map_err(|e| e.to_string())? != raw
+        {
+            return Err("Existing skill projection differs from source receipt.".into());
+        }
+        return Ok(rows.len());
+    }
+    let dir = target
+        .parent()
+        .ok_or("Missing staged projection directory.")?;
+    let tmp = dir.join(format!(".skill-projection-{}.tmp", std::process::id()));
+    let mut f = std::fs::OpenOptions::new()
+        .create_new(true)
+        .write(true)
+        .open(&tmp)
+        .map_err(|e| e.to_string())?;
+    let write = (|| {
+        f.write_all(&raw)?;
+        f.sync_all()?;
+        std::fs::hard_link(&tmp, target)
+    })();
+    let _ = std::fs::remove_file(&tmp);
+    write.map_err(|e| e.to_string())?;
+    Ok(rows.len())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

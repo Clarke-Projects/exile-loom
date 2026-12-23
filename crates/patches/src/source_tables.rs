@@ -167,6 +167,29 @@ fn read_members(
     })
 }
 
+/// Re-open staged source using the exact same receipt; never trust the
+/// existence of a cache file alone.
+pub fn load_staged(
+    staged: &super::client_source::StagedSource,
+) -> Result<VerifiedSourceTables, String> {
+    let dir = staged
+        .archive
+        .parent()
+        .ok_or("Missing source staging directory.")?;
+    let meta = std::fs::symlink_metadata(&staged.archive).map_err(|e| e.to_string())?;
+    if !meta.is_file() || meta.len() != staged.release.bytes {
+        return Err("Source archive changed before normalization.".into());
+    }
+    let path = dir.join("manifest.json");
+    let meta = std::fs::symlink_metadata(&path).map_err(|e| e.to_string())?;
+    if !meta.is_file() || meta.len() > 2 * 1024 * 1024 {
+        return Err("Source manifest changed before normalization.".into());
+    }
+    let raw = std::fs::read(path).map_err(|e| e.to_string())?;
+    let archive = std::fs::read(&staged.archive).map_err(|e| e.to_string())?;
+    read_verified(&staged.release, &raw, &archive)
+}
+
 pub fn read_verified(
     release: &SourceRelease,
     raw_manifest: &[u8],

@@ -1744,3 +1744,7 @@ fn linked_sqlite_version_meets_portable_security_floor() {
 }
 
 pub mod source_skills;
+
+pub mod source_items;
+
+pub mod source_snapshot;

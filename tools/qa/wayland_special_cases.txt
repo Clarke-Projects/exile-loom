@@ -7,3 +7,5 @@ native_passive_perf # tools/passive_perf_gate.sh: PASSIVE_PERF=1 and performance
 official_pull_installs_supported_active_catalog # Anonymous live GGG feed with disposable output
 real_ggg_notes_replay_end_to_end # Anonymous live GGG archive pull, in-memory evidence
 verified_legacy_snapshot_migrates_without_repulled_notes_and_preserves_rollback # Actual prior installed v1 fixture in disposable path
+
+native_live_patch_pull_stages_verified_source_sqlite_modules # Live GGG/mirror source acquisition, disposable native display and data
