@@ -80,7 +80,7 @@ impl Group {
             "hits":self.hits.iter().map(|h|json!({"action":h.action,"damage_types":h.types.iter().map(|(kind,bounds)|json!({"type":kind,"hit_range":bounds})).collect::<Vec<_>>(),"action_rate":h.rate,"minion_count":h.count,"freeze_cold_input":h.freeze_cold_input,"roster_freeze_cold_input_per_second":h.roster_freeze_cold_input_per_second,"condition_scenario":h.scenario.as_ref().and_then(|input|input.preview_target_with_pin(facts,threshold,target,pin).ok()),"condition_references":h.condition_references.iter().map(|r|{let mut v=serde_json::to_value(r).expect("serializable finite hit reference");v["reference_buildup_percent"]=json!(threshold.and_then(|t|r.reference_buildup_percent(t)));v["drenched_reference_buildup_percent"]=json!(threshold.and_then(|t|r.drenched_reference_percent(t)));v}).collect::<Vec<_>>()})).collect::<Vec<_>>(),"notes":self.notes,"action_conditions":self.actions.iter().map(Action::json).collect::<Vec<_>>()})
     }
 }
-#[derive(Clone, Debug, serde::Serialize)]
+#[derive(Clone, Debug)]
 pub struct BreakingPinSource {
     pub source: conditions::scenario::ActiveBreakingPin,
     pub skill_id: String,
@@ -171,7 +171,7 @@ impl Report {
             .transpose()
     }
     pub fn header_json(&self) -> Value {
-        json!({"scope":SCOPE,"player":self.global.player.json(),"minions":self.global.minion.json(),"notes":self.notes,"breaking_pin_sources":self.breaking_pin_sources()})
+        json!({"scope":SCOPE,"player":self.global.player.json(),"minions":self.global.minion.json(),"notes":self.notes,"breaking_pin_sources":self.breaking_pin_sources().iter().map(|s|json!({"source":s.source,"skill_id":s.skill_id,"skill":s.skill,"actor":s.actor,"action":s.action,"provenance":s.provenance})).collect::<Vec<_>>()})
     }
     pub fn json(&self) -> Value {
         let mut r = self.header_json();
