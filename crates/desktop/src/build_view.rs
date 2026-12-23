@@ -1000,7 +1000,13 @@ fn native_overview_character_sheet_evidence() {
             .unwrap_or_else(|| "Not modeled".into())
     ));
     assert!(contains_label(&body, "78"));
-    assert!(contains_label(&body, "0 · calculated"));
+    // The pinned plan has Bones of Ullr with an unknown socket. Its
+    // Armour contribution is a checked zero subtotal, not complete.
+    let actual = calc::defences::evaluate(&model, Default::default()).unwrap();
+    assert_eq!(actual.armour, [0, 0]);
+    assert!(actual.partial);
+    assert!(contains_label(&body, "0 · known subtotal"));
+
     let pills = overview_skill_pills(
         &overview_release(),
         model["gems"]
