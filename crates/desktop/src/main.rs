@@ -2348,6 +2348,8 @@ mod session_tests {
         let active_path = applied.clone();
         let weak = win.downgrade();
         let baseline = pin.clone();
+        let pull_calls = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let observed = pull_calls.clone();
         let panel = crate::patch_view::page_with_pull(
             &win,
             &pin,
@@ -2369,13 +2371,25 @@ mod session_tests {
                     );
                 });
             }),
-            |scope, _| {
-                assert_eq!(scope, patches::current::HistoryScope::All);
+            move |scope, _| {
+                let call = observed.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                assert_eq!(
+                    scope,
+                    if call == 0 {
+                        patches::current::HistoryScope::Current
+                    } else {
+                        patches::current::HistoryScope::All
+                    }
+                );
                 patches::current::HistoryPull {
                     current_pages: 2,
                     current_index_end: true,
-                    legacy_index_end: Some(false),
-                    gaps: vec!["Historical index page 11 is empty.".into()],
+                    legacy_index_end: (call != 0).then_some(false),
+                    gaps: if call == 0 {
+                        vec![]
+                    } else {
+                        vec!["Historical index page 11 is empty.".into()]
+                    },
                     notes: crate::patch_recipe::tests::pulled_fixture(),
                     ..Default::default()
                 }
@@ -2395,6 +2409,17 @@ mod session_tests {
         let pull = button("Pull patch notes");
         let apply = button("Apply");
         assert!(!apply.is_sensitive());
+        let full = find(&panel.clone().upcast(), |w| {
+            w.downcast_ref::<gtk::CheckButton>()
+                .is_some_and(|c| c.label().as_deref() == Some("Include full Early Access history"))
+        })
+        .unwrap()
+        .downcast::<gtk::CheckButton>()
+        .unwrap();
+        assert!(
+            !full.is_active(),
+            "First pull prioritizes latest official data"
+        );
         pull.emit_clicked();
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
         let await_until = |f: &dyn Fn() -> bool| {
@@ -2412,6 +2437,14 @@ mod session_tests {
             .is_some()
         };
         let widget = panel.clone().upcast();
+        assert!(shown(&widget, "Latest verified current-feed note:"));
+        assert_eq!(pull_calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+        assert!(shown(&widget, "Ready to apply (not yet applied)"));
+        full.set_active(true); // explicitly test optional full-history archive path
+        pull.emit_clicked();
+        await_until(&|| apply.is_sensitive());
+        assert_eq!(pull_calls.load(std::sync::atomic::Ordering::SeqCst), 2);
+        assert!(shown(&widget, "Historical coverage has a gap"));
         assert!(shown(&widget, "Ready to apply (not yet applied)"));
         assert!(shown(&widget, "Crimson Leather → Sanguar Thread"));
         assert!(!shown(&widget, "Applied changes"));

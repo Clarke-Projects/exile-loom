@@ -758,7 +758,7 @@ impl PatchUpdate {
         let inner = vertical(8);
         let full = gtk::CheckButton::with_label("Include full Early Access history");
         inner.append(&full);
-        inner.append(&note_label("Your first pull includes Early Access by default and can take a few minutes. Later pulls can check just the current official feed."));
+        inner.append(&note_label("Pull checks the current official feed by default, even on a fresh profile. Select full Early Access history only when you want to populate that archive; it can take a few minutes."));
         let report = editor();
         report.set_editable(false);
         report.update_property(&[gtk::accessible::Property::Label("Patch pull coverage")]);
@@ -812,7 +812,7 @@ impl PatchUpdate {
                 .entries()
                 .any(|(_, e)| e.note.source() == SourceTopic::LegacyForum(3594952))
         };
-        full.set_active(!db.read().is_ok_and(has_early));
+        full.set_active(false);
         let stop = Arc::new(AtomicBool::new(false));
         {
             let (stop, status) = (stop.clone(), status.downgrade());
@@ -940,6 +940,8 @@ impl PatchUpdate {
                         }
                         t.buffer().set_text(&report_text);
                         let count = report.notes.len();
+                        let verified_current=report.verified_current();
+                        let latest_current=report.notes.iter().filter(|row| matches!(row.note.source(), SourceTopic::PoE2Community { comment: None, .. })).max_by(|a,b|a.published_at.cmp(&b.published_at)).map(|row|row.title.clone());
                         let historical_gap = report.legacy_index_end == Some(false);
                         let result = if count == 0 { Ok(Vec::new()) } else { db.stage_pull(report.notes) };
                         match result {
@@ -952,6 +954,10 @@ impl PatchUpdate {
                                 let mut summary = format!(
                                     "{count} official notes pulled: {newly_staged} archived, {duplicates} already present, {conflicts} conflicts."
                                 );
+                                if let Some(title)=latest_current.as_ref(){
+                                    if verified_current{summary.push_str(&format!(" Latest verified current-feed note: {title}."));}
+                                    else{summary.push_str(&format!(" Newest fetched current-feed note: {title}; current coverage is incomplete."));}
+                                }
                                 if historical_gap { summary.push_str(" Historical coverage has a gap; see details."); }
                                 match prepared {
                                     Ok(_) if active_at_open => {
