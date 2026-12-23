@@ -1,0 +1,70 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- SYNTHETIC format fixture — NOT a captured real build.
+     Built from the tagged PoB 2 v0.26.0 serializer field names that
+     crates/imports/src/pob.rs accepts. See fixtures/README.md for
+     provenance and the SHA-256 pin. -->
+<PathOfBuilding2>
+  <Build title="Synthetic Fixture Build" level="92" className="Druid" ascendClassName="Oracle" targetVersion="1_0">
+    <PlayerStat stat="FullDPS" value="1234567"/>
+  </Build>
+  <Items activeItemSet="2" weaponSet="1">
+    <Item id="3" variant="1" variantAlt2="0">
+Rarity: NORMAL
+Synthetic &quot;Wand&quot; of Testing
+Bone Wand
+10% increased Spell Damage
+<ModRange id="0" range="0.25"/>
+    </Item>
+    <Item id="9">
+Rarity: UNIQUE
+Synthetic Focus
+Clouded Focus
+nil
+<ModRange id="1" range="nil"/>
+    </Item>
+    <ItemSet id="2" title="Mapping" weaponSet="1">
+      <Slot name="Weapon 1" itemId="3" active="true"/>
+      <RuneSlot slotName="Weapon 1 Rune 1" runeName="Spinwwin Rune"/>
+    </ItemSet>
+    <ItemSet id="1" title="Bossing" weaponSet="2">
+      <Slot name="Weapon 1 Swap" itemId="9" note="Swap &lt;exact&gt;"/>
+    </ItemSet>
+    <Slot name="Weapon 2" itemId="9"/>
+  </Items>
+  <Skills activeSkillSet="7">
+    <SkillSet id="7" title="Primary">
+      <Skill label="Brambles" slot="a1" source="Skills" enabled="true" removed="false" set1="true" set2="false">
+        <Gem gemId="Metadata/Items/Gem/SkillGemBrambles" nameSpec="Brambles" level="nil" quality="nil" enabled="true" corrupted="false"/>
+        <Gem gemId="Metadata/Items/Gem/SupportGemFewel" nameSpec="Fewel's Spikes" level="20" quality="18" enabled="true" corruptLevel="0" count="1"/>
+      </Skill>
+      <Skill label="Second Set Only" set2="true">
+        <Gem skillId="unmapped_skill" nameSpec="Unknown" level="nil"/>
+      </Skill>
+    </SkillSet>
+    <SkillSet id="6" title="Alternative">
+      <Skill label="Alternate" set2="true" set3="true">
+        <Gem gemId="Metadata/Items/Gem/SupportGemZenithTwo" nameSpec="Zenith II" level="1"/>
+      </Skill>
+    </SkillSet>
+  </Skills>
+  <Tree activeSpec="2">
+    <Spec title="Leveling" treeVersion="1_0" classInternalId="Druid" nodes="" masteryEffects="nil"/>
+    <Spec title="Endgame" treeVersion="1_0" classInternalId="Druid" ascendancyInternalId="Oracle" nodes="49363,18348,777777">
+      <WeaponSet1 nodes="49363"/>
+      <WeaponSet2 nodes="777777"/>
+      <Sockets>
+        <Socket nodeId="49363" itemId="3"/>
+        <Socket nodeId="777777" itemId="9"/>
+      </Sockets>
+      <Notes>
+        <Note nodeId="49363" text="Attribute fallback"/>
+        <Note nodeId="18348">Elemental &#x26; chaos&#10;second line</Note>
+      </Notes>
+      <Overrides>
+        <VariantOverride nodeId="49363" effectId="60556"/>
+      </Overrides>
+    </Spec>
+  </Tree>
+  <Notes><![CDATA[Synthetic fixture - literal <not-a-tag> stays text]]></Notes>
+  <Import importLink="https://invalid.example/never-fetched"/>
+</PathOfBuilding2>
