@@ -1297,3 +1297,5 @@ mod tests {
         );
     }
 }
+
+pub mod unique_templates;

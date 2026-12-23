@@ -10,7 +10,7 @@ use std::path::Path;
 
 /// Change this when the on-disk projection contract changes; raw source
 /// archives remain immutable across normalizer upgrades.
-pub const ADAPTER_DIRECTORY: &str = "native-catalog-projection-v4";
+pub const ADAPTER_DIRECTORY: &str = "native-catalog-projection-v5";
 
 fn item_kind(module: Module) -> Result<&'static str, Box<dyn std::error::Error>> {
     Ok(match module {
@@ -168,7 +168,20 @@ pub fn stage_modules(
     {
         return Err("Missing exact normalized source receipt.".into());
     }
-    let identity = json!({"schema":"normalized-source-candidate-v1","version":version,"source_sha256":source_sha,"gem_rows":gems.len(),"item_rows":items.rows.len(),"base_pool_links":items.base_pool.len(),"pool_members":items.pool_members.len(),"unique_identities":items.unique_identities,"activation_ready":false,"remaining":["verified passive graph and class overrides","exact unique modifier templates","compatible versioned calculation data"]});
+    let unique_rows = items
+        .rows
+        .values()
+        .filter(|r| r.module == Module::Uniques && r.detail["currentTemplate"].is_object())
+        .count();
+    let unique_sources = items
+        .rows
+        .values()
+        .filter_map(|r| r.detail["referenceSourceSha256"].as_str())
+        .collect::<std::collections::BTreeSet<_>>();
+    if unique_sources.len() > 1 {
+        return Err("Candidate combines inconsistent current unique reference revisions.".into());
+    }
+    let identity = json!({"schema":"normalized-source-candidate-v1","version":version,"source_sha256":source_sha,"gem_rows":gems.len(),"item_rows":items.rows.len(),"base_pool_links":items.base_pool.len(),"pool_members":items.pool_members.len(),"unique_identities":items.unique_identities,"unique_reference_templates":unique_rows,"unique_reference_sha256":unique_sources.iter().next(),"activation_ready":false,"remaining":["verified official tree composition","current engine compatibility","unresolved unique identities and exact roll semantics"]});
     if target.exists() {
         let meta = std::fs::read(target.join("source-candidate.json"))?;
         let r: Value = serde_json::from_slice(&meta)?;

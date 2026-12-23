@@ -905,6 +905,7 @@ dependencies = [
 name = "patches"
 version = "0.3.1"
 dependencies = [
+ "base64",
  "flate2",
  "html5ever",
  "rusqlite",

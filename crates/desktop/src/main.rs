@@ -2381,13 +2381,21 @@ mod session_tests {
             );
         };
         println!("LIVE SOURCE UI: {status}");
-        let dir = patches::client_source::source_directory(
+        let revisions = patches::client_source::source_directory(
             &data.join("demon-magus/patch-source-data"),
             &release,
         )
         .unwrap()
-        .join(catalog::source_snapshot::ADAPTER_DIRECTORY)
-        .join("normalized-modules");
+        .join(catalog::source_snapshot::ADAPTER_DIRECTORY);
+        let candidates = std::fs::read_dir(&revisions)
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .filter(|e| e.file_type().is_ok_and(|t| t.is_dir()))
+            .collect::<Vec<_>>();
+        let [candidate] = candidates.as_slice() else {
+            panic!("Exactly one immutable derived candidate expected")
+        };
+        let dir = candidate.path().join("normalized-modules");
         let receipt: serde_json::Value =
             serde_json::from_slice(&std::fs::read(dir.join("source-candidate.json")).unwrap())
                 .unwrap();
@@ -2405,6 +2413,12 @@ mod session_tests {
             assert_eq!(receipt["identity"]["gem_rows"], 1494);
             assert_eq!(receipt["identity"]["item_rows"], 23330);
             assert_eq!(receipt["identity"]["base_pool_links"], 2143);
+            assert!(
+                receipt["identity"]["unique_reference_templates"]
+                    .as_u64()
+                    .unwrap()
+                    >= 512
+            );
             assert_eq!(graph["graph"]["nodes"].as_object().unwrap().len(), 5631);
             assert_eq!(
                 graph["graph"]["ascendancy_overrides"]

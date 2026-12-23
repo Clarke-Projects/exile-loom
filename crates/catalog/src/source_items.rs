@@ -248,7 +248,7 @@ pub fn normalize(i: Inputs<'_>) -> Result<SourceItems, String> {
             .filter(|n| !n.is_empty())
             .unwrap_or(class);
         let row_id = format!("unique:{id}");
-        let d = json!({"sourceId":u["id"],"visualId":u["visual_identity"]["id"],"sourceDetails":info,"templates":[],"modifierTemplateState":"unverified in this source; unique modifiers require an exact current source"});
+        let d = json!({"sourceId":u["id"],"visualId":u["visual_identity"]["id"],"sourceDetails":info,"sourceUniqueTemplateSchema":1,"templates":[],"modifierTemplateState":"unverified in this source; unique modifiers require an exact current source"});
         if out
             .rows
             .insert(
@@ -276,6 +276,146 @@ pub fn normalize(i: Inputs<'_>) -> Result<SourceItems, String> {
     Ok(out)
 }
 
+/// Correlate independently acquired current unique display cards with the
+/// exact game identity inventory. A broad source unique class is narrowed
+/// only by a matching current base name and the exact supported class family.
+fn compatible_unique_class(unique: &str, base: &str) -> bool {
+    unique == base
+        || matches!(
+            (unique, base),
+            ("Sword", "One Hand Sword" | "Two Hand Sword")
+                | ("Mace", "One Hand Mace" | "Two Hand Mace")
+                | ("Axe", "One Hand Axe" | "Two Hand Axe")
+                | ("Flask", "LifeFlask" | "ManaFlask")
+                | ("Charm", "UtilityFlask")
+                | ("Focii", "Focus")
+                | (
+                    "Shield",
+                    "TowerShield" | "Buckler" | "Targe" | "CrestShield"
+                )
+        )
+}
+
+pub fn apply_unique_references(
+    items: &mut SourceItems,
+    cards: &Value,
+    reference_sha: &str,
+) -> Result<Value, String> {
+    if reference_sha.len() != 64
+        || !reference_sha
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+    {
+        return Err("Missing unique reference document identity.".into());
+    }
+    let cards = cards.as_array().ok_or("Malformed current unique cards.")?;
+    let mut matches = BTreeMap::new();
+    let mut ignored = vec![];
+    for card in cards {
+        let name = text(&card["name"], "reference unique name")?;
+        let base = text(&card["base"], "reference base name")?;
+        let source = text(&card["source"], "reference source")?;
+        if !source.starts_with("https://poe2db.tw/us/")
+            || !card["explicit"].is_array()
+            || !card["implicit"].is_array()
+        {
+            return Err("Invalid current unique source template.".into());
+        }
+        let mut candidates = items
+            .rows
+            .values()
+            .filter(|r| r.module == Module::Uniques && r.name == name)
+            .collect::<Vec<_>>();
+        if candidates.len() > 1 {
+            candidates.retain(|r| {
+                card["visual"]
+                    .as_str()
+                    .zip(r.icon_dds_file.as_deref())
+                    .is_some_and(|(a, b)| a.eq_ignore_ascii_case(b))
+            });
+        }
+        let [unique] = candidates.as_slice() else {
+            ignored.push(name.to_owned());
+            continue;
+        };
+        let class = unique.detail["sourceDetails"]["item_class"]
+            .as_str()
+            .ok_or("Missing source unique item class.")?;
+        let bases = items
+            .rows
+            .values()
+            .filter(|r| {
+                r.module == Module::Bases
+                    && r.name == base
+                    && compatible_unique_class(
+                        class,
+                        r.detail["sourceClass"].as_str().unwrap_or(""),
+                    )
+            })
+            .collect::<Vec<_>>();
+        if bases.is_empty() {
+            ignored.push(name.to_owned());
+            continue;
+        }
+        let base_id = if let [one] = bases.as_slice() {
+            Some(one.id.clone())
+        } else {
+            None
+        };
+        let category = if let [one] = bases.as_slice() {
+            Some(one.category.clone())
+        } else {
+            None
+        };
+        let mut lines = card["implicit"].as_array().unwrap().clone();
+        lines.extend(card["explicit"].as_array().unwrap().iter().cloned());
+        if lines.is_empty()
+            || lines
+                .iter()
+                .any(|l| !l.as_str().is_some_and(|s| !s.trim().is_empty()))
+        {
+            return Err("Malformed unique reference modifier lines.".into());
+        }
+        let current = json!({"base":base,"variant":1,"implicit":card["implicit"],"explicit":card["explicit"],"overridesBaseImplicit":card["implicit"].as_array().is_some_and(|v|!v.is_empty()),"source":source,"sourceBaseId":base_id,"referenceAvailability":card["availability"]});
+        let template = json!({"base":base,"lines":lines,"source":source});
+        let visual = card["visual"]
+            .as_str()
+            .zip(unique.icon_dds_file.as_deref())
+            .is_some_and(|(a, b)| a.eq_ignore_ascii_case(b));
+        if matches
+            .insert(unique.id.clone(), (current, template, category, visual))
+            .is_some()
+        {
+            return Err("Duplicate unique reference identity.".into());
+        }
+    }
+    let mut exact_bases = 0;
+    for (id, (current, template, category, visual)) in &matches {
+        let r = items
+            .rows
+            .get_mut(id)
+            .ok_or("Missing correlated unique identity.")?;
+        r.detail["currentTemplate"] = current.clone();
+        r.detail["templates"] = json!([template]);
+        r.detail["referenceSourceSha256"] = json!(reference_sha);
+        r.detail["referenceVisualMatches"] = json!(visual);
+        r.detail["modifierTemplateState"] =
+            json!("current external reference; modifier rolls are not inferred");
+        if let Some(category) = category {
+            r.category = category.clone();
+            exact_bases += 1;
+        }
+    }
+    let unresolved = items
+        .rows
+        .values()
+        .filter(|r| r.module == Module::Uniques && !matches.contains_key(&r.id))
+        .map(|r| json!({"id":r.id,"name":r.name}))
+        .collect::<Vec<_>>();
+    Ok(
+        json!({"reference_sha256":reference_sha,"cards":cards.len(),"matched_templates":matches.len(),"exact_base_identities":exact_bases,"unresolved_unique_identities":unresolved,"unmatched_cards":ignored}),
+    )
+}
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -298,7 +438,7 @@ mod tests {
         // The extra verified source table was captured from the same
         // manifest, not from stale PoB unique templates.
         let d = load("unique_details.min.json");
-        let o = normalize(Inputs {
+        let mut o = normalize(Inputs {
             bases: &b,
             classes: &c,
             gems: &g,
@@ -313,6 +453,22 @@ mod tests {
         assert_eq!(amulet.name, "Enriched Crimson Amulet");
         assert_eq!(o.pool_members.len(), 104641);
         assert!(o.rows["unique:493"].detail["currentTemplate"].is_null());
+        if let Some(path) = std::env::var_os("EXILE_VERIFIED_UNIQUE_CARDS") {
+            let cards = serde_json::from_slice::<Value>(&std::fs::read(path).unwrap()).unwrap();
+            let coverage = apply_unique_references(&mut o, &cards, &"a".repeat(64)).unwrap();
+            println!("Current unique templates: {coverage}");
+            assert!(coverage["matched_templates"].as_u64().unwrap() > 485);
+            let bite = o.rows.values().find(|r| r.name == "Winter's Bite").unwrap();
+            assert!(
+                bite.detail["currentTemplate"]["explicit"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|v| v.as_str().unwrap().contains("no more than once per enemy"))
+            );
+            assert!(o.rows["unique:517"].detail["currentTemplate"]["sourceBaseId"].is_string());
+        }
+
         println!(
             "{} projected rows, {} exact base-pool links, {} unique identities; unique modifiers separately unresolved",
             o.rows.len(),

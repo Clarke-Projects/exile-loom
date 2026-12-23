@@ -128,6 +128,9 @@ pub struct StagedSource {
     pub normalized_nodes: Option<usize>,
     pub official_tree_nodes: Option<usize>,
     pub official_tree_error: Option<String>,
+    pub unique_templates: Option<usize>,
+    pub unique_base_identities: Option<usize>,
+    pub unique_reference_error: Option<String>,
 }
 
 /// User-triggered Pull acquires the exact package independently of installed
@@ -184,6 +187,9 @@ pub fn discover_and_stage() -> Result<StagedSource, String> {
         normalized_nodes: None,
         official_tree_nodes: None,
         official_tree_error: None,
+        unique_templates: None,
+        unique_base_identities: None,
+        unique_reference_error: None,
     })
 }
 

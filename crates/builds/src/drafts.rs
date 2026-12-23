@@ -82,6 +82,14 @@ impl<'a> Catalog<'a> {
             let base = d["currentTemplate"]["base"]
                 .as_str()
                 .or_else(|| Self::single_unique_template(&d).and_then(|t| t["base"].as_str()))?;
+            if d.get("sourceUniqueTemplateSchema").is_some() {
+                let base_id = d["currentTemplate"]["sourceBaseId"].as_str()?;
+                let row = self.entry(Module::Bases, base_id)?;
+                if row.name != base || row.category != item.category {
+                    return None;
+                }
+                return Some((item, row, ItemKind::Unique));
+            }
             let base = catalog::named(self.root, Module::Bases, base).ok()?;
             let [base] = base.as_slice() else { return None };
             return Some((item, base.clone(), ItemKind::Unique));

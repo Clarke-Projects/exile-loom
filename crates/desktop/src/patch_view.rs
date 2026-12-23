@@ -888,6 +888,11 @@ impl PatchUpdate {
                         let report = source(scope, stop.clone());
                         let preparatory = if stop.load(Ordering::Relaxed) || !report.verified_current() {
                             Err("The current official feed could not be verified.".to_owned())
+                        } else if let Some(live) = &report.client_source {
+                            match live {
+                                Ok(s) => Err(format!("Current source {} is staged; full activation requires the verified current engine contract and any unresolved catalog coverage. The older 1.0.0c note recipe is not applicable.",s.release.version)),
+                                Err(e) => Err(format!("Current source acquisition incomplete: {e}")),
+                            }
                         } else {
                             let current = report.notes.iter().filter(|row| matches!(
                                 row.note.source(), SourceTopic::PoE2Community { comment: None, .. }
@@ -942,7 +947,7 @@ impl PatchUpdate {
                         t.buffer().set_text(&report_text);
                         let count = report.notes.len();
                         let client_source = report.client_source.as_ref().map(|source| match source {
-                            Ok(staged) => format!(" GGG live client {}: verified source archive staged ({} bytes, {} individually verified files, {} normalization tables; {} exact gem rows and {} item/modifier rows staged in native SQLite modules; {} physical passives normalized). Official planner tree: {}. Catalog and calculation migration must complete before applying that version.", staged.release.version, staged.release.bytes, staged.verified_members, staged.verified_tables, staged.normalized_gems.map_or_else(||"not yet".into(),|n|n.to_string()), staged.normalized_items.map_or_else(||"not yet".into(),|n|n.to_string()), staged.normalized_nodes.map_or_else(||"not yet".into(),|n|n.to_string()), staged.official_tree_nodes.map_or_else(||staged.official_tree_error.clone().unwrap_or_else(||"not yet".into()),|n|format!("{n} exact nodes with class variants"))),
+                            Ok(staged) => format!(" GGG live client {}: verified source archive staged ({} bytes, {} individually verified files, {} normalization tables; {} exact gem rows and {} item/modifier rows staged in native SQLite modules; {} physical passives normalized). Official planner tree: {}. Unique references: {}. Catalog and calculation migration must complete before applying that version.", staged.release.version, staged.release.bytes, staged.verified_members, staged.verified_tables, staged.normalized_gems.map_or_else(||"not yet".into(),|n|n.to_string()), staged.normalized_items.map_or_else(||"not yet".into(),|n|n.to_string()), staged.normalized_nodes.map_or_else(||"not yet".into(),|n|n.to_string()), staged.official_tree_nodes.map_or_else(||staged.official_tree_error.clone().unwrap_or_else(||"not yet".into()),|n|format!("{n} exact nodes with class variants")), staged.unique_templates.map_or_else(||staged.unique_reference_error.clone().unwrap_or_else(||"not yet".into()),|n|format!("{n} current reference templates, {} exact base identities",staged.unique_base_identities.unwrap_or(0)))),
                             Err(err) => format!(" Versioned game-data source unavailable: {err}"),
                         });
                         let verified_current=report.verified_current();
@@ -1092,11 +1097,37 @@ pub fn page(
                             &verified.tables["skill_gems.min.json"],
                             &verified.tables["skills.min.json"],
                         )?;
-                        let dir = source
+                        let archive_dir = source
                             .archive
                             .parent()
-                            .ok_or("Missing staged game-data directory.")?
-                            .join(catalog::source_snapshot::ADAPTER_DIRECTORY);
+                            .ok_or("Missing staged game-data directory.")?;
+                        let mut counts = std::collections::BTreeMap::<String, usize>::new();
+                        for r in verified.tables["uniques.min.json"]
+                            .as_object()
+                            .ok_or("Missing source unique identities.")?
+                            .values()
+                            .filter(|r| r["is_alternate_art"] != true)
+                        {
+                            if let Some(name) = r["name"].as_str() {
+                                *counts.entry(name.into()).or_default() += 1;
+                            }
+                        }
+                        let variants = counts
+                            .into_iter()
+                            .filter(|(_, count)| *count > 1)
+                            .map(|(name, _)| name)
+                            .collect();
+                        let references = patches::discovery::unique_templates::fetch_and_stage(
+                            archive_dir,
+                            &variants,
+                        );
+                        let revision = references.as_ref().map_or_else(
+                            |_| "unique-reference-unavailable".into(),
+                            |r| format!("unique-{}", r.sha256),
+                        );
+                        let dir = archive_dir
+                            .join(catalog::source_snapshot::ADAPTER_DIRECTORY)
+                            .join(revision);
                         std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
                         source.normalized_gems = Some(catalog::source_skills::stage_projection(
                             &dir.join("normalized-skill-rows.json"),
@@ -1110,7 +1141,7 @@ pub fn page(
                                 .get(name)
                                 .ok_or("Required source normalization table is absent.")
                         };
-                        let items =
+                        let mut items =
                             catalog::source_items::normalize(catalog::source_items::Inputs {
                                 bases: table("base_items.min.json")?,
                                 classes: table("item_classes.min.json")?,
@@ -1121,6 +1152,22 @@ pub fn page(
                                 uniques: table("uniques.min.json")?,
                                 unique_details: table("unique_details.min.json")?,
                             })?;
+                        match references {
+                            Ok(references) => {
+                                let coverage = catalog::source_items::apply_unique_references(
+                                    &mut items,
+                                    &references.cards,
+                                    &references.sha256,
+                                )?;
+                                source.unique_templates = coverage["matched_templates"]
+                                    .as_u64()
+                                    .and_then(|n| usize::try_from(n).ok());
+                                source.unique_base_identities = coverage["exact_base_identities"]
+                                    .as_u64()
+                                    .and_then(|n| usize::try_from(n).ok());
+                            }
+                            Err(e) => source.unique_reference_error = Some(e),
+                        }
                         catalog::source_snapshot::stage_modules(
                             &dir.join("normalized-modules"),
                             &source.release.version,
@@ -1148,7 +1195,7 @@ pub fn page(
                         let official_result = (|| -> Result<usize, String> {
                             let official = patches::official_tree::discover_and_stage(
                                 &source.release.version,
-                                dir.parent().ok_or("Missing source archive directory.")?,
+                                archive_dir,
                             )?;
                             let receipt = catalog::source_tree::stage_official(
                                 &dir.join("official-native-tree"),
