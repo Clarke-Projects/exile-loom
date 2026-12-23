@@ -2337,7 +2337,8 @@ mod session_tests {
         assert!(data.starts_with(std::env::temp_dir()));
         let archive = patches::store::path().unwrap();
         assert!(!archive.exists());
-        let version = patches::client_source::official_version().unwrap();
+        let release = patches::client_source::discover().unwrap();
+        let version = release.version.clone();
         let app = gtk::Application::builder()
             .application_id("io.github.demonmagus.LivePatchSourceQA")
             .flags(gtk::gio::ApplicationFlags::NON_UNIQUE)
@@ -2380,11 +2381,13 @@ mod session_tests {
             );
         };
         println!("LIVE SOURCE UI: {status}");
-        let dir = data
-            .join("demon-magus/patch-source-data")
-            .join(&version)
-            .join(catalog::source_snapshot::ADAPTER_DIRECTORY)
-            .join("normalized-modules");
+        let dir = patches::client_source::source_directory(
+            &data.join("demon-magus/patch-source-data"),
+            &release,
+        )
+        .unwrap()
+        .join(catalog::source_snapshot::ADAPTER_DIRECTORY)
+        .join("normalized-modules");
         let receipt: serde_json::Value =
             serde_json::from_slice(&std::fs::read(dir.join("source-candidate.json")).unwrap())
                 .unwrap();

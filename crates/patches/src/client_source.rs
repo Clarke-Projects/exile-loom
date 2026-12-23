@@ -199,6 +199,25 @@ pub fn discover() -> Result<SourceRelease, String> {
     manifest(&version, &raw)
 }
 
+/// A provider may correct its export without changing the GGG client
+/// version. Bind cached source, derived outputs and future activation receipts
+/// to the full archive AND manifest content identities, never version alone.
+pub fn source_directory(root: &Path, release: &SourceRelease) -> Result<PathBuf, String> {
+    let v = version_from_url(&format!("{CDN_ROOT}{}/", release.version))?;
+    let hex = |s: &str| {
+        s.len() == 64
+            && s.bytes()
+                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+    };
+    if !hex(&release.sha256) || !hex(&release.manifest_sha256) {
+        return Err("Invalid source revision digest.".into());
+    }
+    Ok(root
+        .join(v)
+        .join(&release.sha256)
+        .join(&release.manifest_sha256))
+}
+
 /// Stage a verified immutable archive, never overwrite active catalog data.
 /// An existing file is validated against the receipt before reuse.
 pub fn stage(release: &SourceRelease, root: &Path) -> Result<PathBuf, String> {
@@ -207,7 +226,7 @@ pub fn stage(release: &SourceRelease, root: &Path) -> Result<PathBuf, String> {
     if release.archive != expected_archive || !(1..=MAX_ARCHIVE).contains(&release.bytes) {
         return Err("Invalid versioned source receipt.".into());
     }
-    let dir = root.join(&safe_version);
+    let dir = source_directory(root, release)?;
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     let file = dir.join(&expected_archive);
     let valid = |bytes: &[u8]| {
@@ -293,6 +312,31 @@ pub fn stage(release: &SourceRelease, root: &Path) -> Result<PathBuf, String> {
 mod tests {
     use super::*;
     use serde_json::json;
+    #[test]
+    fn corrected_same_version_provider_export_never_overwrites_prior_source() {
+        let path = Path::new("/tmp/eloom-source-revisions");
+        let p = SourceRelease {
+            version: "1.0.1.1".into(),
+            archive: "poe2-1.0.1.1.zip".into(),
+            bytes: 123,
+            sha256: "a".repeat(64),
+            manifest_sha256: "b".repeat(64),
+        };
+        let mut newer = p.clone();
+        newer.sha256 = "c".repeat(64);
+        newer.manifest_sha256 = "d".repeat(64);
+        assert_ne!(
+            source_directory(path, &p).unwrap(),
+            source_directory(path, &newer).unwrap()
+        );
+        newer.sha256 = p.sha256.clone();
+        assert_ne!(
+            source_directory(path, &p).unwrap(),
+            source_directory(path, &newer).unwrap()
+        );
+        newer.manifest_sha256 = "../malicious".into();
+        assert!(source_directory(path, &newer).is_err());
+    }
     #[test]
     fn exact_official_version_framing_and_host() {
         let frame = |url: &str| {
