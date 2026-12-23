@@ -5,7 +5,7 @@ export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-target}"
 out="${1:?pass an output directory}"
 mkdir -p "$out"; out="$(cd "$out" && pwd)"
 cd "$(dirname "$0")/.."
-cargo build --locked --offline -p desktop > "$out/build.log" 2>&1 || { cat "$out/build.log"; exit 1; }
+cargo build --locked --offline -p desktop -p demon-planner-mcp > "$out/build.log" 2>&1 || { cat "$out/build.log"; exit 1; }
 T="$(mktemp -d)"
 cleanup() {
     local rc=$? doc="$T/run/doc"
@@ -146,6 +146,15 @@ for t in \
   native_review_build_overlay_applies_only_after_review_and_can_remove_it; do
     env GDK_DISABLE=vulkan cargo test --locked --offline -p desktop "$t" -- --ignored > "$1/$t.log" 2>&1 || exit 22
     grep -q "1 passed" "$1/$t.log" || exit 22
+done
+# Patch tests require distinct empty archives/configurations. Keep the same
+# private compositor but a fresh disposable XDG profile and process per test.
+for t in native_patch_update_is_inline_and_installs_active_catalog native_patch_selection_rolls_back_and_reactivates_without_rewrite native_options_mcp_switch_and_probe; do
+    case_root=$(mktemp -d "$XDG_RUNTIME_DIR/patch-case.XXXXXX")
+    mkdir -p "$case_root/data" "$case_root/config" "$case_root/cache" "$case_root/state"
+    env GDK_DISABLE=vulkan XDG_DATA_HOME="$case_root/data" XDG_CONFIG_HOME="$case_root/config" XDG_CACHE_HOME="$case_root/cache" XDG_STATE_HOME="$case_root/state" \
+      cargo test --locked --offline -p desktop "$t" -- --ignored --test-threads=1 > "$1/$t.log" 2>&1 || exit 37
+    grep -q "1 passed; 0 failed" "$1/$t.log" || exit 37
 done
 for scale in 1 2; do
     env GDK_DISABLE=vulkan GDK_SCALE="$scale" cargo test --locked --offline -p desktop native_skill_socket_badges_stay_round -- --ignored > "$1/socket-geometry-$scale.log" 2>&1 || exit 11
