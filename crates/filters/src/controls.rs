@@ -100,6 +100,32 @@ pub enum Edit<T> {
     Apply(T),
     Remove,
 }
+/// Numbered PoE2 alert sounds verified by the pinned filter exports.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct AlertSound {
+    pub id: u8,
+    pub volume: u16,
+}
+impl AlertSound {
+    pub fn new(id: u8, volume: u16) -> Result<Self, Error> {
+        if !(1..=6).contains(&id) || volume > 300 {
+            return Err(Error::Range);
+        }
+        Ok(Self { id, volume })
+    }
+    pub fn parse(args: &[&str]) -> Result<Self, Error> {
+        let [id, volume] = args else {
+            return Err(Error::Range);
+        };
+        Self::new(
+            id.parse().map_err(|_| Error::Range)?,
+            volume.parse().map_err(|_| Error::Range)?,
+        )
+    }
+    pub fn value(self) -> String {
+        format!("{} {}", self.id, self.volume)
+    }
+}
 #[derive(Clone, Copy, Default, Debug, Eq, PartialEq)]
 pub struct Style {
     pub beam: Edit<(Color, bool)>,
@@ -108,6 +134,9 @@ pub struct Style {
     pub border: Edit<[u8; 4]>,
     pub text: Edit<[u8; 4]>,
     pub background: Edit<[u8; 4]>,
+    pub alert: Edit<AlertSound>,
+    /// Suppress the ordinary drop sound; remove restores prior/engine behavior.
+    pub silence_drop: Edit<()>,
 }
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum Error {
@@ -152,7 +181,15 @@ fn replacement(edit: &Style) -> Result<Vec<(&'static str, Edit<String>)>, Error>
     if matches!(edit.font,Edit::Apply(v) if !(18..=45).contains(&v)) {
         return Err(Error::Range);
     }
+    if let Edit::Apply(alert) = edit.alert {
+        AlertSound::new(alert.id, alert.volume)?;
+    }
     Ok(vec![
+        ("PlayAlertSound", map(edit.alert, AlertSound::value)),
+        (
+            "DisableDropSound",
+            map(edit.silence_drop, |_| "True".to_owned()),
+        ),
         (
             "PlayEffect",
             map(edit.beam, |(c, t)| {
@@ -185,6 +222,24 @@ pub fn edit_style(d: &Document, rule_line: usize, changes: Style) -> Result<Stri
         .iter()
         .find(|r| r.line == rule_line)
         .ok_or(Error::UnknownRule)?;
+    if matches!(changes.alert, Edit::Apply(_))
+        && rule.directives.iter().any(|d| {
+            matches!(
+                d.name.as_str(),
+                "PlayAlertSoundPositional" | "CustomAlertSound" | "CustomAlertSoundOptional"
+            )
+        })
+    {
+        return Err(Error::Rejected("Rule has a positional/custom alert. Edit that directive manually before setting a numbered alert.".into()));
+    }
+    if matches!(changes.silence_drop, Edit::Apply(()))
+        && rule.directives.iter().any(|d| d.name == "EnableDropSound")
+    {
+        return Err(Error::Rejected(
+            "Rule has EnableDropSound; resolve that directive before suppressing drop sound."
+                .into(),
+        ));
+    }
     let raw: Vec<&str> = d.as_text().split_inclusive('\n').collect();
     let mut rewritten = std::collections::BTreeMap::new();
     let mut inserts = Vec::new();
@@ -846,6 +901,22 @@ pub fn set_style_directive(
     };
     let mut style = Style::default();
     match name {
+        "PlayAlertSound" => {
+            style.alert = if value.is_none() {
+                Edit::Remove
+            } else {
+                Edit::Apply(AlertSound::parse(&args)?)
+            }
+        }
+        "DisableDropSound" => {
+            style.silence_drop = if value.is_none() {
+                Edit::Remove
+            } else if args.as_slice() == ["True"] {
+                Edit::Apply(())
+            } else {
+                return Err(Error::Range);
+            }
+        }
         "SetFontSize" => {
             style.font = if value.is_none() {
                 Edit::Remove
@@ -1000,6 +1071,64 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(preview(&d, &miss), Decision::NoMatch);
+    }
+
+    #[test]
+    fn typed_audio_edit_preserves_source_and_refuses_conflicts() {
+        let source = "\u{feff}Show\r\n    PlayAlertSound 2 100 # keep note\r\n    Continue\r\nHide\r\n    CustomAlertSound \"My sound.wav\"\r\n";
+        let edited = edit_style(
+            &Document::parse(source),
+            1,
+            Style {
+                alert: Edit::Apply(AlertSound::new(6, 222).unwrap()),
+                silence_drop: Edit::Apply(()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            edited,
+            source
+                .replace("2 100 # keep note", "6 222 # keep note")
+                .replace("    Continue", "    DisableDropSound True\r\n    Continue")
+        );
+        let removed = remove_directive(&edited, 1, "PlayAlertSound").unwrap();
+        assert!(removed.contains("    # keep note\r\n"));
+        assert!(removed.contains("CustomAlertSound \"My sound.wav\""));
+        for bad in [
+            "0 100",
+            "7 100",
+            "1 301",
+            "1 -1",
+            "1 100\nHide",
+            "1 100 # injected",
+            "\"1\" 100",
+        ] {
+            assert!(
+                set_directive(source, 1, "PlayAlertSound", bad).is_err(),
+                "{bad}"
+            );
+        }
+        assert!(set_directive(source, 4, "PlayAlertSound", "1 100").is_err());
+        assert!(
+            set_directive(
+                "Show\n    EnableDropSound True\n",
+                1,
+                "DisableDropSound",
+                "True"
+            )
+            .is_err()
+        );
+        assert!(set_directive("Show\n", 1, "DisableDropSound", "Invalid").is_err());
+        assert!(
+            set_directive(
+                "Show\n    PlayAlertSound 1 300\n    PlayAlertSound 2 300\n",
+                1,
+                "PlayAlertSound",
+                "4 300"
+            )
+            .is_err()
+        );
     }
 
     #[test]

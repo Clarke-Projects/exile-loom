@@ -499,6 +499,44 @@ fn native_generated_filter_preview_uses_exact_planned_set_and_is_read_only() {
 }
 
 #[test]
+fn typed_sound_rule_proposal_is_lossless_and_requires_review() {
+    let db = Wire::temp_db("sound-filter");
+    let store = builds::Store::open(&db).unwrap();
+    let source = "Show\n    PlayAlertSound 2 100 # note\n    Continue\nHide\n    CustomAlertSound \"custom.wav\"\n";
+    builds::managed_filter::grant_copy(&store, source).unwrap();
+    let mut wire = Wire::launch(&["--builds-db", db.to_str().unwrap()]);
+    wire.session("sound-filter");
+    let h = builds::managed_filter::HANDLE;
+    let read = wire.call(2, "get_filter", json!({"target":h}));
+    let pin = read["result"]["structuredContent"]["expected"].clone();
+    let changed=wire.call(3,"propose_filter",json!({"target":h,"expected":pin,"ops":[{"op":"set_directive","rule_line":1,"name":"PlayAlertSound","value":"5 222"},{"op":"set_directive","rule_line":1,"name":"DisableDropSound","value":"True"}]}));
+    let id = changed["result"]["structuredContent"]["proposal"]["id"]
+        .as_str()
+        .unwrap_or_else(|| panic!("{changed}"));
+    let persisted = builds::filter_proposals::get(&builds::filter_proposals::inbox_dir(&db), id)
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        persisted["text"],
+        source
+            .replace("2 100 # note", "5 222 # note")
+            .replace("    Continue", "    DisableDropSound True\n    Continue")
+    );
+    for (number, line, value) in [(4, 1, "7 300"), (5, 4, "1 300"), (6, 1, "1 300\nHide")] {
+        let rejected=wire.call(number,"validate_filter",json!({"target":h,"expected":pin,"ops":[{"op":"set_directive","rule_line":line,"name":"PlayAlertSound","value":value}]}));
+        assert_eq!(rejected["result"]["isError"], true, "{rejected}");
+    }
+    assert_eq!(
+        builds::managed_filter::editor_copy(&store)
+            .unwrap()
+            .as_deref(),
+        Some(source)
+    );
+    drop(wire);
+    std::fs::remove_dir_all(db.parent().unwrap()).unwrap();
+}
+
+#[test]
 fn filter_grant_reads_revision_line_edits_styles_and_large_upload() {
     let db = Wire::temp_db("filter-parity");
     let store = builds::Store::open(&db).unwrap();

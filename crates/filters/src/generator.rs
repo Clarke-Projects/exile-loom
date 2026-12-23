@@ -659,6 +659,10 @@ fn validate_audio(audio: &AudioTheme) -> Result<(), GeneratorError> {
         if !(1..=6).contains(&id) {
             return Err(GeneratorError::AlertOutOfRange(id));
         }
+        // Share validation with the typed advanced rule editor and MCP edits.
+        if crate::controls::AlertSound::new(id, audio.volume).is_err() {
+            return Err(GeneratorError::VolumeOutOfRange(audio.volume));
+        }
     }
     if audio.volume > 300 {
         return Err(GeneratorError::VolumeOutOfRange(audio.volume));

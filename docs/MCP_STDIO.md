@@ -168,8 +168,9 @@ the agent from the intended build, and `remove_overlay` removes only the native
 marked block. These operations share the native exact-base editor; selection
 is explicit, not a live build binding, and the owner reviews the exact names.
 The supported condition fields and typed font, text/background/border color,
-beam and minimap icons use the native filter editor; unknown conditions and
-unsupported sound semantics are not invented. Exact BaseType checks use the
+beam, minimap icons, numbered `PlayAlertSound` (1–6, volume 0–300), and
+`DisableDropSound True` use the native filter editor. Custom/positional sounds and
+unknown conditions are preserved, not interpreted; conflicting edits are refused. Exact BaseType checks use the
 same pinned catalog as GTK. Local lint is conservative, not game validation;
 syntax errors refuse submissions.
 
