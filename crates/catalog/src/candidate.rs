@@ -668,6 +668,87 @@ mod tests {
         sync::atomic::{AtomicU64, Ordering},
     };
 
+    #[test]
+    fn exact_skill_resource_stage_changes_only_requested_rows_and_is_not_activatable() {
+        use crate::skill_patch::{GemModule, Resource, ResourceEdit};
+        let base = crate::default_release();
+        let parent = Stage::from(&base);
+        let id = "Metadata/Items/Gem/SkillGemShockburstRounds";
+        let support = "Metadata/Items/Gem/SupportGemStreamlinedRounds";
+        let read = |root: &Path, module: Module, id: &str| {
+            let item = crate::exact(root, module, id).unwrap().unwrap();
+            serde_json::from_str::<Value>(&item.detail).unwrap()
+        };
+        let before = read(&base, Module::Skills, id);
+        let support_before = read(&base, Module::Supports, support);
+        let rank_edit = ResourceEdit::RankCost {
+            effect: "GalvanicRoundsPlayer".into(),
+            rank: 20,
+            kind: Resource::Mana,
+            before: Some(18),
+            after: Some(19),
+        };
+        let support_edit = ResourceEdit::SupportCostMultiplier {
+            effect: "SupportStreamlinedRoundsPlayer".into(),
+            before: Some(120),
+            after: Some(121),
+        };
+        // Deliberately synthetic edits, never claimed as actual 1.0.1 values.
+        let provenance =
+            json!({"fixture":"synthetic resource patch proof","replay_sha256":"a".repeat(64)});
+        let staged = stage_patch_rows(
+            &base,
+            &parent.0,
+            &provenance,
+            &[
+                PatchRow::SkillResources {
+                    module: GemModule::Active,
+                    id: id.into(),
+                    edits: vec![rank_edit.clone()],
+                },
+                PatchRow::SkillResources {
+                    module: GemModule::Support,
+                    id: support.into(),
+                    edits: vec![support_edit],
+                },
+            ],
+        )
+        .unwrap();
+        let after = read(&staged, Module::Skills, id);
+        let mut expected = before.clone();
+        let action = expected["effects"]
+            .as_array_mut()
+            .unwrap()
+            .iter_mut()
+            .find(|r| r["id"] == "GalvanicRoundsPlayer")
+            .unwrap();
+        assert_eq!(action["levels"]["20"]["costs"]["Mana"], 18);
+        action["levels"]["20"]["costs"]["Mana"] = json!(19);
+        assert_eq!(after, expected);
+        let mut expected_support = support_before.clone();
+        expected_support["effects"][0]["static"]["cost_multiplier"] = json!(121);
+        assert_eq!(read(&staged, Module::Supports, support), expected_support);
+        assert_eq!(read(&base, Module::Skills, id), before);
+        assert_eq!(read(&base, Module::Supports, support), support_before);
+        assert!(
+            crate::verify(&staged).is_err(),
+            "an unreviewed candidate cannot become the active catalog"
+        );
+        let diff = compare(&base, &staged).unwrap();
+        assert!(diff.reviewable);
+        assert_eq!(diff.tables.iter().map(|t| t.changed).sum::<usize>(), 2);
+        // Bad expected before-value or duplicate exact edits must refuse the
+        // entire staging operation, leaving no orphan directory.
+        let previous = fs::read_dir(&parent.0).unwrap().count();
+        let bad = PatchRow::SkillResources {
+            module: GemModule::Active,
+            id: id.into(),
+            edits: vec![rank_edit.clone(), rank_edit],
+        };
+        assert!(stage_patch_rows(&base, &parent.0, &provenance, &[bad]).is_err());
+        assert_eq!(fs::read_dir(&parent.0).unwrap().count(), previous);
+        crate::verify_base(&base).unwrap();
+    }
     struct Stage(PathBuf);
     impl Stage {
         fn from(src: &Path) -> Self {
@@ -840,6 +921,11 @@ pub enum PatchRow {
         effect: String,
         evidence: Value,
     },
+    SkillResources {
+        module: crate::skill_patch::GemModule,
+        id: String,
+        edits: Vec<crate::skill_patch::ResourceEdit>,
+    },
     RuneAvailability {
         id: String,
         name: String,
@@ -958,6 +1044,7 @@ fn write_patch_snapshot(
         let unique = Connection::open(temp.join(Module::Uniques.file()))?;
         let augments = Connection::open(temp.join(Module::Augments.file()))?;
         let skills = Connection::open(temp.join(Module::Skills.file()))?;
+        let supports = Connection::open(temp.join(Module::Supports.file()))?;
         let mut used = BTreeSet::new();
         for change in changes {
             let (module, key) = match change {
@@ -965,6 +1052,7 @@ fn write_patch_snapshot(
                 PatchRow::UniqueTemplateLine { id, .. }
                 | PatchRow::CurrentUniqueTemplateLine { id, .. } => (Module::Uniques, id),
                 PatchRow::SkillEvidence { id, .. } => (Module::Skills, id),
+                PatchRow::SkillResources { module, id, .. } => (module.module(), id),
                 PatchRow::RuneAvailability { id, .. } => (Module::Augments, id),
             };
             if !used.insert((module.file(), key)) {
@@ -1017,6 +1105,25 @@ fn write_patch_snapshot(
                     )? != 1
                     {
                         return Err("Currency rename did not match exactly one row.".into());
+                    }
+                }
+                PatchRow::SkillResources { module, id, edits } => {
+                    let db = match module {
+                        crate::skill_patch::GemModule::Active => &skills,
+                        crate::skill_patch::GemModule::Support => &supports,
+                    };
+                    let raw: String =
+                        db.query_row("SELECT detail_json FROM entries WHERE id=?1", [id], |r| {
+                            r.get(0)
+                        })?;
+                    let detail: Value = serde_json::from_str(&raw)?;
+                    let updated = crate::skill_patch::apply(&detail, *module, edits)?;
+                    if db.execute(
+                        "UPDATE entries SET detail_json=?1 WHERE id=?2 AND detail_json=?3",
+                        rusqlite::params![serde_json::to_string(&updated)?, id, raw],
+                    )? != 1
+                    {
+                        return Err("Skill resource update did not match exactly one row.".into());
                     }
                 }
                 PatchRow::SkillEvidence {
@@ -1139,7 +1246,7 @@ fn write_patch_snapshot(
                 }
             }
         }
-        drop((base, unique, augments, skills));
+        drop((base, unique, augments, skills, supports));
         let mut manifest: Value = serde_json::from_slice(&read_bounded(
             &baseline.join("manifest.json"),
             MAX_MANIFEST,
