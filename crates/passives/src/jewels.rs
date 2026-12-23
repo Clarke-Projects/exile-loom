@@ -9,6 +9,7 @@ use super::radius_jewels::{self as radius, NodeKind, Variant};
 use super::weapon_sets::{Scope, WeaponGraph, WeaponRoutes};
 use super::{MAX_BUDGET, flag, special};
 mod against_darkness;
+mod ordinary_extra;
 mod time_lost;
 pub use against_darkness::ID as AGAINST_DARKNESS_ID;
 use catalog::Module;
@@ -184,14 +185,19 @@ const AFF: [Affix; 7] = [
 /// Only these seven exact modifier identities have checked calculation
 /// semantics. The per-base membership is verified against the pinned pool.
 fn ordinary_affixes(id: &str) -> Option<impl Iterator<Item = &'static Affix>> {
-    let allowed: &[usize] = match id {
-        SAPPHIRE_ID => &[0, 1, 2, 3, 4, 5],
-        "Metadata/Items/Jewels/JewelStr" => &[0],
-        "Metadata/Items/Jewels/JewelDex" => &[6],
-        "Metadata/Items/Jewels/JewelDiamond" => &[0, 1, 2, 3, 4, 5, 6],
+    let (allowed, bit): (&[usize], u8) = match id {
+        SAPPHIRE_ID => (&[0, 1, 2, 3, 4, 5], 1),
+        "Metadata/Items/Jewels/JewelStr" => (&[0], 2),
+        "Metadata/Items/Jewels/JewelDex" => (&[6], 4),
+        "Metadata/Items/Jewels/JewelDiamond" => (&[0, 1, 2, 3, 4, 5, 6], 8),
         _ => return None,
     };
-    Some(allowed.iter().map(|&i| &AFF[i]))
+    Some(
+        allowed
+            .iter()
+            .map(|&i| &AFF[i])
+            .chain(ordinary_extra::affixes(bit)),
+    )
 }
 
 fn ordinary_line(roll: &Roll) -> Option<String> {
@@ -208,7 +214,7 @@ fn ordinary_line(roll: &Roll) -> Option<String> {
         "JewelImpaleSurpassingExtract" => {
             format!("{n}% Surpassing chance to extract an additional Impale")
         }
-        _ => return None,
+        _ => return ordinary_extra::line(roll),
     })
 }
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -581,7 +587,9 @@ impl Jewel {
     }
 }
 pub fn radius_affix_title(id: &str) -> Option<&'static str> {
-    time_lost::title(id).or_else(|| against_darkness::title(id))
+    time_lost::title(id)
+        .or_else(|| against_darkness::title(id))
+        .or_else(|| ordinary_extra::title(id))
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]

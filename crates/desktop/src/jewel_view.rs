@@ -226,7 +226,11 @@ fn editor(ctrl: Controller, ctx: Rc<JewelContext>, status: gtk::Label) -> gtk::B
                                 });
                         let unit = if a.stat_id.ends_with('%')
                             || a.effects.contains(&Effect::SurpassingImpale)
-                        {
+                            || (a.id.starts_with("JewelRadius") && a.id != "JewelRadiusMediumSize")
+                            || matches!(
+                                a.id,
+                                "JewelMinionCriticalMultiplier" | "JewelCriticalDamage"
+                            ) {
                             "%"
                         } else {
                             ""
@@ -261,22 +265,6 @@ fn editor(ctrl: Controller, ctx: Rc<JewelContext>, status: gtk::Label) -> gtk::B
                 } else {
                     st.set_text("No ordinary socket is allocated in the shared route.");
                 }
-                let effects = jewels.effects(&ctx, &route)?;
-                for e in effects.traces {
-                    t.append(&label(&format!(
-                        "#{} · {}: +{}% {}{} · {}",
-                        e.socket,
-                        e.affix_id,
-                        e.increased_pct,
-                        if e.effect == Effect::SurpassingImpale {
-                            ""
-                        } else {
-                            "increased "
-                        },
-                        name(e.effect),
-                        e.raw_stat_id
-                    )));
-                }
                 let set = if base.weapon_view == 2 {
                     Set::II
                 } else {
@@ -290,21 +278,23 @@ fn editor(ctrl: Controller, ctx: Rc<JewelContext>, status: gtk::Label) -> gtk::B
                     .chain(ordinary.ascendancy.iter().map(String::as_str))
                     .map(str::to_owned)
                     .collect();
-                match ctx.radius_lines(base.jewels.as_ref(), &route, &active) {
+                match ctx.allocated_lines(base.jewels.as_ref(), &route, &active) {
                     Ok(lines) => {
-                        if effects.increased_pct.is_empty() && lines.is_empty() {
+                        if lines.is_empty() {
                             t.append(&label(
                                 "No verified jewel contributions for the active set.",
                             ));
                         }
                         for line in lines {
-                            t.append(&label(&format!(
-                                "Socket #{} · passive #{}: {}",
-                                line.socket, line.node, line.description,
-                            )));
+                            let source = if line.socket == line.node {
+                                format!("Socket #{} · ordinary jewel", line.socket)
+                            } else {
+                                format!("Socket #{} · passive #{}", line.socket, line.node)
+                            };
+                            t.append(&label(&format!("{source}: {}", line.description)));
                         }
                     }
-                    Err(e) => t.append(&label(&format!("Radius effects unavailable: {e}"))),
+                    Err(e) => t.append(&label(&format!("Jewel effects unavailable: {e}"))),
                 }
                 Ok(())
             })();

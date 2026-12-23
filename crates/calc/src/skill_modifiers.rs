@@ -235,7 +235,9 @@ impl HitModifiers {
                     }
                     "Attack Damage" => &mut out.attack,
                     "Elemental Damage" => &mut out.elemental,
-                    "Physical Damage" => &mut out.typed[DamageType::Physical as usize],
+                    "Physical Damage" | "Global Physical Damage" => {
+                        &mut out.typed[DamageType::Physical as usize]
+                    }
                     "Fire Damage" => &mut out.typed[DamageType::Fire as usize],
                     "Cold Damage" => &mut out.typed[DamageType::Cold as usize],
                     "Lightning Damage" => &mut out.typed[DamageType::Lightning as usize],
@@ -250,6 +252,7 @@ impl HitModifiers {
                         | "Damage over Time"
                         | "Elemental Damage"
                         | "Physical Damage"
+                        | "Global Physical Damage"
                         | "Fire Damage"
                         | "Cold Damage"
                         | "Lightning Damage"
