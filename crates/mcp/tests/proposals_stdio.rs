@@ -1764,6 +1764,40 @@ fn native_condition_target_is_pinned_and_shared_over_stdio() {
 
 #[test]
 #[ignore = "requires pinned dataset"]
+fn native_snapshot_item_grant_is_not_reused_on_empty_alternate_set() {
+    let release = catalog::default_release();
+    let db = Wire::temp_db("snapshot-grant-ownership");
+    let store = builds::Store::open(&db).unwrap();
+    let snapshot = store
+        .create("Grant fixture", "Witch", "Infernalist", true)
+        .unwrap();
+    let before = store.export_backup(snapshot.id).unwrap();
+    let mut wire = Wire::launch(&[
+        "--builds-db",
+        db.to_str().unwrap(),
+        "--with-saved-calculations",
+    ]);
+    wire.session("native-snapshot-grant");
+    for set in ["I", "II"] {
+        let p=wire.call(2,"get_build_state",json!({"build_id":snapshot.id,"weapon_set":set,"source":"planned","section":"metadata"}));
+        let expected = p["result"]["structuredContent"]["expected"].clone();
+        let r=wire.call(3,"calculate_saved_build",json!({"build_id":snapshot.id,"source":"planned","weapon_set":set,"section":"conditions","expected":expected,"limit":20}));
+        let rows = r["result"]["structuredContent"]["output"]["groups"]["rows"]
+            .as_array()
+            .unwrap_or_else(|| panic!("{r}"));
+        let aura = rows
+            .iter()
+            .any(|g| g["id"] == calc::item_grant::HEART_OF_ICE);
+        assert_eq!(aura, set == "I", "{r}");
+    }
+    assert_eq!(store.export_backup(snapshot.id).unwrap(), before);
+    drop(wire);
+    drop(store);
+    std::fs::remove_dir_all(db.parent().unwrap()).unwrap();
+}
+
+#[test]
+#[ignore = "requires pinned dataset"]
 fn native_saved_reads_use_visible_snapshot_draft_and_explicit_sets() {
     let release = catalog::default_release();
     let db = Wire::temp_db("actual-reads");
