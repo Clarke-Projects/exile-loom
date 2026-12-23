@@ -942,6 +942,70 @@ fn native_overview_character_sheet_evidence() {
     let body = comparison.child().unwrap();
     assert!(contains_label(&body, "75% · 79% uncapped"));
     assert!(contains_label(&body, "Planned calculation"));
+    assert!(contains_label(&body, "In-game capture"));
+    assert!(contains_label(&body, "Runic Ward"));
+    assert!(contains_label(&body, "Not yet calculated"));
+    assert!(contains_label(&body, "78"));
+    assert!(contains_label(&body, "0 · calculated"));
+    let pills = overview_skill_pills(
+        &overview_release(),
+        model["gems"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|row| row["id"].as_str()),
+    );
+    for name in [
+        "Entangle",
+        "Thrashing Vines",
+        "Thunderstorm",
+        "Demon Magus",
+        "Vulnerability",
+        "Heart of Ice",
+        "Skeletal Frost Mage",
+        "Skeletal Brute",
+    ] {
+        assert!(
+            contains_label(pills.upcast_ref(), name),
+            "missing saved skill tag: {name}"
+        );
+    }
+    if let Some(path) = std::env::var_os("EXILE_OVERVIEW_COMPARISON_QA_PNG") {
+        let req = calc::requirements::evaluate(&model, Default::default()).unwrap();
+        let def = calc::defences::evaluate(&model, Default::default()).ok();
+        let res =
+            calc::recovery::evaluate_with_campaign(&model, Default::default(), Default::default())
+                .ok();
+        let rendered = character_sheet_evidence(&req, def.as_ref(), res.as_ref()).unwrap();
+        rendered.set_expanded(true);
+        let surface = vertical(12);
+        surface.append(&pills);
+        surface.append(&rendered);
+        let scroll = gtk::ScrolledWindow::builder().child(&surface).build();
+        let win = gtk::Window::builder()
+            .default_width(850)
+            .default_height(770)
+            .child(&scroll)
+            .build();
+        install_theme(&win);
+        win.present();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_millis(650);
+        while std::time::Instant::now() < deadline {
+            while gtk::glib::MainContext::default().pending() {
+                gtk::glib::MainContext::default().iteration(false);
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        let paint = gtk::WidgetPaintable::new(Some(&win));
+        let snap = gtk::Snapshot::new();
+        paint.snapshot(&snap, f64::from(win.width()), f64::from(win.height()));
+        win.renderer()
+            .unwrap()
+            .render_texture(&snap.to_node().unwrap(), None)
+            .save_to_png(path)
+            .unwrap();
+        win.close();
+    }
     let ghazzy = find(page.upcast_ref(), "Ghazzy reference sheet").unwrap();
     ghazzy.set_expanded(true);
     assert!(contains_label(&ghazzy.child().unwrap(), "637"));

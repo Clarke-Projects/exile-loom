@@ -2084,6 +2084,22 @@ mod gtk_tests {
                 .starts_with("No points spent yet"))
             .is_some()
         );
+        // The mounted header follows the actual shared skill editor state.
+        assert!(
+            find::<gtk::Label>(page.upcast_ref(), |l| l.has_css_class("skill-pill")
+                || l.has_css_class("skill-pill-cold"))
+            .is_none()
+        );
+        ctrl.edit(|w, repo| w.place_skill(0, "Metadata/Items/Gem/SkillGemFireball", repo))
+            .unwrap();
+        while gtk::glib::MainContext::default().pending() {
+            gtk::glib::MainContext::default().iteration(false);
+        }
+        assert!(
+            find::<gtk::Label>(page.upcast_ref(), |l| l.text() == "Fireball"
+                && l.has_css_class("skill-pill"))
+            .is_some()
+        );
         // Equip exact gear and record a level: counts and stats must follow.
         ctrl.edit(|w, repo| {
             let sceptre = "Metadata/Items/Weapons/OneHandWeapons/Sceptres/FourSceptre8";

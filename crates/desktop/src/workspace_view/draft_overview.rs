@@ -511,6 +511,37 @@ pub fn overview(
     copy.append(&heading(&build.name));
     copy.append(&note(&identity(build)));
     let pill_host = vertical(0);
+    let refresh_pills: Rc<dyn Fn()> = {
+        let host = pill_host.downgrade();
+        let c = ctrl.clone();
+        let last = RefCell::new(None::<Vec<String>>);
+        Rc::new(move || {
+            let Some(host) = host.upgrade() else {
+                return;
+            };
+            let ids = c
+                .snapshot()
+                .loadout
+                .groups()
+                .iter()
+                .map(|g| g.gem().to_owned())
+                .collect::<Vec<_>>();
+            if last.borrow().as_ref() == Some(&ids) {
+                return;
+            }
+            replace(
+                &host,
+                &crate::build_view::overview_skill_pills(
+                    c.release(),
+                    ids.iter().map(String::as_str),
+                ),
+            );
+            last.replace(Some(ids));
+        })
+    };
+    ctrl.on_workspace_edit(&refresh_pills);
+    refresh_pills();
+    pill_host.connect_map(move |_| refresh_pills());
     copy.append(&pill_host);
     hero.append(&copy);
     out.append(&hero);
@@ -673,7 +704,6 @@ pub fn overview(
             set_i,
             set_ii,
             search_cell,
-            pills,
         ) = (
             board_cell.downgrade(),
             sheet.downgrade(),
@@ -684,7 +714,6 @@ pub fn overview(
             set_i.downgrade(),
             set_ii.downgrade(),
             search_parts.downgrade(),
-            pill_host.downgrade(),
         );
         let (b, c) = (build.clone(), ctrl.clone());
         let (edit_slot, selected) = (edit_slot.clone(), selected.clone());
@@ -712,15 +741,6 @@ pub fn overview(
                 return;
             };
             let w = c.snapshot();
-            if let Some(pills) = pills.upgrade() {
-                replace(
-                    &pills,
-                    &crate::build_view::overview_skill_pills(
-                        c.release(),
-                        w.loadout.groups().iter().map(|group| group.gem()),
-                    ),
-                );
-            }
             level.set_text(&w.level.map_or_else(
                 || "Level not recorded.".into(),
                 |n| format!("Saved character level: {n}"),
