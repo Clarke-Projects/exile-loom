@@ -59,8 +59,16 @@ impl Group {
         threshold: Option<f64>,
         facts: &[conditions::conditional::Fact],
     ) -> Value {
+        self.json_with_target(threshold, facts, conditions::scenario::Target::default())
+    }
+    pub fn json_with_target(
+        &self,
+        threshold: Option<f64>,
+        facts: &[conditions::conditional::Fact],
+        target: conditions::scenario::Target,
+    ) -> Value {
         json!({"skill_id":self.id,"name":self.name,"actor":self.actor,"effects":self.effects.json(),
-            "hits":self.hits.iter().map(|h|json!({"action":h.action,"damage_types":h.types.iter().map(|(kind,bounds)|json!({"type":kind,"hit_range":bounds})).collect::<Vec<_>>(),"action_rate":h.rate,"minion_count":h.count,"freeze_cold_input":h.freeze_cold_input,"roster_freeze_cold_input_per_second":h.roster_freeze_cold_input_per_second,"condition_scenario":h.scenario.as_ref().and_then(|input|input.preview(facts,threshold).ok()),"condition_references":h.condition_references.iter().map(|r|{let mut v=serde_json::to_value(r).expect("serializable finite hit reference");v["reference_buildup_percent"]=json!(threshold.and_then(|t|r.reference_buildup_percent(t)));v["drenched_reference_buildup_percent"]=json!(threshold.and_then(|t|r.drenched_reference_percent(t)));v}).collect::<Vec<_>>()})).collect::<Vec<_>>(),"notes":self.notes,"action_conditions":self.actions.iter().map(Action::json).collect::<Vec<_>>()})
+            "hits":self.hits.iter().map(|h|json!({"action":h.action,"damage_types":h.types.iter().map(|(kind,bounds)|json!({"type":kind,"hit_range":bounds})).collect::<Vec<_>>(),"action_rate":h.rate,"minion_count":h.count,"freeze_cold_input":h.freeze_cold_input,"roster_freeze_cold_input_per_second":h.roster_freeze_cold_input_per_second,"condition_scenario":h.scenario.as_ref().and_then(|input|input.preview_target(facts,threshold,target).ok()),"condition_references":h.condition_references.iter().map(|r|{let mut v=serde_json::to_value(r).expect("serializable finite hit reference");v["reference_buildup_percent"]=json!(threshold.and_then(|t|r.reference_buildup_percent(t)));v["drenched_reference_buildup_percent"]=json!(threshold.and_then(|t|r.drenched_reference_percent(t)));v}).collect::<Vec<_>>()})).collect::<Vec<_>>(),"notes":self.notes,"action_conditions":self.actions.iter().map(Action::json).collect::<Vec<_>>()})
     }
 }
 #[derive(Default, Debug)]

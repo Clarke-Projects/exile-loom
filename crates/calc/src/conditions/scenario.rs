@@ -1,12 +1,86 @@
 //! Explicit hypothetical target. Normal and critical outcomes are separate;
 //! baseline tooltip damage is never reinterpreted as a post-mitigation hit.
+//! Pinned PoB2 v0.26.0 CalcOffence.lua 4290–4302, 5193–5253 and
+//! 5697–5759: unmitigated typed stored damage is the source for damaging
+//! ailments and flammability; effective damage drives poise and shock.
+//! Type-specific overrides remain separate mechanics, not a division by a
+//! guessed hit multiplier. This module reuses native typed mitigation.
 use super::{
     Condition, Effects, Metric,
     conditional::{Fact, validate_facts},
     hit_references,
 };
 use crate::{conditions_application as math, damage::TypedDamage, skill_modifiers::DamageType};
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+
+/// Explicit effective defence/threshold inputs, after any external curse,
+/// mark, exposure or armour-break changes. The sheet never applies those
+/// debuffs to the same effective values a second time.
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Target {
+    pub defences: Option<crate::target_hit::Defences>,
+    pub ailment_threshold: Option<f64>,
+    pub freeze_threshold: Option<f64>,
+    pub stun_threshold: Option<f64>,
+    pub pin_threshold: Option<f64>,
+    pub electrocute_threshold: Option<f64>,
+    /// Surviving Flammability from prior applications, across all actors.
+    pub prior_flammability: Option<f64>,
+}
+impl Target {
+    pub fn validate(self) -> Result<Self, &'static str> {
+        if let Some(d) = self.defences {
+            d.validate()?;
+        }
+        if [
+            self.ailment_threshold,
+            self.freeze_threshold,
+            self.stun_threshold,
+            self.pin_threshold,
+            self.electrocute_threshold,
+        ]
+        .into_iter()
+        .flatten()
+        .any(|v| !v.is_finite() || v <= 0. || v > 1e9)
+        {
+            return Err("Effective thresholds must be positive and at most one billion.");
+        }
+        if self
+            .prior_flammability
+            .is_some_and(|v| !v.is_finite() || !(0. ..=1e9).contains(&v))
+        {
+            return Err("Prior active Flammability must be nonnegative and at most one billion.");
+        }
+        Ok(self)
+    }
+    fn threshold(self, c: Condition, common: Option<f64>) -> Option<f64> {
+        match c {
+            Condition::Freeze => self.freeze_threshold,
+            Condition::Stun => self.stun_threshold,
+            Condition::Pin => self.pin_threshold,
+            Condition::Electrocute => self.electrocute_threshold,
+            _ => self.ailment_threshold,
+        }
+        .or(common)
+    }
+}
+fn defended(
+    parts: &[TypedDamage],
+    d: crate::target_hit::Defences,
+) -> Result<Vec<TypedDamage>, &'static str> {
+    let before = crate::damage::total_typed(parts);
+    let p = crate::target_hit::preview(parts, before, d)?;
+    Ok(p.components
+        .into_iter()
+        .map(|(kind, bounds)| TypedDamage {
+            kind,
+            bounds,
+            share_bps: None,
+        })
+        .collect())
+}
 
 #[derive(Clone, Debug)]
 pub struct HitInput {
@@ -21,6 +95,18 @@ pub struct HitInput {
 }
 impl HitInput {
     pub fn preview(&self, user: &[Fact], threshold: Option<f64>) -> Result<Value, &'static str> {
+        self.preview_target(user, threshold, Target::default())
+    }
+    pub fn preview_target(
+        &self,
+        user: &[Fact],
+        threshold: Option<f64>,
+        target: Target,
+    ) -> Result<Value, &'static str> {
+        let target = target.validate()?;
+        if threshold.is_some_and(|v| !v.is_finite() || v <= 0. || v > 1e9) {
+            return Err("Reference threshold must be positive and at most one billion.");
+        }
         validate_facts(user)?;
         if user.iter().any(|f| !Fact::USER.contains(f)) {
             return Err("Action and critical facts come from the verified action, not the target.");
@@ -32,6 +118,12 @@ impl HitInput {
         facts.push(Fact::CriticalHit);
         let critical = self.effects.scenario(&facts)?;
         let nrefs = hit_references(&normal, &self.parts, self.minion, self.melee);
+        let defended_normal = target.defences.map(|d| defended(&self.parts, d));
+        let effective_normal = match &defended_normal {
+            Some(Ok(parts)) => Some(parts.as_slice()),
+            Some(Err(_)) => None,
+            None => Some(self.parts.as_slice()),
+        };
         // If a conditional hit/crit modifier changes damage itself, the baseline
         // typed bounds are not enough to reconstruct exact modified damage.
         let hit_changes = |e: &Effects| {
@@ -66,25 +158,73 @@ impl HitInput {
         let crefs = crit_parts
             .as_ref()
             .map(|p| hit_references(&critical, p, self.minion, self.melee));
+        let defended_critical = target
+            .defences
+            .zip(crit_parts.as_ref())
+            .map(|(d, p)| defended(p, d));
+        let effective_critical = match &defended_critical {
+            Some(Ok(parts)) => Some(parts.as_slice()),
+            Some(Err(_)) => None,
+            None if target.defences.is_none() => crit_parts.as_deref(),
+            None => None,
+        };
+        let effective_nrefs =
+            effective_normal.map(|p| hit_references(&normal, p, self.minion, self.melee));
+        let effective_crefs =
+            effective_critical.map(|p| hit_references(&critical, p, self.minion, self.melee));
         let mut poise = Vec::new();
-        if let (Some(t), Some((p, _)), Some(c)) = (threshold, crit, &crefs) {
-            for n in nrefs.iter().filter(|n| n.quantity == "poise_numerator") {
-                if let Some(z) = c
-                    .iter()
-                    .find(|r| r.condition == n.condition && r.quantity == n.quantity)
-                    && let Some(v) = math::poise(
-                        n.condition,
-                        math::HitOutcomes {
-                            normal: n.range,
-                            critical: z.range,
-                            crit_chance_percent: p,
-                        },
-                        t,
-                        user.contains(&Fact::EnemyDrenched),
-                    )
-                {
-                    poise.push(json!({"condition":n.condition,"buildup":v}));
+        let mut armour_break = None;
+        if let (Some((p, _)), Some(nrs), Some(crs)) = (crit, &effective_nrefs, &effective_crefs) {
+            for condition in [
+                Condition::Freeze,
+                Condition::Pin,
+                Condition::Electrocute,
+                Condition::Stun,
+            ] {
+                let Some(t) = target.threshold(condition, threshold) else {
+                    continue;
+                };
+                let range = |rows: &[super::HitCondition]| {
+                    rows.iter()
+                        .find(|r| r.condition == condition && r.quantity == "poise_numerator")
+                        .map_or([0., 0.], |r| r.range)
+                };
+                let normal_range = range(nrs);
+                let critical_range = range(crs);
+                if normal_range[1] == 0. && critical_range[1] == 0. {
+                    continue;
                 }
+                if let Some(v) = math::poise(
+                    condition,
+                    math::HitOutcomes {
+                        normal: normal_range,
+                        critical: critical_range,
+                        crit_chance_percent: p,
+                    },
+                    t,
+                    user.contains(&Fact::EnemyDrenched),
+                ) {
+                    poise.push(json!({"condition":condition,"effective_threshold":t,"mitigated":target.defences.is_some(),"buildup":v}));
+                }
+            }
+            // Per-hit break is a damage-dealt coefficient, not physical damage.
+            // Combine physical/fire/chaos sources once, then cap at explicit remaining armour.
+            let break_range = |rows: &[super::HitCondition]| {
+                rows.iter()
+                    .find(|r| r.condition == Condition::ArmourBreak)
+                    .map_or([0., 0.], |r| r.range)
+            };
+            let n = break_range(nrs);
+            let c = break_range(crs);
+            if n[1] > 0. || c[1] > 0. {
+                let cap = target.defences.and_then(|d| d.armour).map(f64::from);
+                armour_break = Some(json!({
+                    "normal": n, "critical": c, "mitigated": target.defences.is_some(),
+                    "remaining_effective_armour":cap,
+                    "normal_reduction_to_zero":cap.map(|a|n.map(|v|v.min(a))),
+                    "critical_reduction_to_zero":cap.map(|a|c.map(|v|v.min(a))),
+                    "scope":"Sum of modeled hit-based break coefficients; no poison ticks, below-zero break, immunity, duration, refresh or other attacks assumed."
+                }));
             }
         }
         let mut chance_refs = Vec::new();
@@ -141,14 +281,15 @@ impl HitInput {
                     ch
                 };
                 let chances = if c == Condition::Ignite {
-                    threshold
+                    target
+                        .threshold(c, threshold)
                         .and_then(|t| {
                             math::flammability(
                                 outcomes,
                                 t,
                                 flammability(&normal),
                                 flammability(&critical),
-                                0.,
+                                target.prior_flammability.unwrap_or(0.),
                             )
                         })
                         .map(|v| v.ignite_chance)
@@ -203,32 +344,67 @@ impl HitInput {
                     let pressure = self.repeatable.zip(cap).and_then(|((rate, count), cap)| {
                         math::stack_potential(v, rate, 100., count, cap)
                     });
-                    damaging.push(json!({"condition":c,"application":v,"stack_cap_reference":cap,"assuming_every_repeatable_action_hits":pressure}));
+                    let poison_break = if c == Condition::Poison {
+                        let amount = |e: &Effects| {
+                            e.modifier(Condition::ArmourBreak, Metric::PoisonDamageAsArmourBreak)
+                                .map(|m| m.added / 100.)
+                        };
+                        let n = amount(&normal);
+                        let z = amount(&critical);
+                        if n.is_some() || z.is_some() {
+                            Some(
+                                json!({"normal_per_second":v.normal_dps.map(|d| d*n.unwrap_or(0.)),
+                                "critical_per_second":v.critical_dps.map(|d| d*z.unwrap_or(0.)),
+                                "duration_seconds":v.duration_seconds,
+                                "scope":"Before target chaos resistance; if poison applied. Does not add to hit-based break or assume active stacks."}),
+                            )
+                        } else {
+                            None
+                        }
+                    } else {
+                        None
+                    };
+                    damaging.push(json!({"condition":c,"application":v,"stack_cap_reference":cap,"assuming_every_repeatable_action_hits":pressure,"poison_armour_break_reference":poison_break}));
                 }
             }
-            if let Some(t) = threshold {
+            if let Some(t) = target.threshold(Condition::Ignite, threshold) {
                 let outcomes = |c| math::HitOutcomes {
                     normal: sum(&self.parts, &super::eligibility::types(&normal, c)),
                     critical: sum(cp, &super::eligibility::types(&critical, c)),
                     crit_chance_percent: p,
                 };
+                let mitigated_outcomes = |c| {
+                    Some(math::HitOutcomes {
+                        normal: sum(effective_normal?, &super::eligibility::types(&normal, c)),
+                        critical: sum(
+                            effective_critical?,
+                            &super::eligibility::types(&critical, c),
+                        ),
+                        crit_chance_percent: p,
+                    })
+                };
                 if !normal.disabled.contains(&Condition::Shock)
                     && !critical.disabled.contains(&Condition::Shock)
+                    && let Some(o) = mitigated_outcomes(Condition::Shock)
                     && let Some(v) = math::shock_chance(
-                        outcomes(Condition::Shock),
+                        o,
                         t,
                         chance(&normal, Condition::Shock),
                         chance(&critical, Condition::Shock),
                         user.contains(&Fact::EnemyDrenched),
                     )
                 {
-                    chance_refs.push(json!({"condition":"shock","reference_no_mitigation":v}));
+                    chance_refs.push(if target.defences.is_some() {
+                        json!({"condition":"shock","effective_target_chance":v})
+                    } else {
+                        json!({"condition":"shock","reference_no_mitigation":v})
+                    });
                 }
                 if !normal.disabled.contains(&Condition::Chill)
                     && !critical.disabled.contains(&Condition::Chill)
                     && t > 0.
+                    && let Some(d) = mitigated_outcomes(Condition::Chill)
                 {
-                    let d = outcomes(Condition::Chill);
                     let magnitude = |e: &Effects, b: [f64; 2]| {
                         b.map(|x| {
                             (100. * x / t
@@ -238,7 +414,7 @@ impl HitInput {
                         })
                     };
                     if d.normal[1] > 0. || d.critical[1] > 0. {
-                        chance_refs.push(json!({"condition":"chill","normal_magnitude_percent_if_applied":magnitude(&normal,d.normal),"critical_magnitude_percent_if_applied":magnitude(&critical,d.critical),"minimum_eligible_source_damage_reference":t/100.}));
+                        chance_refs.push(json!({"condition":"chill","normal_magnitude_percent_if_applied":magnitude(&normal,d.normal),"critical_magnitude_percent_if_applied":magnitude(&critical,d.critical),"minimum_eligible_source_damage_reference":t/100.,"mitigated":target.defences.is_some()}));
                     }
                 }
                 if !normal.disabled.contains(&Condition::Ignite)
@@ -256,15 +432,17 @@ impl HitInput {
                         t,
                         flammability(&normal),
                         flammability(&critical),
-                        0.,
+                        target.prior_flammability.unwrap_or(0.),
                     ) {
-                        chance_refs.push(json!({"condition":"flammability","reference_zero_prior_flammability":v}));
+                        chance_refs.push(if let Some(prior) = target.prior_flammability {
+                            json!({"condition":"flammability","prior_flammability":prior,"explicit_prior_flammability":v})
+                        } else { json!({"condition":"flammability","reference_zero_prior_flammability":v}) });
                     }
                 }
             }
         }
         Ok(
-            json!({"scope":"Hypothetical unmitigated reference only; condition modifiers applied to verified baseline damage, not recomputed conditional hit damage. No proc uptime or target mitigation inferred.","facts":user,"action_facts":self.action_facts,"normal_modifiers":normal.json(),"critical_modifiers":critical.json(),"normal_hit_references":nrefs,"critical_hit_references":crefs,"poise_by_outcome":poise,"damaging_applications":damaging,"chance_references":chance_refs,"crit_chance":crit.map(|(p,_)|p),"conditional_hit_damage_requires_recalculation":hit_changes(&normal)||hit_changes(&critical)}),
+            json!({"scope":"Hypothetical reference from verified baseline damage; explicit effective target defences apply to poise/shock/chill and hit-based armour break only. Damaging ailments use pre-mitigation source damage and are unmitigated application references. No conditional hit recomputation, monster defaults, proc uptime or automatic enemy debuffs.","target":target,"effective_normal_hit":target.defences.and(effective_normal).map(crate::damage::total_typed),"effective_critical_hit":target.defences.and(effective_critical).map(crate::damage::total_typed),"mitigation_unavailable":defended_normal.as_ref().and_then(|v|v.as_ref().err()).or_else(||defended_critical.as_ref().and_then(|v|v.as_ref().err())),"armour_break_per_hit":armour_break,"facts":user,"action_facts":self.action_facts,"normal_modifiers":normal.json(),"critical_modifiers":critical.json(),"normal_hit_references":nrefs,"critical_hit_references":crefs,"poise_by_outcome":poise,"damaging_applications":damaging,"chance_references":chance_refs,"crit_chance":crit.map(|(p,_)|p),"conditional_hit_damage_requires_recalculation":hit_changes(&normal)||hit_changes(&critical)}),
         )
     }
 }
@@ -294,5 +472,126 @@ mod tests {
         assert!((row["normal_percent"][0].as_f64().unwrap() - 8.7).abs() < 1e-8);
         assert!((row["critical_percent"][0].as_f64().unwrap() - 22.62).abs() < 1e-8);
         assert!(h.preview(&[Fact::CriticalHit], None).is_err());
+    }
+    #[test]
+    fn effective_target_separates_poise_ailment_mitigation_and_prior_flammability() {
+        use crate::target_hit::Defences;
+        let mut a = super::super::ActorEffects::default();
+        super::super::support(
+            &mut a.player,
+            "Poison II",
+            "Supported Skills have 60% chance to Poison on Hit",
+        );
+        super::super::support(
+            &mut a.player,
+            "Corrosion",
+            "Poison applied by supported Skills also\nBreaks Armour equal to 30% of Poison damage",
+        );
+        super::super::passive(
+            &mut a,
+            "break",
+            "Break Armour equal to 20% of Physical Damage dealt",
+        );
+        let h = HitInput {
+            parts: [
+                DamageType::Physical,
+                DamageType::Cold,
+                DamageType::Fire,
+                DamageType::Lightning,
+            ]
+            .into_iter()
+            .map(|kind| TypedDamage {
+                kind,
+                bounds: [100., 100.],
+                share_bps: None,
+            })
+            .collect(),
+            effects: a.player,
+            action_facts: vec![Fact::Attack],
+            minion: false,
+            melee: false,
+            crit_chance: Some(10.),
+            crit_bonus: Some(100.),
+            repeatable: Some((2., 1)),
+        };
+        let target = Target {
+            defences: Some(Defences {
+                armour: Some(1000),
+                cold: Some(50),
+                fire: Some(50),
+                lightning: Some(50),
+                chaos: None,
+            }),
+            freeze_threshold: Some(1000.),
+            stun_threshold: Some(2000.),
+            ailment_threshold: Some(1000.),
+            prior_flammability: Some(20.),
+            ..Default::default()
+        };
+        let r = h.preview_target(&[], None, target).unwrap();
+        assert_eq!(r["effective_normal_hit"], json!([200., 200.]));
+        let freeze = r["poise_by_outcome"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|r| r["condition"] == "freeze")
+            .unwrap();
+        assert!((freeze["buildup"]["normal_percent"][0].as_f64().unwrap() - 10.5).abs() < 1e-8);
+        let shock = r["chance_references"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|r| r["condition"] == "shock")
+            .unwrap();
+        assert_eq!(shock["effective_target_chance"]["normal_percent"], 1.25);
+        let flammability = r["chance_references"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|r| r["condition"] == "flammability")
+            .unwrap();
+        assert_eq!(
+            flammability["explicit_prior_flammability"]["normal_added"],
+            2.
+        );
+        assert_eq!(
+            flammability["explicit_prior_flammability"]["ignite_chance"]["normal_percent"],
+            22.
+        );
+        let poison = r["damaging_applications"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|r| r["condition"] == "poison")
+            .unwrap();
+        assert_eq!(poison["application"]["normal_dps"], json!([20., 20.]));
+        assert_eq!(
+            poison["poison_armour_break_reference"]["normal_per_second"],
+            json!([6., 6.])
+        );
+        assert_eq!(r["armour_break_per_hit"]["normal"], json!([10., 10.]));
+        let bad = Target {
+            defences: Some(Defences {
+                armour: Some(1000),
+                ..Default::default()
+            }),
+            ..target
+        };
+        let r = h.preview_target(&[], None, bad).unwrap();
+        assert!(r["mitigation_unavailable"].is_string());
+        assert!(r["poise_by_outcome"].as_array().unwrap().is_empty());
+        assert!(r["effective_normal_hit"].is_null());
+        assert!(r["armour_break_per_hit"].is_null());
+        assert!(
+            h.preview_target(
+                &[],
+                None,
+                Target {
+                    freeze_threshold: Some(0.),
+                    ..target
+                }
+            )
+            .is_err()
+        );
     }
 }

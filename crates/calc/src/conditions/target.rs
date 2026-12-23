@@ -117,6 +117,7 @@ pub fn standard(e: &Effects) -> Vec<TargetEffect> {
         );
     }
     if !e.disabled.contains(&Condition::Exposure) {
+        let mut elements = Vec::new();
         for a in &e.applications {
             // Only explicit standard elemental applications, not unknown
             // magnitudes from local weapons or generic presence exposure.
@@ -124,7 +125,9 @@ pub fn standard(e: &Effects) -> Vec<TargetEffect> {
                 && a.duration_seconds == Some(8.)
                 && let Some(element @ (Element::Cold | Element::Fire | Element::Lightning)) =
                     a.element
+                && !elements.contains(&element)
             {
+                elements.push(element);
                 let extra = e
                     .modifier(Condition::Exposure, Metric::AdditionalResistanceReduction)
                     .map_or(0., |m| m.added);

@@ -1,9 +1,9 @@
 //! An explicit target scenario for a single pre-critical typed hit. Not the
 //! character sheet, a monster database, or an expectation over hit rolls.
 use crate::{damage::TypedDamage, skill_modifiers::DamageType};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
-#[derive(Clone, Copy, Debug, Default, Deserialize)]
+#[derive(Clone, Copy, Debug, Default, Deserialize, Serialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct Defences {
     pub armour: Option<u32>,

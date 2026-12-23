@@ -117,12 +117,16 @@ fn preview_text(
     input: &calc::conditions::scenario::HitInput,
     facts: &[Fact],
     threshold: f64,
+    target: calc::conditions::scenario::Target,
 ) -> String {
-    let v = match input.preview(facts, (threshold > 0.).then_some(threshold)) {
+    let v = match input.preview_target(facts, (threshold > 0.).then_some(threshold), target) {
         Ok(v) => v,
         Err(e) => return e.into(),
     };
     let mut lines = vec![];
+    if let Some(e) = v["mitigation_unavailable"].as_str() {
+        lines.push(format!("Target mitigation unavailable: {e}"));
+    }
     if v["conditional_hit_damage_requires_recalculation"] == true {
         lines.push("Conditional hit damage changes are identified; this reference does not recompute the hit itself.".into());
     }
@@ -136,8 +140,13 @@ fn preview_text(
     for r in v["poise_by_outcome"].as_array().into_iter().flatten() {
         let b = &r["buildup"];
         lines.push(format!(
-            "{} · normal {}% · critical {}% · mean {:.2}% per successful hit",
+            "{} ({}) · normal {}% · critical {}% · mean {:.2}% per successful hit",
             r["condition"].as_str().unwrap_or("Condition"),
+            if r["mitigated"] == true {
+                "effective target"
+            } else {
+                "unmitigated reference"
+            },
             range(&b["normal_percent"]),
             range(&b["critical_percent"]),
             b["average_percent_per_successful_hit"]
@@ -153,6 +162,10 @@ fn preview_text(
         ) {
             lines.push(format!("If every modeled repeatable action hits: {n:.2} applications/s · stack cap {c} (not assumed active stacks)."));
         }
+        let break_ref = &r["poison_armour_break_reference"];
+        if break_ref.is_object() {
+            lines.push(format!("Poison armour break · normal {}/s · critical {}/s (if applied, before target chaos resistance)",range(&break_ref["normal_per_second"]),range(&break_ref["critical_per_second"])));
+        }
         lines.push(format!(
             "{} · normal {}/s · critical {}/s · {:.1}% per successful hit · {:.2}s",
             r["condition"].as_str().unwrap_or("Condition"),
@@ -165,12 +178,22 @@ fn preview_text(
         ));
     }
     for r in v["chance_references"].as_array().into_iter().flatten() {
-        let c = &r["reference_no_mitigation"];
+        let effective = &r["effective_target_chance"];
+        let c = if effective.is_object() {
+            effective
+        } else {
+            &r["reference_no_mitigation"]
+        };
         if let (Some(n), Some(z)) = (c["normal_percent"].as_f64(), c["critical_percent"].as_f64())
             && (n > 0. || z > 0.)
         {
             lines.push(format!(
-                "Shock chance (unmitigated reference): {n:.2}% normal / {z:.2}% critical"
+                "Shock chance ({}): {n:.2}% normal / {z:.2}% critical",
+                if effective.is_object() {
+                    "effective target"
+                } else {
+                    "unmitigated reference"
+                }
             ));
         }
         if r["condition"] == "chill" {
@@ -180,13 +203,35 @@ fn preview_text(
                 range(&r["critical_magnitude_percent_if_applied"])
             ));
         }
-        let f = &r["reference_zero_prior_flammability"];
+        let explicit = &r["explicit_prior_flammability"];
+        let f = if explicit.is_object() {
+            explicit
+        } else {
+            &r["reference_zero_prior_flammability"]
+        };
         if let (Some(n), Some(z)) = (f["normal_added"].as_f64(), f["critical_added"].as_f64())
             && (n > 0. || z > 0.)
         {
             lines.push(format!(
-                "Flammability added: {n:.2}% normal / {z:.2}% critical (no prior stacks)"
+                "Flammability added: {n:.2}% normal / {z:.2}% critical ({} prior Flammability)",
+                r["prior_flammability"].as_f64().unwrap_or(0.)
             ));
+        }
+    }
+    let armour = &v["armour_break_per_hit"];
+    if armour.is_object() {
+        lines.push(format!(
+            "Armour break per hit ({}): normal {} · critical {}",
+            if armour["mitigated"] == true {
+                "effective target"
+            } else {
+                "unmitigated reference"
+            },
+            range(&armour["normal"]),
+            range(&armour["critical"])
+        ));
+        if armour["normal_reduction_to_zero"].is_array() {
+            lines.push(format!("Reduction down to zero armour · normal {} · critical {} (below-zero break not assumed)",range(&armour["normal_reduction_to_zero"]),range(&armour["critical_reduction_to_zero"])));
         }
     }
     if !facts.is_empty() {
@@ -236,9 +281,110 @@ pub fn panel(result: Result<Report, Box<dyn std::error::Error>>) -> gtk::Box {
     content.append(&crate::label(SCOPE));
     let threshold = gtk::SpinButton::with_range(0., 1000000000., 1000.);
     threshold.set_value(0.);
+    threshold.set_widget_name("condition-common-threshold");
     let target = crate::vertical(3);
-    target.append(&crate::label("Optional reference poise threshold · 0 = unknown. Enter the effective threshold for the condition; no enemy mitigation assumed."));
+    target.append(&crate::label("Common reference threshold · 0 = unknown. Set exact separate thresholds and effective defences below when available."));
     target.append(&threshold);
+    // All values are explicit and effective (after external debuffs).
+    // No target defence defaults are silently activated.
+    let target_values = Rc::new(RefCell::new(calc::conditions::scenario::Target::default()));
+    let details = crate::vertical(3);
+    details.append(&crate::label("Separate effective thresholds (0 = use reference threshold). Effective defences must already include active curses, armour break and exposure."));
+    type TargetSetter = fn(&mut calc::conditions::scenario::Target, f64);
+    let inputs: [(&str, TargetSetter); 6] = [
+        ("Ailment threshold", |t, v| {
+            t.ailment_threshold = (v > 0.).then_some(v)
+        }),
+        ("Freeze threshold", |t, v| {
+            t.freeze_threshold = (v > 0.).then_some(v)
+        }),
+        ("Heavy stun threshold", |t, v| {
+            t.stun_threshold = (v > 0.).then_some(v)
+        }),
+        ("Pin threshold", |t, v| {
+            t.pin_threshold = (v > 0.).then_some(v)
+        }),
+        ("Electrocution threshold", |t, v| {
+            t.electrocute_threshold = (v > 0.).then_some(v)
+        }),
+        ("Prior surviving Flammability (%)", |t, v| {
+            t.prior_flammability = Some(v)
+        }),
+    ];
+    let mut target_controls = Vec::new();
+    for (name, set) in inputs {
+        let row = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+        row.append(&crate::label(name));
+        let spin = gtk::SpinButton::with_range(0., 1e9, 100.);
+        spin.set_value(0.);
+        spin.set_widget_name(&format!(
+            "condition-target-{}",
+            name.replace(' ', "-").to_ascii_lowercase()
+        ));
+        let values = target_values.clone();
+        spin.connect_value_changed(move |s| set(&mut values.borrow_mut(), s.value()));
+        row.append(&spin);
+        details.append(&row);
+        target_controls.push(spin);
+    }
+    let use_defences =
+        gtk::CheckButton::with_label("Use explicit effective armour and resistances below");
+    use_defences.set_widget_name("condition-use-defences");
+    details.append(&use_defences);
+    let defences = Rc::new(RefCell::new(calc::target_hit::Defences {
+        armour: Some(0),
+        fire: Some(0),
+        cold: Some(0),
+        lightning: Some(0),
+        chaos: Some(0),
+    }));
+    type DefenceSetter = fn(&mut calc::target_hit::Defences, i32);
+    let fields: [(&str, f64, f64, DefenceSetter); 5] = [
+        ("Armour", 0., 1e7, |d, v| d.armour = Some(v as u32)),
+        ("Fire resistance (%)", -200., 100., |d, v| {
+            d.fire = Some(v as i16)
+        }),
+        ("Cold resistance (%)", -200., 100., |d, v| {
+            d.cold = Some(v as i16)
+        }),
+        ("Lightning resistance (%)", -200., 100., |d, v| {
+            d.lightning = Some(v as i16)
+        }),
+        ("Chaos resistance (%)", -200., 100., |d, v| {
+            d.chaos = Some(v as i16)
+        }),
+    ];
+    for (name, min, max, set) in fields {
+        let row = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+        row.append(&crate::label(name));
+        let spin = gtk::SpinButton::with_range(min, max, 1.);
+        spin.set_value(0.);
+        spin.set_widget_name(&format!(
+            "condition-target-{}",
+            name.replace(' ', "-").to_ascii_lowercase()
+        ));
+        let d = defences.clone();
+        let values = target_values.clone();
+        let enabled = use_defences.downgrade();
+        spin.connect_value_changed(move |s| {
+            set(&mut d.borrow_mut(), s.value_as_int());
+            if enabled.upgrade().is_some_and(|c| c.is_active()) {
+                values.borrow_mut().defences = Some(*d.borrow());
+            }
+        });
+        row.append(&spin);
+        details.append(&row);
+        target_controls.push(spin);
+    }
+    let d = defences.clone();
+    let values = target_values.clone();
+    use_defences.connect_toggled(move |c| {
+        values.borrow_mut().defences = c.is_active().then(|| *d.borrow())
+    });
+    let detail_exp =
+        gtk::Expander::new(Some("Effective target defences and thresholds (optional)"));
+    detail_exp.set_child(Some(&details));
+    target.append(&detail_exp);
     let fact_box = crate::vertical(3);
     let fact_controls = Fact::USER
         .iter()
@@ -341,8 +487,9 @@ pub fn panel(result: Result<Report, Box<dyn std::error::Error>>) -> gtk::Box {
                         }
                     }
                     if let Some(input) = h.scenario.clone() {
-                        let l = crate::label(&preview_text(&input, &[], 0.));
+                        let l = crate::label(&preview_text(&input, &[], 0., Default::default()));
                         l.set_wrap(true);
+                        l.set_widget_name("condition-target-result");
                         let exp =
                             gtk::Expander::new(Some("Normal / critical application reference"));
                         exp.set_child(Some(&l));
@@ -350,14 +497,36 @@ pub fn panel(result: Result<Report, Box<dyn std::error::Error>>) -> gtk::Box {
                         let update: Rc<dyn Fn(f64)> = Rc::new({
                             let weak = l.downgrade();
                             let facts = facts.clone();
+                            let values = target_values.clone();
                             move |t| {
                                 if let Some(l) = weak.upgrade() {
-                                    l.set_text(&preview_text(&input, &facts.borrow(), t));
+                                    l.set_text(&preview_text(
+                                        &input,
+                                        &facts.borrow(),
+                                        t,
+                                        *values.borrow(),
+                                    ));
                                 }
                             }
                         });
                         let callback = update.clone();
                         threshold.connect_value_changed(move |spin| callback(spin.value()));
+                        for spin in &target_controls {
+                            let callback = update.clone();
+                            let weak = threshold.downgrade();
+                            spin.connect_value_changed(move |_| {
+                                if let Some(t) = weak.upgrade() {
+                                    callback(t.value());
+                                }
+                            });
+                        }
+                        let callback = update.clone();
+                        let weak = threshold.downgrade();
+                        use_defences.connect_toggled(move |_| {
+                            if let Some(t) = weak.upgrade() {
+                                callback(t.value());
+                            }
+                        });
                         for (_, c) in &fact_controls {
                             let callback = update.clone();
                             let weak = threshold.downgrade();
@@ -534,7 +703,83 @@ mod tests {
         }
         assert!(panel.is_mapped());
         assert!(panel.width() <= window.width());
+        fn descendants(w: &gtk::Widget) -> Vec<gtk::Widget> {
+            let mut out = vec![w.clone()];
+            let mut c = w.first_child();
+            while let Some(v) = c {
+                c = v.next_sibling();
+                out.extend(descendants(&v));
+            }
+            // GTK does not parent a collapsed Expander's child in the
+            // widget hierarchy until expanded; inspect its owned content.
+            if let Some(exp) = w.downcast_ref::<gtk::Expander>()
+                && let Some(child) = exp.child()
+                && !out.contains(&child)
+            {
+                out.extend(descendants(&child));
+            }
+            out
+        }
+        let widgets = descendants(panel.upcast_ref());
+        let named = |name: &str| {
+            widgets
+                .iter()
+                .find(|w| w.widget_name() == name)
+                .unwrap()
+                .clone()
+        };
+        let results = || {
+            widgets
+                .iter()
+                .filter(|w| w.widget_name() == "condition-target-result")
+                .filter_map(|w| w.downcast_ref::<gtk::Label>())
+                .map(|l| l.text().to_string())
+                .collect::<Vec<_>>()
+        };
+        let common = named("condition-common-threshold")
+            .downcast::<gtk::SpinButton>()
+            .unwrap();
+        common.set_value(100000.);
+        let baseline = results();
+        assert!(
+            baseline
+                .iter()
+                .any(|r| r.contains("freeze (unmitigated reference)")),
+            "No visible freeze reference after threshold edit: {baseline:?}"
+        );
+        let cold = named("condition-target-cold-resistance-(%)")
+            .downcast::<gtk::SpinButton>()
+            .unwrap();
+        cold.set_value(50.);
+        let check = named("condition-use-defences")
+            .downcast::<gtk::CheckButton>()
+            .unwrap();
+        check.set_active(true);
+        let half = results();
+        assert!(half.iter().any(|r| r.contains("freeze (effective target)")));
+        assert_ne!(baseline, half);
+        cold.set_value(100.);
+        assert_ne!(results(), half);
+        check.set_active(false);
+        assert_eq!(results(), baseline);
         if let Some(path) = std::env::var_os("EXILE_CONDITIONS_QA_PNG") {
+            cold.set_value(50.);
+            check.set_active(true);
+            let details = widgets
+                .iter()
+                .filter_map(|w| w.downcast_ref::<gtk::Expander>())
+                .find(|e| {
+                    e.label().as_deref()
+                        == Some("Effective target defences and thresholds (optional)")
+                })
+                .unwrap();
+            details.set_expanded(true);
+            let start = Instant::now();
+            while start.elapsed() < Duration::from_millis(700) {
+                while gtk::glib::MainContext::default().iteration(false) {}
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            assert!(panel.width() <= window.width());
             let paint = gtk::WidgetPaintable::new(Some(&window));
             let snap = gtk::Snapshot::new();
             paint.snapshot(&snap, f64::from(window.width()), f64::from(window.height()));
