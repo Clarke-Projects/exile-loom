@@ -207,9 +207,9 @@ pub struct ActorEffects {
 fn relevant(s: &str) -> bool {
     let l = s.to_ascii_lowercase();
     if [
-        "stun threshold",
-        "freeze threshold",
-        "ailment threshold",
+        "your stun threshold",
+        "your freeze threshold",
+        "your ailment threshold",
         "stun recovery",
         "on you",
         "taken",
@@ -237,6 +237,13 @@ fn relevant(s: &str) -> bool {
         "electrocut",
         "daze",
         "armour break",
+        "total armour",
+        "drench",
+        "exposure",
+        "wither",
+        "maim",
+        "blind",
+        "immobilisation",
         "break armour",
         "breaks armour",
     ]
@@ -752,7 +759,12 @@ impl HitCondition {
             .then(|| self.range.map(|v| v * 100. / threshold))
     }
 }
-pub fn hit_references(e: &Effects, parts: &[crate::damage::TypedDamage]) -> Vec<HitCondition> {
+pub fn hit_references(
+    e: &Effects,
+    parts: &[crate::damage::TypedDamage],
+    minion: bool,
+    melee: bool,
+) -> Vec<HitCondition> {
     use crate::skill_modifiers::DamageType::*;
     use Condition::*;
     let sum = |kinds: &[crate::skill_modifiers::DamageType]| {
@@ -781,8 +793,15 @@ pub fn hit_references(e: &Effects, parts: &[crate::damage::TypedDamage]) -> Vec<
             });
         }
     };
-    poise(Freeze, &[Cold], 2.1, Some(4.));
-    poise(Stun, &[Physical, Fire, Cold, Lightning, Chaos], 0.58, None);
+    let freeze_types = if e.rules.iter().any(|r| {
+        r.to_ascii_lowercase()
+            .ends_with("physical damage from hits also contributes to freeze buildup")
+    }) {
+        &[Cold, Physical][..]
+    } else {
+        &[Cold][..]
+    };
+    poise(Freeze, freeze_types, 2.1, Some(4.));
     // Pin and Electrocution do not have default eligible damage types.
     // Only explicit checked enabling rules count, never a generic modifier.
     if e.rules.iter().any(|r| {
@@ -797,6 +816,31 @@ pub fn hit_references(e: &Effects, parts: &[crate::damage::TypedDamage]) -> Vec<
         )
     }) {
         poise(Electrocute, &[Lightning], 1.7, Some(5.));
+    }
+    // PoB's setup adds a ColdCannotHeavyStun flag and distinct physical/
+    // melee multipliers from character and monster constants. Never count
+    // cold damage as stun; unknown melee classification uses only the known
+    // physical/type subtotal, not an asserted exact total.
+    if !e.disabled.contains(&Stun) {
+        let p = sum(&[Physical]);
+        let other = sum(&[Fire, Lightning, Chaos]);
+        let phys_mult = if minion { 2. } else { 1.5 };
+        let melee_mult = if melee {
+            if minion { 1.33 } else { 1.5 }
+        } else {
+            1.
+        };
+        let range = [p[0] * phys_mult + other[0], p[1] * phys_mult + other[1]]
+            .map(|v| v * 0.58 * melee_mult * mult(Stun, Metric::Buildup));
+        if range[1] > 0. && range.iter().all(|v| v.is_finite()) {
+            out.push(HitCondition {
+                condition: Stun,
+                quantity: "poise_numerator",
+                range,
+                known_chance_percent: None,
+                duration_seconds: None,
+            });
+        }
     }
     for (c, types, ratio, duration) in [
         (Poison, &[Physical, Chaos][..], 0.2, 4.),
@@ -885,10 +929,23 @@ mod reference_tests {
                 share_bps: None,
             },
         ];
-        let r = hit_references(&e, &p);
+        let r = hit_references(&e, &p, false, false);
         let f = r.iter().find(|r| r.condition == Condition::Freeze).unwrap();
         assert_eq!(f.reference_buildup_percent(1000.), Some([31.5, 63.]));
         assert_eq!(f.reference_buildup_percent(0.), None);
+        let stun = r.iter().find(|r| r.condition == Condition::Stun).unwrap();
+        assert!((stun.range[0] - 261.).abs() < 1e-10);
+        let minion = hit_references(&e, &p, true, false);
+        assert!(
+            (minion
+                .iter()
+                .find(|r| r.condition == Condition::Stun)
+                .unwrap()
+                .range[0]
+                - 348.)
+                .abs()
+                < 1e-10
+        );
         let poison = r.iter().find(|r| r.condition == Condition::Poison).unwrap();
         assert_eq!(poison.range, [120., 160.]);
         assert_eq!(poison.known_chance_percent, Some(60.));

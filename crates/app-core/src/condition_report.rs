@@ -235,6 +235,9 @@ fn assemble(
                     Actor::CatalogEffect => ("catalog effect", Effects::default()),
                 };
                 let mut notes = Vec::new();
+                if r.actor == Actor::Minion {
+                    notes.push("Heavy stun reference includes verified minion physical scaling; unidentified melee classification is not inferred.".into());
+                }
                 // Only attach a validated group's support modifiers to its
                 // ordinary player or minion action. Nested, proxy and trigger
                 // ownership needs exact action-link proof, not parent guessing.
@@ -309,7 +312,21 @@ fn assemble(
                             condition_references: if actions.is_empty()
                                 && matches!(r.actor, Actor::Player | Actor::Minion)
                             {
-                                conditions::hit_references(&effects, &p.typed_damage)
+                                let melee = r.actor == Actor::Player
+                                    && calc::catalog_skill::evaluate(&g.detail, r.effective_level)
+                                        .is_ok_and(|d| {
+                                            let mut hits =
+                                                d.actions.iter().filter(|a| a.has_type("Hit"));
+                                            hits.next().is_some_and(|a| {
+                                                a.has_type("Melee") && hits.next().is_none()
+                                            })
+                                        });
+                                conditions::hit_references(
+                                    &effects,
+                                    &p.typed_damage,
+                                    r.actor == Actor::Minion,
+                                    melee,
+                                )
                             } else {
                                 vec![]
                             },
