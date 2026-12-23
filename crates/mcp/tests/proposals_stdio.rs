@@ -1043,6 +1043,66 @@ fn native_free_hound_grant_is_visible_over_stdio_without_a_gem_slot() {
 
 #[test]
 #[ignore = "requires pinned dataset"]
+fn native_rarity_and_consumption_are_explicit_and_final_only_over_stdio() {
+    let release = catalog::default_release();
+    let db = Wire::temp_db("target-lifecycle");
+    let store = builds::Store::open(&db).unwrap();
+    let build = store
+        .create("Lifecycle fixture", "Witch", "Infernalist", false)
+        .unwrap();
+    let c = builds::drafts::Catalog::new(&release);
+    let mut w = builds::drafts::Workspace::default();
+    w.place_skill(0, "Metadata/Items/Gem/SkillGemBoneCage", &c)
+        .unwrap();
+    w.set_planned_gem_level(0, Some(20), &c).unwrap();
+    w.loadout = w
+        .loadout
+        .add_support(0, "Metadata/Items/Gems/SupportGemBreakingPin", &c)
+        .unwrap();
+    store.save_workspace(build.id, 0, &w, &release).unwrap();
+    let before = store.export_backup(build.id).unwrap();
+    let mut wire = Wire::launch(&[
+        "--builds-db",
+        db.to_str().unwrap(),
+        "--with-saved-calculations",
+    ]);
+    wire.session("native-target-lifecycle");
+    let meta = wire.call(
+        2,
+        "get_build_state",
+        json!({"build_id":build.id,"source":"planned","weapon_set":"I","section":"metadata"}),
+    );
+    let expected = meta["result"]["structuredContent"]["expected"].clone();
+    let mut args = json!({"build_id":build.id,"source":"planned","weapon_set":"I","section":"conditions","expected":expected,"condition_target":{"breaking_pin_source":0,"enemy_rarity":"normal"}});
+    let r = wire.call(3, "calculate_saved_build", args.clone());
+    let hit = &r["result"]["structuredContent"]["output"]["groups"]["rows"][0]["hits"][0]["condition_scenario"];
+    assert_eq!(hit["armour_break_per_hit"]["normal"][0], 4917., "{r}");
+    args["condition_target"]["enemy_rarity"] = json!("rare");
+    args["condition_target"]["consumption"] =
+        json!({"condition":"pin","consumed_before":0,"additional_allowed":0});
+    let r = wire.call(4, "calculate_saved_build", args.clone());
+    let hit = &r["result"]["structuredContent"]["output"]["groups"]["rows"][0]["hits"][0]["condition_scenario"];
+    assert_eq!(hit["consumption_reference"]["remaining_after"], 1, "{r}");
+    assert_eq!(hit["consumption_reference"]["immunity_seconds"], 0);
+    args["condition_target"]["consumption"]["consumed_before"] = json!(1);
+    let r = wire.call(5, "calculate_saved_build", args.clone());
+    let hit = &r["result"]["structuredContent"]["output"]["groups"]["rows"][0]["hits"][0]["condition_scenario"];
+    assert_eq!(hit["consumption_reference"]["remaining_after"], 0);
+    assert_eq!(hit["consumption_reference"]["immunity_seconds"], 1);
+    args["condition_target"]["consumption"]["consumed_before"] = json!(2);
+    let bad = wire.call(6, "calculate_saved_build", args);
+    assert!(
+        bad["result"]["isError"] == true || bad["error"].is_object(),
+        "{bad}"
+    );
+    assert_eq!(store.export_backup(build.id).unwrap(), before);
+    drop(wire);
+    drop(store);
+    std::fs::remove_dir_all(db.parent().unwrap()).unwrap();
+}
+
+#[test]
+#[ignore = "requires pinned dataset"]
 fn native_impale_deposit_and_extract_are_separate_over_stdio() {
     let release = catalog::default_release();
     let db = Wire::temp_db("impale-events");

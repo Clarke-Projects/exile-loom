@@ -283,8 +283,32 @@ fn preview_text(
             ));
         }
     }
+    for row in v["exposure_for_rarity"].as_array().into_iter().flatten() {
+        lines.push(format!(
+            "Exposure if applied to selected enemy rarity: {} −{}pp",
+            row["element"].as_str().unwrap_or("unknown"),
+            row["amount"]
+        ));
+    }
+    let consumption = &v["consumption_reference"];
+    if consumption.is_object() {
+        lines.push(format!(
+            "One legal consumption: {} → {} remaining · {} second immunity after this event",
+            consumption["remaining_before"],
+            consumption["remaining_after"],
+            consumption["immunity_seconds"]
+        ));
+    }
     let armour = &v["armour_break_per_hit"];
     if armour.is_object() {
+        if armour["blocked_by_sundered"] == true {
+            lines.push("Sundered Armour prevents further Armour Break.".into());
+        } else if armour["player_rarity_multiplier"].is_null() {
+            lines.push("Enemy rarity not supplied: base player armour break reference, final multiplier unknown.".into());
+        } else if let Some(m) = armour["player_rarity_multiplier"].as_f64() {
+            lines.push(format!("Armour break rarity multiplier ×{m:.0}"));
+        }
+
         if let Some(flat) = armour["active_breaking_pin_flat"].as_f64() {
             lines.push(format!(
                 "Active Breaking Pin: {flat:.0} flat armour break per eligible hit"
@@ -453,6 +477,64 @@ pub fn panel(result: Result<Report, Box<dyn std::error::Error>>) -> gtk::Box {
             }
         }
     });
+    use calc::conditions::lifecycle::{Consumption, EnemyRarity, Immobilisation};
+    let rarity_selector =
+        gtk::DropDown::from_strings(&["Unknown rarity", "Normal", "Magic", "Rare", "Unique"]);
+    rarity_selector.set_widget_name("condition-enemy-rarity");
+    details.append(&crate::label("Enemy rarity (explicit)"));
+    details.append(&rarity_selector);
+    let values = target_values.clone();
+    rarity_selector.connect_selected_notify(move |s| {
+        values.borrow_mut().enemy_rarity = match s.selected() {
+            1 => Some(EnemyRarity::Normal),
+            2 => Some(EnemyRarity::Magic),
+            3 => Some(EnemyRarity::Rare),
+            4 => Some(EnemyRarity::Unique),
+            _ => None,
+        };
+    });
+    let consumption_selector =
+        gtk::DropDown::from_strings(&["No consumption preview", "Pin", "Freeze", "Electrocution"]);
+    consumption_selector.set_widget_name("condition-consumption");
+    let consumed = gtk::SpinButton::with_range(0., 1003., 1.);
+    consumed.set_widget_name("condition-consumed-before");
+    let extra = gtk::SpinButton::with_range(0., 1000., 1.);
+    extra.set_widget_name("condition-consume-extra");
+    details.append(&crate::label(
+        "Preview one eligible consumption of an explicitly active debuff",
+    ));
+    details.append(&consumption_selector);
+    let row = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+    row.append(&crate::label("Already consumed"));
+    row.append(&consumed);
+    row.append(&crate::label("Additional allowed"));
+    row.append(&extra);
+    details.append(&row);
+    let update_consumption: Rc<dyn Fn()> = Rc::new({
+        let values = target_values.clone();
+        let selection = consumption_selector.clone();
+        let consumed = consumed.clone();
+        let extra = extra.clone();
+        move || {
+            let condition = match selection.selected() {
+                1 => Some(Immobilisation::Pin),
+                2 => Some(Immobilisation::Freeze),
+                3 => Some(Immobilisation::Electrocute),
+                _ => None,
+            };
+            values.borrow_mut().consumption = condition.map(|condition| Consumption {
+                condition,
+                consumed_before: consumed.value_as_int() as u32,
+                additional_allowed: extra.value_as_int() as u32,
+            });
+        }
+    });
+    let callback = update_consumption.clone();
+    consumption_selector.connect_selected_notify(move |_| callback());
+    let callback = update_consumption.clone();
+    consumed.connect_value_changed(move |_| callback());
+    extra.connect_value_changed(move |_| update_consumption());
+    target_controls.extend([consumed, extra]);
     let use_defences =
         gtk::CheckButton::with_label("Use explicit effective armour and resistances below");
     use_defences.set_widget_name("condition-use-defences");
@@ -713,6 +795,15 @@ pub fn panel(result: Result<Report, Box<dyn std::error::Error>>) -> gtk::Box {
                                 callback(t.value());
                             }
                         });
+                        for selector in [&rarity_selector, &consumption_selector] {
+                            let callback = update.clone();
+                            let weak = threshold.downgrade();
+                            selector.connect_selected_notify(move |_| {
+                                if let Some(t) = weak.upgrade() {
+                                    callback(t.value());
+                                }
+                            });
+                        }
                         for (_, c) in &fact_controls {
                             let callback = update.clone();
                             let weak = threshold.downgrade();
@@ -818,6 +909,93 @@ mod tests {
         path::PathBuf,
         time::{Duration, Instant},
     };
+    #[test]
+    #[ignore = "requires isolated Wayland/GTK display"]
+    fn native_rarity_and_consumption_preview_restore_baseline() {
+        gtk::init().unwrap();
+        let release = catalog::default_release();
+        let c = builds::drafts::Catalog::new(&release);
+        let mut w = builds::drafts::Workspace::default();
+        w.place_skill(0, "Metadata/Items/Gem/SkillGemBoneCage", &c)
+            .unwrap();
+        w.set_planned_gem_level(0, Some(20), &c).unwrap();
+        let report =
+            app_core::condition_report::workspace(&w, &release, "Witch", "Infernalist", None)
+                .unwrap();
+        let b = panel(Ok(report));
+        fn descend(w: &gtk::Widget, rows: &mut Vec<gtk::Widget>) {
+            if rows.contains(w) {
+                return;
+            }
+            rows.push(w.clone());
+            let mut child = w.first_child();
+            while let Some(c) = child {
+                child = c.next_sibling();
+                descend(&c, rows);
+            }
+            if let Some(exp) = w.downcast_ref::<gtk::Expander>()
+                && let Some(c) = exp.child()
+            {
+                descend(&c, rows);
+            }
+        }
+        let mut rows = vec![];
+        descend(b.upcast_ref(), &mut rows);
+        let rarity = rows
+            .iter()
+            .find(|w| w.widget_name() == "condition-enemy-rarity")
+            .unwrap()
+            .downcast_ref::<gtk::DropDown>()
+            .unwrap();
+        let consume = rows
+            .iter()
+            .find(|w| w.widget_name() == "condition-consumption")
+            .unwrap()
+            .downcast_ref::<gtk::DropDown>()
+            .unwrap();
+        let prior = rows
+            .iter()
+            .find(|w| w.widget_name() == "condition-consumed-before")
+            .unwrap()
+            .downcast_ref::<gtk::SpinButton>()
+            .unwrap();
+        let pin = rows
+            .iter()
+            .filter_map(|w| w.downcast_ref::<gtk::CheckButton>())
+            .find(|b| b.label().as_deref() == Some("Enemy pinned"))
+            .unwrap();
+        let result = || {
+            rows.iter()
+                .filter(|w| w.widget_name() == "condition-target-result")
+                .filter_map(|w| w.downcast_ref::<gtk::Label>())
+                .map(|l| l.text().to_string())
+                .collect::<Vec<_>>()
+        };
+        let before = result();
+        rarity.set_selected(3);
+        pin.set_active(true);
+        consume.set_selected(1);
+        assert!(
+            result()
+                .iter()
+                .any(|v| v.contains("2 → 1 remaining · 0 second immunity")),
+            "{:?}",
+            result()
+        );
+        prior.set_value(1.);
+        assert!(
+            result()
+                .iter()
+                .any(|v| v.contains("1 → 0 remaining · 1 second immunity")),
+            "{:?}",
+            result()
+        );
+        consume.set_selected(0);
+        rarity.set_selected(0);
+        pin.set_active(false);
+        assert_eq!(result(), before);
+    }
+
     #[test]
     #[ignore = "requires isolated Wayland/GTK display"]
     fn native_impale_pool_entry_recalculates_and_restores() {

@@ -20,6 +20,9 @@ pub fn condition_target_schema() -> Value {
         "player_recently_pinned_count":{"type":"integer","minimum":0,"maximum":1000,"description":"Enemies personally pinned by the player in the past 8 seconds; omit when unknown. No minion or enemy-state inference."},
         "breaking_pin_source":{"type":"integer","minimum":0,"description":"Select the source index from breaking_pin_sources in the same revision-pinned calculation report. Explicitly assumes that exact Pin is currently active."},
         "critical_weakness_stacks":{"type":"integer","minimum":0,"maximum":10,"description":"Explicit surviving standard Critical Weakness stacks on the target. Each adds one point to total critical chance."},
+        "enemy_rarity":{"enum":["normal","magic","rare","unique"],"description":"Explicit target rarity for player armour break, Exposure effect, and immobilisation consumption. Omit when unknown."},
+        "consumption":{"type":"object","additionalProperties":false,"required":["condition","consumed_before","additional_allowed"],"properties":{"condition":{"enum":["pin","freeze","electrocute"]},"consumed_before":{"type":"integer","minimum":0},"additional_allowed":{"type":"integer","minimum":0,"maximum":1000}},"description":"Preview one explicitly eligible consumption from an active debuff. No automatic application or skill benefit assumed."},
+
         "prior_impales":{"type":"array","maxItems":128,"description":"Explicit surviving Impales on the hypothetical target; omit if unknown, [] if known empty. Extraction is read-only and independently previewed for normal/critical outcomes.","items":{"type":"object","additionalProperties":false,"required":["kind","magnitude"],"properties":{"kind":{"enum":["physical","spectral"]},"magnitude":{"type":"number","minimum":0,"maximum":1000000000000_u64}}}}
     }})
 }
@@ -507,6 +510,14 @@ pub fn calculate(
             Err(e) => return Ok(s.response(unavailable(e.to_string()))),
         };
         let pin = report.resolve_breaking_pin(condition_target)?;
+        if let Some(c) = condition_target.consumption {
+            let mut active = condition_facts.clone();
+            if pin.is_some() && !active.contains(&Fact::EnemyPinned) {
+                active.push(Fact::EnemyPinned);
+            }
+            c.preview(condition_target.enemy_rarity, &active)?;
+        }
+
         let mut result = report.header_json();
         result["groups"] = s.page(
             report

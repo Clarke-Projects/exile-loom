@@ -37,6 +37,9 @@ pub struct Target {
     pub critical_weakness_stacks: Option<u32>,
     /// Existing stored Impales across actors on this hypothetical target.
     pub prior_impales: Option<super::impale::Pool>,
+    pub enemy_rarity: Option<super::lifecycle::EnemyRarity>,
+    /// Preview a single explicitly legal consumption, not automatic triggers.
+    pub consumption: Option<super::lifecycle::Consumption>,
 }
 impl Target {
     pub fn validate(self) -> Result<Self, &'static str> {
@@ -161,6 +164,11 @@ impl HitInput {
             return Err("Reference threshold must be positive and at most one billion.");
         }
         validate_facts(user)?;
+        let consumption = target
+            .consumption
+            .map(|c| c.preview(target.enemy_rarity, user))
+            .transpose()?;
+
         // GGG 1.0.0: fully broken armour +25% increased Physical taken;
         // Sundered adds another 25 percentage points, not another 1.25x.
         // Defences already include armour/resistance effects, but do not
@@ -368,27 +376,53 @@ impl HitInput {
                 .map_or([0., 0.], |r| r.range)
                 .map(|v| v + flat.unwrap_or(0.))
         };
-        let normal_break = effective_nrefs.as_ref().map(|r| break_range(r, flat));
-        let critical_break = effective_crefs.as_ref().map(|r| {
+        let base_normal = effective_nrefs.as_ref().map(|r| break_range(r, flat));
+        let base_critical = effective_crefs.as_ref().map(|r| {
             break_range(
                 r,
                 flat.filter(|_| !critical.disabled.contains(&Condition::ArmourBreak)),
             )
         });
+        let rarity_multiplier = if self.minion {
+            Some(1.)
+        } else {
+            target
+                .enemy_rarity
+                .map(super::lifecycle::EnemyRarity::player_armour_break)
+        };
+        let blocked = user.contains(&Fact::EnemySunderedArmour);
+        let scaled = |range: Option<[f64; 2]>| {
+            range.map(|r| {
+                r.map(|n| {
+                    if blocked {
+                        0.
+                    } else {
+                        n * rarity_multiplier.unwrap_or(1.)
+                    }
+                })
+            })
+        };
+        let normal_break = scaled(base_normal);
+        let critical_break = scaled(base_critical);
         if flat.is_some()
-            || normal_break.is_some_and(|r| r[1] > 0.)
-            || critical_break.is_some_and(|r| r[1] > 0.)
+            || base_normal.is_some_and(|r| r[1] > 0.)
+            || base_critical.is_some_and(|r| r[1] > 0.)
         {
             let cap = target.defences.and_then(|d| d.armour).map(f64::from);
+            let resolved_cap = cap.filter(|_| rarity_multiplier.is_some() || blocked);
             armour_break = Some(json!({
-                "normal":normal_break,"critical":critical_break,
-                "active_breaking_pin_flat":flat,"mitigated":target.defences.is_some(),
+                "normal":normal_break,"critical":critical_break,"base_normal":base_normal,"base_critical":base_critical,
+                "active_breaking_pin_flat":flat.filter(|_|!blocked),"mitigated":target.defences.is_some(),
+                "player_rarity_multiplier":rarity_multiplier,"blocked_by_sundered":blocked,
                 "remaining_effective_armour":cap,"standard_armour_break_base_duration_seconds":15,
-                "normal_reduction_to_zero":cap.zip(normal_break).map(|(a,r)|r.map(|v|v.min(a))),
-                "critical_reduction_to_zero":cap.zip(critical_break).map(|(a,r)|r.map(|v|v.min(a))),
-                "scope":"Sum of modeled hit-based break coefficients and selected active Pin's flat break per landed hit. Missing damage mitigation leaves the combined outcome unresolved; no poison ticks, below-zero break, immunity, duration, refresh or other attacks assumed."
+                "normal_reduction_to_zero":resolved_cap.zip(normal_break).map(|(a,r)|r.map(|v|v.min(a))),
+                "critical_reduction_to_zero":resolved_cap.zip(critical_break).map(|(a,r)|r.map(|v|v.min(a))),
+                "scope":"Sum of modeled hit-based break coefficients and selected active Pin per landed hit. With unknown player target rarity shown values are unscaled base references, not final break. Sundered Armour cannot be further Broken. No below-zero or uptime assumed."
             }));
         }
+        let exposure_reference = target
+            .enemy_rarity
+            .map(|r| super::target::exposure_for_rarity(&normal, r));
         let mut chance_refs = Vec::new();
         let mut damaging = Vec::new();
         let sum = |parts: &[TypedDamage], types: &[DamageType]| {
@@ -604,13 +638,80 @@ impl HitInput {
             }
         }
         Ok(
-            json!({"scope":"Hypothetical reference from verified baseline damage; explicit effective target defences apply to poise/shock/chill and hit-based armour break only. Damaging ailments use pre-mitigation source damage and are unmitigated application references. Verified gain-as-extra damage and counted personal-Pin critical bonus are recomputed; other conditional hit changes remain unresolved. No monster defaults, proc uptime or automatic enemy debuffs.","target":target,"impale_normal":impale_normal,"impale_critical":impale_critical,"critical_weakness_adjusted_chance":adjusted_chance,"critical_weakness_unresolved":weakness_unresolved,"standard_physical_taken_multiplier":physical_taken,"active_breaking_pin":pin,"conditional_gain_hit":gained.as_ref().map(|p| crate::damage::total_typed(p)),"personally_pinned_crit_bonus":pin_bonus,"personally_pinned_count_unresolved":count_unresolved,"effective_normal_hit":target.defences.and(effective_normal).map(crate::damage::total_typed),"effective_critical_hit":target.defences.and(effective_critical).map(crate::damage::total_typed),"mitigation_unavailable":defended_normal.as_ref().and_then(|v|v.as_ref().err()).or_else(||defended_critical.as_ref().and_then(|v|v.as_ref().err())),"armour_break_per_hit":armour_break,"facts":user,"action_facts":self.action_facts,"normal_modifiers":normal.json(),"critical_modifiers":critical.json(),"normal_hit_references":nrefs,"critical_hit_references":crefs,"poise_by_outcome":poise,"damaging_applications":damaging,"chance_references":chance_refs,"crit_chance":crit.map(|(p,_)|p),"conditional_hit_damage_requires_recalculation":weakness_unresolved||count_unresolved||hit_changes(&normal)||hit_changes(&critical)}),
+            json!({"scope":"Hypothetical reference from verified baseline damage; explicit effective target defences apply to poise/shock/chill and hit-based armour break only. Damaging ailments use pre-mitigation source damage and are unmitigated application references. Verified gain-as-extra damage and counted personal-Pin critical bonus are recomputed; other conditional hit changes remain unresolved. No monster defaults, proc uptime or automatic enemy debuffs.","target":target,"consumption_reference":consumption,"exposure_for_rarity":exposure_reference,"impale_normal":impale_normal,"impale_critical":impale_critical,"critical_weakness_adjusted_chance":adjusted_chance,"critical_weakness_unresolved":weakness_unresolved,"standard_physical_taken_multiplier":physical_taken,"active_breaking_pin":pin,"conditional_gain_hit":gained.as_ref().map(|p| crate::damage::total_typed(p)),"personally_pinned_crit_bonus":pin_bonus,"personally_pinned_count_unresolved":count_unresolved,"effective_normal_hit":target.defences.and(effective_normal).map(crate::damage::total_typed),"effective_critical_hit":target.defences.and(effective_critical).map(crate::damage::total_typed),"mitigation_unavailable":defended_normal.as_ref().and_then(|v|v.as_ref().err()).or_else(||defended_critical.as_ref().and_then(|v|v.as_ref().err())),"armour_break_per_hit":armour_break,"facts":user,"action_facts":self.action_facts,"normal_modifiers":normal.json(),"critical_modifiers":critical.json(),"normal_hit_references":nrefs,"critical_hit_references":crefs,"poise_by_outcome":poise,"damaging_applications":damaging,"chance_references":chance_refs,"crit_chance":crit.map(|(p,_)|p),"conditional_hit_damage_requires_recalculation":weakness_unresolved||count_unresolved||hit_changes(&normal)||hit_changes(&critical)}),
         )
     }
 }
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn rarity_scales_player_break_but_not_minion_and_sunder_blocks_further_break() {
+        use super::super::lifecycle::EnemyRarity;
+        let mut a = super::super::ActorEffects::default();
+        super::super::passive(
+            &mut a,
+            "break",
+            "Break Armour equal to 20% of Physical Damage dealt",
+        );
+        let p = TypedDamage {
+            kind: DamageType::Physical,
+            bounds: [100., 100.],
+            share_bps: None,
+        };
+        let mut h = HitInput {
+            parts: vec![p],
+            hit_basis: None,
+            effects: a.player,
+            action_facts: vec![Fact::Attack],
+            minion: false,
+            melee: false,
+            crit_chance: Some(10.),
+            crit_bonus: Some(100.),
+            repeatable: None,
+        };
+        for (r, m) in [
+            (EnemyRarity::Normal, 3.),
+            (EnemyRarity::Magic, 2.),
+            (EnemyRarity::Rare, 1.),
+            (EnemyRarity::Unique, 1.),
+        ] {
+            let target = Target {
+                enemy_rarity: Some(r),
+                defences: Some(crate::target_hit::Defences {
+                    armour: Some(0),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            };
+            let v = h.preview_target(&[], None, target).unwrap();
+            assert_eq!(
+                v["armour_break_per_hit"]["normal"],
+                json!([20. * m, 20. * m])
+            );
+            let v = h
+                .preview_target(
+                    &[Fact::EnemyFullyArmourBroken, Fact::EnemySunderedArmour],
+                    None,
+                    target,
+                )
+                .unwrap();
+            assert_eq!(v["armour_break_per_hit"]["normal"], json!([0., 0.]));
+            assert_eq!(v["armour_break_per_hit"]["blocked_by_sundered"], true);
+        }
+        h.minion = true;
+        let v = h
+            .preview_target(
+                &[],
+                None,
+                Target {
+                    enemy_rarity: Some(EnemyRarity::Normal),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        assert_eq!(v["armour_break_per_hit"]["normal"], json!([20., 20.]));
+    }
     #[test]
     fn impale_extraction_is_unscalable_and_not_multiplied_by_extracting_crit() {
         let h = HitInput {
@@ -784,6 +885,7 @@ mod tests {
                 armour: Some(1000),
                 ..Default::default()
             }),
+            enemy_rarity: Some(super::super::lifecycle::EnemyRarity::Rare),
             ..target
         };
         let r = h
@@ -1008,6 +1110,7 @@ mod tests {
             stun_threshold: Some(2000.),
             ailment_threshold: Some(1000.),
             prior_flammability: Some(20.),
+            enemy_rarity: Some(super::super::lifecycle::EnemyRarity::Rare),
             ..Default::default()
         };
         let r = h.preview_target(&[], None, target).unwrap();

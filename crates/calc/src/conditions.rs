@@ -8,6 +8,7 @@ pub mod application;
 pub mod conditional;
 pub mod eligibility;
 pub mod impale;
+pub mod lifecycle;
 pub mod scenario;
 pub mod target;
 

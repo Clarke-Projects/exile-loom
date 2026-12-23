@@ -147,10 +147,54 @@ pub fn standard(e: &Effects) -> Vec<TargetEffect> {
     }
     out
 }
+/// Outgoing source reference with target rarity scaling, separate from the
+/// already-effective resistance input. The strongest exposure per element
+/// applies; multiple candidate sources are never summed by the preview.
+pub fn exposure_for_rarity(e: &Effects, r: super::lifecycle::EnemyRarity) -> Vec<TargetEffect> {
+    let base = 30.
+        + e.modifier(Condition::Exposure, Metric::AdditionalResistanceReduction)
+            .map_or(0., |m| m.added);
+    let scaled = (base
+        * e.modifier(Condition::Exposure, Metric::Magnitude)
+            .map_or(1., |m| m.multiplier())
+        * r.exposure_effect())
+    .floor();
+    standard(e)
+        .into_iter()
+        .filter(|v| v.condition == Condition::Exposure)
+        .map(|mut v| {
+            v.amount = scaled;
+            v
+        })
+        .collect()
+}
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::conditions::{ActorEffects, passive, support};
+    #[test]
+    fn exact_rarity_scales_standard_exposure_without_summing_sources() {
+        use super::super::lifecycle::EnemyRarity;
+        let mut a = ActorEffects::default();
+        for name in ["source one", "source two"] {
+            support(
+                &mut a.player,
+                name,
+                "Supported Skills inflict Exposure for 8 seconds on inflicting Freeze",
+            );
+        }
+        for (rarity, amount) in [
+            (EnemyRarity::Normal, 30.),
+            (EnemyRarity::Magic, 25.),
+            (EnemyRarity::Rare, 21.),
+            (EnemyRarity::Unique, 15.),
+        ] {
+            let rows = exposure_for_rarity(&a.player, rarity);
+            assert_eq!(rows.len(), 1);
+            assert_eq!(rows[0].element, Some(Element::Cold));
+            assert_eq!(rows[0].amount, amount);
+        }
+    }
     #[test]
     fn release_one_standard_exposure_has_thirty_point_base_even_without_duration() {
         let mut a = ActorEffects::default();
