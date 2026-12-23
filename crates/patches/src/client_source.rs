@@ -118,6 +118,7 @@ pub(crate) fn manifest(official: &str, raw: &[u8]) -> Result<SourceRelease, Stri
 #[derive(Clone, Debug)]
 pub struct StagedSource {
     pub release: SourceRelease,
+    pub provider: &'static str,
     pub archive: PathBuf,
     pub verified_members: usize,
     pub verified_tables: usize,
@@ -136,11 +137,14 @@ pub struct StagedSource {
 /// User-triggered Pull acquires the exact package independently of installed
 /// game data. This only stages source evidence: it never changes the active
 /// catalog, immutable historical builds, or any engine's calculation tables.
-pub fn discover_and_stage() -> Result<StagedSource, String> {
-    let release = discover()?;
+pub fn discover_and_stage(cancel: &std::sync::atomic::AtomicBool) -> Result<StagedSource, String> {
     let root = crate::store::path()
         .and_then(|p| p.parent().map(|d| d.join("patch-source-data")))
         .ok_or("No local patch source staging directory.")?;
+    if let Some(companion) = crate::direct_source::bundled_companion()? {
+        return crate::direct_source::acquire(&root, &companion, cancel);
+    }
+    let release = discover()?;
     let archive = stage(&release, &root)?;
     let raw = crate::discovery::fetch_fixed(
         &format!("{MIRROR}/{}/manifest.json", release.version),
@@ -179,6 +183,7 @@ pub fn discover_and_stage() -> Result<StagedSource, String> {
     let verified = crate::source_tables::read_verified(&release, &raw, &bytes)?;
     Ok(StagedSource {
         release,
+        provider: "Exact versioned export mirror",
         archive,
         verified_members: verified.verified_members,
         verified_tables: verified.tables.len(),

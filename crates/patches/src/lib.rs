@@ -819,4 +819,6 @@ pub mod client_source;
 
 pub mod source_tables;
 
+pub mod direct_source;
+
 pub mod official_tree;

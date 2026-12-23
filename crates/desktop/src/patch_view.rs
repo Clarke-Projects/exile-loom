@@ -947,7 +947,7 @@ impl PatchUpdate {
                         t.buffer().set_text(&report_text);
                         let count = report.notes.len();
                         let client_source = report.client_source.as_ref().map(|source| match source {
-                            Ok(staged) => format!(" GGG live client {}: verified source archive staged ({} bytes, {} individually verified files, {} normalization tables; {} exact gem rows and {} item/modifier rows staged in native SQLite modules; {} physical passives normalized). Official planner tree: {}. Unique references: {}. Catalog and calculation migration must complete before applying that version.", staged.release.version, staged.release.bytes, staged.verified_members, staged.verified_tables, staged.normalized_gems.map_or_else(||"not yet".into(),|n|n.to_string()), staged.normalized_items.map_or_else(||"not yet".into(),|n|n.to_string()), staged.normalized_nodes.map_or_else(||"not yet".into(),|n|n.to_string()), staged.official_tree_nodes.map_or_else(||staged.official_tree_error.clone().unwrap_or_else(||"not yet".into()),|n|format!("{n} exact nodes with class variants")), staged.unique_templates.map_or_else(||staged.unique_reference_error.clone().unwrap_or_else(||"not yet".into()),|n|format!("{n} current reference templates, {} exact base identities",staged.unique_base_identities.unwrap_or(0)))),
+                            Ok(staged) => format!(" GGG live client {}: {} source archive staged ({} bytes, {} individually verified files, {} normalization tables; {} exact gem rows and {} item/modifier rows staged in native SQLite modules; {} physical passives normalized). Official planner tree: {}. Unique references: {}. Catalog and calculation migration must complete before applying that version.", staged.release.version, staged.provider, staged.release.bytes, staged.verified_members, staged.verified_tables, staged.normalized_gems.map_or_else(||"not yet".into(),|n|n.to_string()), staged.normalized_items.map_or_else(||"not yet".into(),|n|n.to_string()), staged.normalized_nodes.map_or_else(||"not yet".into(),|n|n.to_string()), staged.official_tree_nodes.map_or_else(||staged.official_tree_error.clone().unwrap_or_else(||"not yet".into()),|n|format!("{n} exact nodes with class variants")), staged.unique_templates.map_or_else(||staged.unique_reference_error.clone().unwrap_or_else(||"not yet".into()),|n|format!("{n} current reference templates, {} exact base identities",staged.unique_base_identities.unwrap_or(0)))),
                             Err(err) => format!(" Versioned game-data source unavailable: {err}"),
                         });
                         let verified_current=report.verified_current();
@@ -1090,8 +1090,8 @@ pub fn page(
         Arc::new(|scope, stop| {
             let mut pulled = pull_history(scope, || stop.load(Ordering::Relaxed));
             if !pulled.cancelled && !stop.load(Ordering::Relaxed) {
-                pulled.client_source = Some(patches::client_source::discover_and_stage().and_then(
-                    |mut source| {
+                pulled.client_source = Some(
+                    patches::client_source::discover_and_stage(&stop).and_then(|mut source| {
                         let verified = patches::source_tables::load_staged(&source)?;
                         let gems = catalog::source_skills::normalize_gems(
                             &verified.tables["skill_gems.min.json"],
@@ -1222,8 +1222,8 @@ pub fn page(
                             Err(e) => source.official_tree_error = Some(e),
                         }
                         Ok(source)
-                    },
-                ));
+                    }),
+                );
             }
             pulled
         }),

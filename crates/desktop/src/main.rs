@@ -2338,7 +2338,9 @@ mod session_tests {
         let archive = patches::store::path().unwrap();
         assert!(!archive.exists());
         let version = patches::client_source::official_version().unwrap();
-        let release = patches::client_source::discover();
+        let expect_direct = patches::direct_source::bundled_companion()
+            .unwrap()
+            .is_some();
         let app = gtk::Application::builder()
             .application_id("io.github.demonmagus.LivePatchSourceQA")
             .flags(gtk::gio::ApplicationFlags::NON_UNIQUE)
@@ -2364,7 +2366,8 @@ mod session_tests {
             .unwrap()
         };
         button("Pull patch notes").emit_clicked();
-        let end = std::time::Instant::now() + std::time::Duration::from_secs(240);
+        let end = std::time::Instant::now()
+            + std::time::Duration::from_secs(if expect_direct { 520 } else { 240 });
         let status = loop {
             settle();
             if let Some(label) = find(&panel.clone().upcast(), |w| {
@@ -2382,6 +2385,12 @@ mod session_tests {
             );
         };
         println!("LIVE SOURCE UI: {status}");
+        if expect_direct {
+            assert!(
+                status.contains("Direct official CDN"),
+                "Pinned direct provider failed: {status}"
+            );
+        }
         if status.contains("Versioned game-data source unavailable") {
             assert!(
                 status.contains(&version),
@@ -2399,16 +2408,31 @@ mod session_tests {
             win.close();
             return;
         }
-        let release = release
-            .or_else(|_| patches::client_source::discover())
-            .unwrap();
-        assert_eq!(release.version, version);
-        let revisions = patches::client_source::source_directory(
-            &data.join("demon-magus/patch-source-data"),
-            &release,
-        )
-        .unwrap()
-        .join(catalog::source_snapshot::ADAPTER_DIRECTORY);
+        let version_dir = data.join("demon-magus/patch-source-data").join(&version);
+        let child_dirs = |root: &std::path::Path| {
+            std::fs::read_dir(root)
+                .unwrap()
+                .filter_map(|e| e.ok())
+                .filter(|e| e.file_type().is_ok_and(|t| t.is_dir()))
+                .map(|e| e.path())
+                .collect::<Vec<_>>()
+        };
+        let archives = child_dirs(&version_dir);
+        let [archive] = archives.as_slice() else {
+            panic!("Exactly one source archive identity expected");
+        };
+        let manifests = child_dirs(archive);
+        let [manifest] = manifests.as_slice() else {
+            panic!("Exactly one source manifest identity expected");
+        };
+        let source: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(manifest.join("manifest.json")).unwrap())
+                .unwrap();
+        assert_eq!(source["gameVersion"], version);
+        if status.contains("Direct official CDN") {
+            assert_eq!(source["source"]["provider"], "official_cdn");
+        }
+        let revisions = manifest.join(catalog::source_snapshot::ADAPTER_DIRECTORY);
         let candidates = std::fs::read_dir(&revisions)
             .unwrap()
             .filter_map(|e| e.ok())
@@ -2431,7 +2455,7 @@ mod session_tests {
         assert_eq!(graph["version"], version);
         assert_eq!(graph["graph"]["class_override_table_present"], false);
         assert!(!data.join("demon-magus/active-game-data").exists());
-        if version == "1.0.1.1" {
+        if matches!(version.as_str(), "1.0.1.1" | "1.0.1.1.2") {
             assert_eq!(receipt["identity"]["gem_rows"], 1494);
             assert_eq!(receipt["identity"]["item_rows"], 23330);
             assert_eq!(receipt["identity"]["base_pool_links"], 2143);

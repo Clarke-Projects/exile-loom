@@ -10,7 +10,7 @@ use std::io::{Cursor, Read};
 const MAX_MEMBER: u64 = 64 * 1024 * 1024;
 const MAX_UNCOMPRESSED: u64 = 512 * 1024 * 1024;
 const MAX_MEMBERS: usize = 8192;
-const TABLES: &[&str] = &[
+pub(crate) const TABLES: &[&str] = &[
     "base_items.min.json",
     "item_classes.min.json",
     "skill_gems.min.json",
@@ -43,7 +43,7 @@ struct Member {
 fn sha(raw: &[u8]) -> String {
     format!("{:x}", Sha256::digest(raw))
 }
-fn safe_name(n: &str) -> bool {
+pub(crate) fn safe_name(n: &str) -> bool {
     n.ends_with(".min.json")
         && !n.contains('\\')
         && !n.contains(':')
