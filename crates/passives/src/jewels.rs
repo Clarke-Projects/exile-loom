@@ -182,8 +182,8 @@ const AFF: [Affix; 7] = [
     },
 ];
 
-/// Only these seven exact modifier identities have checked calculation
-/// semantics. The per-base membership is verified against the pinned pool.
+/// Original shared modifier families plus the expanded source-checked
+/// rules. Per-base membership is verified against the pinned pool.
 fn ordinary_affixes(id: &str) -> Option<impl Iterator<Item = &'static Affix>> {
     let (allowed, bit): (&[usize], u8) = match id {
         SAPPHIRE_ID => (&[0, 1, 2, 3, 4, 5], 1),
@@ -299,6 +299,7 @@ impl JewelContext {
             Error::Catalog(e.to_string())
         }
         catalog::verify(release).map_err(data_err)?;
+        let mut attested = BTreeSet::new();
         for &(base_id, name, pool_id) in ORDINARY_BASES {
             let base = catalog::exact(release, Module::Bases, base_id)
                 .map_err(data_err)?
@@ -321,6 +322,9 @@ impl JewelContext {
                     return Err(data_err(format!(
                         "missing or ambiguous pool {pool_id} entry {id}"
                     )));
+                }
+                if !attested.insert(rule.id) {
+                    continue;
                 }
                 let row = catalog::exact(release, rule.side.module(), &id)
                     .map_err(data_err)?
@@ -384,10 +388,6 @@ impl JewelContext {
     pub fn is_ordinary_socket(&self, id: &str) -> bool {
         self.sockets.contains(id)
     }
-    pub fn affixes(&self) -> &'static [Affix] {
-        &AFF[..6]
-    }
-
     pub fn affixes_for(&self, id: &str) -> Vec<&'static Affix> {
         if let Some(affixes) = ordinary_affixes(id) {
             affixes.collect()
@@ -603,22 +603,6 @@ pub struct RadiusLine {
 pub struct Jewels {
     socketed: BTreeMap<String, Jewel>,
 }
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct Trace {
-    pub socket: String,
-    pub jewel_id: String,
-    pub affix_id: &'static str,
-    pub catalog_mod_id: String,
-    pub raw_stat_id: &'static str,
-    pub effect: Effect,
-    /// Increased percentage points, never a final derived stat or flat amount.
-    pub increased_pct: u16,
-}
-#[derive(Clone, Debug, Default, Eq, PartialEq)]
-pub struct Effects {
-    pub increased_pct: BTreeMap<Effect, u32>,
-    pub traces: Vec<Trace>,
-}
 impl Jewels {
     pub fn socketed(&self) -> &BTreeMap<String, Jewel> {
         &self.socketed
@@ -680,34 +664,6 @@ impl Jewels {
         });
         s.validate(ctx, route)?;
         Ok((s, removed))
-    }
-    pub fn effects(&self, ctx: &JewelContext, route: &WeaponRoutes) -> Result<Effects, Error> {
-        self.validate(ctx, route)?;
-        let mut out = Effects::default();
-        for (socket, j) in &self.socketed {
-            if ordinary_affixes(j.id()).is_none() {
-                continue; // Time-Lost contributions require an explicit active set.
-            }
-            for m in &j.mods {
-                let rule = ordinary_affixes(j.id())
-                    .expect("validated ordinary base")
-                    .find(|r| r.id == m.id)
-                    .ok_or_else(|| Error::UnknownAffix(m.id.clone()))?;
-                for &effect in rule.effects {
-                    *out.increased_pct.entry(effect).or_default() += u32::from(m.roll);
-                    out.traces.push(Trace {
-                        socket: socket.clone(),
-                        jewel_id: j.id.clone(),
-                        affix_id: rule.id,
-                        catalog_mod_id: format!("mod:{}", rule.id),
-                        raw_stat_id: rule.stat_id,
-                        effect,
-                        increased_pct: m.roll,
-                    });
-                }
-            }
-        }
-        Ok(out)
     }
     pub fn to_json(&self) -> Value {
         let socketed=self.socketed.iter().map(|(id,j)|
@@ -926,7 +882,17 @@ mod tests {
     #[test]
     fn actual_sapphire_pool_witch_shared_socket_and_refund_fail_closed() {
         let ctx = JewelContext::open(&catalog::default_release(), "Witch").unwrap();
-        assert_eq!(ctx.affixes().len(), 6);
+        assert!(ctx.affixes_for(SAPPHIRE_ID).len() > 6);
+        for id in [
+            "JewelPresenceRadius",
+            "JewelFreezeAmount",
+            "JewelEnergyShield",
+            "JewelCastSpeed",
+            "JewelMinionDamage",
+            "JewelMinionAttackandCastSpeed",
+        ] {
+            assert!(ctx.affixes_for(SAPPHIRE_ID).iter().any(|r| r.id == id));
+        }
         assert!(ctx.is_ordinary_socket("28544"));
         assert!(!ctx.is_ordinary_socket("53975"));
         let route = path(&ctx);
@@ -942,22 +908,28 @@ mod tests {
         let s = Jewels::default()
             .equip("28544", Some(j.clone()), &ctx, &route)
             .unwrap();
-        let e = s.effects(&ctx, &route).unwrap();
-        assert_eq!(
-            e.increased_pct,
-            BTreeMap::from([
-                (Effect::PresenceArea, 24),
-                (Effect::FreezeBuildup, 18),
-                (Effect::MaximumEnergyShield, 18),
-                (Effect::PlayerCastSpeed, 4)
-            ])
-        );
-        assert_eq!(e.traces.len(), 4);
+        let active = route
+            .active(Set::I)
+            .into_iter()
+            .map(str::to_owned)
+            .collect();
+        let lines = ctx
+            .allocated_lines(Some(&s.to_json()), &route, &active)
+            .unwrap();
+        assert_eq!(lines.len(), 4);
         assert!(
-            e.traces
+            lines
                 .iter()
-                .all(|t| t.socket == "28544" && t.jewel_id == SAPPHIRE_ID)
+                .all(|l| l.node == "28544" && l.socket == "28544")
         );
+        for exact in [
+            "24% increased Presence Area of Effect",
+            "18% increased maximum Energy Shield",
+            "18% increased Freeze Buildup",
+            "4% increased Cast Speed",
+        ] {
+            assert!(lines.iter().any(|l| l.description == exact));
+        }
         let reversed =
             Jewel::new(SAPPHIRE_ID, Rarity::Rare, mods.into_iter().rev().collect()).unwrap();
         assert_eq!(j, reversed);
@@ -982,7 +954,7 @@ mod tests {
         );
         let reduced = route.assign("28544", None, ctx.graph()).unwrap();
         assert_eq!(
-            s.effects(&ctx, &reduced),
+            ctx.allocated_lines(Some(&s.to_json()), &reduced, &active),
             Err(Error::SocketNotShared("28544".into()))
         );
         assert_eq!(
@@ -995,9 +967,10 @@ mod tests {
         );
         let (reconciled, removed) = s.reconcile(&ctx, &reduced).unwrap();
         assert_eq!(removed, ["28544"]);
-        assert_eq!(
-            reconciled.effects(&ctx, &reduced).unwrap(),
-            Effects::default()
+        assert!(
+            ctx.allocated_lines(Some(&reconciled.to_json()), &reduced, &active)
+                .unwrap()
+                .is_empty()
         );
         let empty_route = WeaponRoutes::new(
             ctx.graph(),
@@ -1024,25 +997,22 @@ mod tests {
             ],
         )
         .unwrap();
-        let e = s
-            .equip("28544", Some(alt), &ctx, &route)
-            .unwrap()
-            .effects(&ctx, &route)
+        let saved = s.equip("28544", Some(alt), &ctx, &route).unwrap();
+        let lines = ctx
+            .allocated_lines(Some(&saved.to_json()), &route, &active)
             .unwrap();
-        assert_eq!(
-            e.increased_pct,
-            BTreeMap::from([
-                (Effect::MinionDamage, 8),
-                (Effect::MinionAttackSpeed, 2),
-                (Effect::MinionCastSpeed, 2)
-            ])
+        assert_eq!(lines.len(), 2);
+        assert!(
+            lines
+                .iter()
+                .any(|l| l.description == "Minions deal 8% increased Damage")
         );
         assert_eq!(
-            e.traces
+            lines
                 .iter()
-                .filter(|t| t.raw_stat_id == "minion_attack_and_cast_speed_+%")
+                .filter(|l| l.description == "Minions have 2% increased Attack and Cast Speed")
                 .count(),
-            2
+            1
         );
     }
     #[test]
@@ -1094,9 +1064,7 @@ mod tests {
                 Rarity::Magic,
                 vec![roll("JewelFreezeAmount", 12)]
             ),
-            Err(Error::UnsupportedBase(
-                "Metadata/Items/Jewels/JewelDex".into()
-            ))
+            Err(Error::UnknownAffix("JewelFreezeAmount".into()))
         );
     }
 }

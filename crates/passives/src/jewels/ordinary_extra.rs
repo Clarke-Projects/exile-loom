@@ -256,7 +256,7 @@ const EXTRA: &[Extra] = &[
         2,
         "number_of_additional_maximum_impale_stacks",
         0b1100,
-        "You can apply + Maximum Impales on targets",
+        "Additional maximum Impales on targets",
         "You can apply +{n} Maximum Impales on targets",
     ),
     extra(
@@ -538,4 +538,32 @@ pub(super) fn line(roll: &Roll) -> Option<String> {
         .iter()
         .find(|r| r.affix.id == roll.id)
         .map(|r| r.template.replace("{n}", &roll.roll.to_string()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::jewels::{Jewel, JewelContext, ORDINARY_BASES, Rarity};
+    #[test]
+    fn exact_expanded_ordinary_affixes_respect_each_base_pool() {
+        let ctx = JewelContext::open(&catalog::default_release(), "Witch").unwrap();
+        for row in EXTRA {
+            for (i, (id, _, _)) in ORDINARY_BASES.iter().enumerate() {
+                let allowed = row.mask & (1 << i) != 0;
+                let roll = Roll {
+                    id: row.affix.id.into(),
+                    roll: row.affix.max,
+                };
+                assert_eq!(
+                    ctx.affixes_for(id).iter().any(|r| r.id == row.affix.id),
+                    allowed
+                );
+                assert_eq!(
+                    Jewel::new(id, Rarity::Magic, vec![roll.clone()]).is_ok(),
+                    allowed
+                );
+                assert!(line(&roll).unwrap().contains(&row.affix.max.to_string()));
+            }
+        }
+    }
 }
