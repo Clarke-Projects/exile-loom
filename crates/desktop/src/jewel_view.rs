@@ -4,7 +4,8 @@ use gtk4 as gtk;
 use passives::{
     jewels::{
         AGAINST_DARKNESS_ID, CONTROLLED, DisconnectedSelection, Effect, FROM_NOTHING, Jewel,
-        JewelContext, Jewels, ORDINARY_BASES, Rarity, Roll, radius_affix_title,
+        JewelContext, Jewels, ORDINARY_BASES, Rarity, Roll, radius_affix_roll_is_percent,
+        radius_affix_title,
     },
     radius_jewels::{FAMILIES, Kind},
     weapon_sets::{Scope, Set},
@@ -31,7 +32,7 @@ fn name(e: Effect) -> &'static str {
 pub fn page(ctrl: Controller, class: &str) -> gtk::ScrolledWindow {
     let b = content();
     b.append(&heading("Passive-tree jewels"));
-    b.append(&label("Use an allocated shared jewel socket. Record exact ordinary, Time-Lost and Against the Darkness rolls; From Nothing and Controlled Metamorphosis require a recorded variant. The preview is read-only and does not equip a jewel."));
+    b.append(&label("Use an allocated shared jewel socket. Record exact ordinary, Time-Lost and Against the Darkness rolls; From Nothing and Controlled Metamorphosis require a recorded variant. The preview is read-only and does not equip a jewel. Modifier identities and roll bounds are checked; unmodeled calculation effects are reported separately."));
     let start = gtk::Button::with_label("Open jewel editor");
     start.set_widget_name("tree-jewel-editor-open");
     let status = label("Enable a scoped route and allocate a shared jewel socket first.");
@@ -120,6 +121,10 @@ fn editor(ctrl: Controller, ctx: Rc<JewelContext>, status: gtk::Label) -> gtk::B
     variant_row.append(&penalty);
     variant_row.set_visible(false);
     b.append(&variant_row);
+    let search = gtk::SearchEntry::new();
+    search.set_placeholder_text(Some("Find a modifier by name or stat ID"));
+    search.set_widget_name("tree-jewel-affix-search");
+    b.append(&search);
     let rows = vertical(5);
     b.append(&rows);
     let result = vertical(4);
@@ -140,6 +145,30 @@ fn editor(ctrl: Controller, ctx: Rc<JewelContext>, status: gtk::Label) -> gtk::B
         gtk::CheckButton,
         gtk::SpinButton,
     )>::new()));
+    let filter: Rc<dyn Fn()> = {
+        let fields = fields.clone();
+        let search = search.downgrade();
+        Rc::new(move || {
+            let Some(search) = search.upgrade() else {
+                return;
+            };
+            let query = search.text().to_lowercase();
+            for (id, check, _) in fields.borrow().iter() {
+                let text = check.label().unwrap_or_default().to_lowercase();
+                if let Some(row) = check.parent() {
+                    row.set_visible(
+                        check.is_active()
+                            || text.contains(&query)
+                            || id.to_lowercase().contains(&query),
+                    );
+                }
+            }
+        })
+    };
+    {
+        let filter = filter.clone();
+        search.connect_search_changed(move |_| filter());
+    }
     let guard = Rc::new(Cell::new(false));
     let refresh: Rc<dyn Fn(bool)> = {
         let (p, r, bp, types, total, s, apply, remove, st, c, ctx, ids, forms, busy) = (
@@ -165,6 +194,7 @@ fn editor(ctrl: Controller, ctx: Rc<JewelContext>, status: gtk::Label) -> gtk::B
             variant_row.downgrade(),
             keys.clone(),
         );
+        let filter = filter.clone();
         Rc::new(move |reset_base| {
             let (Some(selector), Some(penalty), Some(recorded), Some(variant_row)) = (
                 selector.upgrade(),
@@ -316,13 +346,14 @@ fn editor(ctrl: Controller, ctx: Rc<JewelContext>, status: gtk::Label) -> gtk::B
                                         .collect::<Vec<_>>()
                                         .join(" and ")
                                 });
-                        let unit = if a.stat_id.ends_with('%')
-                            || a.effects.contains(&Effect::SurpassingImpale)
-                            || (a.id.starts_with("JewelRadius") && a.id != "JewelRadiusMediumSize")
-                            || matches!(
-                                a.id,
-                                "JewelMinionCriticalMultiplier" | "JewelCriticalDamage"
-                            ) {
+                        let unit = if radius_affix_roll_is_percent(a.id).unwrap_or_else(|| {
+                            a.stat_id.ends_with('%')
+                                || a.effects.contains(&Effect::SurpassingImpale)
+                                || matches!(
+                                    a.id,
+                                    "JewelMinionCriticalMultiplier" | "JewelCriticalDamage"
+                                )
+                        }) {
                             "%"
                         } else {
                             ""
@@ -357,6 +388,7 @@ fn editor(ctrl: Controller, ctx: Rc<JewelContext>, status: gtk::Label) -> gtk::B
                 } else {
                     st.set_text("No ordinary socket is allocated in the shared route.");
                 }
+                filter();
                 let set = if base.weapon_view == 2 {
                     Set::II
                 } else {
@@ -448,7 +480,7 @@ fn editor(ctrl: Controller, ctx: Rc<JewelContext>, status: gtk::Label) -> gtk::B
                         v.update();
                         Roll {
                             id: (*id).to_owned(),
-                            roll: v.value_as_int() as u16,
+                            roll: v.value_as_int() as i16,
                         }
                     })
                     .collect::<Vec<_>>();

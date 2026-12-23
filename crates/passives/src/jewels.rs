@@ -106,8 +106,8 @@ pub struct Affix {
     pub side: Side,
     pub group: &'static str,
     pub pool_family: &'static str,
-    pub min: u16,
-    pub max: u16,
+    pub min: i16,
+    pub max: i16,
     pub stat_id: &'static str,
     pub effects: &'static [Effect],
 }
@@ -232,9 +232,9 @@ pub enum Error {
     UnknownAffix(String),
     RollRange {
         id: String,
-        min: u16,
-        max: u16,
-        actual: u16,
+        min: i16,
+        max: i16,
+        actual: i16,
     },
     ConflictingAffix(String),
     Overlap(String),
@@ -342,8 +342,8 @@ impl JewelContext {
                     || !raw["stats"].as_array().is_some_and(|s| {
                         s.len() == 1
                             && s[0]["id"] == rule.stat_id
-                            && s[0]["min"].as_u64() == Some(u64::from(rule.min))
-                            && s[0]["max"].as_u64() == Some(u64::from(rule.max))
+                            && s[0]["min"].as_i64() == Some(i64::from(rule.min))
+                            && s[0]["max"].as_i64() == Some(i64::from(rule.max))
                     })
                 {
                     return Err(data_err(format!(
@@ -578,7 +578,7 @@ impl JewelContext {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Roll {
     pub id: String,
-    pub roll: u16,
+    pub roll: i16,
 }
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Jewel {
@@ -644,8 +644,8 @@ impl Jewel {
                 .filter(|s| s.len() <= 96)
                 .ok_or(Error::InvalidDocument)?;
             let roll = row["roll"]
-                .as_u64()
-                .and_then(|n| u16::try_from(n).ok())
+                .as_i64()
+                .and_then(|n| i16::try_from(n).ok())
                 .ok_or(Error::InvalidDocument)?;
             m.push(Roll {
                 id: id.into(),
@@ -721,6 +721,20 @@ pub fn radius_affix_title(id: &str) -> Option<&'static str> {
     time_lost::title(id)
         .or_else(|| against_darkness::title(id))
         .or_else(|| ordinary_extra::title(id))
+}
+
+pub fn radius_affix_roll_is_percent(id: &str) -> Option<bool> {
+    time_lost::roll_is_percent(id).or_else(|| {
+        against_darkness::AFFIXES
+            .iter()
+            .find(|a| a.id == id)
+            .map(|a| {
+                !matches!(
+                    a.stat_id,
+                    "base_maximum_life" | "base_maximum_mana" | "base_spirit"
+                )
+            })
+    })
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -860,7 +874,7 @@ impl Jewels {
 mod tests {
     use super::super::weapon_sets::{Budget, Set};
     use super::*;
-    fn roll(id: &str, n: u16) -> Roll {
+    fn roll(id: &str, n: i16) -> Roll {
         Roll {
             id: id.into(),
             roll: n,
@@ -1032,6 +1046,64 @@ mod tests {
                 ]
             )
             .is_err()
+        );
+    }
+
+    #[test]
+    fn exact_all_additive_radius_identities_and_signed_roll_roundtrip() {
+        let ctx = JewelContext::open(&catalog::default_release(), "Witch").unwrap();
+        let routes = path(&ctx)
+            .assign("30346", None, ctx.graph())
+            .unwrap()
+            .assign("41905", Some(Scope::Set2), ctx.graph())
+            .unwrap();
+        let all: BTreeSet<_> = radius::FAMILIES
+            .iter()
+            .take(4)
+            .flat_map(|f| ctx.affixes_for(f.id).into_iter().map(|r| r.id))
+            .collect();
+        assert_eq!(
+            all.len(),
+            155,
+            "154 additive rolls + Medium geometry; three special modifiers held"
+        );
+        let base = radius::FAMILIES[3].id;
+        let key = "JewelRadiusSlowEffectOnSelf";
+        let item =
+            Jewel::from_json(&json!({"id":base,"rarity":"Magic","mods":[{"id":key,"roll":-5}]}))
+                .unwrap();
+        let saved = Jewels::default()
+            .equip("28544", Some(item), &ctx, &routes)
+            .unwrap();
+        let as_json = saved.to_json();
+        assert_eq!(as_json["socketed"]["28544"]["mods"][0]["roll"], -5);
+        assert_eq!(Jewels::from_json(&as_json, &ctx, &routes).unwrap(), saved);
+        let active = routes
+            .active(Set::II)
+            .into_iter()
+            .map(str::to_owned)
+            .collect();
+        let stats = ctx
+            .allocated_lines(Some(&as_json), &routes, &active)
+            .unwrap();
+        assert!(stats.iter().any(|r| r.node == "41905"
+            && r.description == "5% reduced Slowing Potency of Debuffs on You"));
+        for bad in [-6, -1, 0, 5, 32768, -32769] {
+            assert!(
+                Jewel::from_json(
+                    &json!({"id":base,"rarity":"Magic","mods":[{"id":key,"roll":bad}]})
+                )
+                .is_err()
+            );
+        }
+        assert!(Jewel::from_json(&json!({"id":SAPPHIRE_ID,"rarity":"Magic","mods":[{"id":"JewelEnergyShield","roll":-12}]})).is_err());
+        assert_eq!(
+            radius_affix_roll_is_percent("JewelRadiusMaximumRage"),
+            Some(false)
+        );
+        assert_eq!(
+            radius_affix_roll_is_percent("JewelRadiusCriticalDamage"),
+            Some(true)
         );
     }
 

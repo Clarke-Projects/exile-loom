@@ -11,8 +11,8 @@ pub const ID: &str = "unique:267";
 const fn rule(
     id: &'static str,
     group: &'static str,
-    min: u16,
-    max: u16,
+    min: i16,
+    max: i16,
     stat: &'static str,
 ) -> Affix {
     Affix {
@@ -261,8 +261,8 @@ pub(super) fn verify(release: &Path, jewel: &Jewel) -> Result<(), Error> {
             || !raw["stats"].as_array().is_some_and(|a| {
                 a.len() == 1
                     && a[0]["id"] == rule.stat_id
-                    && a[0]["min"].as_u64() == Some(u64::from(rule.min))
-                    && a[0]["max"].as_u64() == Some(u64::from(rule.max))
+                    && a[0]["min"].as_i64() == Some(i64::from(rule.min))
+                    && a[0]["max"].as_i64() == Some(i64::from(rule.max))
             })
         {
             return Err(fail());
