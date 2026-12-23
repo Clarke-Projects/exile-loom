@@ -123,6 +123,8 @@ for t in \
   native_loot_filter_rule_continue_toggle_is_reflected_and_byte_exact \
   native_loot_filter_rule_droplevel_and_sockets_are_typed_and_reflected \
   native_loot_filter_preview_evaluates_area_level_visibility \
+  native_loot_filter_preview_optional_fields_fail_closed_until_set \
+  native_loot_filter_preview_unknown_distinct_from_false_and_unset_conditions \
   native_loot_filter_retention_tier_conditions_apply_and_reflect \
   native_managed_filter_requires_explicit_grant_and_can_revoke \
   native_review_build_overlay_applies_only_after_review_and_can_remove_it; do
