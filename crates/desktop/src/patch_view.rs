@@ -1197,13 +1197,21 @@ pub fn page(
                                 &source.release.version,
                                 archive_dir,
                             )?;
-                            let receipt = catalog::source_tree::stage_official(
-                                &dir.join("official-native-tree"),
-                                &official.tree,
-                                &graph,
-                                &official.sha256,
+                            let combined = catalog::source_snapshot::assemble_candidate(
+                                &dir,
+                                catalog::source_snapshot::CombinedInputs {
+                                    version: &source.release.version,
+                                    archive_sha: &source.release.sha256,
+                                    manifest_sha: &source.release.manifest_sha256,
+                                    gems: &gems,
+                                    items: &items,
+                                    official: &official.tree,
+                                    graph: &graph,
+                                    official_sha: &official.sha256,
+                                },
                             )
                             .map_err(|e| e.to_string())?;
+                            let receipt = &combined["identity"]["official_tree"];
                             receipt["identity"]["official_nodes"]
                                 .as_u64()
                                 .and_then(|n| usize::try_from(n).ok())

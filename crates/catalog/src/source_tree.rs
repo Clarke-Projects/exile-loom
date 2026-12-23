@@ -401,7 +401,7 @@ pub fn reconcile_official(official: &Value, source: &Value) -> Result<Value, Str
     )
 }
 
-fn official_tree_fingerprint(path: &std::path::Path) -> crate::Result<String> {
+pub(crate) fn official_tree_fingerprint(path: &std::path::Path) -> crate::Result<String> {
     use sha2::{Digest, Sha256};
     let db = crate::read_only(path)?;
     if db.query_row("PRAGMA quick_check", [], |r| r.get::<_, String>(0))? != "ok" {

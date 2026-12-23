@@ -2337,8 +2337,8 @@ mod session_tests {
         assert!(data.starts_with(std::env::temp_dir()));
         let archive = patches::store::path().unwrap();
         assert!(!archive.exists());
-        let release = patches::client_source::discover().unwrap();
-        let version = release.version.clone();
+        let version = patches::client_source::official_version().unwrap();
+        let release = patches::client_source::discover();
         let app = gtk::Application::builder()
             .application_id("io.github.demonmagus.LivePatchSourceQA")
             .flags(gtk::gio::ApplicationFlags::NON_UNIQUE)
@@ -2370,7 +2370,8 @@ mod session_tests {
             if let Some(label) = find(&panel.clone().upcast(), |w| {
                 w.downcast_ref::<gtk::Label>().is_some_and(|l| {
                     l.text().contains("official notes pulled:")
-                        && l.text().contains("GGG live client")
+                        && (l.text().contains("GGG live client")
+                            || l.text().contains("Versioned game-data source unavailable"))
                 })
             }) {
                 break label.downcast::<gtk::Label>().unwrap().text().to_string();
@@ -2381,6 +2382,27 @@ mod session_tests {
             );
         };
         println!("LIVE SOURCE UI: {status}");
+        if status.contains("Versioned game-data source unavailable") {
+            assert!(
+                status.contains(&version),
+                "Must accurately report the actual detected client version"
+            );
+            assert!(
+                !button("Apply").is_sensitive(),
+                "Never apply earlier data when the current source is missing"
+            );
+            assert!(!data.join("demon-magus/active-game-data").exists());
+            assert!(
+                archive.exists(),
+                "Official patch notes should still be archived"
+            );
+            win.close();
+            return;
+        }
+        let release = release
+            .or_else(|_| patches::client_source::discover())
+            .unwrap();
+        assert_eq!(release.version, version);
         let revisions = patches::client_source::source_directory(
             &data.join("demon-magus/patch-source-data"),
             &release,
@@ -2427,18 +2449,45 @@ mod session_tests {
                     .len(),
                 13
             );
-            let official: serde_json::Value = serde_json::from_slice(
-                &std::fs::read(
-                    dir.parent()
-                        .unwrap()
-                        .join("official-native-tree/receipt.json"),
-                )
-                .unwrap(),
-            )
-            .unwrap();
+            let trees = std::fs::read_dir(dir.parent().unwrap())
+                .unwrap()
+                .filter_map(|e| e.ok())
+                .filter(|e| {
+                    e.file_name()
+                        .to_string_lossy()
+                        .starts_with("official-native-tree-")
+                })
+                .collect::<Vec<_>>();
+            let [tree] = trees.as_slice() else {
+                panic!("Exactly one verified official revision expected");
+            };
+            let official: serde_json::Value =
+                serde_json::from_slice(&std::fs::read(tree.path().join("receipt.json")).unwrap())
+                    .unwrap();
             assert_eq!(official["identity"]["official_nodes"], 5630);
             assert_eq!(official["identity"]["override_effects"], 337);
             assert_eq!(official["identity"]["class_pairs"], 223);
+            let combined = std::fs::read_dir(dir.parent().unwrap().join("combined-candidates"))
+                .unwrap()
+                .map(|e| e.unwrap().path())
+                .collect::<Vec<_>>();
+            let [combined] = combined.as_slice() else {
+                panic!("Exactly one combined candidate expected");
+            };
+            let checked: serde_json::Value = serde_json::from_slice(
+                &std::fs::read(combined.join("combined-source.json")).unwrap(),
+            )
+            .unwrap();
+            assert_eq!(checked["catalog_module_count"], 11);
+            assert_eq!(
+                checked["semantic_fingerprints"].as_object().unwrap().len(),
+                11
+            );
+            assert_eq!(
+                checked["id"],
+                combined.file_name().unwrap().to_str().unwrap()
+            );
+            assert_eq!(checked["activation_ready"], false);
             assert!(!button("Apply").is_sensitive());
         }
         win.close();
