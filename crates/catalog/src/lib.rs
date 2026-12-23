@@ -522,6 +522,22 @@ pub fn base_names(release: &Path) -> Result<BTreeSet<String>> {
     Ok(q.query_map([], |r| r.get(0))?
         .collect::<rusqlite::Result<_>>()?)
 }
+/// Every distinct base-item category in the pinned release — the captured
+/// item-class vocabulary the filter generator bridge maps onto its coverage
+/// categories. Read-only, same access pattern as [`base_names`].
+pub fn item_categories(release: &Path) -> Result<BTreeSet<String>> {
+    let c = read_only(&release.join(Module::Bases.file()))?;
+    let mut q = c.prepare("SELECT DISTINCT category FROM entries")?;
+    Ok(q.query_map([], |r| r.get(0))?
+        .collect::<rusqlite::Result<_>>()?)
+}
+/// Entry count of one module database — existence/emptiness confirmation for
+/// bridge inputs (e.g. the gem modules), never a full read.
+pub fn entry_count(release: &Path, module: Module) -> Result<usize> {
+    let c = read_only(&release.join(module.file()))?;
+    let n: i64 = c.query_row("SELECT COUNT(*) FROM entries", [], |r| r.get(0))?;
+    Ok(n as usize)
+}
 pub fn search(release: &Path, module: Module, query: &str) -> Result<Vec<Entry>> {
     let c = read_only(&release.join(module.file()))?;
     let mut sql=c.prepare("SELECT id,name,category,detail_json FROM entries WHERE instr(lower(name),lower(?1))>0 OR instr(lower(id),lower(?1))>0 ORDER BY name COLLATE NOCASE,id LIMIT 180")?;

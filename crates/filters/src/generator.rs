@@ -193,7 +193,7 @@ impl Category {
             Self::Gems => &["Skill Gems", "Support Gems"],
             Self::Socketables => &["Jewels"],
             Self::WaystonesTablets => &["Waystones"],
-            Self::LeagueMechanic => &["Incubators", "Omens", "Wombgifts"],
+            Self::LeagueMechanic => &["Incubators", "Omen", "Wombgifts"],
             Self::Other => &[],
         }
     }
@@ -745,15 +745,30 @@ pub fn emit(config: &GeneratorConfig, view: &CatalogView) -> Result<String, Gene
         if !config.is_protected(category) {
             continue;
         }
+        if category == Category::QuestAlwaysShow {
+            // Directive guard: items the game flags always-show stay visible.
+            // Show-only by construction; worst case the game ignores the flag
+            // and the tail guard still shows them. Kept bare (visibility only).
+            out.push_str("# Protected: quest/always-show directive guard\n");
+            out.push_str(&block("Show", &["    AlwaysShow True".to_owned()]));
+            // Catalog-confirmed quest classes get their own protected block —
+            // a separate Show, never an AND-condition with the guard.
+            let classes = sorted_classes(view, category);
+            if !classes.is_empty() {
+                let mut lines = vec![class_line(&classes)];
+                lines.extend(style_lines(&config.theme.protected));
+                lines.push(sound_line(
+                    config.audio.protected_alert,
+                    config.audio.volume,
+                ));
+                out.push_str("# Protected: quest classes\n");
+                out.push_str(&block("Show", &lines));
+            }
+            continue;
+        }
         let style = &config.theme.protected;
         let mut lines = Vec::new();
         match category {
-            Category::QuestAlwaysShow => {
-                // Directive-based guard: items the game flags always-show stay
-                // visible. Show-only by construction; worst case the game
-                // ignores the flag and the tail guard still shows them.
-                lines.push("    AlwaysShow True".to_owned());
-            }
             Category::Uniques => {
                 lines.push("    Rarity Unique".to_owned());
             }
@@ -976,7 +991,7 @@ mod tests {
             (Category::WaystonesTablets, &["Waystones"]),
             (
                 Category::LeagueMechanic,
-                &["Incubators", "Omens", "Wombgifts"],
+                &["Incubators", "Omen", "Wombgifts"],
             ),
         ];
         for (cat, classes) in fixtures {
@@ -1141,6 +1156,69 @@ mod tests {
             }
             other => panic!("currency item must match, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn quest_classes_get_protected_blocks_beside_the_directive_guard() {
+        let mut view = synthetic_view();
+        // "Quest Items" is a catalog-confirmed PoE2 class (392 entries in the
+        // pinned release); mapping it here exercises the bridge path.
+        view.category_classes
+            .entry(Category::QuestAlwaysShow)
+            .or_default()
+            .insert("Quest Items".to_owned());
+        view.classes.insert("Quest Items".to_owned());
+        let config = uber_endgame();
+        let out = emit(&config, &view).expect("emit");
+        assert!(out.contains("AlwaysShow True"), "directive guard stays");
+        assert!(
+            out.contains("Class == \"Quest Items\""),
+            "quest class block emitted beside the guard"
+        );
+
+        let doc = Document::parse(&out);
+        let guard = doc
+            .blocks()
+            .iter()
+            .find(|b| b.directives.iter().any(|d| d.name == "AlwaysShow"))
+            .expect("guard block");
+        let quest = doc
+            .blocks()
+            .iter()
+            .find(|b| {
+                b.action == Action::Show
+                    && b.directives.iter().any(|d| {
+                        d.name == "Class" && d.args.iter().any(|t| t.text == "Quest Items")
+                    })
+            })
+            .expect("quest class block");
+        assert!(guard.line < quest.line, "guard precedes the class block");
+        if let Some(hide) = doc.blocks().iter().find(|b| b.action == Action::Hide) {
+            assert!(quest.line < hide.line, "quest protection precedes hides");
+        }
+        // Quest items are never hide targets, even at Uber-Endgame.
+        assert!(
+            doc.blocks()
+                .iter()
+                .filter(|b| b.action == Action::Hide)
+                .all(|b| !b
+                    .directives
+                    .iter()
+                    .any(|d| d.name == "Class" && d.args.iter().any(|t| t.text == "Quest Items")))
+        );
+        // A flagged quest item resolves to a protected Show.
+        let decision = doc.evaluate(|d| match d.name.as_str() {
+            "Class" => Some(d.args.iter().any(|t| t.text == "Quest Items")),
+            "AlwaysShow" => Some(true),
+            _ => Some(false),
+        });
+        assert!(matches!(
+            decision,
+            crate::Decision::Matched {
+                action: Action::Show,
+                ..
+            }
+        ));
     }
 
     #[test]
