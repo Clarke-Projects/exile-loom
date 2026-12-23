@@ -209,12 +209,169 @@ pub fn build_catalog_view(release: &Path) -> Result<CatalogView> {
     Ok(view)
 }
 
+/// Exact base candidates derived from the current planned equipment
+/// projection. A unique-base candidate is not the unique's exact identity.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BuildTarget {
+    pub slot: String,
+    pub item: String,
+    pub base: String,
+    pub unique: bool,
+}
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct BuildTargets {
+    pub found: Vec<BuildTarget>,
+    pub held: Vec<String>,
+}
+impl BuildTargets {
+    pub fn apply_to(&self, config: &mut filters::generator::GeneratorConfig) {
+        config.protection.planned_base_types = self
+            .found
+            .iter()
+            .filter(|t| !t.unique)
+            .map(|t| t.base.clone())
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .collect();
+        config.protection.planned_unique_base_types = self
+            .found
+            .iter()
+            .filter(|t| t.unique)
+            .map(|t| t.base.clone())
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .collect();
+    }
+}
+
+pub fn planned_build_targets(
+    release: &Path,
+    model: &serde_json::Value,
+    view: &CatalogView,
+) -> Result<BuildTargets> {
+    let mut result = BuildTargets::default();
+    let Some(items) = model["items"].as_array() else {
+        return Err(BridgeError::Catalog(
+            "No active planned equipment is available.".into(),
+        ));
+    };
+    for row in items {
+        let slot = row["slot"].as_str().unwrap_or("unknown slot");
+        if !matches!(
+            slot,
+            "main"
+                | "off"
+                | "head"
+                | "body"
+                | "amulet"
+                | "ring1"
+                | "ring2"
+                | "gloves"
+                | "boots"
+                | "belt"
+                | "life"
+                | "mana"
+                | "charm1"
+                | "charm2"
+                | "charm3"
+        ) {
+            result
+                .held
+                .push(format!("{slot}: unsupported equipment slot"));
+            continue;
+        }
+        let Some(id) = row["id"].as_str() else {
+            result
+                .held
+                .push(format!("{slot}: no exact catalog item identity"));
+            continue;
+        };
+        let rarity = row["rarity"].as_str();
+        let unique = rarity == Some("Unique");
+        if !unique
+            && !matches!(
+                rarity,
+                Some("Normal" | "Magic" | "Rare" | "Base target" | "Base")
+            )
+        {
+            result
+                .held
+                .push(format!("{slot}: unverified equipment rarity"));
+            continue;
+        }
+        let module = if unique {
+            Module::Uniques
+        } else {
+            Module::Bases
+        };
+        let entry = catalog::exact(release, module, id)
+            .map_err(|e| BridgeError::Catalog(format!("{slot}: {e}")))?;
+        let Some(entry) = entry else {
+            result.held.push(format!("{slot}: exact item {id} missing"));
+            continue;
+        };
+        let base = if unique {
+            let detail: serde_json::Value = serde_json::from_str(&entry.detail)
+                .map_err(|e| BridgeError::Catalog(format!("{id}: {e}")))?;
+            detail["currentTemplate"]["base"]
+                .as_str()
+                .map(str::to_owned)
+        } else {
+            Some(entry.name.clone())
+        };
+        let Some(base) = base.filter(|base| view.base_types.contains(base)) else {
+            result.held.push(format!(
+                "{slot}: {} has no confirmed current filter BaseType",
+                entry.name
+            ));
+            continue;
+        };
+        result.found.push(BuildTarget {
+            slot: slot.into(),
+            item: entry.name,
+            base,
+            unique,
+        });
+    }
+    result
+        .found
+        .sort_by(|a, b| (&a.slot, &a.item).cmp(&(&b.slot, &b.item)));
+    result.held.sort();
+    Ok(result)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use filters::generator::{GeneratorConfig, Strictness, coverage, emit};
     use filters::{Action, Document, Severity};
 
+    #[test]
+    fn planned_targets_resolve_exact_base_and_unique_catalog_identity() {
+        let release = catalog::default_release();
+        let view = build_catalog_view(&release).unwrap();
+        let model = serde_json::json!({"items":[
+            {"id":"Metadata/Items/Weapons/OneHandWeapons/Wands/FourWand2","name":"Crafted name","slot":"main","rarity":"Rare"},
+            {"id":"unique:110","slot":"boots","name":"Bones of Ullr","rarity":"Unique"},
+            {"id":"not-a-real-item","slot":"head","name":"Bone Wand","rarity":"Rare"}
+        ]});
+        let targets = planned_build_targets(&release, &model, &view).unwrap();
+        assert_eq!(targets.found.len(), 2);
+        assert_eq!(targets.held.len(), 1);
+        let mut config = GeneratorConfig::new("Reviewed targets");
+        targets.apply_to(&mut config);
+        assert_eq!(config.protection.planned_base_types, ["Bone Wand"]);
+        assert_eq!(
+            config.protection.planned_unique_base_types,
+            ["Lattice Sandals"]
+        );
+        let text = emit(&config, &view).unwrap();
+        assert!(text.contains("Planned craft/base candidate: Bone Wand"));
+        assert!(
+            text.contains("Planned unique-base candidate (identity unconfirmed): Lattice Sandals")
+        );
+        assert!(!text.contains("Crafted name"));
+    }
     #[test]
     fn mapping_matrix_is_exhaustive_and_honest() {
         let categories = catalog::item_categories(&catalog::default_release()).expect("categories");

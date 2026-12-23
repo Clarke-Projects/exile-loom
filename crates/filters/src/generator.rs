@@ -355,6 +355,7 @@ pub struct VisualTheme {
     pub protected: TierStyle,
     pub unique: TierStyle,
     pub highlight: TierStyle,
+    pub build_target: TierStyle,
 }
 
 impl Default for VisualTheme {
@@ -392,6 +393,26 @@ impl Default for VisualTheme {
                 minimap: "1 Yellow Circle".into(),
                 effect: "Red".into(),
             },
+            build_target: TierStyle {
+                text: Rgb {
+                    r: 255,
+                    g: 226,
+                    b: 144,
+                },
+                border: Rgb {
+                    r: 202,
+                    g: 128,
+                    b: 255,
+                },
+                background: Rgb {
+                    r: 42,
+                    g: 15,
+                    b: 61,
+                },
+                font_size: 45,
+                minimap: "0 Purple Star".into(),
+                effect: "Purple".into(),
+            },
             highlight: TierStyle {
                 text: Rgb {
                     r: 220,
@@ -424,6 +445,7 @@ pub struct AudioTheme {
     pub protected_alert: u8,
     pub highlight_alert: u8,
     pub unique_alert: u8,
+    pub build_target_alert: u8,
     pub volume: u16,
     pub silence_junk: bool,
 }
@@ -434,6 +456,7 @@ impl Default for AudioTheme {
             protected_alert: 1,
             highlight_alert: 2,
             unique_alert: 3,
+            build_target_alert: 4,
             volume: 300,
             silence_junk: true,
         }
@@ -447,6 +470,10 @@ impl Default for AudioTheme {
 pub struct ProtectionConfig {
     pub extra_protected: std::collections::BTreeSet<Category>,
     pub always_show_base_types: Vec<String>,
+    /// Exact base candidates for selected planned gear; not a claim that an
+    /// unidentified item has the planned affixes or exact unique identity.
+    pub planned_base_types: Vec<String>,
+    pub planned_unique_base_types: Vec<String>,
 }
 
 /// The single typed generator configuration.
@@ -524,6 +551,7 @@ pub enum GeneratorError {
     EmptyCatalogView,
     InvalidBaseName(String),
     UnknownBaseType(String),
+    InvalidStyle(String),
 }
 
 impl fmt::Display for GeneratorError {
@@ -561,6 +589,7 @@ impl fmt::Display for GeneratorError {
                     "Invalid exact base name {n:?} (empty, over 256 bytes, or containing quotes or control characters)."
                 )
             }
+            Self::InvalidStyle(message) => write!(f, "Invalid filter style: {message}"),
             Self::UnknownBaseType(n) => {
                 write!(
                     f,
@@ -625,6 +654,7 @@ fn validate_audio(audio: &AudioTheme) -> Result<(), GeneratorError> {
         audio.protected_alert,
         audio.highlight_alert,
         audio.unique_alert,
+        audio.build_target_alert,
     ] {
         if !(1..=6).contains(&id) {
             return Err(GeneratorError::AlertOutOfRange(id));
@@ -650,8 +680,31 @@ pub fn validate(config: &GeneratorConfig) -> Result<(), GeneratorError> {
     validate_name(&config.name)?;
     validate_audio(&config.audio)?;
     validate_thresholds(config)?;
-    for name in &config.protection.always_show_base_types {
+    for name in config
+        .protection
+        .always_show_base_types
+        .iter()
+        .chain(&config.protection.planned_base_types)
+        .chain(&config.protection.planned_unique_base_types)
+    {
         validate_base_name(name)?;
+    }
+    // Same typed vocabulary as the manual rule editor, no arbitrary raw
+    // style directives, newline injection, invalid tokens or font sizes.
+    for style in [
+        &config.theme.protected,
+        &config.theme.unique,
+        &config.theme.highlight,
+        &config.theme.build_target,
+    ] {
+        for (directive, value) in [
+            ("SetFontSize", style.font_size.to_string()),
+            ("MinimapIcon", style.minimap.clone()),
+            ("PlayEffect", style.effect.clone()),
+        ] {
+            crate::controls::set_directive("Show\n", 1, directive, &value)
+                .map_err(|e| GeneratorError::InvalidStyle(format!("{directive}: {e}")))?;
+        }
     }
     Ok(())
 }
@@ -713,12 +766,21 @@ pub fn emit(config: &GeneratorConfig, view: &CatalogView) -> Result<String, Gene
     if view.classes.is_empty() && view.category_classes.is_empty() && view.base_types.is_empty() {
         return Err(GeneratorError::EmptyCatalogView);
     }
-    for name in &config.protection.always_show_base_types {
+    for name in config
+        .protection
+        .always_show_base_types
+        .iter()
+        .chain(&config.protection.planned_base_types)
+        .chain(&config.protection.planned_unique_base_types)
+    {
         if !view.base_types.contains(name) {
             return Err(GeneratorError::UnknownBaseType(name.clone()));
         }
     }
 
+    for class in view.category_classes.values().flatten() {
+        validate_base_name(class)?;
+    }
     let mut out = String::new();
     // 1. Header: identity, profile, priority legend, provenance notes.
     out.push_str(&format!("# {GENERATOR_ID}\n"));
@@ -729,7 +791,7 @@ pub fn emit(config: &GeneratorConfig, view: &CatalogView) -> Result<String, Gene
         config.progression.label()
     ));
     out.push_str("# Priority legend (first match wins, top to bottom):\n");
-    out.push_str("#   1. Protected categories (currency, quest/always-show, uniques) and exact always-show bases\n");
+    out.push_str("#   1. Planned equipment base candidates, then protected categories and exact always-show bases\n");
     out.push_str(
         "#   2. Junk-hide rules — only in the selected Endgame profile, item-level gated\n",
     );
@@ -740,7 +802,36 @@ pub fn emit(config: &GeneratorConfig, view: &CatalogView) -> Result<String, Gene
     );
     out.push_str("# Default class names provenance: project-approved Semi-Strict and Campaign/Early-Maps exports.\n\n");
 
-    // 2. Protected section (structural protections + extras + always-show bases).
+    // Planned base candidates use their own style/sound before the generic
+    // unique and gear rules. They only Show and match exact bases.
+    // Unknown affixes and unidentified unique identities are not inferred.
+    for (names, rarity, caption) in [
+        (
+            &config.protection.planned_base_types,
+            "Normal Magic Rare",
+            "Planned craft/base candidate",
+        ),
+        (
+            &config.protection.planned_unique_base_types,
+            "Unique",
+            "Planned unique-base candidate (identity unconfirmed)",
+        ),
+    ] {
+        for name in names.iter().collect::<std::collections::BTreeSet<_>>() {
+            let mut lines = vec![
+                format!("    BaseType == \"{name}\""),
+                format!("    Rarity {rarity}"),
+            ];
+            lines.extend(style_lines(&config.theme.build_target));
+            lines.push(sound_line(
+                config.audio.build_target_alert,
+                config.audio.volume,
+            ));
+            out.push_str(&format!("# {caption}: {name}\n"));
+            out.push_str(&block("Show", &lines));
+        }
+    }
+    // Protected section (structural protections + extras + always-show bases).
     for category in Category::ALL {
         if !config.is_protected(category) {
             continue;
@@ -795,7 +886,12 @@ pub fn emit(config: &GeneratorConfig, view: &CatalogView) -> Result<String, Gene
         out.push_str(&format!("# Protected: {}\n", category.label()));
         out.push_str(&block("Show", &lines));
     }
-    for name in &config.protection.always_show_base_types {
+    for name in config
+        .protection
+        .always_show_base_types
+        .iter()
+        .collect::<std::collections::BTreeSet<_>>()
+    {
         let mut lines = vec![format!("    BaseType == \"{name}\"")];
         lines.extend(style_lines(&config.theme.protected));
         lines.push(sound_line(
@@ -1221,6 +1317,45 @@ mod tests {
         ));
     }
 
+    #[test]
+    fn planned_targets_are_distinct_protected_rules_and_unsafe_style_refused() {
+        let mut view = synthetic_view();
+        view.base_types.extend([
+            "Synthetic Gear Base".to_owned(),
+            "Synthetic Unique Base".to_owned(),
+        ]);
+        let mut config = uber_endgame();
+        config.protection.planned_base_types = vec!["Synthetic Gear Base".into()];
+        config.protection.planned_unique_base_types = vec!["Synthetic Unique Base".into()];
+        config.audio.build_target_alert = 5;
+        let text = emit(&config, &view).unwrap();
+        assert!(text.contains("Rarity Normal Magic Rare\n"));
+        assert!(text.contains("BaseType == \"Synthetic Unique Base\"\n    Rarity Unique"));
+        let doc = Document::parse(&text);
+        for (base, rarity) in [
+            ("Synthetic Gear Base", "Rare"),
+            ("Synthetic Unique Base", "Unique"),
+        ] {
+            let item = |d: &crate::Directive| match d.name.as_str() {
+                "BaseType" => Some(d.args.iter().any(|t| t.text == base)),
+                "Rarity" => Some(d.args.iter().any(|t| t.text == rarity)),
+                "Class" => Some(d.args.iter().any(|t| t.text == "Synthetic Gear Class")),
+                "ItemLevel" => Some(true),
+                _ => Some(false),
+            };
+            assert!(matches!(
+                doc.evaluate(item),
+                crate::Decision::Matched {
+                    action: Action::Show,
+                    ..
+                }
+            ));
+        }
+        assert!(text.contains("PlayAlertSound 5 300"));
+        assert!(text.contains("MinimapIcon 0 Purple Star"));
+        config.theme.build_target.effect = "Purple\nHide".into();
+        assert!(emit(&config, &view).is_err());
+    }
     #[test]
     fn always_show_base_beats_junk_hide_and_plain_base_does_not() {
         let mut view = synthetic_view();
