@@ -996,7 +996,7 @@ mod tests {
 }
 
 #[cfg(test)]
-mod tests {
+mod additive_tests {
     use super::*;
     use crate::jewels::{Jewel, Rarity, Roll};
     #[test]
