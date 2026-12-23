@@ -1472,7 +1472,7 @@ fn native_signed_radius_jewel_requires_exact_signed_value_over_stdio() {
     wire.session("signed-radius");
     let read = wire.call(2, "get_build", json!({"build_id":build.id}));
     let expect = read["result"]["structuredContent"]["expect"].clone();
-    let op = |roll| json!({"op":"equip_jewel","node_id":"28544","jewel":{"id":"Metadata/Items/Jewels/JewelRadiusStrDexInt","rarity":"Magic","mods":[{"id":"JewelRadiusSlowEffectOnSelf","roll":roll}]}});
+    let op = |roll| json!({"op":"equip_jewel","node_id":"28544","jewel":{"id":"Metadata/Items/Jewels/JewelRadiusDiamond","rarity":"Magic","mods":[{"id":"JewelRadiusSlowEffectOnSelf","roll":roll}]}});
     let bad = wire.call(
         3,
         "propose_build_edits",
