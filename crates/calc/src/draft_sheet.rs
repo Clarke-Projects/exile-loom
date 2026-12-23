@@ -75,6 +75,7 @@ pub struct Sheet {
     pub item_bases: [[i64; 2]; 4],
     pub defences: Result<crate::defences::Report, &'static str>,
     pub energy_shield: Result<crate::energy_shield::DraftReport, &'static str>,
+    pub runic_ward: Result<crate::runic_ward::Report, &'static str>,
     pub sources: Vec<String>,
     pub omitted: Vec<String>,
     pub omitted_passives: Vec<crate::passive_coverage::OmittedLine>,
@@ -640,6 +641,14 @@ pub fn evaluate(i: Input<'_>) -> Result<Sheet, &'static str> {
                 .contains(&(row.id.clone(), row.text.clone()))
         });
     }
+    let runic_ward = crate::runic_ward::workspace(i.gear, i.ordinary);
+    if let Ok(verified) = &runic_ward {
+        omitted_passives.retain(|row| {
+            !verified
+                .applied_passives
+                .contains(&(row.id.clone(), row.text.clone()))
+        });
+    }
     let pool = crate::spirit::total_pool(
         mods.pool[2] as f64,
         mods.pool_inc[2] as f64,
@@ -688,6 +697,7 @@ pub fn evaluate(i: Input<'_>) -> Result<Sheet, &'static str> {
         item_bases: bases,
         defences,
         energy_shield,
+        runic_ward,
         sources,
         omitted,
         omitted_passives,

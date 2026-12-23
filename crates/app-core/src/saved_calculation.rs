@@ -447,6 +447,50 @@ mod tests {
     }
 
     #[test]
+    fn runic_ward_actual_base_and_ordinary_socket_in_both_sets() {
+        let release = catalog::default_release();
+        let c = Catalog::new(&release);
+        let mut w = Workspace::default();
+        w.level = Some(90);
+        w.equip_base(
+            Slot::Body,
+            Some("Metadata/Items/Armours/BodyArmours/FourBodyDex10EndgameVerisium"),
+            &c,
+        )
+        .unwrap();
+        w.equip_base(
+            Slot::Helmet,
+            Some("Metadata/Items/Armours/Helmets/FourHelmetInt1"),
+            &c,
+        )
+        .unwrap();
+        w.set_item_sockets(
+            Slot::Helmet,
+            Some(vec![sockets::Socket::Filled("RuneWard2Greater".into())]),
+            &c,
+        )
+        .unwrap();
+        let item = w
+            .items(&release)
+            .into_iter()
+            .find(|r| r["slot"] == "head")
+            .unwrap();
+        assert_eq!(item["socket_stats"][0][0], "ward_regeneration_rate_+%");
+        assert_eq!(item["socket_stats"][0][1], 16);
+        for set in [1, 2] {
+            w.weapon_view = set;
+            let (sheet, _) =
+                evaluate_saved_workspace(&w, &release, "Shadow", "Assassin", None, None).unwrap();
+            let ward = sheet.runic_ward.unwrap();
+            assert_eq!(ward.maximum, Some([107, 107]));
+            assert!((ward.regeneration.unwrap()[0] - 6.206).abs() < 1e-8);
+        }
+        let legacy = calc::runic_ward::snapshot(&calc::planned()).unwrap();
+        assert_eq!(legacy.maximum, Some([0, 0]));
+        assert_eq!(legacy.regeneration, Some([0., 0.]));
+    }
+
+    #[test]
     fn exact_selected_formative_years_qualifies_spirit_without_auto_activating() {
         let path = std::env::temp_dir().join(format!(
             "exile-formative-years-spirit-{}",

@@ -112,8 +112,11 @@ pub fn calculations(
         "defences" => {
             let r = calc::defences::evaluate(&v, Default::default())?;
             let sources=r.sources.iter().map(|x|json!({"source":x.source,"modifier":x.modifier,"armour":x.armour,"evasion":x.evasion})).collect::<Vec<_>>();
+            let ward = calc::runic_ward::snapshot(&v)?;
             json!({"armourRating":r.armour,"evasionRating":r.evasion,"notes":r.notes,"sources":sources,
-                "scope":"Native rating intervals. Not a mitigation or enemy hit chance prediction."})
+                "runicWard":ward.maximum,"runicWardRegenerationPerSecond":ward.regeneration,
+                "wardSources":ward.sources,"wardNotes":ward.notes,
+                "scope":"Native rating intervals and unconditional Ward. Not a mitigation or enemy hit chance prediction."})
         }
         "requirements" => {
             let r = calc::requirements::evaluate(&v, Default::default())?;

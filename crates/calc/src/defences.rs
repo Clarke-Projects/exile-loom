@@ -336,7 +336,7 @@ pub fn evaluate(b: &Value, o: Options) -> R<Report> {
             .ok_or("Base armour/evasion rules not reviewed for this item.")?;
         planned_item(&mut m, item, name, slot, imp)?;
     }
-    m.notes.push("Runic Ward, block, chance to evade, and hit mitigation are not derived by this calculation.".into());
+    m.notes.push("Runic Ward has its own capacity/regeneration report; block, evade chance and hit mitigation are not derived by this rating calculation.".into());
     Ok(m.finish())
 }
 /// Consume normalized planned gear. Local and quality rounding happens
@@ -351,7 +351,7 @@ fn planned_item(m: &mut Model, item: &Value, name: &str, slot: &str, imp: &[Valu
     }
     if properties.contains_key("ward") || properties.contains_key("Runic Ward") {
         m.notes.push(format!(
-            "{name}: Runic Ward is outside planned rating calculation."
+            "{name}: Runic Ward is evaluated separately from Armour and Evasion."
         ));
     }
     let mut base = [

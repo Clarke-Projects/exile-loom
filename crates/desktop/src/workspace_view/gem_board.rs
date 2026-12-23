@@ -981,7 +981,7 @@ fn skill_numbers(
     }
     if ward_supplied {
         let scope = note(
-            "Runic Ward is separate from Mana and Spirit. Base action costs only; total cost, recovery and ability to cast are not calculated. Zero base cost does not prove a free action.",
+            "Runic Ward is separate from Mana and Spirit. Base action costs only; see Character Stats for verified Ward capacity and regeneration. Total cost and ability to cast are not calculated. Zero base cost does not prove a free action.",
         );
         scope.set_widget_name(&format!("draft-gem-ward-scope-{index}"));
         source.append(&scope);

@@ -213,6 +213,7 @@ pub(super) fn known_sheet(build: &Build, ctrl: &Controller) -> gtk::Box {
         "Known Spirit before reservation.",
     );
     spirit.set_widget_name("overview-stat-spirit");
+    let [ward_max, ward_regen] = crate::build_view::ward_tiles(r.map(|r| &r.runic_ward));
     let resources = [
         defence(
             "Maximum Life",
@@ -230,16 +231,7 @@ pub(super) fn known_sheet(build: &Build, ctrl: &Controller) -> gtk::Box {
         spirit,
         rating("Armour", true),
         rating("Evasion Rating", false),
-        stat(
-            "Runic Ward",
-            "—",
-            "",
-            vec![format!(
-                "No verified character Ward total. Known selected item base subtotal: {}.",
-                base(3)
-            )],
-            "",
-        ),
+        ward_max,
     ];
     let placeholder = |name, key| stat(name, "—", "", Vec::new(), key);
     let recoup =
@@ -278,6 +270,7 @@ pub(super) fn known_sheet(build: &Build, ctrl: &Controller) -> gtk::Box {
         ),
         life_recoup,
         recoup_speed,
+        ward_regen,
     ];
     let spirit_budget = if let Some(budget) = budget {
         let sources = budget
@@ -1373,6 +1366,7 @@ mod stats_layout_tests {
             "Mana flask",
             "Life recoup",
             "Recoup speed",
+            "Ward regen",
             "SPIRIT BUDGET",
             "Modeled reservation",
             "Available Spirit",
@@ -1404,12 +1398,29 @@ mod stats_layout_tests {
         assert_eq!(value(&custom, "Dexterity"), "11");
         assert_eq!(value(&reference, "Intelligence"), "195");
         assert_eq!(value(&custom, "Armour"), "0");
-        assert_eq!(value(&custom, "Runic Ward"), "—");
-        assert_eq!(value(&reference, "Runic Ward"), "—");
+        assert_eq!(value(&custom, "Runic Ward"), "0");
+        assert_eq!(value(&reference, "Runic Ward"), "0");
         assert_eq!(value(&custom, "Evasion Rating"), "7");
         assert_eq!(value(&custom, "Maximum Mana"), "—");
         assert_eq!(value(&custom, "Mana regen"), "—");
         assert_ne!(value(&reference, "Mana regen"), "—");
+        ctrl.edit(|draft, catalogue| {
+            draft.equip_base(
+                loadout::Slot::Body,
+                Some("Metadata/Items/Armours/BodyArmours/FourBodyDex10EndgameVerisium"),
+                catalogue,
+            )?;
+            Ok(())
+        })
+        .unwrap();
+        let ward = known_sheet(&build, &ctrl);
+        assert_eq!(value(&ward, "Runic Ward"), "107");
+        assert_eq!(value(&ward, "Ward regen"), "5.4/s");
+        ctrl.edit(|draft, catalogue| {
+            draft.equip_base(loadout::Slot::Body, None, catalogue)?;
+            Ok(())
+        })
+        .unwrap();
         ctrl.edit(|draft, _| {
             draft.level = Some(60);
             Ok(())

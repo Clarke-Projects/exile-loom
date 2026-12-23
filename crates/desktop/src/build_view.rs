@@ -354,9 +354,45 @@ pub(super) fn stats_core(
     b.append(&sources);
     b
 }
+pub(super) fn ward_tiles(
+    report: Option<&Result<calc::runic_ward::Report, &'static str>>,
+) -> [gtk::Box; 2] {
+    let mut sources = Vec::new();
+    let (maximum, regeneration) = match report {
+        Some(Ok(r)) => {
+            sources.extend(r.sources.iter().chain(&r.notes).cloned());
+            (
+                r.maximum.map(pair),
+                r.regeneration.map(|v| format!("{}/s", interval(v, 1))),
+            )
+        }
+        Some(Err(e)) => {
+            sources.push(format!("Verified Ward unavailable: {e}"));
+            (None, None)
+        }
+        None => (None, None),
+    };
+    [
+        sourced_stat(
+            "Runic Ward",
+            maximum.as_deref().unwrap_or("—"),
+            None,
+            "",
+            &sources,
+        ),
+        sourced_stat(
+            "Ward regen",
+            regeneration.as_deref().unwrap_or("—"),
+            None,
+            "",
+            &sources,
+        ),
+    ]
+}
+
 pub(super) fn stats_resources(
     resources: [gtk::Box; 7],
-    recovery: [gtk::Box; 6],
+    recovery: [gtk::Box; 7],
     spirit: [gtk::Box; 2],
     details: &gtk::Box,
 ) -> gtk::Box {
@@ -450,6 +486,7 @@ fn snapshot_passive_panel(
 
 fn verified_resources(
     resources: &calc::recovery::ResourceReport,
+    ward: &Result<calc::runic_ward::Report, &'static str>,
     defences: Option<&calc::defences::Report>,
     spend: Option<f64>,
     recoup: Result<&calc::life_recoup::Report, &str>,
@@ -496,6 +533,7 @@ fn verified_resources(
         }
         sourced_stat(title, &pair(value), None, "", &sources)
     };
+    let [ward_max, ward_regen] = ward_tiles(Some(ward));
     let body = [
         resource(
             "Maximum Life",
@@ -515,9 +553,7 @@ fn verified_resources(
         resource("Spirit", int(resources.spirit_total), &["spirit"][..]),
         defence(true),
         defence(false),
-        sourced_stat("Runic Ward", "—", None, "", &[
-            "No verified character Ward total for the planned equipment. Recorded item headers and base ratings are not a calculated maximum.".into()
-        ]),
+        ward_max,
     ];
     let [life_recoup, recoup_speed] = life_recoup_view::tiles(recoup);
     let recovery = [
@@ -551,6 +587,7 @@ fn verified_resources(
         ),
         life_recoup,
         recoup_speed,
+        ward_regen,
     ];
     let spirit = [
         stat_tile(
@@ -705,6 +742,7 @@ fn snapshot_value(stats: &Value, key: &str, resistance: bool) -> String {
 }
 
 fn character_sheet_evidence(
+    ward: &Result<calc::runic_ward::Report, &'static str>,
     verified: &calc::requirements::Report,
     defences: Option<&calc::defences::Report>,
     resources: Option<&calc::recovery::ResourceReport>,
@@ -799,7 +837,16 @@ fn character_sheet_evidence(
             defences.map(|r| pair(r.evasion)).unwrap_or_else(missing),
             false,
         ),
-        ("Runic Ward", "ward", "Not yet calculated".into(), false),
+        (
+            "Runic Ward",
+            "ward",
+            ward.as_ref()
+                .ok()
+                .and_then(|r| r.maximum)
+                .map(pair)
+                .unwrap_or_else(missing),
+            false,
+        ),
         (
             "Total Spirit",
             "spirit",
@@ -822,7 +869,7 @@ fn character_sheet_evidence(
     body.append(&note_line(&format!(
         "Archived in-game capture, level {level} versus current planned inputs. Different gear and levels: this is not a calculator discrepancy test."
     )));
-    body.append(&note_line("Runic Ward on the right is a recorded character value; no verified planned Ward total is available. Calculated zero Armour is distinct from an unknown value."));
+    body.append(&note_line("Runic Ward on the right is the recorded character value, independent of the planned calculation. Calculated zero is distinct from an unknown value."));
     if let Some(source) = sheet["captured"].as_str() {
         body.append(&note_line(source));
     }
@@ -944,7 +991,14 @@ fn native_overview_character_sheet_evidence() {
     assert!(contains_label(&body, "Planned calculation"));
     assert!(contains_label(&body, "In-game capture"));
     assert!(contains_label(&body, "Runic Ward"));
-    assert!(contains_label(&body, "Not yet calculated"));
+    assert!(contains_label(
+        &body,
+        &calc::runic_ward::snapshot(&model)
+            .ok()
+            .and_then(|r| r.maximum)
+            .map(pair)
+            .unwrap_or_else(|| "Not modeled".into())
+    ));
     assert!(contains_label(&body, "78"));
     assert!(contains_label(&body, "0 · calculated"));
     let pills = overview_skill_pills(
@@ -976,7 +1030,13 @@ fn native_overview_character_sheet_evidence() {
         let res =
             calc::recovery::evaluate_with_campaign(&model, Default::default(), Default::default())
                 .ok();
-        let rendered = character_sheet_evidence(&req, def.as_ref(), res.as_ref()).unwrap();
+        let rendered = character_sheet_evidence(
+            &calc::runic_ward::snapshot(&model),
+            &req,
+            def.as_ref(),
+            res.as_ref(),
+        )
+        .unwrap();
         rendered.set_expanded(true);
         let surface = vertical(12);
         surface.append(&pills);
@@ -1619,6 +1679,7 @@ pub(super) fn planned_reference_sheet_with_conditions(
     if let Some(res) = &resources {
         c.append(&verified_resources(
             res,
+            &calc::runic_ward::snapshot(data),
             defences.as_ref(),
             None,
             recoup.as_ref().map_err(String::as_str),
@@ -1893,6 +1954,7 @@ pub fn overview_campaign(
     match &resources {
         Ok(r) => sheet.append(&verified_resources(
             r,
+            &calc::runic_ward::snapshot(data),
             defences.as_ref(),
             result.as_ref().ok().map(|x| x.mana_per_second),
             recoup.as_ref().map_err(String::as_str),
@@ -1914,7 +1976,12 @@ pub fn overview_campaign(
     ));
     if is_magus && data["workspace_id"].as_i64() == Some(0) {
         if let Ok(v) = &verified
-            && let Some(s) = character_sheet_evidence(v, defences.as_ref(), resources.as_ref().ok())
+            && let Some(s) = character_sheet_evidence(
+                &calc::runic_ward::snapshot(data),
+                v,
+                defences.as_ref(),
+                resources.as_ref().ok(),
+            )
         {
             sheet.append(&s);
         }

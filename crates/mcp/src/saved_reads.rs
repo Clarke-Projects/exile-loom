@@ -49,6 +49,12 @@ const ROWS: &[(&str, Stat, &str)] = &[
     ("armour", Stat::Armour, "defences"),
     ("evasion", Stat::Evasion, "defences"),
     ("energy_shield", Stat::EnergyShield, "defences"),
+    ("runic_ward", Stat::RunicWard, "defences"),
+    (
+        "runic_ward_regeneration",
+        Stat::RunicWardRegeneration,
+        "defences",
+    ),
     (
         "energy_shield_recharge",
         Stat::EnergyShieldRecharge,
@@ -182,6 +188,7 @@ fn stat_json(e: Explanation, describe: bool) -> Value {
                 Unavailable::RecordedScope(s) => scope(s),
                 Unavailable::MissingLevel => "missing_level",
                 Unavailable::UnverifiedEnergyShield => "unverified_energy_shield",
+                Unavailable::UnverifiedRunicWard => "unverified_runic_ward",
                 Unavailable::UnverifiedSpiritPool => "unverified_spirit_pool",
                 Unavailable::UnverifiedReservation => "unverified_reservation",
                 Unavailable::UnsupportedWorkspaceStat => "unsupported_workspace_stat",
@@ -200,6 +207,7 @@ fn stat_json(e: Explanation, describe: bool) -> Value {
             EvidenceScope::SharedSheet => "shared_sheet",
             EvidenceScope::ArmourAndEvasion => "armour_and_evasion",
             EvidenceScope::EnergyShieldSection => "energy_shield_section",
+            EvidenceScope::RunicWardSection => "runic_ward_section",
             EvidenceScope::SpiritBudget => "spirit_budget",
             EvidenceScope::None => "none",
         });

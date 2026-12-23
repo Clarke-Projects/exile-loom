@@ -619,12 +619,30 @@ pub fn calculate(
                     Err(e) => unavailable(e),
                 }
             }
-            "defences" => match calc::defences::evaluate(model, Default::default()) {
-                Ok(r) => {
-                    json!({"armour":r.armour,"evasion":r.evasion,"partial":r.partial,"notes":r.notes,"sources":r.sources.iter().map(|x|json!({"source":x.source,"modifier":x.modifier,"armour":x.armour,"evasion":x.evasion})).collect::<Vec<_>>() })
+            "defences" => {
+                let mut out = match calc::defences::evaluate(model, Default::default()) {
+                    Ok(r) => {
+                        json!({"armour":r.armour,"evasion":r.evasion,"partial":r.partial,"notes":r.notes,"sources":r.sources.iter().map(|x|json!({"source":x.source,"modifier":x.modifier,"armour":x.armour,"evasion":x.evasion})).collect::<Vec<_>>() })
+                    }
+                    Err(e) => {
+                        json!({"armour":null,"evasion":null,"partial":true,"status":"unavailable","reason":e,"notes":[e]})
+                    }
+                };
+                match calc::runic_ward::snapshot(model) {
+                    Ok(r) => {
+                        out["runic_ward"] = json!(r.maximum);
+                        out["runic_ward_regeneration"] = json!(r.regeneration);
+                        out["ward_sources"] = json!(r.sources);
+                        out["ward_notes"] = json!(r.notes);
+                    }
+                    Err(e) => {
+                        out["runic_ward"] = Value::Null;
+                        out["runic_ward_regeneration"] = Value::Null;
+                        out["ward_notes"] = json!([e]);
+                    }
                 }
-                Err(e) => unavailable(e),
-            },
+                out
+            }
             "attributes" | "resistances" | "requirements" => match calc::requirements::evaluate(
                 model,
                 calc::requirements::Options {
@@ -751,7 +769,7 @@ pub fn explain_schema() -> Value {
     map.remove("condition_threshold");
     map.remove("condition_facts");
     map.remove("condition_target");
-    map.insert("stat".into(),json!({"type":"string","enum":["strength","dexterity","intelligence","maximum_life","maximum_mana","mana_regeneration","mana_flask_recovery","energy_shield","energy_shield_recharge","energy_shield_recharge_delay","energy_shield_regeneration","armour","evasion","spirit_pool","known_spirit_reservation","available_spirit","fire_resistance_contribution","cold_resistance_contribution","lightning_resistance_contribution","chaos_resistance_contribution"]}));
+    map.insert("stat".into(),json!({"type":"string","enum":["strength","dexterity","intelligence","maximum_life","maximum_mana","mana_regeneration","mana_flask_recovery","energy_shield","energy_shield_recharge","energy_shield_recharge_delay","energy_shield_regeneration","armour","evasion","runic_ward","runic_ward_regeneration","spirit_pool","known_spirit_reservation","available_spirit","fire_resistance_contribution","cold_resistance_contribution","lightning_resistance_contribution","chaos_resistance_contribution"]}));
     schema
 }
 pub fn explain(store: &Store, release: &Path, args: &Map<String, Value>) -> Result<Value, String> {
@@ -771,7 +789,7 @@ pub fn explain(store: &Store, release: &Path, args: &Map<String, Value>) -> Resu
     }
     let section = match stat {
         "strength" | "dexterity" | "intelligence" => "attributes",
-        "armour" | "evasion" => "defences",
+        "armour" | "evasion" | "runic_ward" | "runic_ward_regeneration" => "defences",
         "spirit_pool" | "known_spirit_reservation" | "available_spirit" => "spirit",
         s if s.ends_with("resistance_contribution") => "resistances",
         _ => "resources",
@@ -795,6 +813,7 @@ pub fn explain(store: &Store, release: &Path, args: &Map<String, Value>) -> Resu
             "energy_shield" => "es",
             "armour" => "armour",
             "evasion" => "evasion",
+            "runic_ward" => "ward",
             "spirit_pool" => "spirit",
             "available_spirit" => "spiritFree",
             _ => "",
@@ -835,13 +854,15 @@ pub fn explain(store: &Store, release: &Path, args: &Map<String, Value>) -> Resu
             r[field].clone()
         };
         if value.is_null() {
-            if r["status"] == "unavailable" {
+            if stat.starts_with("runic_ward") {
+                json!({"status":"unavailable","reason":"Ward inputs are not fully verified","notes":r["ward_notes"],"sources":r["ward_sources"]})
+            } else if r["status"] == "unavailable" {
                 r.clone()
             } else {
                 unavailable("Native snapshot section does not provide this stat")
             }
         } else {
-            json!({"status":"verified_subtotal","value":value,"sources":r["sources"],"notes":r["notes"],"evidence_scope":"native_snapshot_section","scope":"Native snapshot section sources, not a separately apportioned list of contributors to only this stat. Resistance values before any unrecorded area penalty; caps/effective values available in resistances section."})
+            json!({"status":"verified_subtotal","value":value,"sources":if stat.starts_with("runic_ward") {&r["ward_sources"]} else {&r["sources"]},"notes":if stat.starts_with("runic_ward") {&r["ward_notes"]} else {&r["notes"]},"evidence_scope":"native_snapshot_section","scope":"Native snapshot section sources, not a separately apportioned list of contributors to only this stat. Resistance values before any unrecorded area penalty; caps/effective values available in resistances section."})
         }
     };
     Ok(

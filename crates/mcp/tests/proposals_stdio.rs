@@ -1388,6 +1388,57 @@ fn native_ordinary_jewel_surpassing_branches_over_stdio() {
 
 #[test]
 #[ignore = "requires pinned release data"]
+fn native_runic_ward_capacity_and_regeneration_over_stdio() {
+    let release = catalog::default_release();
+    let db = Wire::temp_db("runic-ward");
+    let store = builds::Store::open(&db).unwrap();
+    let build = store
+        .create("Ward fixture", "Shadow", "Assassin", false)
+        .unwrap();
+    let mut w = builds::drafts::Workspace::default();
+    let c = builds::drafts::Catalog::new(&release);
+    w.level = Some(90);
+    w.equip_base(
+        loadout::Slot::Body,
+        Some("Metadata/Items/Armours/BodyArmours/FourBodyDex10EndgameVerisium"),
+        &c,
+    )
+    .unwrap();
+    store.save_workspace(build.id, 0, &w, &release).unwrap();
+    let before = store.export_backup(build.id).unwrap();
+    let mut wire = Wire::launch(&[
+        "--builds-db",
+        db.to_str().unwrap(),
+        "--with-saved-calculations",
+    ]);
+    wire.session("ward-native");
+    for set in ["I", "II"] {
+        let meta = wire.call(
+            2,
+            "get_build_state",
+            json!({"build_id":build.id,"source":"planned","weapon_set":set,"section":"metadata"}),
+        );
+        let expected = meta["result"]["structuredContent"]["expected"].clone();
+        let report = wire.call(3,"calculate_saved_build",json!({"build_id":build.id,"source":"planned","weapon_set":set,"section":"defences","expected":expected}));
+        let output = &report["result"]["structuredContent"]["output"];
+        assert_eq!(output["runic_ward"]["value"], json!([107, 107]), "{report}");
+        let amount = output["runic_ward_regeneration"]["value"][0]
+            .as_f64()
+            .unwrap();
+        assert!((amount - 5.35).abs() < 1e-8);
+        let detail = wire.call(4,"explain_saved_stat",json!({"build_id":build.id,"source":"planned","weapon_set":set,"stat":"runic_ward","expected":expected}));
+        let output = &detail["result"]["structuredContent"]["output"];
+        assert_eq!(output["value"], json!([107, 107]), "{detail}");
+        assert_eq!(output["evidence_scope"], "runic_ward_section");
+    }
+    assert_eq!(store.export_backup(build.id).unwrap(), before);
+    drop(wire);
+    drop(store);
+    std::fs::remove_dir_all(db.parent().unwrap()).unwrap();
+}
+
+#[test]
+#[ignore = "requires pinned release data"]
 fn native_necrotic_poison_pool_shared_over_stdio() {
     let release = catalog::default_release();
     let db = Wire::temp_db("necrotic-pool");

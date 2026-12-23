@@ -17,6 +17,8 @@ pub enum Stat {
     Armour,
     Evasion,
     EnergyShield,
+    RunicWard,
+    RunicWardRegeneration,
     EnergyShieldRecharge,
     EnergyShieldRechargeDelay,
     EnergyShieldRegeneration,
@@ -49,6 +51,7 @@ pub enum Unavailable {
     RecordedScope(RecordedScope),
     MissingLevel,
     UnverifiedEnergyShield,
+    UnverifiedRunicWard,
     UnverifiedSpiritPool,
     UnverifiedReservation,
     UnsupportedWorkspaceStat,
@@ -60,6 +63,7 @@ pub enum EvidenceScope {
     SharedSheet,
     ArmourAndEvasion,
     EnergyShieldSection,
+    RunicWardSection,
     SpiritBudget,
     None,
 }
@@ -91,9 +95,11 @@ pub struct Explanation {
 pub fn explain_stat(report: &Calculation, stat: Stat) -> Explanation {
     use Stat::*;
     let unit = match stat {
-        ManaRegeneration | EnergyShieldRecharge | EnergyShieldRegeneration | ManaFlaskRecovery => {
-            Unit::PerSecond
-        }
+        ManaRegeneration
+        | EnergyShieldRecharge
+        | EnergyShieldRegeneration
+        | ManaFlaskRecovery
+        | RunicWardRegeneration => Unit::PerSecond,
         EnergyShieldRechargeDelay => Unit::Seconds,
         FireResistanceContribution
         | ColdResistanceContribution
@@ -167,6 +173,24 @@ pub fn explain_stat(report: &Calculation, stat: Stat) -> Explanation {
                     out.value = result
                         .map(Value::NumberRange)
                         .ok_or(Unavailable::UnverifiedEnergyShield)
+                        .and_then(known);
+                    out.sources.extend(r.sources.iter().cloned());
+                    out.limits.extend(r.notes.iter().cloned());
+                }
+                Err(reason) => out.value = Err(Unavailable::Engine(reason)),
+            }
+        }
+        RunicWard | RunicWardRegeneration => {
+            out.evidence_scope = EvidenceScope::RunicWardSection;
+            match &sheet.runic_ward {
+                Ok(r) => {
+                    let result = if stat == RunicWard {
+                        r.maximum.map(Value::IntegerRange)
+                    } else {
+                        r.regeneration.map(Value::NumberRange)
+                    };
+                    out.value = result
+                        .ok_or(Unavailable::UnverifiedRunicWard)
                         .and_then(known);
                     out.sources.extend(r.sources.iter().cloned());
                     out.limits.extend(r.notes.iter().cloned());
