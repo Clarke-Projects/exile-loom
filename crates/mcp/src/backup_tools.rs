@@ -18,44 +18,62 @@ impl Upload {
         let chunk = a
             .get("chunk")
             .and_then(Value::as_str)
-            .filter(|s| s.len() <= CHUNK)
-            .ok_or("Chunk must contain at most 2048 UTF-8 bytes.")?;
+            .filter(|s| s.len() <= CHUNK && !s.contains('\0'))
+            .ok_or("Chunk must contain at most 2048 UTF-8 bytes and no NUL.")?;
         let offset = a
             .get("offset")
             .and_then(Value::as_u64)
-            .ok_or("Expected byte offset.")? as usize;
+            .and_then(|n| usize::try_from(n).ok())
+            .ok_or("Expected byte offset.")?;
         let complete = a
             .get("complete")
             .and_then(Value::as_bool)
             .ok_or("Expected complete boolean.")?;
-        if a.get("upload_id").is_none() {
+        if chunk.is_empty() && !complete {
+            return Err("A nonfinal backup chunk must not be empty.".into());
+        }
+        let starting = a.get("upload_id").is_none();
+        let (prefix, id) = if starting {
             if offset != 0 {
                 return Err("A new upload starts at offset 0.".into());
             }
-            self.id = self
-                .id
-                .checked_add(1)
-                .ok_or("Backup upload sequence exhausted.")?;
-            self.buffer.clear();
-            self.complete = false;
-        } else if a.get("upload_id").and_then(Value::as_str) != Some(&format!("backup-{}", self.id))
-            || self.complete
-            || self.id == 0
-        {
-            return Err("Unknown or closed upload; begin a new one.".into());
-        }
-        if offset != self.buffer.len() || self.buffer.len() + chunk.len() > MAX_BACKUP {
+            (
+                "",
+                self.id
+                    .checked_add(1)
+                    .ok_or("Backup upload sequence exhausted.")?,
+            )
+        } else {
+            if a.get("upload_id").and_then(Value::as_str) != Some(&format!("backup-{}", self.id))
+                || self.complete
+                || self.id == 0
+            {
+                return Err("Unknown or closed upload; begin a new one.".into());
+            }
+            (self.buffer.as_str(), self.id)
+        };
+        if offset != prefix.len() || prefix.len().saturating_add(chunk.len()) > MAX_BACKUP {
             return Err("Wrong byte offset or backup exceeds native 2 MB limit.".into());
         }
-        self.buffer.push_str(chunk);
+        // Validate the entire candidate before mutating the session. A
+        // rejected final chunk can be corrected at the same offset, and a
+        // failed new upload cannot revoke an already staged valid backup.
         if complete {
+            let mut candidate = String::with_capacity(prefix.len() + chunk.len());
+            candidate.push_str(prefix);
+            candidate.push_str(chunk);
             let v: Value =
-                serde_json::from_str(&self.buffer).map_err(|_| "Backup is not valid JSON.")?;
+                serde_json::from_str(&candidate).map_err(|_| "Backup is not valid JSON.")?;
             if !v.is_object() {
                 return Err("Expected native backup object.".into());
             }
-            self.complete = true;
         }
+        if starting {
+            self.buffer.clear();
+            self.id = id;
+        }
+        self.buffer.push_str(chunk);
+        self.complete = complete;
         Ok(
             json!({"upload_id":format!("backup-{}",self.id),"next_offset":self.buffer.len(),"complete":self.complete,"note":"Session-local staged content; no saved build changed."}),
         )
@@ -93,7 +111,15 @@ impl Server {
             .and_then(Value::as_i64)
             .filter(|i| *i >= 0)
             .ok_or("Expected explicit build_id.")?;
-        let offset = a.get("offset").and_then(Value::as_u64).unwrap_or(0) as usize;
+        let offset = a
+            .get("offset")
+            .map(|v| {
+                v.as_u64()
+                    .and_then(|n| usize::try_from(n).ok())
+                    .ok_or("Expected nonnegative byte offset.")
+            })
+            .transpose()?
+            .unwrap_or(0);
         let store = self.open_read_store()?;
         let pin = builds::proposal_lifecycle::state_sha(&store, id).map_err(|e| e.to_string())?;
         if a.get("lifecycle_sha").and_then(Value::as_str) != Some(pin.as_str()) {
@@ -130,4 +156,56 @@ pub fn summary(doc: &Value) -> Value {
         }
     }
     doc
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn chunk(upload: &mut Upload, fields: Value) -> Result<Value, String> {
+        upload.add(fields.as_object().unwrap())
+    }
+
+    #[test]
+    fn rejected_final_chunk_does_not_consume_the_valid_prefix() {
+        let mut upload = Upload::default();
+        let start = chunk(
+            &mut upload,
+            json!({"offset":0,"chunk":"{\"name\":","complete":false}),
+        )
+        .unwrap();
+        let id = start["upload_id"].clone();
+        let offset = start["next_offset"].clone();
+        assert!(
+            chunk(
+                &mut upload,
+                json!({"upload_id":id,"offset":offset,"chunk":"invalid}","complete":true})
+            )
+            .is_err()
+        );
+        let corrected = chunk(
+            &mut upload,
+            json!({"upload_id":id,"offset":offset,"chunk":"\"valid\"}","complete":true}),
+        )
+        .unwrap();
+        assert_eq!(corrected["complete"], true);
+        let spec = json!({"ops":[{"op":"import_native_backup","backup_id":id}]});
+        assert_eq!(
+            upload.expand(&spec).unwrap()["ops"][0]["backup"],
+            json!({"name":"valid"})
+        );
+    }
+
+    #[test]
+    fn malformed_new_upload_does_not_discard_previously_staged_backup() {
+        let mut upload = Upload::default();
+        let start = chunk(
+            &mut upload,
+            json!({"offset":0,"chunk":"{}","complete":true}),
+        )
+        .unwrap();
+        let id = start["upload_id"].clone();
+        assert!(chunk(&mut upload, json!({"offset":0,"chunk":"[","complete":true})).is_err());
+        let spec = json!({"ops":[{"op":"import_native_backup","backup_id":id}]});
+        assert_eq!(upload.expand(&spec).unwrap()["ops"][0]["backup"], json!({}));
+    }
 }
