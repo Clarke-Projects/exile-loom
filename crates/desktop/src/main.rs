@@ -2680,13 +2680,13 @@ mod session_tests {
             Some(db.clone()),
         );
         win.present();
-        let await_until = |f: &dyn Fn() -> bool| {
+        let await_until = |stage: &str, f: &dyn Fn() -> bool| {
             let deadline = std::time::Instant::now() + std::time::Duration::from_secs(120);
             while !f() {
                 settle();
                 assert!(
                     std::time::Instant::now() < deadline,
-                    "native patch selection timed out"
+                    "native patch selection timed out: {stage}"
                 );
             }
         };
@@ -2708,17 +2708,21 @@ mod session_tests {
             .unwrap()
             .downcast::<gtk::DropDown>()
             .unwrap();
-            await_until(&|| list.is_sensitive() && check.is_sensitive());
+            await_until("verify installed versions", &|| {
+                list.is_sensitive() && check.is_sensitive()
+            });
             let model = list.model().unwrap().downcast::<gtk::StringList>().unwrap();
             let pos = (0..model.n_items())
                 .find(|i| model.string(*i).as_deref() == Some(target.label()))
                 .expect("exact verified snapshot choice");
             list.set_selected(pos);
             let switch = buttons("Switch game-data version");
-            await_until(&|| switch.is_sensitive());
+            await_until("select verified target", &|| switch.is_sensitive());
             let before_root = win.child().unwrap();
             switch.emit_clicked();
-            await_until(&|| win.child().is_some_and(|root| root != before_root));
+            await_until("reload selected catalog", &|| {
+                win.child().is_some_and(|root| root != before_root)
+            });
             assert_eq!(crate::patch_recipe::active_for(&pin).unwrap(), expected);
             assert_eq!(db.export_backup(profile.id).unwrap(), before);
             assert_eq!(
@@ -2763,7 +2767,25 @@ mod session_tests {
                 .downcast::<gtk::Button>()
                 .unwrap()
                 .emit_clicked();
-            await_until(&|| {
+            let status = find(&root, |w| w.widget_name() == "mcp-service-status")
+                .unwrap()
+                .downcast::<gtk::Label>()
+                .unwrap();
+            let notice = find(&root, |w| w.widget_name() == "mcp-settings-notice")
+                .unwrap()
+                .downcast::<gtk::Label>()
+                .unwrap();
+            await_until("MCP startup and handshake", &|| {
+                let message = status.text();
+                assert!(
+                    !message.starts_with("Server error"),
+                    "MCP startup: {message}"
+                );
+                assert!(
+                    !notice.text().starts_with("Not applied"),
+                    "MCP settings: {}",
+                    notice.text()
+                );
                 find(&root, |w| w.widget_name() == "mcp-tool-planned_profile").is_some()
             });
             assert_eq!(
