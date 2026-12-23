@@ -458,6 +458,14 @@ impl PreparedPatch {
                 PatchRow::CurrentUniqueTemplateLine { before, after, .. } => {
                     receipt.items.push(change("Atsak's Sight", before, after));
                 }
+                PatchRow::SkillResources { id, edits, .. } => {
+                    for edit in edits {
+                        let (name, before, after) = edit.receipt();
+                        receipt
+                            .skills
+                            .push(change(format!("{id} · {name}"), before, after));
+                    }
+                }
                 PatchRow::SkillEvidence { id, .. } => {
                     if let Some((_, name, _, _, before, after)) =
                         skill_extension().into_iter().find(|row| row.0 == *id)

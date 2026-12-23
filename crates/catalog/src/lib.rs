@@ -1,4 +1,5 @@
 pub mod coverage;
+pub mod skill_patch;
 use flate2::read::GzDecoder;
 use rusqlite::{Connection, OpenFlags, params};
 use serde_json::{Value, json};
