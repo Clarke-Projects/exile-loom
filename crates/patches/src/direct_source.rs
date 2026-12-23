@@ -58,6 +58,15 @@ const SEMANTIC_MODULES: &[&str] = &[
     "liquid_emotions",
 ];
 
+const CALCULATOR_MODULES: &[&str] = &[
+    "skills",
+    "minions",
+    "costs",
+    "misc",
+    "bases",
+    "stat_descriptions",
+    "mods",
+];
 static RUN_ID: AtomicU64 = AtomicU64::new(0);
 
 pub struct Companion {
@@ -135,7 +144,7 @@ fn collect(
     }
     Ok(())
 }
-fn export_report(root: &Path, version: &str) -> Result<Value, String> {
+fn report_for(root: &Path, version: &str, required_modules: &[&str]) -> Result<Value, String> {
     let r: Value = serde_json::from_slice(&regular_read(
         &root.join("export_report.json"),
         2 * 1024 * 1024,
@@ -152,7 +161,7 @@ fn export_report(root: &Path, version: &str) -> Result<Value, String> {
                 .filter_map(Value::as_str)
                 .collect::<std::collections::BTreeSet<_>>();
             set.len() == rows.len()
-                && SEMANTIC_MODULES
+                && required_modules
                     .iter()
                     .all(|required| set.contains(required))
         })
@@ -163,6 +172,9 @@ fn export_report(root: &Path, version: &str) -> Result<Value, String> {
         );
     }
     Ok(r)
+}
+fn export_report(root: &Path, version: &str) -> Result<Value, String> {
+    report_for(root, version, SEMANTIC_MODULES)
 }
 fn write_immutable(path: &Path, bytes: &[u8]) -> Result<(), String> {
     if path.exists() {
@@ -195,6 +207,7 @@ fn package(
     output: &Path,
     version: &str,
     report: &Value,
+    calculator_report: Option<&Value>,
 ) -> Result<StagedSource, String> {
     let mut files = BTreeMap::new();
     collect(output, output, &mut files, 0)?;
@@ -221,7 +234,7 @@ fn package(
         all.push(json!({"min":{"path":name,"bytes":bytes.len(),"sha256":sha(&bytes)}}));
     }
     let archive = zip.finish().map_err(|e| e.to_string())?.into_inner();
-    let raw_manifest=serde_json::to_vec(&json!({"game":"poe2","gameVersion":version,"source":{"provider":"official_cdn","exporter":"ggpk-explorer-v1.17.5","binary_sha256":BINARY_SHA,"schema_sha256":SCHEMA_SHA,"report":report},"archive":{"path":format!("poe2-{version}.zip"),"bytes":archive.len(),"sha256":sha(&archive)},"files":all})).map_err(|e|e.to_string())?;
+    let raw_manifest=serde_json::to_vec(&json!({"game":"poe2","gameVersion":version,"source":{"provider":"official_cdn","exporter":"ggpk-explorer-v1.17.5","binary_sha256":BINARY_SHA,"schema_sha256":SCHEMA_SHA,"report":report,"calculator_report":calculator_report},"archive":{"path":format!("poe2-{version}.zip"),"bytes":archive.len(),"sha256":sha(&archive)},"files":all})).map_err(|e|e.to_string())?;
     let release = manifest(version, &raw_manifest)?;
     // Independently parse all member pins and the actual consumer inputs before publishing.
     let checked = crate::source_tables::read_verified(&release, &raw_manifest, &archive)?;
@@ -246,6 +259,71 @@ fn package(
         unique_reference_error: None,
     })
 }
+fn run_export(
+    companion: &Companion,
+    dir: &Path,
+    version: &str,
+    mode: &str,
+    output: &Path,
+    only: Option<&str>,
+    cancel: &AtomicBool,
+) -> Result<(), String> {
+    let log = std::fs::File::create(dir.join(format!("{mode}.log"))).map_err(|e| e.to_string())?;
+    let mut command = Command::new(&companion.binary);
+    command
+        .env_clear()
+        .env("HOME", dir.join("home"))
+        .env("XDG_CONFIG_HOME", dir.join("config"))
+        .env("XDG_CACHE_HOME", dir.join("cache"))
+        .env("XDG_DATA_HOME", dir.join("data"))
+        .env("XDG_STATE_HOME", dir.join("state"))
+        .env(
+            "GGPK_EXPLORER_OVERRIDES",
+            dir.join("config/schema_overrides.json"),
+        )
+        .env("PATH", "/usr/bin")
+        .current_dir(dir)
+        .args([
+            mode,
+            "--poe2",
+            "--cdn",
+            version,
+            "--version",
+            version,
+            "--schema",
+        ])
+        .arg(&companion.schema)
+        .arg("--flat");
+    if let Some(modules) = only {
+        command.args(["--only", modules]);
+    } else {
+        command.arg("--strip-null");
+    }
+    let mut child = command
+        .arg("-o")
+        .arg(output)
+        .stdin(Stdio::null())
+        .stdout(Stdio::from(log.try_clone().map_err(|e| e.to_string())?))
+        .stderr(Stdio::from(log))
+        .spawn()
+        .map_err(|e| e.to_string())?;
+    let deadline = Instant::now() + Duration::from_secs(360);
+    loop {
+        if cancel.load(Ordering::Relaxed) || Instant::now() >= deadline {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err("Direct official CDN export cancelled or timed out.".into());
+        }
+        if let Some(status) = child.try_wait().map_err(|e| e.to_string())? {
+            if !status.success() {
+                return Err("Direct official CDN exporter did not complete successfully.".into());
+            }
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    Ok(())
+}
 pub fn acquire(
     root: &Path,
     companion: &Companion,
@@ -263,62 +341,36 @@ pub fn acquire(
         for name in ["home", "config", "cache", "data", "state", "output"] {
             std::fs::create_dir(dir.join(name)).map_err(|e| e.to_string())?;
         }
-        let log = std::fs::File::create(dir.join("export.log")).map_err(|e| e.to_string())?;
-        let mut child = Command::new(&companion.binary)
-            .env_clear()
-            .env("HOME", dir.join("home"))
-            .env("XDG_CONFIG_HOME", dir.join("config"))
-            .env("XDG_CACHE_HOME", dir.join("cache"))
-            .env("XDG_DATA_HOME", dir.join("data"))
-            .env("XDG_STATE_HOME", dir.join("state"))
-            .env(
-                "GGPK_EXPLORER_OVERRIDES",
-                dir.join("config/schema_overrides.json"),
-            )
-            .env("PATH", "/usr/bin")
-            .current_dir(&dir)
-            .args([
-                "export-data",
-                "--poe2",
-                "--cdn",
-                &version,
-                "--version",
-                &version,
-                "--schema",
-            ])
-            .arg(&companion.schema)
-            .args(["--flat", "--strip-null", "-o"])
-            .arg(dir.join("output"))
-            .stdin(Stdio::null())
-            .stdout(Stdio::from(log.try_clone().map_err(|e| e.to_string())?))
-            .stderr(Stdio::from(log))
-            .spawn()
-            .map_err(|e| e.to_string())?;
-        let deadline = Instant::now() + Duration::from_secs(360);
-        loop {
-            if cancel.load(Ordering::Relaxed) || Instant::now() >= deadline {
-                let _ = child.kill();
-                let _ = child.wait();
-                return Err("Direct official CDN export cancelled or timed out.".into());
-            }
-            if let Some(status) = child.try_wait().map_err(|e| e.to_string())? {
-                if !status.success() {
-                    return Err(
-                        "Direct official CDN exporter did not complete successfully.".into(),
-                    );
-                }
-                break;
-            }
-            std::thread::sleep(Duration::from_millis(100));
-        }
+        let output = dir.join("output");
+        run_export(
+            companion,
+            &dir,
+            &version,
+            "export-data",
+            &output,
+            None,
+            cancel,
+        )?;
+        let report = export_report(&output, &version)?;
+        let calculator = output.join("calculator");
+        std::fs::create_dir(&calculator).map_err(|e| e.to_string())?;
+        let modules = CALCULATOR_MODULES.join(",");
+        run_export(
+            companion,
+            &dir,
+            &version,
+            "export-pob",
+            &calculator,
+            Some(&modules),
+            cancel,
+        )?;
+        let calculator_report = report_for(&calculator, &version, CALCULATOR_MODULES)?;
         if official_version()? != version {
             return Err(
                 "GGG client version changed during direct export. Pull the new version.".into(),
             );
         }
-        let output = dir.join("output");
-        let report = export_report(&output, &version)?;
-        package(root, &output, &version, &report)
+        package(root, &output, &version, &report, Some(&calculator_report))
     })();
     if result.is_ok() || cancel.load(Ordering::Relaxed) {
         let _ = std::fs::remove_dir_all(&dir);
@@ -351,7 +403,7 @@ mod tests {
         bad["modules_failed"] = json!({"skills":"unsupported schema"});
         std::fs::write(&path, serde_json::to_vec(&bad).unwrap()).unwrap();
         assert!(export_report(&dir, "1.0.1.1.2").is_err());
-        assert!(package(&dir, &dir, "1.0.1.1.2", &bad).is_err());
+        assert!(package(&dir, &dir, "1.0.1.1.2", &bad, None).is_err());
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }

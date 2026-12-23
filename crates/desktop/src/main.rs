@@ -2431,6 +2431,18 @@ mod session_tests {
         assert_eq!(source["gameVersion"], version);
         if status.contains("Direct official CDN") {
             assert_eq!(source["source"]["provider"], "official_cdn");
+            assert_eq!(source["source"]["calculator_report"]["version"], version);
+            let calculator_files = source["files"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter(|r| {
+                    r["min"]["path"]
+                        .as_str()
+                        .is_some_and(|p| p.starts_with("calculator/"))
+                })
+                .count();
+            assert!(calculator_files >= 886);
         }
         let revisions = manifest.join(catalog::source_snapshot::ADAPTER_DIRECTORY);
         let candidates = std::fs::read_dir(&revisions)

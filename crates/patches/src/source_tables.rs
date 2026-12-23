@@ -22,12 +22,32 @@ pub(crate) const TABLES: &[&str] = &[
     "mods_by_base.min.json",
     "stats.min.json",
     "minion_stats.min.json",
+    "monsters.min.json",
+    "default_monster_stats.min.json",
+    "level_scaling.min.json",
     "characters.min.json",
     "ascendancies.min.json",
     "game_constants.min.json",
     "character_constants.min.json",
     "passive_skill_trees/Default.min.json",
     "passive_skill_trees/Atlas.min.json",
+];
+
+const CALCULATOR_TABLES: &[&str] = &[
+    "calculator/Minions.min.json",
+    "calculator/Spectres.min.json",
+    "calculator/Misc.min.json",
+    "calculator/Costs.min.json",
+    "calculator/Gems.min.json",
+    "calculator/Skills/minion.min.json",
+    "calculator/Skills/spectre.min.json",
+    "calculator/Skills/act_str.min.json",
+    "calculator/Skills/act_dex.min.json",
+    "calculator/Skills/act_int.min.json",
+    "calculator/Skills/other.min.json",
+    "calculator/Skills/sup_str.min.json",
+    "calculator/Skills/sup_dex.min.json",
+    "calculator/Skills/sup_int.min.json",
 ];
 
 #[derive(Debug)]
@@ -195,7 +215,12 @@ pub fn read_verified(
     raw_manifest: &[u8],
     raw_archive: &[u8],
 ) -> Result<VerifiedSourceTables, String> {
-    read_members(release, raw_manifest, raw_archive, TABLES)
+    let m: Value = serde_json::from_slice(raw_manifest).map_err(|e| e.to_string())?;
+    let mut needed = TABLES.to_vec();
+    if m["source"]["calculator_report"].is_object() {
+        needed.extend(CALCULATOR_TABLES);
+    }
+    read_members(release, raw_manifest, raw_archive, &needed)
 }
 
 #[cfg(test)]
