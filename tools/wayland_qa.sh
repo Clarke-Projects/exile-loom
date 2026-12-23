@@ -94,6 +94,22 @@ env GDK_DISABLE=vulkan cargo test --locked --offline -p desktop native_action_ti
 grep -q "1 passed" "$1/action-timing.log" || exit 14
 env GDK_DISABLE=vulkan cargo test --locked --offline -p desktop native_meta_skill_editor_validates_persists_and_removes_child -- --ignored > "$1/meta-sockets.log" 2>&1 || exit 15
 grep -q "1 passed" "$1/meta-sockets.log" || exit 15
+# Every filter feature runs in its own GTK process in the private Wayland
+# session. Do not rely on headless ignored tests as a native acceptance gate.
+for t in \
+  native_loot_filter_editor_and_diagnostics_report_empty_states \
+  native_loot_filter_rule_tools_is_a_tab_not_a_popup \
+  native_loot_filter_rule_list_reorders_and_deletes \
+  native_loot_filter_rule_conditions_apply \
+  native_loot_filter_rule_continue_toggle_is_reflected_and_byte_exact \
+  native_loot_filter_rule_droplevel_and_sockets_are_typed_and_reflected \
+  native_loot_filter_preview_evaluates_area_level_visibility \
+  native_loot_filter_retention_tier_conditions_apply_and_reflect \
+  native_managed_filter_requires_explicit_grant_and_can_revoke \
+  native_review_build_overlay_applies_only_after_review_and_can_remove_it; do
+    env GDK_DISABLE=vulkan cargo test --locked --offline -p desktop "$t" -- --ignored > "$1/$t.log" 2>&1 || exit 22
+    grep -q "1 passed" "$1/$t.log" || exit 22
+done
 for scale in 1 2; do
     env GDK_DISABLE=vulkan GDK_SCALE="$scale" cargo test --locked --offline -p desktop native_skill_socket_badges_stay_round -- --ignored > "$1/socket-geometry-$scale.log" 2>&1 || exit 11
     grep -q "1 passed" "$1/socket-geometry-$scale.log" || exit 11
