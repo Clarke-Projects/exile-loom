@@ -1,0 +1,731 @@
+{
+  "actions": {
+    "ArcSkeletonMageMinion": {
+      "components": [
+        {
+          "label": "Arc",
+          "stats": {
+            "active_skill_shock_chance_+%_final": "100% more Chance to Shock"
+          }
+        }
+      ],
+      "description": "An arc of Lightning stretches from the caster to a targeted enemy and Chains on to other nearby enemies. Shocked enemies Hit release damaging pulses.",
+      "file": "minion.lua",
+      "name": "Arc"
+    },
+    "BoneshatterBruteMinion": {
+      "components": [],
+      "description": "A Strike that causes a Heavy Stun on enemies that are Primed for Stun. Upon causing a Heavy Stun it will also create a Shockwave, dealing a large amount of damage in an area.",
+      "file": "minion.lua",
+      "name": "Bonebreaker"
+    },
+    "ChilledGroundBurstWaterDjinn": {
+      "components": [
+        {
+          "label": "Navira's Fracturing",
+          "stats": {
+            "active_skill_hit_damage_freeze_multiplier_+%_final": "200% more Freeze Buildup"
+          }
+        }
+      ],
+      "description": "Command Navira to fracture all nearby areas of Chilled Ground that have enemies standing on them, doing high Spell damage with extreme Freeze potential.",
+      "file": "minion.lua",
+      "name": "Navira's Fracturing"
+    },
+    "ChilledGroundOasisConvertWaterDjinn": {
+      "components": [],
+      "description": "Command Navira to turn nearby Chilled Ground into Navira's Oasis, a mirage which grants you and Allies standing in it Flask charges and damage Recouped as Life and Mana. Plants in the area become Overgrown.",
+      "file": "minion.lua",
+      "name": "Navira's Oasis"
+    },
+    "DeathStormSkeletonStormMageMinion": {
+      "components": [],
+      "description": "Lightning bolts strike all fallen Skeletons in the area, creating Shocked Ground around them.",
+      "file": "minion.lua",
+      "name": "Death Storm"
+    },
+    "EDSShellMonsterPoisonSpray": {
+      "components": [
+        {
+          "label": "Poison Spray",
+          "stats": {
+            "base_chance_to_poison_on_hit_%": "50% Chance to Poison on Hit"
+          }
+        }
+      ],
+      "description": null,
+      "file": "spectre.lua",
+      "name": "Poison Spray"
+    },
+    "FireRuneFireDjinn": {
+      "components": [
+        {
+          "label": "Tornado",
+          "stats": {
+            "active_skill_ignite_chance_+%_final": "400% more Chance to Ignite"
+          }
+        }
+      ],
+      "description": null,
+      "file": "minion.lua",
+      "name": "Ruzhan's Gambit"
+    },
+    "FlameSliceFireDjinn": {
+      "components": [],
+      "description": "When you use a damaging Skill, Ruzhan emerges to Strike enemies near your target with zealous fervour, inflicting Exposure.",
+      "file": "minion.lua",
+      "name": "Ruzhan's Zealotry"
+    },
+    "FrostBoltSkeletonMageMinion": {
+      "components": [
+        {
+          "label": "Projectile",
+          "stats": {
+            "active_skill_hit_damage_freeze_multiplier_+%_final": "100% more Freeze Buildup"
+          }
+        },
+        {
+          "label": "Explosion",
+          "stats": {
+            "active_skill_hit_damage_freeze_multiplier_+%_final": "100% more Freeze Buildup"
+          }
+        }
+      ],
+      "description": null,
+      "file": "minion.lua",
+      "name": "Ice Shard"
+    },
+    "GAExpeditionShakariMonsterSlam": {
+      "components": [
+        {
+          "label": "Slam",
+          "stats": {
+            "active_skill_ignite_chance_+%_final": "25% more Chance to Ignite"
+          }
+        }
+      ],
+      "description": null,
+      "file": "spectre.lua",
+      "name": "Slam"
+    },
+    "GAGoblinArenaBeastHeadbutt": {
+      "components": [
+        {
+          "label": "Headbutt",
+          "stats": {
+            "active_skill_hit_damage_stun_multiplier_+%_final": "100% more Stun Buildup"
+          }
+        }
+      ],
+      "description": null,
+      "file": "spectre.lua",
+      "name": "Headbutt"
+    },
+    "GAHellscapePaleEliteSkyStab": {
+      "components": [
+        {
+          "label": "Stab Attack",
+          "stats": {
+            "active_skill_shock_chance_+%_final": "50% more Chance to Shock"
+          }
+        }
+      ],
+      "description": null,
+      "file": "spectre.lua",
+      "name": "Stab Attack"
+    },
+    "GAMudBurrowerSpraySmallImpact": {
+      "components": [
+        {
+          "label": "Blood Spray Impact",
+          "stats": {
+            "base_poison_duration_+%": "50% increased Poison Duration"
+          }
+        }
+      ],
+      "description": null,
+      "file": "spectre.lua",
+      "name": "Blood Spray Impact"
+    },
+    "GPAPorcupineAntSpikeNovaSanctum": {
+      "components": [
+        {
+          "label": "Spike Nova",
+          "stats": {
+            "base_chance_to_poison_on_hit_%": "100% Chance to Poison on Hit"
+          }
+        }
+      ],
+      "description": null,
+      "file": "spectre.lua",
+      "name": "Spike Nova"
+    },
+    "GSAbyssCocoon3BallSpitImpact": {
+      "components": [
+        {
+          "label": "Large Ball Impact",
+          "stats": {
+            "active_skill_ignite_chance_+%_final": "100% more Chance to Ignite",
+            "active_skill_ignite_effect_+%_final": "10% more Ignite Magnitude"
+          }
+        }
+      ],
+      "description": null,
+      "file": "spectre.lua",
+      "name": "Large Ball Impact"
+    },
+    "GSArmourCasterVolatileExplode": {
+      "components": [
+        {
+          "label": "Volatile Mote",
+          "stats": {
+            "active_skill_shock_chance_+%_final": "50% more Chance to Shock"
+          }
+        }
+      ],
+      "description": null,
+      "file": "spectre.lua",
+      "name": "Volatile Mote"
+    },
+    "GSProwlingShadeIceBeam": {
+      "components": [
+        {
+          "label": "Ice Beam",
+          "stats": {
+            "active_skill_hit_damage_freeze_multiplier_+%_final": "250% more Freeze Buildup"
+          }
+        }
+      ],
+      "description": null,
+      "file": "spectre.lua",
+      "name": "Ice Beam"
+    },
+    "GSRaptorDefenderRailShot": {
+      "components": [
+        {
+          "label": "Rail Shot",
+          "stats": {
+            "active_skill_shock_chance_+%_final": "200% more Chance to Shock"
+          }
+        }
+      ],
+      "description": null,
+      "file": "spectre.lua",
+      "name": "Rail Shot"
+    },
+    "GasShotSkeletonSniperMinion": {
+      "components": [],
+      "description": "Rain an arrow down from above, creating a cloud of flammable gas that inflicts Necrotic Poison on enemies within it. The cloud will explode if hit by a Detonator Skill, creating a fiery explosion.",
+      "file": "minion.lua",
+      "name": "Gas Arrow"
+    },
+    "GoreChargerCharge": {
+      "components": [],
+      "description": "Charges at an enemy, bashing it with the character's shield and striking it. This knocks it back and stuns it. Enemies in the way are pushed to the side. Damage and stun are proportional to distance travelled. Cannot be supported by Multistrike.",
+      "file": "spectre.lua",
+      "name": "Charge"
+    },
+    "GraveyardSpookyGhostExplode": {
+      "components": [
+        {
+          "label": "Sword Barrage",
+          "stats": {
+            "hit_damage_freeze_multiplier_+%": "100% increased Freeze Buildup"
+          }
+        }
+      ],
+      "description": null,
+      "file": "spectre.lua",
+      "name": "Sword Barrage"
+    },
+    "GreatHuntPackleaderMinion": {
+      "components": [],
+      "description": "The Azmerian Wolf howls, reaching out to the spirits to begin an Eternal Hunt. While the Eternal Hunt persists, spirits manifest as spectral wolves to ambush foes, damaging and Maiming enemies they Hit before disappearing.",
+      "file": "minion.lua",
+      "name": "Eternal Hunt"
+    },
+    "HandSlamSandDjinn": {
+      "components": [
+        {
+          "label": "Kelari's Judgement",
+          "stats": {
+            "active_skill_hit_damage_stun_multiplier_+%_final": "100% more Stun Buildup"
+          }
+        }
+      ],
+      "description": null,
+      "file": "minion.lua",
+      "name": "Kelari's Judgement"
+    },
+    "IceArmourSkeletonMageMinion": {
+      "components": [],
+      "description": "Command a Skeletal Frost Mage to target a location or Minion and apply Ice Armour to Minions in an area, reducing damage taken from Hits, causing damage to enemies that Hit them, and counting as Frozen for other effects.",
+      "file": "minion.lua",
+      "name": "Ice Armour"
+    },
+    "MMAPorcupineAntSpikeballSanctum": {
+      "components": [
+        {
+          "label": "Spike Mortar",
+          "stats": {
+            "base_chance_to_poison_on_hit_%": "100% Chance to Poison on Hit"
+          }
+        }
+      ],
+      "description": null,
+      "file": "spectre.lua",
+      "name": "Spike Mortar"
+    },
+    "MMSBoneRabbleMortar": {
+      "components": [
+        {
+          "label": "Mortar",
+          "stats": {
+            "active_skill_shock_chance_+%_final": "50% more Chance to Shock"
+          }
+        }
+      ],
+      "description": null,
+      "file": "spectre.lua",
+      "name": "Mortar"
+    },
+    "MMSHellscapeDemonEliteTripleMortar": {
+      "components": [
+        {
+          "label": "Mortar",
+          "stats": {
+            "active_skill_ignite_chance_+%_final": "100% more Chance to Ignite"
+          }
+        }
+      ],
+      "description": null,
+      "file": "spectre.lua",
+      "name": "Triple Mortar"
+    },
+    "MMSVaalGuardOilTrap": {
+      "components": [],
+      "description": "Fire a bouncing Grenade that bursts in a spray of Oil when the fuse expires or when it impacts an Enemy, dealing minimal damage but covering the ground and nearby enemies in Oil. Oil created this way can be Ignited by Detonator Skills or Ignited Ground.",
+      "file": "spectre.lua",
+      "name": "Oil Grenade"
+    },
+    "MPSBoneCultistNecromancerLightning": {
+      "components": [
+        {
+          "label": "Projectile",
+          "stats": {
+            "active_skill_shock_chance_+%_final": "20% more Chance to Shock"
+          }
+        }
+      ],
+      "description": null,
+      "file": "spectre.lua",
+      "name": "Basic Spell (Lightning)"
+    },
+    "MPSBrineMaidenIceProjectile": {
+      "components": [
+        {
+          "label": "Projectile",
+          "stats": {
+            "active_skill_hit_damage_freeze_multiplier_+%_final": "50% more Freeze Buildup"
+          }
+        }
+      ],
+      "description": null,
+      "file": "spectre.lua",
+      "name": "Ice Projectile"
+    },
+    "MPSHellscapeDemonFodderProj": {
+      "components": [
+        {
+          "label": "Projectile",
+          "stats": {
+            "active_skill_ignite_chance_+%_final": "100% more Chance to Ignite"
+          }
+        }
+      ],
+      "description": null,
+      "file": "spectre.lua",
+      "name": "Fireball"
+    },
+    "MPSHellscapePaleHammerhead": {
+      "components": [
+        {
+          "label": "Projectile",
+          "stats": {
+            "base_chance_to_inflict_bleeding_%": "50% Chance to Inflict Bleeding"
+          }
+        }
+      ],
+      "description": null,
+      "file": "spectre.lua",
+      "name": "Basic Spell (Physical)"
+    },
+    "MPWKelpDregPunctureIce": {
+      "components": [
+        {
+          "label": "Projectile",
+          "stats": {
+            "active_skill_hit_damage_freeze_multiplier_+%_final": "100% more Freeze Buildup"
+          }
+        }
+      ],
+      "description": null,
+      "file": "spectre.lua",
+      "name": "Puncture"
+    },
+    "MeteorFireDjinn": {
+      "components": [
+        {
+          "label": "Fire Wave",
+          "stats": {
+            "active_skill_ignite_effect_+%_final": "100% more Ignite Magnitude"
+          }
+        }
+      ],
+      "description": null,
+      "file": "minion.lua",
+      "name": "Ruzhan's Reckoning"
+    },
+    "ShatteringRoarSkeletalBruteMinion": {
+      "components": [],
+      "description": "Command a Skeletal Brute to use a Warcry, Intimidating nearby enemies and Consuming Freeze on enemies and allies to deal damage in an Area around them.",
+      "file": "minion.lua",
+      "name": "Shattering Roar"
+    },
+    "ShellMonsterDeathMortarPoison": {
+      "components": [
+        {
+          "label": "Death Mortar",
+          "stats": {
+            "base_chance_to_poison_on_hit_%": "33% Chance to Poison on Hit"
+          }
+        }
+      ],
+      "description": null,
+      "file": "spectre.lua",
+      "name": "Death Mortar"
+    },
+    "ShellMonsterSprayMortarPoison": {
+      "components": [
+        {
+          "label": "Mortar",
+          "stats": {
+            "base_chance_to_poison_on_hit_%": "33% Chance to Poison on Hit"
+          }
+        }
+      ],
+      "description": null,
+      "file": "spectre.lua",
+      "name": "Mortar"
+    },
+    "TBVaalPyramidBeam": {
+      "components": [
+        {
+          "label": "Pyramid Beam",
+          "stats": {
+            "active_skill_shock_chance_+%_final": "15% more Chance to Shock"
+          }
+        }
+      ],
+      "description": null,
+      "file": "spectre.lua",
+      "name": "Pyramid Beam"
+    },
+    "TCAncestralLeagueKaruiHulk": {
+      "components": [],
+      "description": "Charges at an enemy, bashing it with the character's shield and striking it. This knocks it back and stuns it. Enemies in the way are pushed to the side. Damage and stun are proportional to distance travelled. Cannot be supported by Multistrike.",
+      "file": "minion.lua",
+      "name": "Shield Charge"
+    },
+    "TCExcavatorOrbCharge": {
+      "components": [],
+      "description": "Charges at an enemy, bashing it with the character's shield and striking it. This knocks it back and stuns it. Enemies in the way are pushed to the side. Damage and stun are proportional to distance travelled. Cannot be supported by Multistrike.",
+      "file": "spectre.lua",
+      "name": "Orb Charge"
+    },
+    "TCHellscapePaleElite2Charge": {
+      "components": [],
+      "description": "Charges at an enemy, bashing it with the character's shield and striking it. This knocks it back and stuns it. Enemies in the way are pushed to the side. Damage and stun are proportional to distance travelled. Cannot be supported by Multistrike.",
+      "file": "spectre.lua",
+      "name": "Charge"
+    },
+    "TCRathbreakerDrivebyCharge": {
+      "components": [],
+      "description": "Charges at an enemy, bashing it with the character's shield and striking it. This knocks it back and stuns it. Enemies in the way are pushed to the side. Damage and stun are proportional to distance travelled. Cannot be supported by Multistrike.",
+      "file": "spectre.lua",
+      "name": "Charge"
+    },
+    "TCTwilghtOrderSoldierCharge": {
+      "components": [],
+      "description": "Charges at an enemy, bashing it with the character's shield and striking it. This knocks it back and stuns it. Enemies in the way are pushed to the side. Damage and stun are proportional to distance travelled. Cannot be supported by Multistrike.",
+      "file": "spectre.lua",
+      "name": "Charge"
+    },
+    "WaterBubbleWaterDjinn": {
+      "components": [],
+      "description": "Command Navira to create a bubble shield which absorbs a portion of the damage dealt by enemies standing outside the shield. The maximum amount of damage that can be absorbed is based on your maximum Mana. If the shield is destroyed by damage, it collapses into a patch of Chilled Ground.",
+      "file": "minion.lua",
+      "name": "Navira's Embrace"
+    }
+  },
+  "actor_actions": {
+    "AncestralSpiritCaster": [
+      "MeleeAtAnimationSpeed",
+      "MPSAncestralTotemSpiritSoulCasterProjectile",
+      "EASAncestralEncaseEnemy",
+      "GSAncestralJadePrison"
+    ],
+    "AncestralSpiritHulk": [
+      "MeleeAtAnimationSpeed",
+      "DTTAncestralJadeHulkLeapSlam",
+      "GAAncestralJadeHulkLeapImpact",
+      "TCAncestralLeagueKaruiHulk",
+      "GAAncestralLeagueKaruiHulkCharge",
+      "EGJadeHulkWarcryBuff"
+    ],
+    "AncestralSpiritTurtle": [
+      "MeleeAtAnimationSpeed",
+      "ABTTTortoiseTotemBubbleAncestral"
+    ],
+    "AncestralSpiritWarhorn": [
+      "MeleeAtAnimationSpeed",
+      "EGTotemSpiritJadeHornBlow"
+    ],
+    "AzmerianSwarm": [
+      "AzmerianSwarmAttack"
+    ],
+    "AzmerianWolf": [
+      "MeleeAtAnimationSpeedWolfPackleader",
+      "WolfPackleaderDashAttack",
+      "WolfPackleaderLungeBite",
+      "GTPackleaderGreatHuntDash",
+      "TBPackleaderGreatHuntDash",
+      "GAPackleaderGreatHuntDash",
+      "GreatHuntPackleaderMinion",
+      "EGPackleaderPrimalInspiration"
+    ],
+    "BearCompanion": [
+      "CompanionBearMaul",
+      "CompanionBearSlam",
+      "CompanionBearWarcry",
+      "CompanionBearLeap",
+      "CompanionBearLeapImpact",
+      "CompanionBearLeapImpact2"
+    ],
+    "BeetleMinion": [
+      "CorpseBeetleExplode"
+    ],
+    "FireDjinn": [
+      "LivingBombFireDjinn",
+      "FireRuneFireDjinn",
+      "MeteorFireDjinn",
+      "MassFusilladeFireDjinn",
+      "FlameSliceFireDjinn"
+    ],
+    "HyenaMinion": [
+      "HyenaCompanionMelee",
+      "HyenaHinderWhoopMinion",
+      "HyenaStandaloneWhoop"
+    ],
+    "LivingLightning": [
+      "MinionMeleeStep",
+      "LivingLightningZapAttack",
+      "LivingLightningZapSpell"
+    ],
+    "ManifestWeapon": [
+      "MinionMelee",
+      "GAAnimateWeaponMaceSlam",
+      "DTTAnimateWeaponSpearDashStab",
+      "DTTAnimateWeaponSpearDashStabImpact",
+      "GAAnimateWeaponQuarterstaffSweep",
+      "GAManifestWeaponTalismanRake",
+      "GTManifestWeaponSwordEchoSwipe1H",
+      "GTManifestWeaponSwordEchoSwipe2H",
+      "EDAManifestWeaponSwordSwing1H",
+      "EDAManifestWeaponSwordSwing2H",
+      "GAManifestWeaponDaggerCorruptionStab"
+    ],
+    "MistRaven": [
+      "ApplyTangmazuSwarmAuraPlayer",
+      "TangmazuMadFlightMinion"
+    ],
+    "RaisedSkeletonArsonist": [
+      "FireBombSkeletonMinion",
+      "DestructiveLinkSkeletonBombadierMinion"
+    ],
+    "RaisedSkeletonBrute": [
+      "MinionMeleeStep",
+      "BoneshatterBruteMinion",
+      "ShatteringRoarSkeletalBruteMinion"
+    ],
+    "RaisedSkeletonCleric": [
+      "HealSkeletonClericMinion",
+      "ResurrectSkeletonClericMinion",
+      "DoLiterallyNothing"
+    ],
+    "RaisedSkeletonFrostMage": [
+      "FrostBoltSkeletonMageMinion",
+      "IceArmourSkeletonMageMinion"
+    ],
+    "RaisedSkeletonReaver": [
+      "MinionMeleeStep",
+      "EnrageSkeletonReaverMinion"
+    ],
+    "RaisedSkeletonSniper": [
+      "MinionMeleeBow",
+      "GasShotSkeletonSniperMinion"
+    ],
+    "RaisedSkeletonStormMage": [
+      "ArcSkeletonMageMinion",
+      "DeathStormSkeletonStormMageMinion"
+    ],
+    "RaisedSkeletonWarriors": [
+      "MinionMeleeStep"
+    ],
+    "RaisedZombie": [
+      "MinionMeleeStep"
+    ],
+    "RavenousSwarm": [
+      "RavenousSwarmAttack"
+    ],
+    "SandDjinn": [
+      "KnifeThrowSandDjinn",
+      "ExplosiveTeleportSandDjinn",
+      "HandSlamSandDjinn"
+    ],
+    "SummonedHellhound": [
+      "MinionMelee",
+      "GSPlayerHellHoundSuicideExplode"
+    ],
+    "SummonedRagingSpirit": [
+      "MinionMeleeStep"
+    ],
+    "SummonedRhoa": [
+      "MinionMelee"
+    ],
+    "TacticianMinion": [
+      "DeathFromAboveDaemonMinion"
+    ],
+    "UnearthBoneConstruct": [
+      "MinionMelee",
+      "DATTBoneConstructPlayerSummoned",
+      "GABoneConstructPlayerSummoned"
+    ],
+    "Wardbound": [
+      "GSWardboundMinionBlast"
+    ],
+    "WaterDjinn": [
+      "WaterBubbleWaterDjinn",
+      "ChilledGroundBurstWaterDjinn",
+      "ESRechargeForceRestartWaterDjinn",
+      "ChilledGroundOasisConvertWaterDjinn",
+      "PassiveTriggeredManaWaveWaterDjinn"
+    ],
+    "WolfMinion": [
+      "MeleeAtAnimationSpeedWolfCompanion",
+      "WolfLeapAttackMinion"
+    ]
+  },
+  "grants": {
+    "AncestralSpiritsPlayer": [
+      "AncestralSpiritTurtle",
+      "AncestralSpiritHulk",
+      "AncestralSpiritCaster",
+      "AncestralSpiritWarhorn"
+    ],
+    "AzmerianSwarmPlayer": [
+      "AzmerianSwarm"
+    ],
+    "CorpseBeetlesPlayer": [
+      "BeetleMinion"
+    ],
+    "HyenaCacklePlayer": [
+      "HyenaMinion"
+    ],
+    "ManifestWeaponPlayer": [
+      "ManifestWeapon"
+    ],
+    "RagingSpiritsPlayer": [
+      "SummonedRagingSpirit"
+    ],
+    "RaiseZombiePlayer": [
+      "RaisedZombie"
+    ],
+    "RavenousSwarmPlayer": [
+      "RavenousSwarm"
+    ],
+    "RhoaMountPlayer": [
+      "SummonedRhoa"
+    ],
+    "SummonAzmerianWolfPlayer": [
+      "AzmerianWolf"
+    ],
+    "SummonFireDjinnPlayer": [
+      "FireDjinn"
+    ],
+    "SummonInfernalHoundPlayer": [
+      "SummonedHellhound"
+    ],
+    "SummonSandDjinnPlayer": [
+      "SandDjinn"
+    ],
+    "SummonSkeletalArsonistsPlayer": [
+      "RaisedSkeletonArsonist"
+    ],
+    "SummonSkeletalBrutesPlayer": [
+      "RaisedSkeletonBrute"
+    ],
+    "SummonSkeletalClericsPlayer": [
+      "RaisedSkeletonCleric"
+    ],
+    "SummonSkeletalFrostMagesPlayer": [
+      "RaisedSkeletonFrostMage"
+    ],
+    "SummonSkeletalReaversPlayer": [
+      "RaisedSkeletonReaver"
+    ],
+    "SummonSkeletalSnipersPlayer": [
+      "RaisedSkeletonSniper"
+    ],
+    "SummonSkeletalStormMagesPlayer": [
+      "RaisedSkeletonStormMage"
+    ],
+    "SummonSkeletalWarriorsPlayer": [
+      "RaisedSkeletonWarriors"
+    ],
+    "SummonSpiralingConspiracyPlayer": [
+      "MistRaven"
+    ],
+    "SummonWaterDjinnPlayer": [
+      "WaterDjinn"
+    ],
+    "SupportingFirePlayer": [
+      "TacticianMinion"
+    ],
+    "UnearthPlayer": [
+      "UnearthBoneConstruct"
+    ],
+    "WardboundMinionsPlayer": [
+      "Wardbound"
+    ],
+    "WildProtectorPlayer": [
+      "BearCompanion"
+    ],
+    "WolfPackPlayer": [
+      "WolfMinion"
+    ],
+    "WolfPounceSummonWolfPlayer": [
+      "WolfMinion"
+    ]
+  },
+  "schema": 1,
+  "sha256": {
+    "Minions.lua": "e7179200509d57cc16bcea700ac8ded80514daff740293ef079d901045ab74d3",
+    "act_dex.lua": "dc44a042b5979f89d3c7fc791000324af0cbb4578d2c45d34e334b3f509559e1",
+    "act_int.lua": "3b56617bca91bb4b656bd8db25e9ed1bdd53cc8828cf2c8cfe214b06b0f5c666",
+    "act_str.lua": "038f31f8e3b7d2d8506d742900a4aa62391d48116c259bd154703efb5f18b1ee",
+    "minion.lua": "cb506cc85bb26364f7d44bec522ace7dfe2e82d1bdb02340fd8468dffbf61ccd",
+    "other.lua": "7df28949cdf4112ee7bcb9089d80b242e2d122007c1eb571ba799806a82ad6a6",
+    "spectre.lua": "1fe29d11a5339c4a1ee13289794fe04fcf0ac078697efd7672b356f48498dbb3"
+  }
+}

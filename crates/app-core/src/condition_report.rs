@@ -247,6 +247,62 @@ fn skill_actions(detail: &Value, rank: u64, group: &Effects, player: bool) -> Ve
     }
     result
 }
+/// Intrinsic special-action evidence is separate from the evaluated basic
+/// hit. Call after hit projection: a different action's stun/freeze rules
+/// never suppress or multiply that basic hit's condition reference.
+fn minion_special_actions(g: &GroupInput, rank: u64) -> Vec<Action> {
+    let mut owned = calc::minion_conditions::summon_actions(&g.detail);
+    if g.id == builds::drafts::BIND_SPECTRE
+        && let Some(bound) = g.bound_spectre.as_deref()
+        && let Ok(catalog) = catalog::spectres::load()
+        && let Some(spectre) = catalog.lookup(bound)
+    {
+        owned.extend(
+            spectre
+                .actions
+                .iter()
+                .filter_map(|a| calc::minion_conditions::owned_action(&spectre.id, a)),
+        );
+    }
+    let mut result = Vec::new();
+    for action in owned {
+        let source = format!(
+            "{} · {} · pinned PoB2 v0.26.0 {}",
+            action.actor, action.id, action.source
+        );
+        if let Some(description) = action.description {
+            let mut effects = Effects::default();
+            effects.rules.push(format!("{source}: {description}"));
+            result.push(Action {
+                id: action.id.into(),
+                name: action.name.into(),
+                component: "Innate action rule".into(),
+                effects,
+                merged: false,
+                changes_hit_conditions: false,
+                rank,
+            });
+        }
+        for component in action.components {
+            let mut effects = Effects::default();
+            for (stat, line) in component.lines {
+                conditions::intrinsic(&mut effects, &format!("{source} · {stat}"), line);
+            }
+            effects.finish();
+            result.push(Action {
+                id: action.id.into(),
+                name: action.name.into(),
+                component: component.label.into(),
+                effects,
+                merged: false,
+                changes_hit_conditions: true,
+                rank,
+            });
+        }
+    }
+    result
+}
+
 /// Exact checked actor/basic-action pair, not a summon wrapper or localized
 /// name guess. Source: PoB2 v0.26.0 Data/Minions.lua sha256 e7179200…
 /// and minion.lua sha256 cb506cc8… (see pinned minion extract). Basic flags
@@ -319,7 +375,10 @@ fn assemble(
                 Effects::default()
             };
             effects.merge(&linked);
-            let actions = skill_actions(&g.detail, g.rank, &effects, !minion);
+            let mut actions = skill_actions(&g.detail, g.rank, &effects, !minion);
+            if minion {
+                actions.extend(minion_special_actions(&g, g.rank));
+            }
             effects.finish();
             group_rows.push(Group {
                 id: g.id.clone(),
@@ -382,7 +441,7 @@ fn assemble(
                 } else if !linked.is_empty() {
                     notes.push("Action-specific support inheritance not verified; parent support totals not copied.".into());
                 }
-                let actions = if r.actor == Actor::DemonMagus {
+                let mut actions = if r.actor == Actor::DemonMagus {
                     vec![]
                 } else {
                     skill_actions(
@@ -512,6 +571,9 @@ fn assemble(
                         }
                     })
                     .collect();
+                if r.actor == Actor::Minion {
+                    actions.extend(minion_special_actions(&g, r.effective_level));
+                }
                 group_rows.push(Group {
                     id: g.id.clone(),
                     name: r.name.clone(),

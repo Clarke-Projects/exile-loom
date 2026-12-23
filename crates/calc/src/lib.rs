@@ -433,3 +433,4 @@ pub mod ward_cost;
 
 pub mod conditions;
 pub mod conditions_application;
+pub mod minion_conditions;
