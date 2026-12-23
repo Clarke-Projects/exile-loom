@@ -213,6 +213,36 @@ pub fn effective_passives(
     })
 }
 
+/// Headless callers use the same validated scoped route and effective
+/// projection without reconstructing the passive graph themselves.
+pub fn saved_effective_node_views(
+    workspace: &Workspace,
+    release: &Path,
+    tree: &catalog::Tree,
+    class: &str,
+    ascendancy: &str,
+    route: Option<&Value>,
+) -> Result<BTreeMap<String, Value>> {
+    let saved = route
+        .map(RouteState::from_json)
+        .transpose()?
+        .unwrap_or_default();
+    let graph = RouteGraph::with_ascendancy(tree, class, ascendancy).map_err(|e| e.note())?;
+    graph.validate(&saved).map_err(|e| e.note())?;
+    let weapon = workspace
+        .weapon_scope
+        .as_ref()
+        .map(|_| {
+            builds::drafts::scoped_weapon_graph(release, tree, class, workspace.jewels.as_ref())
+        })
+        .transpose()?;
+    let active = active_passives(workspace, &saved, weapon.as_ref())?;
+    Ok(
+        effective_passives(workspace, release, tree, weapon.as_ref(), &active, None)?
+            .changed_node_views(),
+    )
+}
+
 /// Only the provided canonical input is used; there is no profile fallback.
 /// The caller may reuse already-loaded verified graph/catalog handles.
 pub fn evaluate_workspace(

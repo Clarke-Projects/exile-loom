@@ -360,17 +360,12 @@ pub fn state(store: &Store, release: &Path, args: &Map<String, Value>) -> Result
             // selected planned route's actual effect projection.
             let (views,error)=if s.planned && !s.actual.build.snapshot && !s.actual.build.is_reference()
                 && s.actual.workspace.jewels.is_some(){
-                let result=(||->Result<_,Box<dyn std::error::Error>>{
+                let result={
                     let mut w=s.actual.workspace.clone();
                     w.weapon_view=s.set;
-                    let saved=s.actual.route.as_ref().map(passives::RouteState::from_json).transpose()?.unwrap_or_default();
-                    let graph=passives::RouteGraph::with_ascendancy(&tree,&s.actual.build.class,&s.actual.build.ascendancy).map_err(|e|e.note())?;
-                    graph.validate(&saved).map_err(|e|e.note())?;
-                    let weapon=builds::drafts::scoped_weapon_graph(release,&tree,&s.actual.build.class,w.jewels.as_ref())?;
-                    let active=app_core::saved_calculation::active_passives(&w,&saved,Some(&weapon))?;
-                    let projection=app_core::saved_calculation::effective_passives(&w,release,&tree,Some(&weapon),&active,None)?;
-                    Ok(projection.changed_node_views())
-                })();
+                    app_core::saved_calculation::saved_effective_node_views(&w,release,&tree,
+                        &s.actual.build.class,&s.actual.build.ascendancy,s.actual.route.as_ref())
+                };
                 match result{Ok(views)=>(views,None),Err(e)=>(Default::default(),Some(e.to_string()))}
             }else{(Default::default(),None)};
             s.page(tree.nodes.into_iter().filter(|n|n.id==q||n.name.to_lowercase().contains(&q)||n.raw.to_lowercase().contains(&q))
