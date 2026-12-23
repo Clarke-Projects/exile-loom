@@ -2108,6 +2108,14 @@ mod gtk_tests {
             Ok(())
         })
         .unwrap();
+        while gtk::glib::MainContext::default().pending() {
+            gtk::glib::MainContext::default().iteration(false);
+        }
+        assert!(
+            find::<gtk::Label>(page.upcast_ref(), |l| l.text() == "Heart of Ice"
+                && l.has_css_class("skill-pill-cold"))
+            .is_some()
+        );
         let links2 = std::array::from_fn(|i| gtk::Button::with_label(&format!("jump2 {i}")));
         let page2 = overview(
             &build,

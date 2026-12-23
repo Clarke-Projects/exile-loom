@@ -1335,7 +1335,7 @@ pub(super) fn overview_skill_pills<'a>(
         pills.insert(&tag, -1);
     }
     if pills.first_child().is_some() {
-        panel.append(&styled("SAVED SKILL GROUPS", "kicker"));
+        panel.append(&styled("SAVED SKILLS AND EQUIPMENT GRANTS", "kicker"));
         panel.append(&pills);
     }
     panel

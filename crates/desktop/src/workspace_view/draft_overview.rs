@@ -519,13 +519,23 @@ pub fn overview(
             let Some(host) = host.upgrade() else {
                 return;
             };
-            let ids = c
-                .snapshot()
+            let workspace = c.snapshot();
+            let catalogue = builds::drafts::Catalog::new(c.release());
+            let mut ids = workspace
                 .loadout
                 .groups()
                 .iter()
                 .map(|g| g.gem().to_owned())
                 .collect::<Vec<_>>();
+            // Equipment grants are exact selected-set identities. A saved
+            // rank is not required merely to display the grant's name;
+            // this header never asserts that it is currently active.
+            ids.extend(
+                workspace
+                    .item_grant_views(workspace.weapon_view, &catalogue)
+                    .into_iter()
+                    .map(|grant| grant.owner.skill_id),
+            );
             if last.borrow().as_ref() == Some(&ids) {
                 return;
             }
