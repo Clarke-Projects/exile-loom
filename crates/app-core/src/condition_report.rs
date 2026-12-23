@@ -70,8 +70,13 @@ pub struct Report {
     pub notes: Vec<String>,
 }
 impl Report {
+    pub fn header_json(&self) -> Value {
+        json!({"scope":SCOPE,"player":self.global.player.json(),"minions":self.global.minion.json(),"notes":self.notes})
+    }
     pub fn json(&self) -> Value {
-        json!({"scope":SCOPE,"player":self.global.player.json(),"minions":self.global.minion.json(),"groups":self.groups.iter().map(Group::json).collect::<Vec<_>>(),"notes":self.notes})
+        let mut r = self.header_json();
+        r["groups"] = json!(self.groups.iter().map(Group::json).collect::<Vec<_>>());
+        r
     }
 }
 struct GroupInput {
@@ -577,6 +582,18 @@ fn assemble(
                             melee,
                             crit_chance: p.crit_chance,
                             crit_bonus: p.crit_bonus,
+                            repeatable: if minion_hit
+                                && p.dps_kind == Some(calc::damage::DpsKind::PerMinionAction)
+                            {
+                                p.rate.zip(r.count.and_then(|n| u32::try_from(n).ok()))
+                            } else if r.actor == Actor::Player
+                                && p.dps_kind == Some(calc::damage::DpsKind::Tooltip)
+                                && r.parts.len() == 1
+                            {
+                                p.rate.map(|rate| (rate, 1))
+                            } else {
+                                None
+                            },
                         });
                         Hit {
                             scenario,

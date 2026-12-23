@@ -111,21 +111,20 @@ pub(super) fn defense(out: &mut Effects, line: &str, source: &str) -> bool {
             return true;
         }
     }
-    if let Some(t) = t.strip_prefix("chance to avoid being ") {
-        if let Some(c) = condition_term(t) {
-            out.add(c, AvoidChance, Added, n, source.into());
-            return true;
-        }
+    if let Some(t) = t.strip_prefix("chance to avoid being ")
+        && let Some(c) = condition_term(t)
+    {
+        out.add(c, AvoidChance, Added, n, source.into());
+        return true;
     }
     for (intro, sign) in [("increased ", 1.), ("reduced ", -1.)] {
         if let Some(t) = t
             .strip_prefix(intro)
             .and_then(|t| t.strip_suffix(" duration on you"))
+            && let Some(c) = condition_term(t)
         {
-            if let Some(c) = condition_term(t) {
-                out.add(c, SelfDuration, Increased, n * sign, source.into());
-                return true;
-            }
+            out.add(c, SelfDuration, Increased, n * sign, source.into());
+            return true;
         }
     }
     false

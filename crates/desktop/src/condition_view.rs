@@ -147,6 +147,12 @@ fn preview_text(
     }
     for r in v["damaging_applications"].as_array().into_iter().flatten() {
         let a = &r["application"];
+        if let (Some(n), Some(c)) = (
+            r["assuming_every_repeatable_action_hits"]["applications_per_second"].as_f64(),
+            r["stack_cap_reference"].as_u64(),
+        ) {
+            lines.push(format!("If every modeled repeatable action hits: {n:.2} applications/s · stack cap {c} (not assumed active stacks)."));
+        }
         lines.push(format!(
             "{} · normal {}/s · critical {}/s · {:.1}% per successful hit · {:.2}s",
             r["condition"].as_str().unwrap_or("Condition"),

@@ -12,7 +12,7 @@ pub fn state_schema() -> Value {
     json!({"build_id":{"type":"integer","minimum":0},"source":{"type":"string","enum":["planned","in_game"]},"weapon_set":{"type":"string","enum":["I","II"]},"section":{"type":"string","enum":["metadata","equipment","skills","passives","campaign","regex","support_choices","socket_choices","spectre_choices","equipment_choices","passive_nodes"]},"expected":{"type":"object"},"offset":{"type":"integer","minimum":0},"limit":{"type":"integer","minimum":1,"maximum":20},"slot":{"type":"string"},"group":{"type":"integer","minimum":0},"socket":{"type":"integer","minimum":0,"maximum":4},"query":{"type":"string","maxLength":128}})
 }
 pub fn calc_schema() -> Value {
-    json!({"build_id":{"type":"integer","minimum":0},"source":{"type":"string","enum":["planned","in_game"]},"weapon_set":{"type":"string","enum":["I","II"]},"expected":{"type":"object"},"condition_facts":{"type":"array","items":{"type":"string"},"description":"Explicit hypothetical target states, never action/critical tags; conditions section only."},"condition_threshold":{"type":"number","exclusiveMinimum":0,"maximum":1000000000,"description":"Explicit effective poise threshold for a non-mitigating non-critical reference target; conditions section only."},"section":{"type":"string","enum":["skill_damage","conditions","attributes","resources","defences","resistances","spirit","requirements"]},"offset":{"type":"integer","minimum":0},"limit":{"type":"integer","minimum":1,"maximum":20}})
+    json!({"build_id":{"type":"integer","minimum":0},"source":{"type":"string","enum":["planned","in_game"]},"weapon_set":{"type":"string","enum":["I","II"]},"expected":{"type":"object"},"condition_facts":{"type":"array","items":{"type":"string"},"description":"Explicit hypothetical target states, never action/critical tags; conditions section only."},"condition_threshold":{"type":"number","exclusiveMinimum":0,"maximum":1000000000,"description":"Explicit effective threshold for a non-mitigating reference target; conditions section only."},"section":{"type":"string","enum":["skill_damage","conditions","attributes","resources","defences","resistances","spirit","requirements"]},"offset":{"type":"integer","minimum":0},"limit":{"type":"integer","minimum":1,"maximum":20}})
 }
 struct Scope {
     actual: ActualRead,
@@ -460,7 +460,7 @@ pub fn calculate(
             Ok(r) => r,
             Err(e) => return Ok(s.response(unavailable(e.to_string()))),
         };
-        let mut result = report.json();
+        let mut result = report.header_json();
         result["groups"] = s.page(
             report
                 .groups

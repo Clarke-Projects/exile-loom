@@ -17,6 +17,7 @@ pub struct HitInput {
     pub melee: bool,
     pub crit_chance: Option<f64>,
     pub crit_bonus: Option<f64>,
+    pub repeatable: Option<(f64, u32)>,
 }
 impl HitInput {
     pub fn preview(&self, user: &[Fact], threshold: Option<f64>) -> Result<Value, &'static str> {
@@ -26,6 +27,7 @@ impl HitInput {
         }
         let mut facts = self.action_facts.clone();
         facts.extend_from_slice(user);
+        let normal_facts = facts.clone();
         let normal = self.effects.scenario(&facts)?;
         facts.push(Fact::CriticalHit);
         let critical = self.effects.scenario(&facts)?;
@@ -105,7 +107,13 @@ impl HitInput {
                         a.condition == c
                             && a.event == super::application::Event::Hit
                             && a.chance_percent == Some(100.)
-                            && a.requires.iter().all(|f| facts.contains(f))
+                            && a.requires.iter().all(|f| {
+                                if std::ptr::eq(e, &normal) {
+                                    normal_facts.contains(f)
+                                } else {
+                                    facts.contains(f)
+                                }
+                            })
                     })
                     .map(|_| 100.),
             }
@@ -122,6 +130,9 @@ impl HitInput {
                     critical: sum(cp, &ctypes),
                     crit_chance_percent: p,
                 };
+                if outcomes.normal[1] <= 0. && outcomes.critical[1] <= 0. {
+                    continue;
+                }
                 let flammability = |e: &Effects| {
                     let mut ch = chance(e, Condition::Ignite);
                     ch.multiplier *= e
@@ -181,7 +192,18 @@ impl HitInput {
                         target_multiplier: 1.,
                     },
                 ) {
-                    damaging.push(json!({"condition":c,"application":v}));
+                    let cap_for = |e: &Effects| {
+                        let m = e.modifier(c, Metric::MaxStacks);
+                        let cap =
+                            (1. + m.map_or(0., |m| m.added)) * m.map_or(1., |m| m.multiplier());
+                        (cap.is_finite() && (1. ..=10000.).contains(&cap))
+                            .then_some(cap.floor() as u32)
+                    };
+                    let cap = cap_for(&normal).filter(|cap| Some(*cap) == cap_for(&critical));
+                    let pressure = self.repeatable.zip(cap).and_then(|((rate, count), cap)| {
+                        math::stack_potential(v, rate, 100., count, cap)
+                    });
+                    damaging.push(json!({"condition":c,"application":v,"stack_cap_reference":cap,"assuming_every_repeatable_action_hits":pressure}));
                 }
             }
             if let Some(t) = threshold {
@@ -265,6 +287,7 @@ mod tests {
             melee: false,
             crit_chance: Some(10.),
             crit_bonus: Some(100.),
+            repeatable: None,
         };
         let v = h.preview(&[], Some(1000.)).unwrap();
         let row = &v["poise_by_outcome"][0]["buildup"];
