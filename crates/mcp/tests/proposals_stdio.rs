@@ -388,6 +388,104 @@ fn simulate_filter_typed_preview_fields_over_stdio() {
 }
 
 #[test]
+#[ignore = "requires real pinned catalog and live MCP exchange"]
+fn native_generated_filter_preview_uses_exact_planned_set_and_is_read_only() {
+    let db = Wire::temp_db("generated-filter");
+    let release = catalog::default_release();
+    let store = builds::Store::open(&db).unwrap();
+    let build = store
+        .create("Filter QA", "Witch", "Infernalist", false)
+        .unwrap();
+    let mut setup = builds::drafts::Workspace::default();
+    let catalog = builds::drafts::Catalog::new(&release);
+    setup
+        .equip_base(loadout::Slot::MainHand, Some(WAND), &catalog)
+        .unwrap();
+    setup
+        .equip_base(loadout::Slot::Boots, Some("unique:110"), &catalog)
+        .unwrap();
+    setup.weapon_view = 2;
+    setup
+        .equip_base(
+            loadout::Slot::MainHand,
+            Some("Metadata/Items/Weapons/OneHandWeapons/Sceptres/FourSceptre8"),
+            &catalog,
+        )
+        .unwrap();
+    store.save_workspace(build.id, 0, &setup, &release).unwrap();
+    let original = store.export_backup(build.id).unwrap();
+    let grant = "Show\n    Rarity Rare\n";
+    builds::managed_filter::grant_copy(&store, grant).unwrap();
+    let mut wire = Wire::launch(&[
+        "--builds-db",
+        db.to_str().unwrap(),
+        "--with-saved-calculations",
+    ]);
+    wire.session("generate-filter");
+    let meta = wire.call(
+        2,
+        "get_build_state",
+        json!({"build_id":build.id,"source":"planned","weapon_set":"I","section":"metadata"}),
+    );
+    let pin = meta["result"]["structuredContent"]["expected"].clone();
+    assert!(pin.is_object(), "{meta}");
+    let profile = json!({"name":"Exact filter QA","strictness":"Uber-Endgame","progression":"Endgame","styles":{"build_target":{"effect":"Cyan","minimap":"1 Cyan Triangle","text":"#123456"}},"audio":{"build_target_alert":5,"volume":222}});
+    for (number, set, base, other) in [
+        (3, "I", "Bone Wand", "Clasped Sceptre"),
+        (4, "II", "Clasped Sceptre", "Bone Wand"),
+    ] {
+        let response=wire.call(number,"preview_generated_filter",json!({"profile":profile,"planned_build":{"build_id":build.id,"weapon_set":set,"expected":pin}}));
+        let result = &response["result"]["structuredContent"];
+        assert_eq!(result["status"], "preview", "{response}");
+        let text = result["text"].as_str().unwrap();
+        assert!(text.contains(&format!("Planned craft/base candidate: {base}")));
+        assert!(!text.contains(&format!("Planned craft/base candidate: {other}")));
+        assert!(
+            text.contains("Planned unique-base candidate (identity unconfirmed): Lattice Sandals")
+        );
+        assert!(text.contains("PlayAlertSound 5 222"));
+        assert!(text.contains("MinimapIcon 1 Cyan Triangle"));
+        assert_eq!(result["writes"], false);
+        assert_eq!(result["game_reload_verified"], false);
+    }
+    let stale=wire.call(5,"preview_generated_filter",json!({"profile":profile,"planned_build":{"build_id":build.id,"weapon_set":"I","expected":{}}}));
+    assert_eq!(stale["result"]["structuredContent"]["status"], "stale");
+    let invalid = wire.call(
+        6,
+        "preview_generated_filter",
+        json!({"profile":{"name":"Bad","audio":{"build_target_alert":7}}}),
+    );
+    assert_eq!(invalid["result"]["isError"], true);
+    let standalone = wire.call(
+        7,
+        "preview_generated_filter",
+        json!({"profile": {"name":"Campaign filter","progression":"Campaign","strictness":"Soft"}}),
+    );
+    let generated = &standalone["result"]["structuredContent"];
+    assert_eq!(generated["status"], "preview", "{standalone}");
+    assert_eq!(generated["scope"], Value::Null);
+    assert_eq!(
+        generated["catalog_release"],
+        release.file_name().unwrap().to_str().unwrap()
+    );
+    assert!(
+        !generated["text"]
+            .as_str()
+            .unwrap()
+            .contains("Planned craft/base candidate:")
+    );
+    assert_eq!(store.export_backup(build.id).unwrap(), original);
+    assert_eq!(
+        builds::managed_filter::editor_copy(&store)
+            .unwrap()
+            .as_deref(),
+        Some(grant)
+    );
+    drop(wire);
+    std::fs::remove_dir_all(db.parent().unwrap()).unwrap();
+}
+
+#[test]
 fn filter_grant_reads_revision_line_edits_styles_and_large_upload() {
     let db = Wire::temp_db("filter-parity");
     let store = builds::Store::open(&db).unwrap();

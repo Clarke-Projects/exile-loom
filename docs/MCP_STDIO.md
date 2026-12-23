@@ -183,6 +183,20 @@ invalidates it. No chunks touch the copy or filesystem. `simulate_filter`
 checks one exact catalog base and explicit item properties using the shared
 native conservative order matcher; missing facts can yield indeterminate.
 
+With saved calculations enabled, `preview_generated_filter` generates a complete
+read-only draft using the native GTK wizard's typed generator and verified catalog.
+Supply `profile` with `name`, optional `strictness` and `progression` (choose the
+exact tool-schema labels), category policy/level/protection overrides, the four
+style tiers (`protected`, `unique`, `highlight`, `build_target`) and audio
+settings (alert sound 1–6, volume 0–300). Optional `planned_build` requires
+`build_id`, `weapon_set` (`I` or `II`), and the exact `expected` pin from
+`get_build_state` metadata; stale pins refuse generation. The result contains
+paste-ready `text`, coverage, and explicit source/set scope. An unidentified
+unique-base candidate is not an exact unique or affix match. Unmapped classes
+remain visible. Generation does not grant, stage, write or install a filter,
+and the game reload is not claimed. Review and submit the returned text using
+the existing grant/pin/proposal workflow above.
+
 The owner sees complete replacement text in **Builds → Proposals**.
 Approval checks the grant, revision and original bytes. Filter proposals
 never use build auto-approval.

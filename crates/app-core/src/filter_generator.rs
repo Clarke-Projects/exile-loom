@@ -340,6 +340,84 @@ pub fn planned_build_targets(
     Ok(result)
 }
 
+/// Deterministic validated draft and coverage text shared by GTK and MCP.
+pub fn generate_preview(
+    release: &Path,
+    mut config: filters::generator::GeneratorConfig,
+    build: Option<&serde_json::Value>,
+    max_bytes: usize,
+) -> std::result::Result<(String, String), String> {
+    let view = build_catalog_view(release).map_err(|e| e.to_string())?;
+    use filters::generator;
+    let mut notes = Vec::new();
+    if let Some(model) = build {
+        let targets = planned_build_targets(release, model, &view).map_err(|e| e.to_string())?;
+        targets.apply_to(&mut config);
+        for t in targets.found {
+            notes.push(format!(
+                "{} · {} → {}{}",
+                t.slot,
+                t.item,
+                t.base,
+                if t.unique {
+                    " (unique-base candidate)"
+                } else {
+                    ""
+                }
+            ));
+        }
+        notes.extend(
+            targets
+                .held
+                .into_iter()
+                .map(|message| format!("Held: {message}")),
+        );
+    }
+    let text = generator::emit(&config, &view).map_err(|e| e.to_string())?;
+    if text.len() > max_bytes {
+        return Err("Generated draft exceeds editor size limit.".into());
+    }
+    let report = generator::coverage(&config, &view);
+    let doc = filters::Document::parse(&text);
+    let diagnostics = doc.lint(|name| view.base_types.contains(name));
+    if diagnostics
+        .iter()
+        .any(|d| d.severity == filters::Severity::Error)
+    {
+        return Err("Generated filter has a local lint error.".into());
+    }
+    let mut summary = vec![format!(
+        "{} rules · {} local warnings · game reload still required.",
+        doc.blocks().len(),
+        diagnostics.len()
+    )];
+    summary.extend(
+        report
+            .categories
+            .iter()
+            .map(|x| format!("{}: {}", x.category.label(), x.emission)),
+    );
+    if !notes.is_empty() {
+        summary.push("Planned equipment targets:".into());
+        summary.extend(notes);
+    }
+    if !report.unmapped_catalog_classes.is_empty() {
+        summary.push(format!(
+            "Unmapped classes kept visible: {}",
+            report.unmapped_catalog_classes.join(", ")
+        ));
+    }
+    if !report.unmapped_domains.is_empty() {
+        summary.push(format!(
+            "Unmapped domains: {}",
+            report.unmapped_domains.join(", ")
+        ));
+    }
+    summary.extend(report.notes);
+    summary.push(GEM_VOCABULARY_NOTE.into());
+    Ok((text, summary.join("\n")))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

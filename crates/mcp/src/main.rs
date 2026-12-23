@@ -2,6 +2,7 @@
 mod actual_reads;
 mod backup_tools;
 mod craft_tools;
+mod filter_generation;
 mod filter_tools;
 mod gear_reads;
 mod http;
@@ -281,6 +282,7 @@ fn tools(
         ));
     }
     if saved {
+        list.push(tool("preview_generated_filter", "Generate a complete read-only native filter draft using the verified catalog, typed styles and audio, optionally pinned to planned gear in an exact saved weapon set. No writes; submit reviewed text using the managed filter workflow.", filter_generation::schema(), json!(["profile"])));
         list.push(tool("explain_saved_stat","Explain one actual saved source/set stat with exact metadata pin and native evidence scope; snapshot section evidence is explicitly labeled.",actual_reads::explain_schema(),json!(["build_id","source","weapon_set","stat","expected"])));
         list.push(tool("compare_saved_builds","Native comparison of two exact source/set scopes or both complete planned builds. Supply metadata pins for each side.",actual_reads::compare_schema(),json!(["from","to","section"])));
         list.push(tool("get_build_state","Read native saved build source/set with exact immutable read pins, bounded equipment, skills, passive/campaign, regex and compatibility pages. Start with metadata.", actual_reads::state_schema(), json!(["build_id","source","weapon_set","section"])));
@@ -719,6 +721,14 @@ impl Server {
                     Some("explain_saved_stat") if self.saved_reads_ready() => {
                         match self.open_read_store().and_then(|store| {
                             actual_reads::explain(&store, self.release_path(), &a)
+                        }) {
+                            Ok(v) => tool_result(v),
+                            Err(e) => tool_error(&e),
+                        }
+                    }
+                    Some("preview_generated_filter") if self.saved_reads_ready() => {
+                        match self.open_read_store().and_then(|store| {
+                            filter_generation::preview(&store, self.release_path(), &a)
                         }) {
                             Ok(v) => tool_result(v),
                             Err(e) => tool_error(&e),

@@ -335,79 +335,10 @@ struct Reviewed {
 }
 fn generate(
     release: &Path,
-    mut config: GeneratorConfig,
+    config: GeneratorConfig,
     build: Option<&Value>,
 ) -> Result<(String, String), String> {
-    let view =
-        app_core::filter_generator::build_catalog_view(release).map_err(|e| e.to_string())?;
-    let mut notes = Vec::new();
-    if let Some(model) = build {
-        let targets = app_core::filter_generator::planned_build_targets(release, model, &view)
-            .map_err(|e| e.to_string())?;
-        targets.apply_to(&mut config);
-        for t in targets.found {
-            notes.push(format!(
-                "{} · {} → {}{}",
-                t.slot,
-                t.item,
-                t.base,
-                if t.unique {
-                    " (unique-base candidate)"
-                } else {
-                    ""
-                }
-            ));
-        }
-        notes.extend(
-            targets
-                .held
-                .into_iter()
-                .map(|message| format!("Held: {message}")),
-        );
-    }
-    let text = generator::emit(&config, &view).map_err(|e| e.to_string())?;
-    if text.len() > MAX_BYTES {
-        return Err("Generated draft exceeds editor size limit.".into());
-    }
-    let report = generator::coverage(&config, &view);
-    let doc = filters::Document::parse(&text);
-    let diagnostics = doc.lint(|name| view.base_types.contains(name));
-    if diagnostics
-        .iter()
-        .any(|d| d.severity == filters::Severity::Error)
-    {
-        return Err("Generated filter has a local lint error.".into());
-    }
-    let mut summary = vec![format!(
-        "{} rules · {} local warnings · game reload still required.",
-        doc.blocks().len(),
-        diagnostics.len()
-    )];
-    summary.extend(
-        report
-            .categories
-            .iter()
-            .map(|x| format!("{}: {}", x.category.label(), x.emission)),
-    );
-    if !notes.is_empty() {
-        summary.push("Planned equipment targets:".into());
-        summary.extend(notes);
-    }
-    if !report.unmapped_catalog_classes.is_empty() {
-        summary.push(format!(
-            "Unmapped classes kept visible: {}",
-            report.unmapped_catalog_classes.join(", ")
-        ));
-    }
-    if !report.unmapped_domains.is_empty() {
-        summary.push(format!(
-            "Unmapped domains: {}",
-            report.unmapped_domains.join(", ")
-        ));
-    }
-    summary.extend(report.notes);
-    summary.push(app_core::filter_generator::GEM_VOCABULARY_NOTE.into());
-    Ok((text, summary.join("\n")))
+    app_core::filter_generator::generate_preview(release, config, build, MAX_BYTES)
 }
 
 pub(super) fn mount(
