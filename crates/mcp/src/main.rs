@@ -284,7 +284,7 @@ fn tools(
         list.push(tool("explain_saved_stat","Explain one actual saved source/set stat with exact metadata pin and native evidence scope; snapshot section evidence is explicitly labeled.",actual_reads::explain_schema(),json!(["build_id","source","weapon_set","stat","expected"])));
         list.push(tool("compare_saved_builds","Native comparison of two exact source/set scopes or both complete planned builds. Supply metadata pins for each side.",actual_reads::compare_schema(),json!(["from","to","section"])));
         list.push(tool("get_build_state","Read native saved build source/set with exact immutable read pins, bounded equipment, skills, passive/campaign, regex and compatibility pages. Start with metadata.", actual_reads::state_schema(), json!(["build_id","source","weapon_set","section"])));
-        list.push(tool("preview_build_calculations","Replay a validated proposal in a disposable native store and compare exact before/after calculation sections without submitting or modifying any saved build.",json!({"proposal":{"type":"object"},"source":{"enum":["planned","in_game"]},"weapon_set":{"enum":["I","II"]},"section":{"type":"string"},"condition_threshold":{"type":"number","exclusiveMinimum":0,"maximum":1000000000},"offset":{"type":"integer","minimum":0},"limit":{"type":"integer","minimum":1,"maximum":10}}),json!(["proposal","source","weapon_set","section"])));
+        list.push(tool("preview_build_calculations","Replay a validated proposal in a disposable native store and compare exact before/after calculation sections without submitting or modifying any saved build.",json!({"proposal":{"type":"object"},"source":{"enum":["planned","in_game"]},"weapon_set":{"enum":["I","II"]},"section":{"type":"string"},"condition_threshold":{"type":"number","exclusiveMinimum":0,"maximum":1000000000},"condition_facts":{"type":"array","items":{"type":"string"}},"offset":{"type":"integer","minimum":0},"limit":{"type":"integer","minimum":1,"maximum":10}}),json!(["proposal","source","weapon_set","section"])));
         list.push(tool("calculate_saved_build","Native calculation for exact saved source and set. Supply expected pins from get_build_state metadata. No inferred whole-build DPS.",actual_reads::calc_schema(),json!(["build_id","source","weapon_set","section","expected"])));
         list.push(tool("calculate_build",
             "Calculate one bounded section of the verified saved workspace sheet for explicit set I/II and revision pins. No whole-build DPS.",
@@ -883,6 +883,7 @@ impl Server {
                 "weapon_set",
                 "section",
                 "condition_threshold",
+                "condition_facts",
                 "offset",
                 "limit",
             ],
@@ -913,6 +914,9 @@ impl Server {
                 .ok_or("Expected calculation section.")?;
             args["offset"] = a.get("offset").cloned().unwrap_or(json!(0));
             args["limit"] = a.get("limit").cloned().unwrap_or(json!(3));
+            if let Some(f) = a.get("condition_facts") {
+                args["condition_facts"] = f.clone();
+            }
             if let Some(t) = a.get("condition_threshold") {
                 args["condition_threshold"] = t.clone();
             }

@@ -139,7 +139,6 @@ impl Fact {
         Self::EnemyWithinTwoMetres,
         Self::EnemyConstruct,
         Self::EnemyParried,
-        Self::CriticalHit,
         Self::PlayerShapeshifted,
         Self::PlayerShapeshiftedRecently,
         Self::PlayerConsumedBleedingRecently,

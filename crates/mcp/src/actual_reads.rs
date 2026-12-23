@@ -12,7 +12,7 @@ pub fn state_schema() -> Value {
     json!({"build_id":{"type":"integer","minimum":0},"source":{"type":"string","enum":["planned","in_game"]},"weapon_set":{"type":"string","enum":["I","II"]},"section":{"type":"string","enum":["metadata","equipment","skills","passives","campaign","regex","support_choices","socket_choices","spectre_choices","equipment_choices","passive_nodes"]},"expected":{"type":"object"},"offset":{"type":"integer","minimum":0},"limit":{"type":"integer","minimum":1,"maximum":20},"slot":{"type":"string"},"group":{"type":"integer","minimum":0},"socket":{"type":"integer","minimum":0,"maximum":4},"query":{"type":"string","maxLength":128}})
 }
 pub fn calc_schema() -> Value {
-    json!({"build_id":{"type":"integer","minimum":0},"source":{"type":"string","enum":["planned","in_game"]},"weapon_set":{"type":"string","enum":["I","II"]},"expected":{"type":"object"},"condition_threshold":{"type":"number","exclusiveMinimum":0,"maximum":1000000000,"description":"Explicit effective poise threshold for a non-mitigating non-critical reference target; conditions section only."},"section":{"type":"string","enum":["skill_damage","conditions","attributes","resources","defences","resistances","spirit","requirements"]},"offset":{"type":"integer","minimum":0},"limit":{"type":"integer","minimum":1,"maximum":20}})
+    json!({"build_id":{"type":"integer","minimum":0},"source":{"type":"string","enum":["planned","in_game"]},"weapon_set":{"type":"string","enum":["I","II"]},"expected":{"type":"object"},"condition_facts":{"type":"array","items":{"type":"string"},"description":"Explicit hypothetical target states, never action/critical tags; conditions section only."},"condition_threshold":{"type":"number","exclusiveMinimum":0,"maximum":1000000000,"description":"Explicit effective poise threshold for a non-mitigating non-critical reference target; conditions section only."},"section":{"type":"string","enum":["skill_damage","conditions","attributes","resources","defences","resistances","spirit","requirements"]},"offset":{"type":"integer","minimum":0},"limit":{"type":"integer","minimum":1,"maximum":20}})
 }
 struct Scope {
     actual: ActualRead,
@@ -404,6 +404,21 @@ pub fn calculate(
     } else {
         None
     };
+    use calc::conditions::conditional::{Fact, validate_facts};
+    let condition_facts: Vec<Fact> = if let Some(value) = args.get("condition_facts") {
+        if s.section != "conditions" || !s.planned {
+            return Err("Hypothetical condition facts apply only to planned conditions.".into());
+        }
+        let facts: Vec<Fact> =
+            serde_json::from_value(value.clone()).map_err(|_| "Unknown condition fact")?;
+        if facts.len() > Fact::USER.len() || facts.iter().any(|f| !Fact::USER.contains(f)) {
+            return Err("Unknown target assumption or action fact".into());
+        }
+        validate_facts(&facts)?;
+        facts
+    } else {
+        vec![]
+    };
     let result = if s.actual.build.is_reference() {
         unavailable("Imported reference is not a verified native calculation model")
     } else if !s.planned {
@@ -450,10 +465,11 @@ pub fn calculate(
             report
                 .groups
                 .iter()
-                .map(|group| group.json_at(condition_threshold))
+                .map(|group| group.json_with_facts(condition_threshold, &condition_facts))
                 .collect(),
         );
         result["condition_threshold"] = json!(condition_threshold);
+        result["condition_facts"] = json!(condition_facts);
         result
     } else if s.section == "skill_damage" {
         let reports = if s.actual.build.snapshot {
@@ -643,6 +659,7 @@ pub fn explain_schema() -> Value {
     map.remove("offset");
     map.remove("limit");
     map.remove("condition_threshold");
+    map.remove("condition_facts");
     map.insert("stat".into(),json!({"type":"string","enum":["strength","dexterity","intelligence","maximum_life","maximum_mana","mana_regeneration","mana_flask_recovery","energy_shield","energy_shield_recharge","energy_shield_recharge_delay","energy_shield_regeneration","armour","evasion","spirit_pool","known_spirit_reservation","available_spirit","fire_resistance_contribution","cold_resistance_contribution","lightning_resistance_contribution","chaos_resistance_contribution"]}));
     schema
 }

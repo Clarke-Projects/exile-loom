@@ -1,8 +1,9 @@
 //! One Character Stats section, shared by Overview and Equipment.
 use app_core::condition_report::{Report, SCOPE};
-use calc::conditions::Effects;
+use calc::conditions::{Effects, conditional::Fact};
 use gtk::prelude::*;
 use gtk4 as gtk;
+use std::{cell::RefCell, rc::Rc};
 
 fn sources(parent: &gtk::Box, title: &str, lines: &[String]) {
     if lines.is_empty() {
@@ -20,12 +21,21 @@ fn effect_rows(parent: &gtk::Box, e: &Effects) {
     for m in e.modifiers() {
         use calc::conditions::Metric;
         let value = match m.metric {
-            Metric::Chance => format!("{:+.1} pp · ×{:.2}", m.added, m.multiplier()),
+            Metric::Chance | Metric::AvoidChance => {
+                format!("{:+.1} pp · ×{:.2}", m.added, m.multiplier())
+            }
             Metric::PhysicalDamageAsArmourBreak
             | Metric::FireDamageAsArmourBreak
-            | Metric::PoisonDamageAsArmourBreak => format!("{:.1}%", m.added),
+            | Metric::PoisonDamageAsArmourBreak
+            | Metric::ChaosDamageAsArmourBreak => format!("{:.1}%", m.added),
             Metric::FasterDamage => format!("{:+.1}%", m.increased),
-            Metric::MaxStacks | Metric::FlatArmourReduction => format!("{:+.0}", m.added),
+            Metric::MaxStacks
+            | Metric::FlatArmourReduction
+            | Metric::AdditionalResistanceReduction => m.description(),
+            Metric::BaseDuration
+            | Metric::BuildupCapExclusive
+            | Metric::Immunity
+            | Metric::Unaffected => m.description(),
             _ => format!("×{:.3}", m.multiplier()),
         };
         let mut lines = vec![m.description()];
@@ -44,8 +54,147 @@ fn effect_rows(parent: &gtk::Box, e: &Effects) {
             c.label()
         )));
     }
+    let conditional = e
+        .conditional
+        .iter()
+        .map(|r| format!("{} — {}", r.description(), r.source))
+        .collect::<Vec<_>>();
+    sources(parent, "Explicit conditional modifiers", &conditional);
+    let applications = e
+        .applications
+        .iter()
+        .map(|a| {
+            format!(
+                "{} · {:?}{}{}{} · {}",
+                a.condition.label(),
+                a.event,
+                a.element.map_or(String::new(), |e| format!(" · {e:?}")),
+                a.chance_percent
+                    .map_or(String::new(), |p| format!(" · {p:.1}% base chance")),
+                a.duration_seconds
+                    .map_or(String::new(), |d| format!(" · {d:.1}s base duration")),
+                a.source
+            )
+        })
+        .collect::<Vec<_>>();
+    sources(
+        parent,
+        "Application events (not assumed active)",
+        &applications,
+    );
+    for row in calc::conditions::target::standard(e) {
+        parent.append(&crate::label(&format!(
+            "{} · if applied{}: {:.1} {} ({})",
+            row.condition.label(),
+            row.element.map_or(String::new(), |e| format!(" · {e:?}")),
+            row.amount,
+            row.stat,
+            row.stacking
+        )));
+    }
     sources(parent, "Skill / condition rules", &e.rules);
     sources(parent, "Conditional or not yet evaluated", &e.unresolved);
+}
+fn preview_text(
+    input: &calc::conditions::scenario::HitInput,
+    facts: &[Fact],
+    threshold: f64,
+) -> String {
+    let v = match input.preview(facts, (threshold > 0.).then_some(threshold)) {
+        Ok(v) => v,
+        Err(e) => return e.into(),
+    };
+    let mut lines = vec![];
+    if v["conditional_hit_damage_requires_recalculation"] == true {
+        lines.push("Conditional hit damage changes are identified; this reference does not recompute the hit itself.".into());
+    }
+    let range = |v: &serde_json::Value| {
+        format!(
+            "{:.2}–{:.2}",
+            v[0].as_f64().unwrap_or_default(),
+            v[1].as_f64().unwrap_or_default()
+        )
+    };
+    for r in v["poise_by_outcome"].as_array().into_iter().flatten() {
+        let b = &r["buildup"];
+        lines.push(format!(
+            "{} · normal {}% · critical {}% · mean {:.2}% per successful hit",
+            r["condition"].as_str().unwrap_or("Condition"),
+            range(&b["normal_percent"]),
+            range(&b["critical_percent"]),
+            b["average_percent_per_successful_hit"]
+                .as_f64()
+                .unwrap_or_default()
+        ));
+    }
+    for r in v["damaging_applications"].as_array().into_iter().flatten() {
+        let a = &r["application"];
+        lines.push(format!(
+            "{} · normal {}/s · critical {}/s · {:.1}% per successful hit · {:.2}s",
+            r["condition"].as_str().unwrap_or("Condition"),
+            range(&a["normal_dps"]),
+            range(&a["critical_dps"]),
+            a["chance_per_successful_hit_percent"]
+                .as_f64()
+                .unwrap_or_default(),
+            a["duration_seconds"].as_f64().unwrap_or_default()
+        ));
+    }
+    for r in v["chance_references"].as_array().into_iter().flatten() {
+        let c = &r["reference_no_mitigation"];
+        if let (Some(n), Some(z)) = (c["normal_percent"].as_f64(), c["critical_percent"].as_f64()) {
+            if n > 0. || z > 0. {
+                lines.push(format!(
+                    "Shock chance (unmitigated reference): {n:.2}% normal / {z:.2}% critical"
+                ));
+            }
+        }
+        let f = &r["reference_zero_prior_flammability"];
+        if let (Some(n), Some(z)) = (f["normal_added"].as_f64(), f["critical_added"].as_f64()) {
+            if n > 0. || z > 0. {
+                lines.push(format!(
+                    "Flammability added: {n:.2}% normal / {z:.2}% critical (no prior stacks)"
+                ));
+            }
+        }
+    }
+    if !facts.is_empty() {
+        for m in v["normal_modifiers"]["modifiers"]
+            .as_array()
+            .into_iter()
+            .flatten()
+        {
+            let c = m["condition"].as_str().unwrap_or("");
+            let metric = m["metric"].as_str().unwrap_or("");
+            let inc = m["increased"].as_f64().unwrap_or_default();
+            let more = m["more_multiplier"].as_f64().unwrap_or(1.);
+            let added = m["added"].as_f64().unwrap_or_default();
+            if input.effects.modifiers().any(|base| {
+                serde_json::to_value(base.condition)
+                    .ok()
+                    .and_then(|v| v.as_str().map(str::to_owned))
+                    .as_deref()
+                    == Some(c)
+                    && serde_json::to_value(base.metric)
+                        .ok()
+                        .and_then(|v| v.as_str().map(str::to_owned))
+                        .as_deref()
+                        == Some(metric)
+                    && base.increased == inc
+                    && base.more == more
+                    && base.added == added
+            }) {
+                continue;
+            }
+            lines.push(format!(
+                "Conditional scenario · {c} {metric}: {added:+.1}, {inc:+.1}% increased, ×{more:.2}"
+            ));
+        }
+    }
+    if lines.is_empty() {
+        lines.push("No additional verified outcome for this reference. Critical values require known hit critical chance and bonus.".into());
+    }
+    lines.join("\n")
 }
 pub fn panel(result: Result<Report, Box<dyn std::error::Error>>) -> gtk::Box {
     let b = crate::vertical(6);
@@ -59,6 +208,30 @@ pub fn panel(result: Result<Report, Box<dyn std::error::Error>>) -> gtk::Box {
     let target = crate::vertical(3);
     target.append(&crate::label("Optional reference poise threshold · 0 = unknown. Enter the effective threshold for the condition; no enemy mitigation assumed."));
     target.append(&threshold);
+    let fact_box = crate::vertical(3);
+    let fact_controls = Fact::USER
+        .iter()
+        .map(|&f| {
+            let c = gtk::CheckButton::with_label(f.label());
+            fact_box.append(&c);
+            (f, c)
+        })
+        .collect::<Vec<_>>();
+    let exp = gtk::Expander::new(Some("Hypothetical target conditions (optional)"));
+    exp.set_child(Some(&fact_box));
+    target.append(&exp);
+    let facts = Rc::new(RefCell::new(Vec::<Fact>::new()));
+    for (fact, c) in &fact_controls {
+        let f = *fact;
+        let facts = facts.clone();
+        c.connect_toggled(move |c| {
+            let mut current = facts.borrow_mut();
+            current.retain(|v| *v != f);
+            if c.is_active() {
+                current.push(f);
+            }
+        });
+    }
     content.append(&target);
     match result {
         Err(err) => content.append(&crate::label(&format!(
@@ -132,6 +305,34 @@ pub fn panel(result: Result<Report, Box<dyn std::error::Error>>) -> gtk::Box {
                                         let drenched=r.drenched_reference_percent(spin.value()).map_or(String::new(),|[x,y]| format!(" · if Drenched: {x:.2}–{y:.2}%"));
                                         l.set_text(&format!("Unmitigated non-critical reference buildup: {a:.2}–{z:.2}%{drenched}"));
                                     } else {l.set_text("Enter a reference threshold for buildup %.");}
+                                }
+                            });
+                        }
+                    }
+                    if let Some(input) = h.scenario.clone() {
+                        let l = crate::label(&preview_text(&input, &[], 0.));
+                        l.set_wrap(true);
+                        let exp =
+                            gtk::Expander::new(Some("Normal / critical application reference"));
+                        exp.set_child(Some(&l));
+                        body.append(&exp);
+                        let update: Rc<dyn Fn(f64)> = Rc::new({
+                            let weak = l.downgrade();
+                            let facts = facts.clone();
+                            move |t| {
+                                if let Some(l) = weak.upgrade() {
+                                    l.set_text(&preview_text(&input, &facts.borrow(), t));
+                                }
+                            }
+                        });
+                        let callback = update.clone();
+                        threshold.connect_value_changed(move |spin| callback(spin.value()));
+                        for (_, c) in &fact_controls {
+                            let callback = update.clone();
+                            let weak = threshold.downgrade();
+                            c.connect_toggled(move |_| {
+                                if let Some(t) = weak.upgrade() {
+                                    callback(t.value());
                                 }
                             });
                         }

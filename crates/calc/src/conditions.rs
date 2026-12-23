@@ -6,6 +6,8 @@ use serde_json::Value;
 use std::collections::BTreeMap;
 pub mod application;
 pub mod conditional;
+pub mod scenario;
+pub mod target;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -165,9 +167,14 @@ impl Modifier {
             | Metric::ChaosDamageAsArmourBreak => {
                 format!("{:.1}% of qualifying damage dealt", self.added)
             }
-            Metric::MaxStacks
-            | Metric::FlatArmourReduction
-            | Metric::AdditionalResistanceReduction => format!("{:+.0}", self.added),
+            Metric::MaxStacks => format!(
+                "{:+.0} additional · ×{:.2} limit multiplier",
+                self.added,
+                self.multiplier()
+            ),
+            Metric::FlatArmourReduction | Metric::AdditionalResistanceReduction => {
+                format!("{:+.0}", self.added)
+            }
             Metric::BaseDuration => format!("{:.1} s", self.added),
             Metric::BuildupCapExclusive => format!("below {:.0}%", self.added),
             Metric::Immunity | Metric::Unaffected => "Yes".into(),
@@ -303,7 +310,7 @@ impl Effects {
         serde_json::json!({"modifiers":self.modifiers().map(|m|serde_json::json!({
             "condition":m.condition,"metric":m.metric,"increased":m.increased,"more_multiplier":m.more,
             "added":m.added,"multiplier":m.multiplier(),"sources":m.sources
-        })).collect::<Vec<_>>(),"disabled":self.disabled,"rules":self.rules,"unresolved":self.unresolved,"conditional":self.conditional,"applications":self.applications})
+        })).collect::<Vec<_>>(),"disabled":self.disabled,"rules":self.rules,"unresolved":self.unresolved,"conditional":self.conditional,"applications":self.applications,"target_effect_references":target::standard(self)})
     }
 }
 #[derive(Default, Clone, Debug)]
@@ -335,6 +342,13 @@ fn relevant(s: &str) -> bool {
         "chill",
         "stun",
         "pin buildup",
+        "chance to inflict ailments",
+        "curse",
+        "mark",
+        "unnerve",
+        "debilitate",
+        "crushed",
+        "incision",
         "pin duration",
         "pinned",
         "shock",
@@ -405,6 +419,9 @@ fn modifier_term(term: &str) -> Option<(Condition, Metric)> {
         "blind effect" => (Blind, Magnitude),
         "maim effect" => (Maim, Magnitude),
         "hinder effect" => (Hinder, Magnitude),
+        "hinder duration" => (Hinder, Duration),
+        "chance to inflict bleeding on hit" => (Bleeding, Chance),
+        "effect of chill you inflict" => (Chill, Magnitude),
         "daze duration" => (Daze, Duration),
         "curse duration" => (Curse, Duration),
         "curse magnitude" | "curse magnitudes" => (Curse, Magnitude),
@@ -643,6 +660,30 @@ pub fn equipment(out: &mut ActorEffects, rows: &[Value]) {
                                 value: n,
                                 source: source.clone(),
                             });
+                        } else if matches!(
+                            id,
+                            "base_inflict_cold_exposure_on_hit_%_chance"
+                                | "base_inflict_fire_exposure_on_hit_%_chance"
+                                | "base_inflict_lightning_exposure_on_hit_%_chance"
+                        ) {
+                            let element = match id {
+                                "base_inflict_cold_exposure_on_hit_%_chance" => {
+                                    application::Element::Cold
+                                }
+                                "base_inflict_fire_exposure_on_hit_%_chance" => {
+                                    application::Element::Fire
+                                }
+                                _ => application::Element::Lightning,
+                            };
+                            out.player.applications.push(application::Application {
+                                condition: Exposure,
+                                event: application::Event::Hit,
+                                element: Some(element),
+                                chance_percent: Some(n),
+                                duration_seconds: None,
+                                requires: vec![],
+                                source: source.clone(),
+                            });
                         } else if id == "withered_on_hit_for_4_seconds_%_chance" {
                             out.player.applications.push(application::Application {
                                 condition: Wither,
@@ -745,6 +786,7 @@ pub fn support(out: &mut Effects, name: &str, line: &str) {
     if l == "physical damage from supported skill is pinning"
         || l == "lightning damage from supported skills contributes to electrocution buildup"
         || l == "physical damage from hits also contributes to freeze buildup"
+        || l == "chaos damage from hits with supported skills also contributes to freeze buildup"
     {
         out.rules.push(src);
         return;
@@ -1036,15 +1078,25 @@ pub fn hit_references(
             });
         }
     };
-    let freeze_types = if e.rules.iter().any(|r| {
-        r.to_ascii_lowercase()
-            .ends_with("physical damage from hits also contributes to freeze buildup")
-    }) {
-        &[Cold, Physical][..]
-    } else {
-        &[Cold][..]
-    };
-    poise(Freeze, freeze_types, 2.1, Some(4.));
+    let mut freeze_types = vec![Cold];
+    for (kind, suffix) in [
+        (
+            Physical,
+            "physical damage from hits also contributes to freeze buildup",
+        ),
+        (
+            Chaos,
+            "chaos damage from hits with supported skills also contributes to freeze buildup",
+        ),
+    ] {
+        if e.rules
+            .iter()
+            .any(|r| r.to_ascii_lowercase().ends_with(suffix))
+        {
+            freeze_types.push(kind);
+        }
+    }
+    poise(Freeze, &freeze_types, 2.1, Some(4.));
     // Pin and Electrocution do not have default eligible damage types.
     // Only explicit checked enabling rules count, never a generic modifier.
     if e.rules.iter().any(|r| {

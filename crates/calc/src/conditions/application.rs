@@ -135,8 +135,8 @@ pub(super) fn special(out: &mut Effects, name: &str, line: &str, source: &str) -
     use Condition::*;
     use Element::*;
     use Event::{
-        AttackHit, CriticalPhysicalHit, EnterPresence, FullyBreakArmour, HeavyStun, Hit,
-        Immobilise, SkillEffect, SpellHit, Unpin,
+        AttackHit, CriticalPhysicalHit, EnterPresence, FullyBreakArmour, Hit, SkillEffect,
+        SpellHit, Unpin,
     };
     use Metric::*;
     use Operation::*;
@@ -356,11 +356,10 @@ pub(super) fn special(out: &mut Effects, name: &str, line: &str, source: &str) -
         out.add(Curse, Duration, More, -n, source.into());
         return true;
     }
-    if let Some((n, "")) = l
+    if let Some(n) = l
         .strip_prefix("exposure you inflict lowers resistances by an additional ")
         .and_then(|v| v.strip_suffix('%'))
         .and_then(|v| v.parse::<f64>().ok())
-        .map(|n| (n, ""))
     {
         out.add(
             Exposure,
@@ -413,6 +412,29 @@ pub(super) fn special(out: &mut Effects, name: &str, line: &str, source: &str) -
             source.into(),
         );
         return true;
+    }
+    if let Some((n, "chance to intimidate on hit for 4 seconds")) = numeric(&l) {
+        return add(Intimidate, Hit, None, Some(n), Some(4.), vec![]);
+    }
+    if l == "enemies you immobilise are intimidated for 4 seconds" {
+        return add(
+            Intimidate,
+            Event::Immobilise,
+            None,
+            Some(100.),
+            Some(4.),
+            vec![],
+        );
+    }
+    if l == "enemies you heavy stun while shapeshifted are intimidated for 6 seconds" {
+        return add(
+            Intimidate,
+            Event::HeavyStun,
+            None,
+            Some(100.),
+            Some(6.),
+            vec![Fact::PlayerShapeshifted],
+        );
     }
     // Named knowledge not used as a fallback; exact catalog text is required.
     let _ = name;

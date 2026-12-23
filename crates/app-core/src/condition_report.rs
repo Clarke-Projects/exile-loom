@@ -45,14 +45,22 @@ pub struct Hit {
     pub freeze_cold_input: Option<[f64; 2]>,
     pub roster_freeze_cold_input_per_second: Option<[f64; 2]>,
     pub condition_references: Vec<conditions::HitCondition>,
+    pub scenario: Option<conditions::scenario::HitInput>,
 }
 impl Group {
     pub fn json(&self) -> Value {
         self.json_at(None)
     }
     pub fn json_at(&self, threshold: Option<f64>) -> Value {
+        self.json_with_facts(threshold, &[])
+    }
+    pub fn json_with_facts(
+        &self,
+        threshold: Option<f64>,
+        facts: &[conditions::conditional::Fact],
+    ) -> Value {
         json!({"skill_id":self.id,"name":self.name,"actor":self.actor,"effects":self.effects.json(),
-            "hits":self.hits.iter().map(|h|json!({"action":h.action,"damage_types":h.types.iter().map(|(kind,bounds)|json!({"type":kind,"hit_range":bounds})).collect::<Vec<_>>(),"action_rate":h.rate,"minion_count":h.count,"freeze_cold_input":h.freeze_cold_input,"roster_freeze_cold_input_per_second":h.roster_freeze_cold_input_per_second,"condition_references":h.condition_references.iter().map(|r|{let mut v=serde_json::to_value(r).expect("serializable finite hit reference");v["reference_buildup_percent"]=json!(threshold.and_then(|t|r.reference_buildup_percent(t)));v["drenched_reference_buildup_percent"]=json!(threshold.and_then(|t|r.drenched_reference_percent(t)));v}).collect::<Vec<_>>()})).collect::<Vec<_>>(),"notes":self.notes,"action_conditions":self.actions.iter().map(Action::json).collect::<Vec<_>>()})
+            "hits":self.hits.iter().map(|h|json!({"action":h.action,"damage_types":h.types.iter().map(|(kind,bounds)|json!({"type":kind,"hit_range":bounds})).collect::<Vec<_>>(),"action_rate":h.rate,"minion_count":h.count,"freeze_cold_input":h.freeze_cold_input,"roster_freeze_cold_input_per_second":h.roster_freeze_cold_input_per_second,"condition_scenario":h.scenario.as_ref().and_then(|input|input.preview(facts,threshold).ok()),"condition_references":h.condition_references.iter().map(|r|{let mut v=serde_json::to_value(r).expect("serializable finite hit reference");v["reference_buildup_percent"]=json!(threshold.and_then(|t|r.reference_buildup_percent(t)));v["drenched_reference_buildup_percent"]=json!(threshold.and_then(|t|r.drenched_reference_percent(t)));v}).collect::<Vec<_>>()})).collect::<Vec<_>>(),"notes":self.notes,"action_conditions":self.actions.iter().map(Action::json).collect::<Vec<_>>()})
     }
 }
 #[derive(Default, Debug)]
@@ -426,7 +434,57 @@ fn assemble(
                         } else {
                             None
                         };
+                        use conditions::conditional::Fact;
+                        let exact =
+                            calc::catalog_skill::evaluate(&g.detail, r.effective_level).ok();
+                        let action = exact.as_ref().and_then(|data| {
+                            let mut hit_actions = data.actions.iter().filter(|a| a.has_type("Hit"));
+                            let first = hit_actions.next()?;
+                            hit_actions.next().is_none().then_some(first)
+                        });
+                        let melee = basic.is_some_and(|(_, _, m, _)| m)
+                            || spectre.is_some_and(|(_, _, m)| m)
+                            || r.actor == Actor::Player
+                                && action.is_some_and(|a| a.has_type("Melee"));
+                        let mut facts = Vec::new();
+                        if r.actor == Actor::Minion {
+                            facts.push(Fact::MinionAction);
+                            if basic.is_some_and(|(_, action, _, _)| {
+                                action == "FrostBoltSkeletonMageMinion"
+                            }) {
+                                facts.extend([Fact::Spell, Fact::Projectile]);
+                            } else if melee {
+                                facts.push(Fact::Attack);
+                            }
+                        } else if r.actor == Actor::Player
+                            && let Some(a) = action
+                        {
+                            if a.activity == calc::catalog_skill::Activity::Attack {
+                                facts.push(Fact::Attack);
+                            }
+                            if a.is_direct_player_spell() {
+                                facts.push(Fact::Spell);
+                            }
+                            if a.has_type("Projectile") {
+                                facts.push(Fact::Projectile);
+                            }
+                        }
+                        if melee {
+                            facts.push(Fact::Melee);
+                        }
+                        let scenario = (actions.iter().all(|a| !a.changes_hit_conditions)
+                            && matches!(r.actor, Actor::Player | Actor::Minion))
+                        .then(|| conditions::scenario::HitInput {
+                            parts: p.typed_damage.clone(),
+                            effects: effects.clone(),
+                            action_facts: facts,
+                            minion: r.actor == Actor::Minion,
+                            melee,
+                            crit_chance: p.crit_chance,
+                            crit_bonus: p.crit_bonus,
+                        });
                         Hit {
+                            scenario,
                             action: p.name.clone(),
                             types: p
                                 .typed_damage
@@ -442,20 +500,6 @@ fn assemble(
                                 .all(|a| !a.changes_hit_conditions)
                                 && matches!(r.actor, Actor::Player | Actor::Minion)
                             {
-                                let melee = basic.is_some_and(|(_, _, melee, _)| melee)
-                                    || spectre.is_some_and(|(_, _, melee)| melee)
-                                    || r.actor == Actor::Player
-                                        && calc::catalog_skill::evaluate(
-                                            &g.detail,
-                                            r.effective_level,
-                                        )
-                                        .is_ok_and(|d| {
-                                            let mut hits =
-                                                d.actions.iter().filter(|a| a.has_type("Hit"));
-                                            hits.next().is_some_and(|a| {
-                                                a.has_type("Melee") && hits.next().is_none()
-                                            })
-                                        });
                                 conditions::hit_references(
                                     &effects,
                                     &p.typed_damage,
