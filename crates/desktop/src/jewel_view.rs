@@ -31,7 +31,7 @@ fn name(e: Effect) -> &'static str {
 pub fn page(ctrl: Controller, class: &str) -> gtk::ScrolledWindow {
     let b = content();
     b.append(&heading("Passive-tree jewels"));
-    b.append(&label("Use an allocated shared jewel socket. Record exact rolls from the supported ordinary jewels, Time-Lost, and Against the Darkness modifiers. The preview also shows other unique jewel geometry."));
+    b.append(&label("Use an allocated shared jewel socket. Record exact ordinary, Time-Lost and Against the Darkness rolls; From Nothing and Controlled Metamorphosis require a recorded variant. The preview is read-only and does not equip a jewel."));
     let start = gtk::Button::with_label("Open jewel editor");
     start.set_widget_name("tree-jewel-editor-open");
     let status = label("Enable a scoped route and allocate a shared jewel socket first.");
