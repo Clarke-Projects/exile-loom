@@ -1567,7 +1567,7 @@ fn native_scaled_radius_effects_shared_over_stdio() {
             json!({"build_id":build.id,"source":"planned","weapon_set":set,"section":"metadata"}),
         );
         let pin = meta["result"]["structuredContent"]["expected"].clone();
-        let data=wire.call(6,"get_build_state",json!({"build_id":build.id,"source":"planned","weapon_set":set,"section":"passive_nodes","query":node,"expected":pin}));
+        let data=wire.call(6,"get_build_state",json!({"build_id":build.id,"source":"planned","weapon_set":set,"section":"passive_nodes","query":node,"limit":20,"expected":pin}));
         // Raw node text includes adjacent IDs, so a textual search may
         // also return neighbors. Select the canonical ID, not the first hit.
         let row = data["result"]["structuredContent"]["output"]["rows"]
