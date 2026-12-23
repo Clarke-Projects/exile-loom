@@ -801,9 +801,11 @@ mod tests {
             .unwrap();
         let n = find(&baseline, "poise_by_outcome", "stun");
         let z = find(&r, "poise_by_outcome", "stun");
-        assert_eq!(
-            z["buildup"]["normal_percent"][0].as_f64().unwrap(),
-            1.5 * n["buildup"]["normal_percent"][0].as_f64().unwrap()
+        assert!(
+            (z["buildup"]["normal_percent"][0].as_f64().unwrap()
+                - 1.5 * n["buildup"]["normal_percent"][0].as_f64().unwrap())
+            .abs()
+                < 1e-10
         );
         let bleed = find(&r, "damaging_applications", "bleeding");
         assert_eq!(bleed["application"]["normal_dps"], json!([30., 30.]));
