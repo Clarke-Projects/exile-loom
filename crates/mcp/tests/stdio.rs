@@ -639,6 +639,59 @@ fn native_crafting_tools_check_all_ordinary_branches_and_replay() {
     assert_eq!(rec["status"], "blocked");
     let rec = result(c.call(58,"craft_hazard",json!({"item":normal,"hazard":"architect","corrupted":true,"mirrored":false,"special_or_unknown_state":false})));
     assert_eq!(rec["status"], "unverified");
+    let chance = json!({"item":normal,"hazard":"chance","corrupted":false,"mirrored":false,"special_or_unknown_state":false,"active_omen":"none","select_outcome":"destroyed"});
+    let terminal = result(c.call(62, "craft_hazard", chance.clone()));
+    assert_eq!(terminal["status"], "unverified");
+    assert_eq!(
+        terminal["selected_preview"]["status"],
+        "conditional_terminal_consequence"
+    );
+    assert_eq!(terminal["selected_preview"]["item_survives"], false);
+    assert_eq!(terminal["selected_preview"]["item"], Value::Null);
+    assert_eq!(terminal["selected_preview"]["recipe"], Value::Null);
+    assert_eq!(terminal["selected_preview"]["applied_to_build"], false);
+    assert_eq!(terminal["server_target_eligibility"], Value::Null);
+    assert_eq!(terminal["verified_server_odds"], false);
+    let mut protected = chance.clone();
+    protected["active_omen"] = json!("chance_protection");
+    refused(
+        c.call(63, "craft_hazard", protected.clone()),
+        "no-active-Omen",
+    );
+    protected.as_object_mut().unwrap().remove("select_outcome");
+    let protected = result(c.call(64, "craft_hazard", protected));
+    assert_eq!(
+        protected["protection_source"]["id"],
+        "Metadata/Items/Currency/OmenOnChanceNotDestroy"
+    );
+    assert!(
+        protected["conditional_outcomes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|row| row["id"] != "destroyed")
+    );
+    assert!(
+        protected["conditional_outcomes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|row| row["id"] == "destruction_prevented")
+    );
+    let mut bad = chance.clone();
+    bad["mirrored"] = json!(true);
+    refused(c.call(65, "craft_hazard", bad), "No reviewed destruction");
+    let mut bad = chance.clone();
+    bad["hazard"] = json!("vaal");
+    refused(c.call(66, "craft_hazard", bad), "No reviewed destruction");
+    let mut architect = chance.clone();
+    architect["hazard"] = json!("architect");
+    architect["corrupted"] = json!(true);
+    let terminal = result(c.call(67, "craft_hazard", architect));
+    assert_eq!(terminal["selected_preview"]["item_survives"], false);
+    let mut unspecified = chance;
+    unspecified.as_object_mut().unwrap().remove("active_omen");
+    refused(c.call(68, "craft_hazard", unspecified), "no-active-Omen");
 }
 
 #[test]

@@ -4,6 +4,7 @@
 use crafting::workbench::{
     self as bench, ActiveSideOmen, Affix, CurrencyEvidence, Excluded, Exclusion, ExtendedOperation,
     Hazard, HazardScope, Item, Operation, Pool, Provenance, Rarity, RecordedAffix, RollBound, Side,
+    hazard_outcomes::{self, OmenScenario},
     portable,
     recipe::{self, Action, Recipe, Step},
 };
@@ -77,9 +78,11 @@ pub fn tools() -> Vec<Value> {
         ),
         tool(
             "craft_hazard",
-            "Inspect pinned Vaal, Chance or Architect evidence and known target-state restrictions; no random/destructive branch applied. State flags must be explicit, on top of a verified ordinary item document.",
+            "Inspect pinned Vaal, Chance or Architect evidence and conditional consequence families. Optionally select the exact terminal consequence of hypothetical destruction with explicit no active Omen. No target eligibility, odds, random outcome, portable post-hazard item or build mutation is asserted. State flags must be explicit, on top of a verified ordinary item document.",
             json!({"item":item,"hazard":{"type":"string","enum":["vaal","chance","architect"]},
                 "corrupted":{"type":"boolean"},"mirrored":{"type":"boolean"},"special_or_unknown_state":{"type":"boolean"},
+                "active_omen":{"type":"string","enum":["none","chance_protection"],"description":"Explicit hypothetical assumption about sole active Omen, not observed inventory."},
+                "select_outcome":{"type":"string","enum":["destroyed"],"description":"Non-applicable terminal consequence only, conditional on server acceptance and selection. Requires active_omen=none."},
                 "offset":offset,"limit":limit}),
             json!([
                 "item",
@@ -484,6 +487,8 @@ fn hazard(args: &Map<String, Value>, release: &Path) -> Result<Value> {
             "corrupted",
             "mirrored",
             "special_or_unknown_state",
+            "active_omen",
+            "select_outcome",
             "offset",
             "limit",
         ],
@@ -504,6 +509,34 @@ fn hazard(args: &Map<String, Value>, release: &Path) -> Result<Value> {
         Some("architect") => Hazard::Architect,
         _ => return Err("Unsupported hazard.".into()),
     };
+    let omen = match args.get("active_omen").map(Value::as_str) {
+        None => OmenScenario::Unspecified,
+        Some(Some("none")) => OmenScenario::NoActiveOmen,
+        Some(Some("chance_protection")) => OmenScenario::SoleChanceProtection,
+        _ => return Err("Unsupported hazard Omen scenario.".into()),
+    };
+    let consequences = hazard_outcomes::inspect(&pool, &item, hazard, omen)?;
+    let conditional_outcomes: Vec<Value> = consequences
+        .outcomes
+        .iter()
+        .map(|o| {
+            json!({
+                "id":o.id,"label":o.label,"consequence":o.consequence,"item_survives":o.survives,
+                "exact_result_available":!o.survives,
+            })
+        })
+        .collect();
+    let selected_preview = match args.get("select_outcome").map(Value::as_str) {
+        None => Value::Null,
+        Some(Some("destroyed")) => {
+            let terminal = hazard_outcomes::preview_destruction(&pool, &item, hazard, omen)?;
+            json!({"status":"conditional_terminal_consequence","outcome":terminal.outcome.id,
+                "condition":terminal.note,"item_survives":false,"item":Value::Null,
+                "server_target_eligibility":Value::Null,"recipe":Value::Null,
+                "applied_to_build":false,"sampled":false})
+        }
+        _ => return Err("Unsupported hazard outcome selection.".into()),
+    };
     let evidence = bench::hazard_evidence(&pool, hazard);
     let (status,reason,rows) = match bench::inspect_hazard(&pool,&item,hazard) {
         HazardScope::Blocked(reason) => ("blocked",reason,Vec::new()),
@@ -514,7 +547,10 @@ fn hazard(args: &Map<String, Value>, release: &Path) -> Result<Value> {
     Ok(
         json!({"context":pool_context(&pool),"status":status,"reason":reason,"currency":currency(&evidence.currency),
         "known":evidence.known,"unverified":evidence.unverified,"references":page(args,rows)?,
-        "verified_server_odds":false,"applied_to_build":false}),
+        "conditional_outcomes":conditional_outcomes,"conditional_scope":consequences.note,
+        "protection_source":consequences.protection.as_ref().map(currency),
+        "outcome_ruleset":hazard_outcomes::RULESET,"selected_preview":selected_preview,
+        "verified_server_odds":false,"server_target_eligibility":Value::Null,"applied_to_build":false}),
     )
 }
 

@@ -957,6 +957,52 @@ impl View {
         self.shown_results.borrow_mut().clear();
         let q = self.result_query.text().trim().to_lowercase();
         if let Currency::Evidence(h) = self.operation() {
+            if let (Some(pool), Some(item)) = (&*self.pool.borrow(), &*self.item.borrow()) {
+                // The same reviewed outcome families are exposed by MCP. Neither
+                // this list nor a terminal what-if mutates the owner's scratch.
+                use bench::hazard_outcomes::{self, OmenScenario};
+                if let Ok(inspection) =
+                    hazard_outcomes::inspect(pool, item, h, OmenScenario::Unspecified)
+                {
+                    for outcome in inspection.outcomes.into_iter().filter(|o| {
+                        q.is_empty()
+                            || format!("{} {}", o.label, o.consequence)
+                                .to_lowercase()
+                                .contains(&q)
+                    }) {
+                        let row = gtk::ListBoxRow::new();
+                        row.set_selectable(false);
+                        row.set_activatable(false);
+                        row.set_child(Some(&label(&format!(
+                            "Conditional · {}\n{}",
+                            outcome.label, outcome.consequence
+                        ))));
+                        self.candidates.append(&row);
+                    }
+                }
+                if h == Hazard::Chance
+                    && let Ok(protected) =
+                        hazard_outcomes::inspect(pool, item, h, OmenScenario::SoleChanceProtection)
+                    && let Some(protection) = protected.protection
+                    && protected
+                        .outcomes
+                        .iter()
+                        .any(|o| o.id == "destruction_prevented")
+                    && (q.is_empty()
+                        || protection.name.to_lowercase().contains(&q)
+                        || "destruction prevented".contains(&q))
+                {
+                    let row = gtk::ListBoxRow::new();
+                    row.set_selectable(false);
+                    row.set_activatable(false);
+                    row.set_child(Some(&label(&format!(
+                        "{} · protection scenario\n{}",
+                        protection.name,
+                        crate::clean_game_text(&protection.description)
+                    ))));
+                    self.candidates.append(&row);
+                }
+            }
             if let (Some(pool), Some(item)) = (&*self.pool.borrow(), &*self.item.borrow())
                 && let bench::HazardScope::CorruptionReferences(rows) =
                     bench::inspect_hazard(pool, item, h)
@@ -986,7 +1032,7 @@ impl View {
             }
             self.select_result();
             self.detail.set_text(
-                "Reference only · no outcome, destructive branch, or odds are simulated.",
+                "Conditional on server acceptance and selection; target eligibility is unverified. No item is modified or deleted; no server odds.",
             );
             return;
         }
@@ -2402,6 +2448,70 @@ mod gtk_tests {
             meta.contains("1 explicit") && meta.contains(expected_sides),
             "card meta lacks side counts: {meta:?}"
         );
+        win.close();
+    }
+
+    #[test]
+    #[ignore = "requires a local GTK display"]
+    fn native_hazard_consequences_are_visible_but_never_apply_to_scratch() {
+        gtk::init().unwrap();
+        let (root, view) = new_view(&catalog::default_release());
+        let win = gtk::Window::builder()
+            .child(&root)
+            .default_width(1600)
+            .default_height(1180)
+            .build();
+        crate::build_view::install_theme(&win);
+        win.present();
+        view.item_level.set_value(84.);
+        view.rarity.set_selected(2); // Normal.
+        view.op.set_selected(7); // Chance.
+        view.load_button.emit_clicked();
+        wait_for(|| view.item.borrow().is_some() && view.candidates.row_at_index(2).is_some());
+        let item = view.item.borrow().clone().unwrap();
+        let rows = widgets(view.candidates.upcast_ref());
+        let labels = rows
+            .iter()
+            .filter_map(|w| w.downcast_ref::<gtk::Label>())
+            .map(|l| l.text().to_string())
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(labels.contains("Conditional · Unique upgrade"), "{labels}");
+        assert!(labels.contains("Conditional · Destroyed"), "{labels}");
+        assert!(
+            labels.contains("Omen of Chance · protection scenario"),
+            "{labels}"
+        );
+        assert!(labels.contains("does not delete anything"), "{labels}");
+        assert!(
+            view.detail
+                .text()
+                .contains("target eligibility is unverified")
+        );
+        assert!(!view.apply.is_sensitive());
+        assert_eq!(*view.item.borrow(), Some(item));
+        if let Some(path) = std::env::var_os("EXILE_HAZARD_QA_PNG") {
+            let paint = gtk::WidgetPaintable::new(Some(&win));
+            let start = std::time::Instant::now();
+            let texture = loop {
+                while gtk::glib::MainContext::default().pending() {
+                    gtk::glib::MainContext::default().iteration(false);
+                }
+                let snap = gtk::Snapshot::new();
+                if win.width() > 0 && win.height() > 0 {
+                    paint.snapshot(&snap, f64::from(win.width()), f64::from(win.height()));
+                }
+                if let (Some(node), Some(renderer)) = (snap.to_node(), win.renderer()) {
+                    break renderer.render_texture(&node, None);
+                }
+                assert!(
+                    start.elapsed() < Duration::from_secs(3),
+                    "Could not capture native hazard consequences"
+                );
+                std::thread::sleep(Duration::from_millis(18));
+            };
+            texture.save_to_png(path).unwrap();
+        }
         win.close();
     }
 

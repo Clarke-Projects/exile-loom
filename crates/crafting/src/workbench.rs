@@ -5,6 +5,7 @@ use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::path::Path;
+pub mod hazard_outcomes;
 pub mod portable;
 pub mod recipe;
 
@@ -331,6 +332,7 @@ struct Entry {
 #[derive(Clone, Debug)]
 pub struct Pool {
     corruption_sources: Result<Vec<CorruptionSource>, String>,
+    chance_protection_omen: Option<CurrencyEvidence>,
     pub base_id: String,
     pub base_name: String,
     pub category: String,
@@ -596,6 +598,7 @@ impl Pool {
         }
         Ok(Self {
             corruption_sources: load_corruption_sources(release, &tags).map_err(|e| e.to_string()),
+            chance_protection_omen: hazard_outcomes::load_chance_protection(&base).ok(),
             base_id: base_id.into(),
             base_name,
             category,
@@ -1056,12 +1059,12 @@ pub fn hazard_evidence(pool: &Pool, hazard: Hazard) -> HazardEvidence {
         Hazard::Chance => (
             CHANCE,
             "The pinned currency names both eligible Normal-to-Unique upgrade and destruction.",
-            "Unique target pool, eligibility for a specific base, and odds are not modeled; no destructive branch can be applied.",
+            "Unique target pool, eligibility for a specific base, and odds are not modeled; destruction is available only as a conditional, non-applicable what-if.",
         ),
         Hazard::Architect => (
             ARCHITECT,
             "The pinned currency requires a corrupted target and names possible destruction.",
-            "No verified complete corrupted-equipment/Jewel outcomes, per-item eligibility, or odds are modeled.",
+            "No verified complete corrupted-equipment/Jewel outcomes, per-item eligibility, or odds are modeled; destruction is available only as a conditional, non-applicable what-if.",
         ),
     };
     HazardEvidence {
@@ -1278,6 +1281,7 @@ mod tests {
         ];
         Pool {
             corruption_sources: Ok(Vec::new()),
+            chance_protection_omen: None,
             base_id: "test".into(),
             base_name: "Test".into(),
             category: "Wands".into(),

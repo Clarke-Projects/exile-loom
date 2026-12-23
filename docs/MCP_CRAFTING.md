@@ -60,9 +60,21 @@ supported. No currency simulation is offered outside that native scope.
 architect), and explicit booleans corrupted, mirrored, special_or_unknown_state.
 They are scenario assumptions, not verified in-game inventory facts. The
 native engine returns known blocks, unverified rules, or pinned eligible-level
-corruption *reference rows*, not confirmed outcomes. Destruction, corruption
-application, chance target lists and odds are not implemented. Unique and
-special items are outside the ordinary portable item format.
+corruption *reference rows*, not confirmed currency rolls. The same shared
+conditional consequence families are shown in the native workbench.
+
+`conditional_outcomes` describes only the effects explicitly named in the
+pinned native currency help. It is not a complete target-specific probability
+table. The optional `active_omen` is `none` or `chance_protection`; the latter
+requires the exact pinned Omen of Chance record and excludes destruction. The
+optional `select_outcome: "destroyed"` requires `active_omen: "none"`, an
+appropriate currency and no known target restriction. It returns an exact
+*terminal consequence conditional on server acceptance and selection*, not a
+server result: `selected_preview.item_survives=false`, `item=null`, no recipe,
+no sampled result, no mutation. Chance-specific target eligibility and the
+other surviving item transformations remain unknown. No outcome probabilities,
+currency spend or target acceptance are inferred. Unique and special items
+are outside the ordinary portable item format.
 
 No endpoint accepts arbitrary paths or writes a recipe file. Export/import
 and saved-build persistence use their owner-controlled native workflows.
