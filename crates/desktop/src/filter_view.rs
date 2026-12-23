@@ -766,7 +766,9 @@ mod tests {
         let root_tabs = named(&all, "filter-root-tabs")
             .downcast::<gtk::Notebook>()
             .unwrap();
-        assert_eq!(root_tabs.n_pages(), 3);
+        // Filter editor, Rule tools, the build-overlay review page and the
+        // revision-compare page are all embedded; nothing may open as a popup.
+        assert_eq!(root_tabs.n_pages(), 4);
         let tools = named(&all, "filter-rule-tools-tab");
         let mut anc = tools.parent();
         let mut inside = false;
@@ -1101,6 +1103,360 @@ mod tests {
         bt_entry.set_text("");
         button(&all, "Apply rule conditions").emit_clicked();
         assert_eq!(buffer_text(&source), text);
+        win.close();
+    }
+
+    #[test]
+    #[ignore = "requires a local GTK display"]
+    fn native_loot_filter_rule_continue_toggle_is_reflected_and_byte_exact() {
+        gtk::init().unwrap();
+        fn widgets(w: &gtk::Widget) -> Vec<gtk::Widget> {
+            let mut out = vec![w.clone()];
+            let mut child = w.first_child();
+            while let Some(c) = child {
+                out.extend(widgets(&c));
+                child = c.next_sibling();
+            }
+            out
+        }
+        fn named(all: &[gtk::Widget], name: &str) -> gtk::Widget {
+            all.iter()
+                .find(|w| w.widget_name() == name)
+                .unwrap_or_else(|| panic!("missing widget {name}"))
+                .clone()
+        }
+        fn button(all: &[gtk::Widget], label: &str) -> gtk::Button {
+            all.iter()
+                .filter_map(|w| w.downcast_ref::<gtk::Button>())
+                .find(|b| b.label().as_deref() == Some(label))
+                .unwrap_or_else(|| panic!("missing button {label}"))
+                .clone()
+        }
+        let win = gtk::ApplicationWindow::builder()
+            .default_width(1076)
+            .default_height(766)
+            .build();
+        let view = page(
+            &win,
+            &catalog::default_release(),
+            Rc::new(RefCell::new(Value::Null)),
+        );
+        win.set_child(Some(&view));
+        win.present();
+        let all = widgets(view.upcast_ref());
+        let source = all
+            .iter()
+            .filter_map(|w| w.downcast_ref::<gtk::TextView>())
+            .next()
+            .unwrap()
+            .clone();
+        let original = "Show\n    BaseType == \"Clasped Sceptre\"\nHide\n";
+        source.buffer().set_text(original);
+        button(&all, "Rule tools").emit_clicked();
+        // The first rule is terminal, so the form reflects "Stop here".
+        let cont = named(&all, "filter-rule-continue")
+            .downcast::<gtk::DropDown>()
+            .unwrap();
+        assert_eq!(cont.selected(), 2);
+        cont.set_selected(1);
+        button(&all, "Apply rule conditions").emit_clicked();
+        let text = buffer_text(&source);
+        let doc = filters::Document::parse(&text);
+        assert_eq!(doc.blocks().len(), 2);
+        assert!(doc.blocks()[0].continues);
+        assert!(!doc.blocks()[1].continues);
+        assert!(text.contains("    BaseType == \"Clasped Sceptre\"\n    Continue\n"));
+        assert!(text.ends_with("Hide\n"));
+        // After the refresh the form reflects the new continuation state.
+        let cont = named(&all, "filter-rule-continue")
+            .downcast::<gtk::DropDown>()
+            .unwrap();
+        assert_eq!(cont.selected(), 1);
+        // Toggling back removes only the Continue line: byte-exact restore.
+        cont.set_selected(2);
+        button(&all, "Apply rule conditions").emit_clicked();
+        assert_eq!(buffer_text(&source), original);
+        let doc = filters::Document::parse(&buffer_text(&source));
+        assert!(!doc.blocks()[0].continues);
+        win.close();
+    }
+
+    #[test]
+    #[ignore = "requires a local GTK display"]
+    fn native_loot_filter_rule_droplevel_and_sockets_are_typed_and_reflected() {
+        gtk::init().unwrap();
+        fn widgets(w: &gtk::Widget) -> Vec<gtk::Widget> {
+            let mut out = vec![w.clone()];
+            let mut child = w.first_child();
+            while let Some(c) = child {
+                out.extend(widgets(&c));
+                child = c.next_sibling();
+            }
+            out
+        }
+        fn named(all: &[gtk::Widget], name: &str) -> gtk::Widget {
+            all.iter()
+                .find(|w| w.widget_name() == name)
+                .unwrap_or_else(|| panic!("missing widget {name}"))
+                .clone()
+        }
+        fn button(all: &[gtk::Widget], label: &str) -> gtk::Button {
+            all.iter()
+                .filter_map(|w| w.downcast_ref::<gtk::Button>())
+                .find(|b| b.label().as_deref() == Some(label))
+                .unwrap_or_else(|| panic!("missing button {label}"))
+                .clone()
+        }
+        let win = gtk::ApplicationWindow::builder()
+            .default_width(1076)
+            .default_height(766)
+            .build();
+        let view = page(
+            &win,
+            &catalog::default_release(),
+            Rc::new(RefCell::new(Value::Null)),
+        );
+        win.set_child(Some(&view));
+        win.present();
+        let all = widgets(view.upcast_ref());
+        let source = all
+            .iter()
+            .filter_map(|w| w.downcast_ref::<gtk::TextView>())
+            .next()
+            .unwrap()
+            .clone();
+        source
+            .buffer()
+            .set_text("Show\n    BaseType == \"Clasped Sceptre\"\nHide\n");
+        button(&all, "Rule tools").emit_clicked();
+        // Set DropLevel >= 70 and Sockets >= 4 through the typed controls.
+        let dl_mode = named(&all, "filter-rule-droplevel-mode")
+            .downcast::<gtk::DropDown>()
+            .unwrap();
+        dl_mode.set_selected(1); // Set
+        let dl_op = named(&all, "filter-rule-droplevel-op")
+            .downcast::<gtk::DropDown>()
+            .unwrap();
+        dl_op.set_selected(0); // >=
+        let dl_value = named(&all, "filter-rule-droplevel")
+            .downcast::<gtk::SpinButton>()
+            .unwrap();
+        dl_value.set_value(70.);
+        let sk_mode = named(&all, "filter-rule-sockets-mode")
+            .downcast::<gtk::DropDown>()
+            .unwrap();
+        sk_mode.set_selected(1);
+        let sk_op = named(&all, "filter-rule-sockets-op")
+            .downcast::<gtk::DropDown>()
+            .unwrap();
+        sk_op.set_selected(0);
+        let sk_value = named(&all, "filter-rule-sockets")
+            .downcast::<gtk::SpinButton>()
+            .unwrap();
+        sk_value.set_value(4.);
+        button(&all, "Apply rule conditions").emit_clicked();
+        let text = buffer_text(&source);
+        let doc = filters::Document::parse(&text);
+        assert_eq!(doc.blocks().len(), 2);
+        assert!(text.contains("DropLevel >= 70"));
+        assert!(text.contains("Sockets >= 4"));
+        assert!(text.contains("BaseType == \"Clasped Sceptre\""));
+        // The form reflects the written-back values after the refresh.
+        let dl_mode = named(&all, "filter-rule-droplevel-mode")
+            .downcast::<gtk::DropDown>()
+            .unwrap();
+        assert_eq!(dl_mode.selected(), 1);
+        let dl_value = named(&all, "filter-rule-droplevel")
+            .downcast::<gtk::SpinButton>()
+            .unwrap();
+        assert_eq!(dl_value.value_as_int(), 70);
+        let sk_value = named(&all, "filter-rule-sockets")
+            .downcast::<gtk::SpinButton>()
+            .unwrap();
+        assert_eq!(sk_value.value_as_int(), 4);
+        // Removing DropLevel through the typed control leaves Sockets intact.
+        let dl_mode = named(&all, "filter-rule-droplevel-mode")
+            .downcast::<gtk::DropDown>()
+            .unwrap();
+        dl_mode.set_selected(2); // Remove
+        button(&all, "Apply rule conditions").emit_clicked();
+        let text = buffer_text(&source);
+        assert!(!text.contains("DropLevel"));
+        assert!(text.contains("Sockets >= 4"));
+        assert!(text.contains("BaseType == \"Clasped Sceptre\""));
+        win.close();
+    }
+
+    #[test]
+    #[ignore = "requires a local GTK display"]
+    fn native_loot_filter_preview_evaluates_area_level_visibility() {
+        gtk::init().unwrap();
+        fn named(all: &[gtk::Widget], name: &str) -> gtk::Widget {
+            all.iter()
+                .find(|w| w.widget_name() == name)
+                .unwrap_or_else(|| panic!("missing widget {name}"))
+                .clone()
+        }
+        fn widgets(w: &gtk::Widget) -> Vec<gtk::Widget> {
+            let mut out = vec![w.clone()];
+            let mut child = w.first_child();
+            while let Some(c) = child {
+                out.extend(widgets(&c));
+                child = c.next_sibling();
+            }
+            out
+        }
+        fn button(all: &[gtk::Widget], label: &str) -> gtk::Button {
+            all.iter()
+                .filter_map(|w| w.downcast_ref::<gtk::Button>())
+                .find(|b| b.label().as_deref() == Some(label))
+                .unwrap_or_else(|| panic!("missing button {label}"))
+                .clone()
+        }
+        let win = gtk::ApplicationWindow::builder()
+            .default_width(1076)
+            .default_height(766)
+            .build();
+        let view = page(
+            &win,
+            &catalog::default_release(),
+            Rc::new(RefCell::new(Value::Null)),
+        );
+        win.set_child(Some(&view));
+        win.present();
+        let all = widgets(view.upcast_ref());
+        let source = all
+            .iter()
+            .filter_map(|w| w.downcast_ref::<gtk::TextView>())
+            .next()
+            .unwrap()
+            .clone();
+        source
+            .buffer()
+            .set_text("Show\n    BaseType == \"Clasped Sceptre\"\n    AreaLevel >= 65\n");
+        let base = named(&all, "filter-preview-base")
+            .downcast::<gtk::Entry>()
+            .unwrap();
+        base.set_text("Clasped Sceptre");
+        let area = named(&all, "filter-preview-arealevel")
+            .downcast::<gtk::SpinButton>()
+            .unwrap();
+        let status = named(&all, "filter-panel-status")
+            .downcast::<gtk::Label>()
+            .unwrap();
+        // The supplied area level decides the verdict; nothing is guessed.
+        area.set_value(70.);
+        button(&all, "Preview this item").emit_clicked();
+        assert!(
+            status.text().contains("Show from rule at line 1"),
+            "unexpected status: {:?}",
+            status.text()
+        );
+        area.set_value(60.);
+        button(&all, "Preview this item").emit_clicked();
+        assert!(
+            status.text().contains("No modeled rule matched"),
+            "unexpected status: {:?}",
+            status.text()
+        );
+        win.close();
+    }
+
+    #[test]
+    #[ignore = "requires a local GTK display"]
+    fn native_loot_filter_retention_tier_conditions_apply_and_reflect() {
+        gtk::init().unwrap();
+        fn widgets(w: &gtk::Widget) -> Vec<gtk::Widget> {
+            let mut out = vec![w.clone()];
+            let mut child = w.first_child();
+            while let Some(c) = child {
+                out.extend(widgets(&c));
+                child = c.next_sibling();
+            }
+            out
+        }
+        fn named(all: &[gtk::Widget], name: &str) -> gtk::Widget {
+            all.iter()
+                .find(|w| w.widget_name() == name)
+                .unwrap_or_else(|| panic!("missing widget {name}"))
+                .clone()
+        }
+        fn button(all: &[gtk::Widget], label: &str) -> gtk::Button {
+            all.iter()
+                .filter_map(|w| w.downcast_ref::<gtk::Button>())
+                .find(|b| b.label().as_deref() == Some(label))
+                .unwrap_or_else(|| panic!("missing button {label}"))
+                .clone()
+        }
+        let win = gtk::ApplicationWindow::builder()
+            .default_width(1076)
+            .default_height(766)
+            .build();
+        let view = page(
+            &win,
+            &catalog::default_release(),
+            Rc::new(RefCell::new(Value::Null)),
+        );
+        win.set_child(Some(&view));
+        win.present();
+        let all = widgets(view.upcast_ref());
+        let source = all
+            .iter()
+            .filter_map(|w| w.downcast_ref::<gtk::TextView>())
+            .next()
+            .unwrap()
+            .clone();
+        source
+            .buffer()
+            .set_text("Show\n    BaseType == \"Clasped Sceptre\"\nHide\n");
+        button(&all, "Rule tools").emit_clicked();
+        // A retention-tier numeric condition and a boolean condition together.
+        let gl_mode = named(&all, "filter-rule-gemlevel-mode")
+            .downcast::<gtk::DropDown>()
+            .unwrap();
+        gl_mode.set_selected(1); // Set
+        let gl_op = named(&all, "filter-rule-gemlevel-op")
+            .downcast::<gtk::DropDown>()
+            .unwrap();
+        gl_op.set_selected(0); // >=
+        let gl_value = named(&all, "filter-rule-gemlevel")
+            .downcast::<gtk::SpinButton>()
+            .unwrap();
+        gl_value.set_value(25.);
+        let vaal = named(&all, "filter-rule-isvaalunique")
+            .downcast::<gtk::DropDown>()
+            .unwrap();
+        vaal.set_selected(1); // True
+        button(&all, "Apply rule conditions").emit_clicked();
+        let text = buffer_text(&source);
+        let doc = filters::Document::parse(&text);
+        assert_eq!(doc.blocks().len(), 2);
+        assert!(text.contains("GemLevel >= 25"));
+        assert!(text.contains("IsVaalUnique True"));
+        assert!(text.contains("BaseType == \"Clasped Sceptre\""));
+        // Both reflect after the refresh.
+        let gl_mode = named(&all, "filter-rule-gemlevel-mode")
+            .downcast::<gtk::DropDown>()
+            .unwrap();
+        assert_eq!(gl_mode.selected(), 1);
+        let gl_value = named(&all, "filter-rule-gemlevel")
+            .downcast::<gtk::SpinButton>()
+            .unwrap();
+        assert_eq!(gl_value.value_as_int(), 25);
+        let vaal = named(&all, "filter-rule-isvaalunique")
+            .downcast::<gtk::DropDown>()
+            .unwrap();
+        assert_eq!(vaal.selected(), 1);
+        // Removing GemLevel leaves the boolean condition intact.
+        let gl_mode = named(&all, "filter-rule-gemlevel-mode")
+            .downcast::<gtk::DropDown>()
+            .unwrap();
+        gl_mode.set_selected(2); // Remove
+        button(&all, "Apply rule conditions").emit_clicked();
+        let text = buffer_text(&source);
+        assert!(!text.contains("GemLevel"));
+        assert!(text.contains("IsVaalUnique True"));
+        assert!(text.contains("BaseType == \"Clasped Sceptre\""));
         win.close();
     }
 

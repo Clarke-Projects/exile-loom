@@ -303,11 +303,26 @@ pub struct Item<'a> {
     pub class: Option<&'a str>,
     pub item_level: Option<u16>,
     pub drop_level: Option<u16>,
+    pub area_level: Option<u16>,
     pub quality: Option<u16>,
     pub sockets: Option<u16>,
     pub identified: Option<bool>,
     pub corrupted: Option<bool>,
     pub mirrored: Option<bool>,
+    pub gem_level: Option<u16>,
+    pub stack_size: Option<u16>,
+    pub waystone_tier: Option<u16>,
+    pub unidentified_item_tier: Option<u16>,
+    pub width: Option<u16>,
+    pub height: Option<u16>,
+    pub base_armour: Option<u16>,
+    pub base_evasion: Option<u16>,
+    pub base_energy_shield: Option<u16>,
+    pub twice_corrupted: Option<bool>,
+    pub any_enchantment: Option<bool>,
+    pub always_show: Option<bool>,
+    pub is_vaal_unique: Option<bool>,
+    pub has_vaal_unique_mod: Option<bool>,
 }
 fn compare<T: Ord>(a: T, b: T, operator: Option<&str>) -> Option<bool> {
     Some(match operator.unwrap_or("=") {
@@ -365,11 +380,26 @@ fn test(item: &Item<'_>, d: &Directive) -> Option<bool> {
         }
         "ItemLevel" => number(item.item_level?),
         "DropLevel" => number(item.drop_level?),
+        "AreaLevel" => number(item.area_level?),
         "Quality" => number(item.quality?),
         "Sockets" => number(item.sockets?),
         "Identified" => boolean(item.identified?),
         "Corrupted" => boolean(item.corrupted?),
         "Mirrored" => boolean(item.mirrored?),
+        "GemLevel" => number(item.gem_level?),
+        "StackSize" => number(item.stack_size?),
+        "WaystoneTier" => number(item.waystone_tier?),
+        "UnidentifiedItemTier" => number(item.unidentified_item_tier?),
+        "Width" => number(item.width?),
+        "Height" => number(item.height?),
+        "BaseArmour" => number(item.base_armour?),
+        "BaseEvasion" => number(item.base_evasion?),
+        "BaseEnergyShield" => number(item.base_energy_shield?),
+        "TwiceCorrupted" => boolean(item.twice_corrupted?),
+        "AnyEnchantment" => boolean(item.any_enchantment?),
+        "AlwaysShow" => boolean(item.always_show?),
+        "IsVaalUnique" => boolean(item.is_vaal_unique?),
+        "HasVaalUniqueMod" => boolean(item.has_vaal_unique_mod?),
         _ => None,
     }
 }
@@ -549,19 +579,38 @@ pub fn delete_rule(document: &str, from: usize) -> Result<String, Error> {
 /// parser knows stays manual in the source editor; the form cannot construct
 /// it and the engine refuses it with a reason. AreaLevel is the PoE2-native
 /// leveling-section condition: the syntax family has no character-level-relative
-/// or affix-tier conditions (verified against the GGG filter guide), so
-/// AreaLevel is the only leveling tool the form exposes.
+/// or affix-tier conditions (verified against the GGG filter guide).
+///
+/// The typed condition vocabulary: levels, sockets, the retention-tier
+/// numeric and boolean conditions, rarity and the corruption/enchantment
+/// flags. Names outside this list stay manual in the source editor.
 const MAX_DIRECTIVE_VALUE_BYTES: usize = 4096;
-const EDITABLE: [&str; 9] = [
+const EDITABLE: [&str; 25] = [
     "BaseType",
     "Class",
     "ItemLevel",
+    "DropLevel",
     "AreaLevel",
     "Quality",
+    "Sockets",
+    "GemLevel",
+    "StackSize",
+    "WaystoneTier",
+    "UnidentifiedItemTier",
+    "Width",
+    "Height",
+    "BaseArmour",
+    "BaseEvasion",
+    "BaseEnergyShield",
     "Rarity",
     "Corrupted",
+    "TwiceCorrupted",
     "Mirrored",
+    "AnyEnchantment",
+    "AlwaysShow",
     "Identified",
+    "IsVaalUnique",
+    "HasVaalUniqueMod",
 ];
 fn unsupported(name: &str) -> Error {
     Error::Rejected(format!(
@@ -888,6 +937,69 @@ mod tests {
         let duplicated = duplicate_rule(start, 1).unwrap();
         assert_eq!(duplicated, format!("{start}\r\nHide\r\n    Rarity Normal"));
         assert_eq!(Document::parse(&duplicated).blocks().len(), 3);
+    }
+
+    #[test]
+    fn area_level_visibility_is_supplied_and_fails_closed() {
+        let d = Document::parse("Show\n    AreaLevel >= 65\n");
+        let hit = Item {
+            name: "Clasped Sceptre",
+            area_level: Some(70),
+            ..Default::default()
+        };
+        assert_eq!(
+            preview(&d, &hit),
+            Decision::Matched {
+                line: 1,
+                action: Action::Show
+            }
+        );
+        let miss = Item {
+            name: "Clasped Sceptre",
+            area_level: Some(60),
+            ..Default::default()
+        };
+        assert_eq!(preview(&d, &miss), Decision::NoMatch);
+        // Without a supplied area level the verdict stays indeterminate.
+        let unknown = Item {
+            name: "Clasped Sceptre",
+            ..Default::default()
+        };
+        assert_eq!(preview(&d, &unknown), Decision::Indeterminate);
+    }
+
+    #[test]
+    fn retention_tier_conditions_are_supplied_and_fail_closed() {
+        let d = Document::parse("Hide\n    GemLevel >= 20\n    IsVaalUnique True\n");
+        // Both conditions supplied and matching: the rule hides the item.
+        let hit = Item {
+            name: "Bone Wand",
+            gem_level: Some(25),
+            is_vaal_unique: Some(true),
+            ..Default::default()
+        };
+        assert_eq!(
+            preview(&d, &hit),
+            Decision::Matched {
+                line: 1,
+                action: Action::Hide
+            }
+        );
+        // One condition supplied, the other missing: indeterminate, not false.
+        let partial = Item {
+            name: "Bone Wand",
+            gem_level: Some(25),
+            ..Default::default()
+        };
+        assert_eq!(preview(&d, &partial), Decision::Indeterminate);
+        // Supplied but not matching: no match.
+        let miss = Item {
+            name: "Bone Wand",
+            gem_level: Some(10),
+            is_vaal_unique: Some(true),
+            ..Default::default()
+        };
+        assert_eq!(preview(&d, &miss), Decision::NoMatch);
     }
 
     #[test]

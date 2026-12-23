@@ -93,6 +93,7 @@ pub fn panel(
     let tabs = gtk::Notebook::new();
     tabs.set_widget_name("filter-rule-editor-tabs");
     let status = note("");
+    status.set_widget_name("filter-panel-status");
     let shell = vertical(6);
     // LF2: structured rule list — order is priority, top wins.
     let list = gtk::ListBox::new();
@@ -582,6 +583,11 @@ pub fn panel(
     let cmodes = ["Keep existing", "Set", "Remove"];
     let vis = choices(&["Keep existing", "Show", "Hide"], "Rule visibility");
     vis.set_widget_name("filter-rule-visibility");
+    let cont = choices(
+        &["Keep existing", "Continue", "Stop here"],
+        "Rule continuation",
+    );
+    cont.set_widget_name("filter-rule-continue");
     let bt_mode = choices(&cmodes, "BaseType edit action");
     bt_mode.set_widget_name("filter-rule-basetype-mode");
     let bt_entry = gtk::Entry::builder()
@@ -612,6 +618,107 @@ pub fn panel(
     let ar_value = spin(1., 100., 65.);
     ar_value.set_widget_name("filter-rule-arealevel");
     ar_value.update_property(&[gtk::accessible::Property::Label("Area level value")]);
+    let dl_mode = choices(&cmodes, "Drop level edit action");
+    dl_mode.set_widget_name("filter-rule-droplevel-mode");
+    let dl_op = choices(&[">=", "=", "<="], "Drop level operator");
+    dl_op.set_widget_name("filter-rule-droplevel-op");
+    let dl_value = spin(1., 100., 60.);
+    dl_value.set_widget_name("filter-rule-droplevel");
+    dl_value.update_property(&[gtk::accessible::Property::Label("Drop level value")]);
+    let sk_mode = choices(&cmodes, "Socket count edit action");
+    sk_mode.set_widget_name("filter-rule-sockets-mode");
+    let sk_op = choices(&[">=", "=", "<="], "Socket count operator");
+    sk_op.set_widget_name("filter-rule-sockets-op");
+    let sk_value = spin(0., 100., 4.);
+    sk_value.set_widget_name("filter-rule-sockets");
+    sk_value.update_property(&[gtk::accessible::Property::Label("Socket count value")]);
+    let gl_mode = choices(&cmodes, "Gem level edit action");
+    gl_mode.set_widget_name("filter-rule-gemlevel-mode");
+    let gl_op = choices(&[">=", "=", "<="], "Gem level operator");
+    gl_op.set_widget_name("filter-rule-gemlevel-op");
+    let gl_value = spin(1., 100., 20.);
+    gl_value.set_widget_name("filter-rule-gemlevel");
+    gl_value.update_property(&[gtk::accessible::Property::Label("Gem level value")]);
+    let ss_mode = choices(&cmodes, "Stack size edit action");
+    ss_mode.set_widget_name("filter-rule-stacksize-mode");
+    let ss_op = choices(&[">=", "=", "<="], "Stack size operator");
+    ss_op.set_widget_name("filter-rule-stacksize-op");
+    let ss_value = spin(0., 1000., 100.);
+    ss_value.set_widget_name("filter-rule-stacksize");
+    ss_value.update_property(&[gtk::accessible::Property::Label("Stack size value")]);
+    let wt_mode = choices(&cmodes, "Waystone tier edit action");
+    wt_mode.set_widget_name("filter-rule-waystonetier-mode");
+    let wt_op = choices(&[">=", "=", "<="], "Waystone tier operator");
+    wt_op.set_widget_name("filter-rule-waystonetier-op");
+    let wt_value = spin(1., 100., 15.);
+    wt_value.set_widget_name("filter-rule-waystonetier");
+    wt_value.update_property(&[gtk::accessible::Property::Label("Waystone tier value")]);
+    let uit_mode = choices(&cmodes, "Unidentified item tier edit action");
+    uit_mode.set_widget_name("filter-rule-unidentifieditemtier-mode");
+    let uit_op = choices(&[">=", "=", "<="], "Unidentified item tier operator");
+    uit_op.set_widget_name("filter-rule-unidentifieditemtier-op");
+    let uit_value = spin(1., 100., 60.);
+    uit_value.set_widget_name("filter-rule-unidentifieditemtier");
+    uit_value.update_property(&[gtk::accessible::Property::Label(
+        "Unidentified item tier value",
+    )]);
+    let wd_mode = choices(&cmodes, "Width edit action");
+    wd_mode.set_widget_name("filter-rule-width-mode");
+    let wd_op = choices(&[">=", "=", "<="], "Width operator");
+    wd_op.set_widget_name("filter-rule-width-op");
+    let wd_value = spin(1., 100., 6.);
+    wd_value.set_widget_name("filter-rule-width");
+    wd_value.update_property(&[gtk::accessible::Property::Label("Width value")]);
+    let ht_mode = choices(&cmodes, "Height edit action");
+    ht_mode.set_widget_name("filter-rule-height-mode");
+    let ht_op = choices(&[">=", "=", "<="], "Height operator");
+    ht_op.set_widget_name("filter-rule-height-op");
+    let ht_value = spin(1., 100., 6.);
+    ht_value.set_widget_name("filter-rule-height");
+    ht_value.update_property(&[gtk::accessible::Property::Label("Height value")]);
+    let ba_mode = choices(&cmodes, "Base armour edit action");
+    ba_mode.set_widget_name("filter-rule-basearmour-mode");
+    let ba_op = choices(&[">=", "=", "<="], "Base armour operator");
+    ba_op.set_widget_name("filter-rule-basearmour-op");
+    let ba_value = spin(0., 65535., 0.);
+    ba_value.set_widget_name("filter-rule-basearmour");
+    ba_value.update_property(&[gtk::accessible::Property::Label("Base armour value")]);
+    let be_mode = choices(&cmodes, "Base evasion edit action");
+    be_mode.set_widget_name("filter-rule-baseevasion-mode");
+    let be_op = choices(&[">=", "=", "<="], "Base evasion operator");
+    be_op.set_widget_name("filter-rule-baseevasion-op");
+    let be_value = spin(0., 65535., 0.);
+    be_value.set_widget_name("filter-rule-baseevasion");
+    be_value.update_property(&[gtk::accessible::Property::Label("Base evasion value")]);
+    let bs_mode = choices(&cmodes, "Base energy shield edit action");
+    bs_mode.set_widget_name("filter-rule-baseenergyshield-mode");
+    let bs_op = choices(&[">=", "=", "<="], "Base energy shield operator");
+    bs_op.set_widget_name("filter-rule-baseenergyshield-op");
+    let bs_value = spin(0., 65535., 0.);
+    bs_value.set_widget_name("filter-rule-baseenergyshield");
+    bs_value.update_property(&[gtk::accessible::Property::Label("Base energy shield value")]);
+    let twice_cor = choices(
+        &["Keep existing", "True", "False"],
+        "Twice corrupted condition",
+    );
+    twice_cor.set_widget_name("filter-rule-twicecorrupted");
+    let any_ench = choices(
+        &["Keep existing", "True", "False"],
+        "Any enchantment condition",
+    );
+    any_ench.set_widget_name("filter-rule-anyenchantment");
+    let always_show = choices(&["Keep existing", "True", "False"], "Always show condition");
+    always_show.set_widget_name("filter-rule-alwaysshow");
+    let vaal_unique = choices(
+        &["Keep existing", "True", "False"],
+        "Is Vaal unique condition",
+    );
+    vaal_unique.set_widget_name("filter-rule-isvaalunique");
+    let vaal_mod = choices(
+        &["Keep existing", "True", "False"],
+        "Has Vaal unique mod condition",
+    );
+    vaal_mod.set_widget_name("filter-rule-hasvaaluniquemod");
     let quality_mode = choices(&cmodes, "Quality edit action");
     quality_mode.set_widget_name("filter-rule-quality-mode");
     let quality_op = choices(&[">=", "=", "<="], "Quality operator");
@@ -642,20 +749,18 @@ pub fn panel(
         .column_spacing(7)
         .row_spacing(8)
         .build();
-    for (r, title, widgets) in [
-        (0, "Visibility", vec![vis.upcast_ref::<gtk::Widget>()]),
+    for (r, (title, widgets)) in [
+        ("Visibility", vec![vis.upcast_ref::<gtk::Widget>()]),
+        ("Continue", vec![cont.upcast_ref::<gtk::Widget>()]),
         (
-            1,
             "BaseType",
             vec![bt_mode.upcast_ref::<gtk::Widget>(), bt_entry.upcast_ref()],
         ),
         (
-            2,
             "Class",
             vec![cls_mode.upcast_ref::<gtk::Widget>(), cls_entry.upcast_ref()],
         ),
         (
-            3,
             "Item level",
             vec![
                 il_mode.upcast_ref::<gtk::Widget>(),
@@ -664,7 +769,22 @@ pub fn panel(
             ],
         ),
         (
-            4,
+            "Drop level",
+            vec![
+                dl_mode.upcast_ref::<gtk::Widget>(),
+                dl_op.upcast_ref::<gtk::Widget>(),
+                dl_value.upcast_ref(),
+            ],
+        ),
+        (
+            "Socket count",
+            vec![
+                sk_mode.upcast_ref::<gtk::Widget>(),
+                sk_op.upcast_ref::<gtk::Widget>(),
+                sk_value.upcast_ref(),
+            ],
+        ),
+        (
             "Area level",
             vec![
                 ar_mode.upcast_ref::<gtk::Widget>(),
@@ -673,19 +793,102 @@ pub fn panel(
             ],
         ),
         (
-            5,
+            "Gem level",
+            vec![
+                gl_mode.upcast_ref::<gtk::Widget>(),
+                gl_op.upcast_ref::<gtk::Widget>(),
+                gl_value.upcast_ref(),
+            ],
+        ),
+        (
+            "Stack size",
+            vec![
+                ss_mode.upcast_ref::<gtk::Widget>(),
+                ss_op.upcast_ref::<gtk::Widget>(),
+                ss_value.upcast_ref(),
+            ],
+        ),
+        (
+            "Waystone tier",
+            vec![
+                wt_mode.upcast_ref::<gtk::Widget>(),
+                wt_op.upcast_ref::<gtk::Widget>(),
+                wt_value.upcast_ref(),
+            ],
+        ),
+        (
+            "Unidentified item tier",
+            vec![
+                uit_mode.upcast_ref::<gtk::Widget>(),
+                uit_op.upcast_ref::<gtk::Widget>(),
+                uit_value.upcast_ref(),
+            ],
+        ),
+        (
+            "Width",
+            vec![
+                wd_mode.upcast_ref::<gtk::Widget>(),
+                wd_op.upcast_ref::<gtk::Widget>(),
+                wd_value.upcast_ref(),
+            ],
+        ),
+        (
+            "Height",
+            vec![
+                ht_mode.upcast_ref::<gtk::Widget>(),
+                ht_op.upcast_ref::<gtk::Widget>(),
+                ht_value.upcast_ref(),
+            ],
+        ),
+        (
+            "Base armour",
+            vec![
+                ba_mode.upcast_ref::<gtk::Widget>(),
+                ba_op.upcast_ref::<gtk::Widget>(),
+                ba_value.upcast_ref(),
+            ],
+        ),
+        (
+            "Base evasion",
+            vec![
+                be_mode.upcast_ref::<gtk::Widget>(),
+                be_op.upcast_ref::<gtk::Widget>(),
+                be_value.upcast_ref(),
+            ],
+        ),
+        (
+            "Base energy shield",
+            vec![
+                bs_mode.upcast_ref::<gtk::Widget>(),
+                bs_op.upcast_ref::<gtk::Widget>(),
+                bs_value.upcast_ref(),
+            ],
+        ),
+        (
             "Rarity",
             vec![rar_mode.upcast_ref::<gtk::Widget>(), rar_box.upcast_ref()],
         ),
-        (6, "Corrupted", vec![cor.upcast_ref::<gtk::Widget>()]),
-        (7, "Mirrored", vec![mir.upcast_ref::<gtk::Widget>()]),
+        ("Corrupted", vec![cor.upcast_ref::<gtk::Widget>()]),
         (
-            8,
-            "Identified",
-            vec![identified.upcast_ref::<gtk::Widget>()],
+            "Twice corrupted",
+            vec![twice_cor.upcast_ref::<gtk::Widget>()],
+        ),
+        ("Mirrored", vec![mir.upcast_ref::<gtk::Widget>()]),
+        (
+            "Any enchantment",
+            vec![any_ench.upcast_ref::<gtk::Widget>()],
+        ),
+        ("Always show", vec![always_show.upcast_ref::<gtk::Widget>()]),
+        ("Identified", vec![identified.upcast_ref::<gtk::Widget>()]),
+        (
+            "Is Vaal unique",
+            vec![vaal_unique.upcast_ref::<gtk::Widget>()],
         ),
         (
-            9,
+            "Has Vaal unique mod",
+            vec![vaal_mod.upcast_ref::<gtk::Widget>()],
+        ),
+        (
             "Quality",
             vec![
                 quality_mode.upcast_ref::<gtk::Widget>(),
@@ -693,10 +896,13 @@ pub fn panel(
                 quality.upcast_ref(),
             ],
         ),
-    ] {
-        cgrid.attach(&label(title), 0, r, 1, 1);
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        cgrid.attach(&label(title), 0, r as i32, 1, 1);
         for (i, w) in widgets.into_iter().enumerate() {
-            cgrid.attach(w, i as i32 + 1, r, 1, 1);
+            cgrid.attach(w, i as i32 + 1, r as i32, 1, 1);
         }
     }
     conditions.append(&cgrid);
@@ -717,8 +923,9 @@ pub fn panel(
             status.clone(),
             list.downgrade(),
         );
-        let (vis, bt_mode, bt_entry, cls_mode, cls_entry, il_mode, il_op, il_value) = (
+        let (vis, cont, bt_mode, bt_entry, cls_mode, cls_entry, il_mode, il_op, il_value) = (
             vis.clone(),
+            cont.clone(),
             bt_mode.clone(),
             bt_entry.clone(),
             cls_mode.clone(),
@@ -734,6 +941,24 @@ pub fn panel(
             mir.clone(),
         );
         let (ar_mode, ar_op, ar_value) = (ar_mode.clone(), ar_op.clone(), ar_value.clone());
+        let (dl_mode, dl_op, dl_value) = (dl_mode.clone(), dl_op.clone(), dl_value.clone());
+        let (sk_mode, sk_op, sk_value) = (sk_mode.clone(), sk_op.clone(), sk_value.clone());
+        let (gl_mode, gl_op, gl_value) = (gl_mode.clone(), gl_op.clone(), gl_value.clone());
+        let (ss_mode, ss_op, ss_value) = (ss_mode.clone(), ss_op.clone(), ss_value.clone());
+        let (wt_mode, wt_op, wt_value) = (wt_mode.clone(), wt_op.clone(), wt_value.clone());
+        let (uit_mode, uit_op, uit_value) = (uit_mode.clone(), uit_op.clone(), uit_value.clone());
+        let (wd_mode, wd_op, wd_value) = (wd_mode.clone(), wd_op.clone(), wd_value.clone());
+        let (ht_mode, ht_op, ht_value) = (ht_mode.clone(), ht_op.clone(), ht_value.clone());
+        let (ba_mode, ba_op, ba_value) = (ba_mode.clone(), ba_op.clone(), ba_value.clone());
+        let (be_mode, be_op, be_value) = (be_mode.clone(), be_op.clone(), be_value.clone());
+        let (bs_mode, bs_op, bs_value) = (bs_mode.clone(), bs_op.clone(), bs_value.clone());
+        let (twice_cor, any_ench, always_show, vaal_unique, vaal_mod) = (
+            twice_cor.clone(),
+            any_ench.clone(),
+            always_show.clone(),
+            vaal_unique.clone(),
+            vaal_mod.clone(),
+        );
         let (quality_mode, quality_op, quality, identified) = (
             quality_mode.clone(),
             quality_op.clone(),
@@ -773,6 +998,17 @@ pub fn panel(
                 }
                 _ => {}
             }
+            match cont.selected() {
+                1 => {
+                    let r = set_continue(&doc, line, true);
+                    attempt(&mut failed, &mut doc, r);
+                }
+                2 => {
+                    let r = set_continue(&doc, line, false);
+                    attempt(&mut failed, &mut doc, r);
+                }
+                _ => {}
+            }
             for (mode, entry, name) in [
                 (&bt_mode, &bt_entry, "BaseType"),
                 (&cls_mode, &cls_entry, "Class"),
@@ -798,8 +1034,19 @@ pub fn panel(
             }
             for (name, mode, condition, value) in [
                 ("ItemLevel", &il_mode, &il_op, &il_value),
+                ("DropLevel", &dl_mode, &dl_op, &dl_value),
+                ("Sockets", &sk_mode, &sk_op, &sk_value),
                 ("AreaLevel", &ar_mode, &ar_op, &ar_value),
                 ("Quality", &quality_mode, &quality_op, &quality),
+                ("GemLevel", &gl_mode, &gl_op, &gl_value),
+                ("StackSize", &ss_mode, &ss_op, &ss_value),
+                ("WaystoneTier", &wt_mode, &wt_op, &wt_value),
+                ("UnidentifiedItemTier", &uit_mode, &uit_op, &uit_value),
+                ("Width", &wd_mode, &wd_op, &wd_value),
+                ("Height", &ht_mode, &ht_op, &ht_value),
+                ("BaseArmour", &ba_mode, &ba_op, &ba_value),
+                ("BaseEvasion", &be_mode, &be_op, &be_value),
+                ("BaseEnergyShield", &bs_mode, &bs_op, &bs_value),
             ] {
                 match explicit(mode, ()) {
                     Edit::Apply(_) => {
@@ -850,6 +1097,11 @@ pub fn panel(
                 (&cor, "Corrupted"),
                 (&mir, "Mirrored"),
                 (&identified, "Identified"),
+                (&twice_cor, "TwiceCorrupted"),
+                (&any_ench, "AnyEnchantment"),
+                (&always_show, "AlwaysShow"),
+                (&vaal_unique, "IsVaalUnique"),
+                (&vaal_mod, "HasVaalUniqueMod"),
             ] {
                 match dd.selected() {
                     1 => {
@@ -888,6 +1140,7 @@ pub fn panel(
         let (list, source) = (list.downgrade(), source.clone());
         let reflect: Rc<dyn Fn()> = Rc::new(move || {
             vis.set_selected(0);
+            cont.set_selected(0);
             bt_mode.set_selected(0);
             bt_entry.set_text("");
             cls_mode.set_selected(0);
@@ -898,6 +1151,44 @@ pub fn panel(
             ar_mode.set_selected(0);
             ar_op.set_selected(0);
             ar_value.set_value(65.);
+            dl_mode.set_selected(0);
+            dl_op.set_selected(0);
+            dl_value.set_value(60.);
+            sk_mode.set_selected(0);
+            sk_op.set_selected(0);
+            sk_value.set_value(4.);
+            gl_mode.set_selected(0);
+            gl_op.set_selected(0);
+            gl_value.set_value(20.);
+            ss_mode.set_selected(0);
+            ss_op.set_selected(0);
+            ss_value.set_value(100.);
+            wt_mode.set_selected(0);
+            wt_op.set_selected(0);
+            wt_value.set_value(15.);
+            uit_mode.set_selected(0);
+            uit_op.set_selected(0);
+            uit_value.set_value(60.);
+            wd_mode.set_selected(0);
+            wd_op.set_selected(0);
+            wd_value.set_value(6.);
+            ht_mode.set_selected(0);
+            ht_op.set_selected(0);
+            ht_value.set_value(6.);
+            ba_mode.set_selected(0);
+            ba_op.set_selected(0);
+            ba_value.set_value(0.);
+            be_mode.set_selected(0);
+            be_op.set_selected(0);
+            be_value.set_value(0.);
+            bs_mode.set_selected(0);
+            bs_op.set_selected(0);
+            bs_value.set_value(0.);
+            twice_cor.set_selected(0);
+            any_ench.set_selected(0);
+            always_show.set_selected(0);
+            vaal_unique.set_selected(0);
+            vaal_mod.set_selected(0);
             quality_mode.set_selected(0);
             quality_op.set_selected(0);
             quality.set_value(20.);
@@ -921,6 +1212,7 @@ pub fn panel(
                 return;
             };
             vis.set_selected(if b.action == Action::Show { 1 } else { 2 });
+            cont.set_selected(if b.continues { 1 } else { 2 });
             let args_of = |d: &filters::Directive| -> Vec<String> {
                 d.args.iter().map(|t| t.text.clone()).collect()
             };
@@ -944,8 +1236,19 @@ pub fn panel(
             }
             for (name, mode, op_widget, value, minimum) in [
                 ("ItemLevel", &il_mode, &il_op, &il_value, 1),
+                ("DropLevel", &dl_mode, &dl_op, &dl_value, 1),
+                ("Sockets", &sk_mode, &sk_op, &sk_value, 0),
                 ("AreaLevel", &ar_mode, &ar_op, &ar_value, 1),
                 ("Quality", &quality_mode, &quality_op, &quality, 0),
+                ("GemLevel", &gl_mode, &gl_op, &gl_value, 1),
+                ("StackSize", &ss_mode, &ss_op, &ss_value, 0),
+                ("WaystoneTier", &wt_mode, &wt_op, &wt_value, 1),
+                ("UnidentifiedItemTier", &uit_mode, &uit_op, &uit_value, 1),
+                ("Width", &wd_mode, &wd_op, &wd_value, 1),
+                ("Height", &ht_mode, &ht_op, &ht_value, 1),
+                ("BaseArmour", &ba_mode, &ba_op, &ba_value, 0),
+                ("BaseEvasion", &be_mode, &be_op, &be_value, 0),
+                ("BaseEnergyShield", &bs_mode, &bs_op, &bs_value, 0),
             ] {
                 let Some(d) = b.directives.iter().find(|x| x.name == name) else {
                     continue;
@@ -989,6 +1292,11 @@ pub fn panel(
                 ("Corrupted", &cor),
                 ("Mirrored", &mir),
                 ("Identified", &identified),
+                ("TwiceCorrupted", &twice_cor),
+                ("AnyEnchantment", &any_ench),
+                ("AlwaysShow", &always_show),
+                ("IsVaalUnique", &vaal_unique),
+                ("HasVaalUniqueMod", &vaal_mod),
             ] {
                 let Some(d) = b.directives.iter().find(|x| x.name == d_name) else {
                     continue;
@@ -1013,6 +1321,7 @@ pub fn panel(
         .max_length(160)
         .build();
     base.update_property(&[gtk::accessible::Property::Label("Exact item base name")]);
+    base.set_widget_name("filter-preview-base");
     checks.append(&base);
     let group = gtk::Box::new(gtk::Orientation::Horizontal, 7);
     let min = gtk::CheckButton::with_label("Set minimum item level on new rule");
@@ -1030,12 +1339,16 @@ pub fn panel(
     rarity.set_selected(1);
     let lv = spin(1., 100., 60.);
     lv.update_property(&[gtk::accessible::Property::Label("Preview item level")]);
+    let area = spin(1., 100., 65.);
+    area.set_widget_name("filter-preview-arealevel");
+    area.update_property(&[gtk::accessible::Property::Label("Preview area level")]);
     let corrupt = gtk::CheckButton::with_label("Corrupted");
     let mirror = gtk::CheckButton::with_label("Mirrored");
     let identify = gtk::CheckButton::with_label("Identified");
     for w in [
         rarity.upcast_ref::<gtk::Widget>(),
         lv.upcast_ref(),
+        area.upcast_ref(),
         corrupt.upcast_ref(),
         mirror.upcast_ref(),
         identify.upcast_ref(),
@@ -1072,9 +1385,11 @@ pub fn panel(
             let name=base.text();
             if !names.contains(name.trim()){status.set_text("Enter a verified exact base name first.");return;}
             lv.update();
+            area.update();
             let rarity=[Rarity::Normal,Rarity::Magic,Rarity::Rare,Rarity::Unique].get(rarity.selected() as usize).copied();
             let d=Document::parse(&source());
             let item=Item{name:name.trim(),rarity,item_level:Some(lv.value_as_int() as u16),
+                area_level:Some(area.value_as_int() as u16),
                 corrupted:Some(corrupt.is_active()),mirrored:Some(mirror.is_active()),identified:Some(identify.is_active()),..Default::default()};
             match preview(&d,&item){
                 Decision::Matched{line,action}=>status.set_text(&format!("{} from rule at line {line}. Effective styles still need in-game verification.",action_title(action))),
