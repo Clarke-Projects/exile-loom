@@ -1748,3 +1748,5 @@ pub mod source_skills;
 pub mod source_items;
 
 pub mod source_snapshot;
+
+pub mod source_tree;

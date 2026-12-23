@@ -125,6 +125,7 @@ pub struct StagedSource {
     /// not proof of a complete catalog or calculation engine migration.
     pub normalized_gems: Option<usize>,
     pub normalized_items: Option<usize>,
+    pub normalized_nodes: Option<usize>,
 }
 
 /// User-triggered Pull acquires the exact package independently of installed
@@ -178,6 +179,7 @@ pub fn discover_and_stage() -> Result<StagedSource, String> {
         verified_tables: verified.tables.len(),
         normalized_gems: None,
         normalized_items: None,
+        normalized_nodes: None,
     })
 }
 

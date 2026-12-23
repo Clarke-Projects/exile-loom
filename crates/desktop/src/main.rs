@@ -2390,11 +2390,25 @@ mod session_tests {
         assert_eq!(receipt["identity"]["version"], version);
         assert_eq!(receipt["identity"]["activation_ready"], false);
         assert_eq!(receipt["module_hashes"].as_object().unwrap().len(), 10);
+        let graph: serde_json::Value = serde_json::from_slice(
+            &std::fs::read(dir.parent().unwrap().join("normalized-passive-source.json")).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(graph["version"], version);
+        assert_eq!(graph["graph"]["class_override_table_present"], false);
         assert!(!data.join("demon-magus/active-game-data").exists());
         if version == "1.0.1.1" {
             assert_eq!(receipt["identity"]["gem_rows"], 1494);
             assert_eq!(receipt["identity"]["item_rows"], 23330);
             assert_eq!(receipt["identity"]["base_pool_links"], 2143);
+            assert_eq!(graph["graph"]["nodes"].as_object().unwrap().len(), 5631);
+            assert_eq!(
+                graph["graph"]["ascendancy_overrides"]
+                    .as_object()
+                    .unwrap()
+                    .len(),
+                13
+            );
             assert!(!button("Apply").is_sensitive());
         }
         win.close();

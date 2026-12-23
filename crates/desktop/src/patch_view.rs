@@ -941,7 +941,7 @@ impl PatchUpdate {
                         t.buffer().set_text(&report_text);
                         let count = report.notes.len();
                         let client_source = report.client_source.as_ref().map(|source| match source {
-                            Ok(staged) => format!(" GGG live client {}: verified source archive staged ({} bytes, {} individually verified files, {} normalization tables; {} exact gem rows and {} item/modifier rows staged in native SQLite modules). Catalog and calculation migration must complete before applying that version.", staged.release.version, staged.release.bytes, staged.verified_members, staged.verified_tables, staged.normalized_gems.map_or_else(||"not yet".into(),|n|n.to_string()), staged.normalized_items.map_or_else(||"not yet".into(),|n|n.to_string())),
+                            Ok(staged) => format!(" GGG live client {}: verified source archive staged ({} bytes, {} individually verified files, {} normalization tables; {} exact gem rows and {} item/modifier rows staged in native SQLite modules; {} physical passives normalized). Catalog and calculation migration must complete before applying that version.", staged.release.version, staged.release.bytes, staged.verified_members, staged.verified_tables, staged.normalized_gems.map_or_else(||"not yet".into(),|n|n.to_string()), staged.normalized_items.map_or_else(||"not yet".into(),|n|n.to_string()), staged.normalized_nodes.map_or_else(||"not yet".into(),|n|n.to_string())),
                             Err(err) => format!(" Versioned game-data source unavailable: {err}"),
                         });
                         let verified_current=report.verified_current();
@@ -1127,6 +1127,17 @@ pub fn page(
                         )
                         .map_err(|e| e.to_string())?;
                         source.normalized_items = Some(items.rows.len());
+                        let graph = catalog::source_tree::normalize(
+                            table("passive_skill_trees/Default.min.json")?,
+                            table("characters.min.json")?,
+                            table("ascendancies.min.json")?,
+                        )?;
+                        source.normalized_nodes = Some(catalog::source_tree::stage(
+                            &dir.join("normalized-passive-source.json"),
+                            &source.release.version,
+                            &source.release.sha256,
+                            &graph,
+                        )?);
                         Ok(source)
                     },
                 ));
