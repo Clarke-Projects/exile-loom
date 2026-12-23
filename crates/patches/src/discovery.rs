@@ -860,6 +860,17 @@ fn fetch(url: &str) -> Result<Vec<u8>, Error> {
 
 /// Request only URLs constructed by a source adapter from verified typed IDs.
 pub(crate) fn fetch_fixed(url: &str, content_type: &str) -> Result<Vec<u8>, Error> {
+    fetch_fixed_bounded(url, content_type, MAX_HTML_BYTES)
+}
+
+pub(crate) fn fetch_fixed_bounded(
+    url: &str,
+    content_type: &str,
+    max_bytes: usize,
+) -> Result<Vec<u8>, Error> {
+    if max_bytes == 0 || max_bytes > 32 * 1024 * 1024 {
+        return Err(Error::TooLarge);
+    }
     let mut process = Command::new("/usr/bin/curl")
         .env_clear()
         .args([
@@ -882,7 +893,7 @@ pub(crate) fn fetch_fixed(url: &str, content_type: &str) -> Result<Vec<u8>, Erro
             "--max-time",
             "12",
             "--max-filesize",
-            "2097152",
+            &max_bytes.to_string(),
             "--write-out",
             "\n%{http_code}\t%{content_type}",
             "--url",
@@ -898,9 +909,9 @@ pub(crate) fn fetch_fixed(url: &str, content_type: &str) -> Result<Vec<u8>, Erro
         .stdout
         .take()
         .ok_or(Error::Transport)?
-        .take((MAX_HTML_BYTES + 257) as u64)
+        .take((max_bytes + 257) as u64)
         .read_to_end(&mut out);
-    if read.is_err() || out.len() > MAX_HTML_BYTES + 256 {
+    if read.is_err() || out.len() > max_bytes + 256 {
         let _ = process.kill();
         let _ = process.wait();
         return Err(Error::TooLarge);
@@ -921,7 +932,7 @@ pub(crate) fn fetch_fixed(url: &str, content_type: &str) -> Result<Vec<u8>, Erro
         return Err(Error::Transport);
     }
     out.truncate(end);
-    if out.len() > MAX_HTML_BYTES {
+    if out.len() > max_bytes {
         return Err(Error::TooLarge);
     }
     Ok(out)

@@ -2410,6 +2410,18 @@ mod session_tests {
                     .len(),
                 13
             );
+            let official: serde_json::Value = serde_json::from_slice(
+                &std::fs::read(
+                    dir.parent()
+                        .unwrap()
+                        .join("official-native-tree/receipt.json"),
+                )
+                .unwrap(),
+            )
+            .unwrap();
+            assert_eq!(official["identity"]["official_nodes"], 5630);
+            assert_eq!(official["identity"]["override_effects"], 337);
+            assert_eq!(official["identity"]["class_pairs"], 223);
             assert!(!button("Apply").is_sensitive());
         }
         win.close();

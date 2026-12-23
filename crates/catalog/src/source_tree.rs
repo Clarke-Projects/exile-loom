@@ -228,6 +228,254 @@ pub fn stage(
     Ok(count)
 }
 
+/// The official planner export supplies the authoritative class effects
+/// and display geometry, while the verified game-source graph independently
+/// checks its physical identities and all edges. The export can deliberately
+/// omit unreleased client nodes; record those exclusions, never synthesize
+/// them or create allocation paths to them.
+pub fn reconcile_official(official: &Value, source: &Value) -> Result<Value, String> {
+    let nodes = official["nodes"]
+        .as_object()
+        .ok_or("Missing official nodes.")?;
+    let raw = source["nodes"]
+        .as_object()
+        .ok_or("Missing client graph nodes.")?;
+    let effects = official["skillOverrides"]
+        .as_object()
+        .ok_or("Missing official class effects.")?;
+    let classes = official["classes"]
+        .as_array()
+        .ok_or("Missing official classes.")?;
+    let source_classes = source["characters"]
+        .as_array()
+        .ok_or("Missing source classes.")?;
+    let mut name_set = BTreeSet::new();
+    let mut class_pairs = 0;
+    let mut alternate_pairs = 0;
+    let mut audit_exclusions = vec![];
+    let mut official_edges = BTreeSet::new();
+    for (id, node) in nodes {
+        if id != "root" {
+            let hash = id
+                .parse::<u64>()
+                .map_err(|_| "Invalid official node hash.")?;
+            let physical = raw
+                .get(id)
+                .ok_or("Official node does not exist in exact client graph.")?;
+            if node["skill"].as_u64() != Some(hash)
+                || node
+                    .get("id")
+                    .filter(|v| !v.is_null())
+                    .is_some_and(|v| v != &physical["definition"]["id"])
+            {
+                return Err(format!(
+                    "Official and client passive identities disagree at {id}."
+                ));
+            }
+        }
+        for kind in ["in", "out"] {
+            for dest in node[kind].as_array().ok_or("Missing official edge list.")? {
+                let dest = dest.as_str().ok_or("Invalid official edge destination.")?;
+                if !nodes.contains_key(dest) {
+                    return Err("Dangling official edge.".into());
+                }
+                if id != "root" && dest != "root" && id != dest {
+                    let a = id.as_str().min(dest);
+                    let b = id.as_str().max(dest);
+                    official_edges.insert((a.to_owned(), b.to_owned()));
+                }
+            }
+        }
+    }
+    let raw_edges = source["edges"]
+        .as_array()
+        .ok_or("Missing exact client graph edges.")?
+        .iter()
+        .map(|edge| {
+            let a = edge[0].as_u64().ok_or("Invalid source edge.")?.to_string();
+            let b = edge[1].as_u64().ok_or("Invalid source edge.")?.to_string();
+            Ok(if a <= b { (a, b) } else { (b, a) })
+        })
+        .collect::<Result<BTreeSet<_>, String>>()?;
+    let common_edges = raw_edges
+        .iter()
+        .filter(|(a, b)| nodes.contains_key(a) && nodes.contains_key(b))
+        .cloned()
+        .collect::<BTreeSet<_>>();
+    if common_edges != official_edges {
+        return Err("Official planner and exact client graph topology disagree.".into());
+    }
+    let roots = source["roots"]
+        .as_array()
+        .ok_or("Missing source roots.")?
+        .iter()
+        .map(|v| {
+            v.as_u64()
+                .map(|n| n.to_string())
+                .ok_or("Invalid source root.")
+        })
+        .collect::<Result<BTreeSet<_>, _>>()?;
+    let official_roots = nodes
+        .get("root")
+        .and_then(|n| n["out"].as_array())
+        .ok_or("Missing official root.")?
+        .iter()
+        .map(|v| v.as_str().map(str::to_owned).ok_or("Invalid planner root."))
+        .collect::<Result<BTreeSet<_>, _>>()?;
+    if roots != official_roots {
+        return Err("Official and client class roots differ.".into());
+    }
+    for c in classes {
+        let name = c["name"].as_str().ok_or("Missing class identity.")?;
+        if !name_set.insert(name) || !source_classes.iter().any(|r| r["name"] == name) {
+            return Err("Unknown or duplicate official class.".into());
+        }
+        for (physical, effect) in crate::override_pairs(c).map_err(|e| e.to_string())? {
+            class_pairs += 1;
+            if !effects.contains_key(&effect) {
+                return Err("Missing official class effect.".into());
+            }
+            if !nodes.contains_key(&physical) {
+                if raw.contains_key(&physical)
+                    || !crate::AUDITED_OVERRIDE_EXCLUSIONS
+                        .iter()
+                        .any(|(c, p, e)| *c == name && *p == physical && *e == effect)
+                {
+                    return Err("Unexpected absent official class override node.".into());
+                }
+                audit_exclusions.push(json!({"class":name,"node":physical,"effect":effect}));
+                continue;
+            }
+            if nodes[&physical].get("ascendancyId").is_some() {
+                return Err("Class override incorrectly targets an ascendancy.".into());
+            }
+        }
+        for panel in c["ascendancies"]
+            .as_array()
+            .ok_or("Missing ascendancy list.")?
+        {
+            let id = panel["id"].as_str().ok_or("Missing ascendancy identity.")?;
+            for (physical, effect) in crate::override_pairs(panel).map_err(|e| e.to_string())? {
+                alternate_pairs += 1;
+                let physical_node = nodes
+                    .get(&physical)
+                    .ok_or("Missing official alternate ascendancy physical node.")?;
+                if !effects.contains_key(&effect) {
+                    return Err("Missing alternate ascendancy effect.".into());
+                }
+                let client = source["ascendancy_overrides"]
+                    .get(format!("{id}:{physical}"))
+                    .ok_or("Missing exact source alternate ascendancy mapping.")?;
+                if client["to_passive"]["hash"]
+                    .as_u64()
+                    .map(|n| n.to_string())
+                    .as_deref()
+                    != Some(effect.as_str())
+                    || physical_node["ascendancyId"]
+                        != source["ascendancies"][id]["overrides_ascendancy"]
+                {
+                    return Err("Official and source alternative ascendancy differ.".into());
+                }
+            }
+        }
+    }
+    if name_set.len() != source_classes.len()
+        || alternate_pairs
+            != source["ascendancy_overrides"]
+                .as_object()
+                .ok_or("Invalid alternate source mapping.")?
+                .len()
+    {
+        return Err("Official tree class/alternate mapping inventory differs.".into());
+    }
+    let omitted = raw
+        .keys()
+        .filter(|id| !nodes.contains_key(*id))
+        .cloned()
+        .collect::<Vec<_>>();
+    Ok(
+        json!({"official_nodes":nodes.len(),"common_edges":official_edges.len(),"classes":classes.len(),
+        "class_pairs":class_pairs,"alternate_pairs":alternate_pairs,"override_effects":effects.len(),
+        "audited_absent_pairs":audit_exclusions,"client_only_excluded_nodes":omitted,
+        "class_override_table_present":true}),
+    )
+}
+
+fn official_tree_fingerprint(path: &std::path::Path) -> crate::Result<String> {
+    use sha2::{Digest, Sha256};
+    let db = crate::read_only(path)?;
+    if db.query_row("PRAGMA quick_check", [], |r| r.get::<_, String>(0))? != "ok" {
+        return Err("Official tree SQLite integrity check failed.".into());
+    }
+    let mut h = Sha256::new();
+    for (key, query) in [
+        (
+            "nodes",
+            "SELECT id,name,x,y,kind,ascendancy,raw FROM nodes ORDER BY id COLLATE BINARY",
+        ),
+        (
+            "edges",
+            "SELECT a,b FROM edges ORDER BY a COLLATE BINARY,b COLLATE BINARY",
+        ),
+        (
+            "groups",
+            "SELECT id,raw FROM groups ORDER BY id COLLATE BINARY",
+        ),
+        (
+            "class_index",
+            "SELECT name,raw FROM class_index ORDER BY name COLLATE BINARY",
+        ),
+        (
+            "skill_overrides",
+            "SELECT id,raw FROM skill_overrides ORDER BY id COLLATE BINARY",
+        ),
+    ] {
+        crate::semantic::table(&db, &mut h, key, query)?;
+    }
+    Ok(format!("{:x}", h.finalize()))
+}
+
+pub fn stage_official(
+    target: &std::path::Path,
+    official: &Value,
+    graph: &Value,
+    official_sha: &str,
+) -> crate::Result<Value> {
+    let identity = reconcile_official(official, graph)?;
+    if official_sha.len() != 64 || !official_sha.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err("Missing exact official tree source SHA.".into());
+    }
+    let parent = target
+        .parent()
+        .ok_or("Missing official tree staging parent.")?;
+    let temp = parent.join(format!(".official-native-tree-{}", std::process::id()));
+    std::fs::create_dir(&temp)?;
+    let result = (|| -> crate::Result<Value> {
+        crate::write_tree(&temp, official)?;
+        let fingerprint = official_tree_fingerprint(&temp.join("tree-graph.sqlite"))?;
+        let receipt = json!({"identity":identity,"official_sha256":official_sha,"semantic_sha256":fingerprint});
+        if target.exists() {
+            if official_tree_fingerprint(&target.join("tree-graph.sqlite"))? != fingerprint
+                || serde_json::from_slice::<Value>(&std::fs::read(target.join("receipt.json"))?)?
+                    != receipt
+            {
+                return Err("Existing native official tree differs from rederived source.".into());
+            }
+        } else {
+            std::fs::write(
+                temp.join("receipt.json"),
+                serde_json::to_vec_pretty(&receipt)?,
+            )?;
+            std::fs::rename(&temp, target)?;
+        }
+        Ok(receipt)
+    })();
+    if temp.exists() {
+        let _ = std::fs::remove_dir_all(&temp);
+    }
+    result
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -272,5 +520,36 @@ mod tests {
         assert_eq!(graph["groups"].as_array().unwrap().len(), 2054);
         assert_eq!(graph["characters"].as_array().unwrap().len(), 12);
         assert_eq!(graph["ascendancy_overrides"].as_object().unwrap().len(), 13);
+    }
+    #[test]
+    #[ignore = "requires verified official and exact client tree fixtures"]
+    fn actual_official_and_client_graphs_match() {
+        let dir = std::path::PathBuf::from(std::env::var_os("EXILE_VERIFIED_SOURCE_TREE").unwrap());
+        let read = |file: &str| {
+            serde_json::from_slice::<Value>(&std::fs::read(dir.join(file)).unwrap()).unwrap()
+        };
+        let graph = normalize(
+            &read("tree-normalizer-inputs/Default.min.json"),
+            &read("tree-normalizer-inputs/characters.min.json"),
+            &read("tree-normalizer-inputs/ascendancies.min.json"),
+        )
+        .unwrap();
+        let official = read("ggg-official-tree-1.0.1/data.json");
+        let d = reconcile_official(&official, &graph).unwrap();
+        println!("Official/source tree identity: {d}");
+        assert_eq!(d["common_edges"], 6630);
+        assert_eq!(d["class_pairs"], 223);
+        assert_eq!(d["alternate_pairs"], 13);
+        assert_eq!(d["override_effects"], 337);
+        assert_eq!(d["class_override_table_present"], true);
+        let temp = std::env::temp_dir().join(format!("eloom-official-tree-{}", std::process::id()));
+        std::fs::create_dir(&temp).unwrap();
+        let target = temp.join("graph");
+        let receipt = stage_official(&target, &official, &graph, &"a".repeat(64)).unwrap();
+        assert_eq!(
+            stage_official(&target, &official, &graph, &"a".repeat(64)).unwrap(),
+            receipt
+        );
+        std::fs::remove_dir_all(temp).unwrap();
     }
 }

@@ -126,6 +126,8 @@ pub struct StagedSource {
     pub normalized_gems: Option<usize>,
     pub normalized_items: Option<usize>,
     pub normalized_nodes: Option<usize>,
+    pub official_tree_nodes: Option<usize>,
+    pub official_tree_error: Option<String>,
 }
 
 /// User-triggered Pull acquires the exact package independently of installed
@@ -180,6 +182,8 @@ pub fn discover_and_stage() -> Result<StagedSource, String> {
         normalized_gems: None,
         normalized_items: None,
         normalized_nodes: None,
+        official_tree_nodes: None,
+        official_tree_error: None,
     })
 }
 
