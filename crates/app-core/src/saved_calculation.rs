@@ -1372,6 +1372,83 @@ mod tests {
     }
 
     #[test]
+    fn time_lost_small_scaling_changes_base_and_each_added_modifier_in_both_sets() {
+        let release = catalog::default_release();
+        let tree = catalog::tree_for(&release, "Witch", None).unwrap();
+        let graph = RouteGraph::new(&tree, "Witch").unwrap();
+        let weapon_graph = WeaponGraph::new(&tree, "Witch").unwrap();
+        let saved = RouteState::default();
+        let mut w = Workspace::default();
+        w.weapon_scope = Some(serde_json::json!({
+            "schema":1,"class":"Witch","sharedPool":15,"perSetCap":1,
+            "shared":["44871","56216","9485","60685","1826","39037","57710","40783","15358","10320","14548","3443","55180","28544"],
+            "set1":["63545"],"set2":["41905"],
+        }));
+        let calculate = |w: &Workspace| {
+            evaluate_workspace(WorkspaceInput {
+                workspace: w,
+                release: &release,
+                tree: &tree,
+                route_graph: &graph,
+                weapon_graph: Some(&weapon_graph),
+                jewel_context: None,
+                saved_route: &saved,
+                base_attributes: [7, 7, 15],
+                campaign: Totals::default(),
+            })
+            .unwrap()
+            .0
+        };
+        for (set, small, base_count) in [(1, 5, 2), (2, 4, 1)] {
+            w.weapon_view = set;
+            w.jewels = None;
+            let baseline = calculate(&w).minion_damage_increased;
+            for (large, effect, expected_factor, base, added) in [
+                (false, true, 120, 12, 2),
+                (true, false, 75, 7, 1),
+                (true, true, 95, 9, 1),
+            ] {
+                let mut mods = vec![serde_json::json!({"id":"JewelRadiusMinionDamage","roll":2})];
+                if large {
+                    mods.push(serde_json::json!({"id":"JewelRadiusLargeSize","roll":300}));
+                }
+                if effect {
+                    mods.push(serde_json::json!({"id":"JewelRadiusSmallNodeEffect","roll":20}));
+                }
+                w.jewels = Some(serde_json::json!({"schema":1,"catalog":catalog::DATASET,
+                    "socketed":{"28544":{"id":"Metadata/Items/Jewels/JewelRadiusInt","rarity":"Rare","mods":mods}}}));
+                let active = active_passives(&w, &saved, Some(&weapon_graph)).unwrap();
+                let projection =
+                    effective_passives(&w, &release, &tree, Some(&weapon_graph), &active, None)
+                        .unwrap();
+                for row in projection
+                    .nodes
+                    .iter()
+                    .filter(|n| n.id == "3443" || n.id == "63545")
+                {
+                    assert_eq!(
+                        row.stats,
+                        [format!("Minions deal {base}% increased Damage")],
+                        "{expected_factor}% set {set}"
+                    );
+                }
+                assert_eq!(projection.jewels.len(), small as usize);
+                assert!(
+                    projection
+                        .jewels
+                        .iter()
+                        .all(|j| j.source.stats
+                            == [format!("Minions deal {added}% increased Damage")])
+                );
+                assert_eq!(
+                    calculate(&w).minion_damage_increased - baseline,
+                    (base - 10) * base_count + added * small
+                );
+            }
+        }
+    }
+
+    #[test]
     fn refuses_snapshot_substitution_missing_ids_and_wrong_release() {
         let store = Store::memory().unwrap();
         let data = catalog::default_release();

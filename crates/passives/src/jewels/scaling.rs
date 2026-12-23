@@ -112,6 +112,21 @@ pub fn scale_lines(
 mod tests {
     use super::*;
     #[test]
+    fn class_override_is_checked_before_effect_scaling() {
+        let witch = ["Minions deal 10% increased Damage".to_string()];
+        let sorceress = ["10% increased Elemental Damage".to_string()];
+        assert_eq!(
+            scale_lines("Witch", "10192", &witch, 120).unwrap(),
+            ["Minions deal 12% increased Damage"]
+        );
+        assert_eq!(
+            scale_lines("Sorceress", "10192", &sorceress, 120).unwrap(),
+            ["12% increased Elemental Damage"]
+        );
+        assert!(scale_lines("Witch", "10192", &sorceress, 120).is_err());
+    }
+
+    #[test]
     fn exact_minion_effect_and_changed_text_refusal() {
         let lines = ["Minions deal 10% increased Damage".to_string()];
         assert_eq!(
