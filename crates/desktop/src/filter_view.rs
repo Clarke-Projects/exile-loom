@@ -1364,6 +1364,104 @@ mod tests {
 
     #[test]
     #[ignore = "requires a local GTK display"]
+    fn native_loot_filter_retention_tier_conditions_apply_and_reflect() {
+        gtk::init().unwrap();
+        fn widgets(w: &gtk::Widget) -> Vec<gtk::Widget> {
+            let mut out = vec![w.clone()];
+            let mut child = w.first_child();
+            while let Some(c) = child {
+                out.extend(widgets(&c));
+                child = c.next_sibling();
+            }
+            out
+        }
+        fn named(all: &[gtk::Widget], name: &str) -> gtk::Widget {
+            all.iter()
+                .find(|w| w.widget_name() == name)
+                .unwrap_or_else(|| panic!("missing widget {name}"))
+                .clone()
+        }
+        fn button(all: &[gtk::Widget], label: &str) -> gtk::Button {
+            all.iter()
+                .filter_map(|w| w.downcast_ref::<gtk::Button>())
+                .find(|b| b.label().as_deref() == Some(label))
+                .unwrap_or_else(|| panic!("missing button {label}"))
+                .clone()
+        }
+        let win = gtk::ApplicationWindow::builder()
+            .default_width(1076)
+            .default_height(766)
+            .build();
+        let view = page(
+            &win,
+            &catalog::default_release(),
+            Rc::new(RefCell::new(Value::Null)),
+        );
+        win.set_child(Some(&view));
+        win.present();
+        let all = widgets(view.upcast_ref());
+        let source = all
+            .iter()
+            .filter_map(|w| w.downcast_ref::<gtk::TextView>())
+            .next()
+            .unwrap()
+            .clone();
+        source
+            .buffer()
+            .set_text("Show\n    BaseType == \"Clasped Sceptre\"\nHide\n");
+        button(&all, "Rule tools").emit_clicked();
+        // A retention-tier numeric condition and a boolean condition together.
+        let gl_mode = named(&all, "filter-rule-gemlevel-mode")
+            .downcast::<gtk::DropDown>()
+            .unwrap();
+        gl_mode.set_selected(1); // Set
+        let gl_op = named(&all, "filter-rule-gemlevel-op")
+            .downcast::<gtk::DropDown>()
+            .unwrap();
+        gl_op.set_selected(0); // >=
+        let gl_value = named(&all, "filter-rule-gemlevel")
+            .downcast::<gtk::SpinButton>()
+            .unwrap();
+        gl_value.set_value(25.);
+        let vaal = named(&all, "filter-rule-isvaalunique")
+            .downcast::<gtk::DropDown>()
+            .unwrap();
+        vaal.set_selected(1); // True
+        button(&all, "Apply rule conditions").emit_clicked();
+        let text = buffer_text(&source);
+        let doc = filters::Document::parse(&text);
+        assert_eq!(doc.blocks().len(), 2);
+        assert!(text.contains("GemLevel >= 25"));
+        assert!(text.contains("IsVaalUnique True"));
+        assert!(text.contains("BaseType == \"Clasped Sceptre\""));
+        // Both reflect after the refresh.
+        let gl_mode = named(&all, "filter-rule-gemlevel-mode")
+            .downcast::<gtk::DropDown>()
+            .unwrap();
+        assert_eq!(gl_mode.selected(), 1);
+        let gl_value = named(&all, "filter-rule-gemlevel")
+            .downcast::<gtk::SpinButton>()
+            .unwrap();
+        assert_eq!(gl_value.value_as_int(), 25);
+        let vaal = named(&all, "filter-rule-isvaalunique")
+            .downcast::<gtk::DropDown>()
+            .unwrap();
+        assert_eq!(vaal.selected(), 1);
+        // Removing GemLevel leaves the boolean condition intact.
+        let gl_mode = named(&all, "filter-rule-gemlevel-mode")
+            .downcast::<gtk::DropDown>()
+            .unwrap();
+        gl_mode.set_selected(2); // Remove
+        button(&all, "Apply rule conditions").emit_clicked();
+        let text = buffer_text(&source);
+        assert!(!text.contains("GemLevel"));
+        assert!(text.contains("IsVaalUnique True"));
+        assert!(text.contains("BaseType == \"Clasped Sceptre\""));
+        win.close();
+    }
+
+    #[test]
+    #[ignore = "requires a local GTK display"]
     fn native_review_build_overlay_applies_only_after_review_and_can_remove_it() {
         gtk::init().unwrap();
         fn widgets(w: &gtk::Widget) -> Vec<gtk::Widget> {
