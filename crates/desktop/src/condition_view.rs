@@ -166,12 +166,12 @@ fn preview_text(
     }
     for r in v["chance_references"].as_array().into_iter().flatten() {
         let c = &r["reference_no_mitigation"];
-        if let (Some(n), Some(z)) = (c["normal_percent"].as_f64(), c["critical_percent"].as_f64()) {
-            if n > 0. || z > 0. {
-                lines.push(format!(
-                    "Shock chance (unmitigated reference): {n:.2}% normal / {z:.2}% critical"
-                ));
-            }
+        if let (Some(n), Some(z)) = (c["normal_percent"].as_f64(), c["critical_percent"].as_f64())
+            && (n > 0. || z > 0.)
+        {
+            lines.push(format!(
+                "Shock chance (unmitigated reference): {n:.2}% normal / {z:.2}% critical"
+            ));
         }
         if r["condition"] == "chill" {
             lines.push(format!(
@@ -181,12 +181,12 @@ fn preview_text(
             ));
         }
         let f = &r["reference_zero_prior_flammability"];
-        if let (Some(n), Some(z)) = (f["normal_added"].as_f64(), f["critical_added"].as_f64()) {
-            if n > 0. || z > 0. {
-                lines.push(format!(
-                    "Flammability added: {n:.2}% normal / {z:.2}% critical (no prior stacks)"
-                ));
-            }
+        if let (Some(n), Some(z)) = (f["normal_added"].as_f64(), f["critical_added"].as_f64())
+            && (n > 0. || z > 0.)
+        {
+            lines.push(format!(
+                "Flammability added: {n:.2}% normal / {z:.2}% critical (no prior stacks)"
+            ));
         }
     }
     if !facts.is_empty() {
