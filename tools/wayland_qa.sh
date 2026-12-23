@@ -84,6 +84,8 @@ env GDK_DISABLE=vulkan cargo test --locked --offline -p desktop native_hound_gra
 grep -q "1 passed" "$1/hound-grant.log" || exit 17
 env GDK_DISABLE=vulkan cargo test --locked --offline -p desktop native_item_grant_rank_shared_without_ordinary_slot -- --ignored > "$1/item-grant-editor.log" 2>&1 || exit 30
 grep -q "1 passed" "$1/item-grant-editor.log" || exit 30
+env GDK_DISABLE=vulkan cargo test --locked --offline -p desktop native_tree_jewel_editor_saves_exact_unique_rolls_and_removes_them -- --ignored > "$1/ordinary-jewel-editor.log" 2>&1 || exit 33
+grep -q "1 passed" "$1/ordinary-jewel-editor.log" || exit 33
 env GDK_DISABLE=vulkan cargo test --locked --offline -p desktop native_pinned_gain_node_shows_chaos_on_both_shared_skill_boards -- --ignored > "$1/gain-matrix.log" 2>&1 || exit 18
 grep -q "1 passed" "$1/gain-matrix.log" || exit 18
 env GDK_DISABLE=vulkan cargo test --locked --offline -p desktop native_pinned_gain_condition_toggle_recomputes_and_restores -- --ignored > "$1/pinned-gain.log" 2>&1 || exit 19
