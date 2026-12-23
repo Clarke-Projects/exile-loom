@@ -350,7 +350,7 @@ pub fn state(store: &Store, release: &Path, args: &Map<String, Value>) -> Result
                 let p=proof.ok_or("Allocate the exact class grant first.")?;
                 let socket=lookup_pin(args,"socket")?;
                 if socket>=loadout::MAX_LINKS_PER_GROUP{return Err("Invalid support position.".into())}
-                let list=catalog::search_gems(release,catalog::Module::Supports,&q).map_err(|e|e.to_string())?;
+                let list=catalog::search_gems(release,catalog::Module::Supports,q).map_err(|e|e.to_string())?;
                 s.page(list.into_iter().filter(|x|draft.clone().set_hound_support(p,socket,Some(&x.id),&cat).is_ok()).map(|x|json!({"id":x.id,"name":x.name})).collect())
             }
         }
