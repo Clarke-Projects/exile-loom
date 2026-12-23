@@ -462,7 +462,7 @@ pub(super) fn mount(
             let model=controls.include_build.is_active().then(||active.borrow().clone());
             let scope=if model.is_some(){match controls.scope(){Ok(s)=>Some(s),Err(e)=>{status.set_text(&e);return;}}}else{None};
             let target=match (model.as_ref(),scope){
-                (Some(model),Some(scope))=> match model["_filter_planned_sets"].as_array().ok_or_else(||"No exact planned equipment sets available".to_owned()).and_then(|sets|app_core::filter_generator::planned_scope_model_with_proof(sets,scope,model["_filter_reviewed_snapshot"]==true).map_err(|e|e.to_string())){Ok(t)=>Some(t),Err(e)=>{status.set_text(&e);return;}},
+                (Some(model),Some(scope))=> match model["_filter_planned_sets"].as_array().ok_or_else(||"No exact planned equipment sets available".to_owned()).and_then(|sets|app_core::filter_generator::planned_scope_model_with_proof(sets,scope,model["_filter_reviewed_snapshot"]==true,model["_filter_checked_crafts"]==true).map_err(|e|e.to_string())){Ok(t)=>Some(t),Err(e)=>{status.set_text(&e);return;}},
                 _=>None,
             };
             let before=source();

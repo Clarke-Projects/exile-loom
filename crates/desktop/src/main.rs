@@ -1117,6 +1117,8 @@ fn render_window(
                         filter_model["_filter_build_id"] = serde_json::json!(chosen.id);
                         filter_model["_filter_reviewed_snapshot"] =
                             serde_json::json!(!chosen.is_reference());
+                        filter_model["_filter_checked_crafts"] =
+                            serde_json::json!(!chosen.is_reference());
                     }
                     *filter_active.borrow_mut() = filter_model;
                     context.set_text(&format!(

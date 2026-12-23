@@ -270,12 +270,13 @@ pub fn planned_scope_model(
     sets: &[serde_json::Value],
     scope: PlannedScope,
 ) -> Result<serde_json::Value> {
-    planned_scope_model_with_proof(sets, scope, false)
+    planned_scope_model_with_proof(sets, scope, false, false)
 }
 pub fn planned_scope_model_with_proof(
     sets: &[serde_json::Value],
     scope: PlannedScope,
     reviewed_snapshot: bool,
+    checked_crafts: bool,
 ) -> Result<serde_json::Value> {
     use serde_json::{Value, json};
     let mut items: Vec<Value> = Vec::new();
@@ -303,7 +304,13 @@ pub fn planned_scope_model_with_proof(
             } else {
                 Vec::new()
             };
-            let projected = json!({"slot":slot,"id":row["id"],"rarity":row["rarity"],"ilvl":row["ilvl"],"weapon_set":label,"reviewed_mod_ids":builtin,"craft_exact":row["craft_exact"],"craft_stats":row["craft_stats"]});
+            let craft_exact = checked_crafts && row["craft_exact"] == true;
+            let craft_stats = if craft_exact {
+                row["craft_stats"].clone()
+            } else {
+                Value::Null
+            };
+            let projected = json!({"slot":slot,"id":row["id"],"rarity":row["rarity"],"ilvl":row["ilvl"],"weapon_set":label,"reviewed_mod_ids":builtin,"craft_exact":craft_exact,"craft_stats":craft_stats});
             if row["id"].is_string()
                 && row["rarity"].is_string()
                 && let Some(existing) = items.iter_mut().find(|r| {
@@ -656,7 +663,7 @@ mod tests {
         let release = catalog::default_release();
         let view = build_catalog_view(&release).unwrap();
         let sets = builds::reference_equipment::planned_sets(&calc::planned());
-        let model = planned_scope_model_with_proof(&sets, PlannedScope::Both, true).unwrap();
+        let model = planned_scope_model_with_proof(&sets, PlannedScope::Both, true, true).unwrap();
         let targets = planned_build_targets(&release, &model, &view).unwrap();
         assert!(
             targets
@@ -682,6 +689,27 @@ mod tests {
         assert!(no_proof.protection.identified_targets.is_empty());
         let craft = serde_json::json!({"items":[{"slot":"off","id":"Metadata/Items/Weapons/OneHandWeapons/Sceptres/FourSceptre8","rarity":"Rare","ilvl":84,"craft_exact":true,"craft_stats":[["local_spirit_+%",38,"mod:LocalIncreasedSpiritAndMana7"],["base_maximum_mana",45,"mod:LocalIncreasedSpiritAndMana7"]]}]});
         let result = planned_build_targets(&release, &craft, &view).unwrap();
+        let external = [
+            builds::reference_equipment::planned(&craft),
+            serde_json::json!({}),
+        ];
+        let stripped =
+            planned_scope_model_with_proof(&external, PlannedScope::I, false, false).unwrap();
+        assert!(
+            planned_build_targets(&release, &stripped, &view)
+                .unwrap()
+                .identified
+                .is_empty()
+        );
+        let checked =
+            planned_scope_model_with_proof(&external, PlannedScope::I, false, true).unwrap();
+        assert_eq!(
+            planned_build_targets(&release, &checked, &view)
+                .unwrap()
+                .identified,
+            result.identified
+        );
+
         assert_eq!(
             result.identified,
             vec![filters::generator::IdentifiedTarget {

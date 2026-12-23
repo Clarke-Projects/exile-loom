@@ -718,6 +718,7 @@ mod tests {
 
         model["_filter_planned_sets"] = serde_json::json!([first, second]);
         model["_filter_build_id"] = serde_json::json!(1);
+        model["_filter_checked_crafts"] = serde_json::json!(true);
         let active = Rc::new(RefCell::new(model.clone()));
         let view = page(&win, &catalog::default_release(), active.clone());
         win.set_child(Some(&view));

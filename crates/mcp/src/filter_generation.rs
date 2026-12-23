@@ -243,6 +243,7 @@ pub fn preview(
             &sets,
             set,
             actual.build.snapshot && !actual.build.is_reference(),
+            !actual.build.is_reference(),
         )
         .map_err(|e| e.to_string())?;
         (
