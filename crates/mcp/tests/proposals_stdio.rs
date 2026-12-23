@@ -487,6 +487,32 @@ fn native_generated_filter_preview_uses_exact_planned_set_and_is_read_only() {
             .unwrap()
             .contains("Planned craft/base candidate:")
     );
+    let custom = json!({"name":"Custom tier QA","audio":{"volume":222,"build_target_alert":16,"tier_modes":{"protected":{"mode":"Positional"},"unique":{"mode":"Required custom","filenames":"Unique.wav"},"build_target":{"mode":"Optional custom","filenames":"Target.wav;Craft.mp3"}}}});
+    let generated=wire.call(9,"preview_generated_filter",json!({"profile":custom,"planned_build":{"build_id":build.id,"weapon_set":"Both","expected":pin}}));
+    let g = &generated["result"]["structuredContent"];
+    assert_eq!(g["status"], "preview", "{generated}");
+    let text = g["text"].as_str().unwrap();
+    assert!(text.contains("PlayAlertSoundPositional 1 222"));
+    assert!(text.contains("CustomAlertSound \"Unique.wav\" 222"));
+    assert!(text.contains(
+        "PlayAlertSound 16 222\n    CustomAlertSoundOptional \"Target.wav;Craft.mp3\" 222"
+    ));
+    assert_eq!(g["writes"], false);
+    for (number, mode) in [
+        (
+            10,
+            json!({"mode":"Required custom","filenames":"../bad.wav"}),
+        ),
+        (11, json!({"mode":"Positional","filenames":"ignored.wav"})),
+        (12, json!({"mode":"Optional custom"})),
+    ] {
+        let rejected = wire.call(
+            number,
+            "preview_generated_filter",
+            json!({"profile":{"name":"bad","audio":{"tier_modes":{"protected":mode}}}}),
+        );
+        assert_eq!(rejected["result"]["isError"], true, "{rejected}");
+    }
     assert_eq!(store.export_backup(build.id).unwrap(), original);
     assert_eq!(
         builds::managed_filter::editor_copy(&store)

@@ -197,7 +197,7 @@ impl CustomSound {
         };
         Self::new(&file.text, volume)
     }
-    fn value(&self, optional: bool) -> Result<String, Error> {
+    pub(crate) fn value(&self, optional: bool) -> Result<String, Error> {
         match self {
             Self::Disabled if !optional => Ok("\"None\"".into()),
             Self::Disabled => Err(Error::Range),

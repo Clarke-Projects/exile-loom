@@ -133,6 +133,7 @@ grep -q "1 passed" "$1/meta-sockets.log" || exit 15
 for t in \
   native_filter_wizard_reviews_exact_build_targets_and_refuses_stale_draft \
   native_loot_filter_rule_sound_updates_and_refuses_custom_conflict \
+  native_loot_filter_positional_custom_sound_edits \
   native_loot_filter_named_affix_condition_edit_preserves_source \
   native_loot_filter_editor_and_diagnostics_report_empty_states \
   native_loot_filter_rule_tools_is_a_tab_not_a_popup \

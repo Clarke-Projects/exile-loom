@@ -202,7 +202,14 @@ read-only draft using the native GTK wizard's typed generator and verified catal
 Supply `profile` with `name`, optional `strictness` and `progression` (choose the
 exact tool-schema labels), category policy/level/protection overrides, the five
 style tiers (`protected`, `unique`, `highlight`, `build_target`, `identified_target`) and audio
-settings (alert sound 1–16, volume 0–300). Optional `planned_build` requires
+settings (alert sound 1–16, volume 0–300). Optional `audio.tier_modes` selects
+independent modes on those same five tiers, for example
+`{"build_target":{"mode":"Optional custom","filenames":"Target.wav;Craft.mp3"},"protected":{"mode":"Positional"}}`.
+Modes are Numbered (default), Positional, Required custom, Optional custom, and
+Disabled. Only custom modes accept semicolon-separated relative filenames;
+optional uses the numbered sound if the game cannot find the custom file.
+All tiers use the selected volume. No file is read, copied or played by the
+wizard or MCP generation. Optional `planned_build` requires
 `build_id`, `weapon_set` (`I`, `II` or `Both`), and the exact `expected` pin from
 `get_build_state` metadata; stale pins refuse generation. The result contains
 paste-ready `text`, coverage, and explicit source/set scope. Identified affix-name candidates use only reviewed snapshot or checked ordinary

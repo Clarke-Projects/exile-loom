@@ -796,6 +796,27 @@ mod tests {
         );
         assert!(buffer_text(generated).contains("HasExplicitMod >=1 \"Chancellor's\""));
 
+        // A fresh preview must contain the selected per-tier modes, not
+        // merely the default numbered sounds. The actual editor stays untouched.
+        named("wizard-build_target-sound-mode")
+            .downcast_ref::<gtk::DropDown>()
+            .unwrap()
+            .set_selected(3);
+        named("wizard-build_target-sound-names")
+            .downcast_ref::<gtk::Entry>()
+            .unwrap()
+            .set_text("Target.wav;Craft.mp3");
+        named("wizard-identified_target-sound-mode")
+            .downcast_ref::<gtk::DropDown>()
+            .unwrap()
+            .set_selected(1);
+        await_preview();
+        assert!(buffer_text(generated).contains(
+            "PlayAlertSound 5 222\n    CustomAlertSoundOptional \"Target.wav;Craft.mp3\" 222"
+        ));
+        assert!(buffer_text(generated).contains("PlayAlertSoundPositional 6 222"));
+        assert!(buffer_text(source).is_empty());
+
         let scope = named("wizard-build-scope")
             .downcast_ref::<gtk::DropDown>()
             .unwrap();

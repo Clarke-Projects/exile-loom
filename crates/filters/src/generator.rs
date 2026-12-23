@@ -454,6 +454,67 @@ impl Default for VisualTheme {
     }
 }
 
+/// The five independently styled alert tiers in every generated profile.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum SoundTier {
+    Protected,
+    Unique,
+    Highlight,
+    BuildTarget,
+    IdentifiedTarget,
+}
+impl SoundTier {
+    pub const ALL: [Self; 5] = [
+        Self::Protected,
+        Self::Unique,
+        Self::Highlight,
+        Self::BuildTarget,
+        Self::IdentifiedTarget,
+    ];
+    pub fn key(self) -> &'static str {
+        match self {
+            Self::Protected => "protected",
+            Self::Unique => "unique",
+            Self::Highlight => "highlight",
+            Self::BuildTarget => "build_target",
+            Self::IdentifiedTarget => "identified_target",
+        }
+    }
+}
+
+/// All generation paths use the same validated directives as the rule editor.
+/// Optional custom uses the numbered alert when the game cannot find the file.
+/// Filenames are relative references only, never opened by the generator.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TierAlert {
+    Numbered,
+    Positional,
+    RequiredCustom(String),
+    OptionalCustom(String),
+    Disabled,
+}
+impl TierAlert {
+    pub const LABELS: [&'static str; 5] = [
+        "Numbered",
+        "Positional",
+        "Required custom",
+        "Optional custom",
+        "Disabled",
+    ];
+    pub fn from_label(label: &str, filenames: Option<&str>) -> Result<Self, GeneratorError> {
+        match (label, filenames) {
+            ("Numbered", None) => Ok(Self::Numbered),
+            ("Positional", None) => Ok(Self::Positional),
+            ("Required custom", Some(names)) => Ok(Self::RequiredCustom(names.to_owned())),
+            ("Optional custom", Some(names)) => Ok(Self::OptionalCustom(names.to_owned())),
+            ("Disabled", None) => Ok(Self::Disabled),
+            _ => Err(GeneratorError::InvalidAudio(
+                "Choose a supported mode; only custom modes require filenames.".into(),
+            )),
+        }
+    }
+}
+
 /// The audio theme. Alert ids are the confirmed PoE2 `PlayAlertSound` ids
 /// (1–16 per GGG; 1–6 in approved exports); volume is the confirmed 0–300
 /// second argument. Junk silencing uses the confirmed `DisableDropSound True`.
@@ -466,6 +527,8 @@ pub struct AudioTheme {
     pub identified_target_alert: u8,
     pub volume: u16,
     pub silence_junk: bool,
+    /// Absent means the existing numbered alert; legacy profiles remain byte-identical.
+    pub tier_modes: BTreeMap<SoundTier, TierAlert>,
 }
 
 impl Default for AudioTheme {
@@ -478,7 +541,46 @@ impl Default for AudioTheme {
             identified_target_alert: 6,
             volume: 300,
             silence_junk: true,
+            tier_modes: BTreeMap::new(),
         }
+    }
+}
+
+impl AudioTheme {
+    fn lines(&self, tier: SoundTier) -> Result<Vec<String>, GeneratorError> {
+        use crate::controls::{AlertSound, CustomSound};
+        let id = match tier {
+            SoundTier::Protected => self.protected_alert,
+            SoundTier::Unique => self.unique_alert,
+            SoundTier::Highlight => self.highlight_alert,
+            SoundTier::BuildTarget => self.build_target_alert,
+            SoundTier::IdentifiedTarget => self.identified_target_alert,
+        };
+        let alert = AlertSound::new(id, self.volume)
+            .map_err(|e| GeneratorError::InvalidAudio(e.to_string()))?;
+        let ordinary = format!("    PlayAlertSound {}", alert.value());
+        let custom = |names: &str, optional| -> Result<String, GeneratorError> {
+            let sound = CustomSound::new(names, self.volume)
+                .and_then(|s| s.value(optional))
+                .map_err(|e| GeneratorError::InvalidAudio(e.to_string()))?;
+            let directive = if optional {
+                "CustomAlertSoundOptional"
+            } else {
+                "CustomAlertSound"
+            };
+            Ok(format!("    {directive} {sound}"))
+        };
+        Ok(
+            match self.tier_modes.get(&tier).unwrap_or(&TierAlert::Numbered) {
+                TierAlert::Numbered => vec![ordinary],
+                TierAlert::Positional => {
+                    vec![format!("    PlayAlertSoundPositional {}", alert.value())]
+                }
+                TierAlert::RequiredCustom(names) => vec![custom(names, false)?],
+                TierAlert::OptionalCustom(names) => vec![ordinary, custom(names, true)?],
+                TierAlert::Disabled => vec!["    PlayAlertSound None".into()],
+            },
+        )
     }
 }
 
@@ -578,6 +680,7 @@ pub enum GeneratorError {
     InvalidBaseName(String),
     UnknownBaseType(String),
     InvalidStyle(String),
+    InvalidAudio(String),
 }
 
 impl fmt::Display for GeneratorError {
@@ -616,6 +719,7 @@ impl fmt::Display for GeneratorError {
                 )
             }
             Self::InvalidStyle(message) => write!(f, "Invalid filter style: {message}"),
+            Self::InvalidAudio(message) => write!(f, "Invalid filter audio: {message}"),
             Self::UnknownBaseType(n) => {
                 write!(
                     f,
@@ -694,6 +798,9 @@ fn validate_audio(audio: &AudioTheme) -> Result<(), GeneratorError> {
     }
     if audio.volume > AlertSound::MAX_VOLUME {
         return Err(GeneratorError::VolumeOutOfRange(audio.volume));
+    }
+    for tier in SoundTier::ALL {
+        audio.lines(tier)?;
     }
     Ok(())
 }
@@ -788,10 +895,6 @@ fn style_lines(style: &TierStyle) -> Vec<String> {
     ]
 }
 
-fn sound_line(alert: u8, volume: u16) -> String {
-    format!("    PlayAlertSound {alert} {volume}")
-}
-
 /// Assemble one block: header, ordered condition/style/sound lines, blank separator.
 fn block(action: &str, lines: &[String]) -> String {
     let mut out = String::from(action);
@@ -878,10 +981,7 @@ pub fn emit(config: &GeneratorConfig, view: &CatalogView) -> Result<String, Gene
             ),
         ];
         lines.extend(style_lines(&config.theme.identified_target));
-        lines.push(sound_line(
-            config.audio.identified_target_alert,
-            config.audio.volume,
-        ));
+        lines.extend(config.audio.lines(SoundTier::IdentifiedTarget)?);
         out.push_str(&format!(
             "# Identified planned affix-name candidate: {} ({} names; rolls not checked)\n",
             target.base,
@@ -907,10 +1007,7 @@ pub fn emit(config: &GeneratorConfig, view: &CatalogView) -> Result<String, Gene
                 format!("    Rarity {rarity}"),
             ];
             lines.extend(style_lines(&config.theme.build_target));
-            lines.push(sound_line(
-                config.audio.build_target_alert,
-                config.audio.volume,
-            ));
+            lines.extend(config.audio.lines(SoundTier::BuildTarget)?);
             out.push_str(&format!("# {caption}: {name}\n"));
             out.push_str(&block("Show", &lines));
         }
@@ -932,10 +1029,7 @@ pub fn emit(config: &GeneratorConfig, view: &CatalogView) -> Result<String, Gene
             if !classes.is_empty() {
                 let mut lines = vec![class_line(&classes)];
                 lines.extend(style_lines(&config.theme.protected));
-                lines.push(sound_line(
-                    config.audio.protected_alert,
-                    config.audio.volume,
-                ));
+                lines.extend(config.audio.lines(SoundTier::Protected)?);
                 out.push_str("# Protected: quest classes\n");
                 out.push_str(&block("Show", &lines));
             }
@@ -961,12 +1055,12 @@ pub fn emit(config: &GeneratorConfig, view: &CatalogView) -> Result<String, Gene
             style
         };
         lines.extend(style_lines(tier_style));
-        let alert = if category == Category::Uniques {
-            config.audio.unique_alert
+        let tier = if category == Category::Uniques {
+            SoundTier::Unique
         } else {
-            config.audio.protected_alert
+            SoundTier::Protected
         };
-        lines.push(sound_line(alert, config.audio.volume));
+        lines.extend(config.audio.lines(tier)?);
         out.push_str(&format!("# Protected: {}\n", category.label()));
         out.push_str(&block("Show", &lines));
     }
@@ -978,10 +1072,7 @@ pub fn emit(config: &GeneratorConfig, view: &CatalogView) -> Result<String, Gene
     {
         let mut lines = vec![format!("    BaseType == \"{name}\"")];
         lines.extend(style_lines(&config.theme.protected));
-        lines.push(sound_line(
-            config.audio.protected_alert,
-            config.audio.volume,
-        ));
+        lines.extend(config.audio.lines(SoundTier::Protected)?);
         out.push_str(&format!("# Protected exact base: {name}\n"));
         out.push_str(&block("Show", &lines));
     }
@@ -1025,10 +1116,7 @@ pub fn emit(config: &GeneratorConfig, view: &CatalogView) -> Result<String, Gene
         let mut lines = vec![class_line(&classes)];
         if policy == Policy::Highlight {
             lines.extend(style_lines(&config.theme.highlight));
-            lines.push(sound_line(
-                config.audio.highlight_alert,
-                config.audio.volume,
-            ));
+            lines.extend(config.audio.lines(SoundTier::Highlight)?);
         }
         out.push_str(&format!("# {}\n", category.label()));
         out.push_str(&block("Show", &lines));
@@ -1398,6 +1486,66 @@ mod tests {
                 ..
             }
         ));
+    }
+
+    #[test]
+    fn tier_modes_emit_exact_custom_positional_and_disabled_alerts() {
+        let view = synthetic_view();
+        let mut config = uber_endgame();
+        config.protection.planned_base_types = vec!["Clasped Sceptre".into()];
+        config.protection.identified_targets = vec![IdentifiedTarget {
+            base: "Clasped Sceptre".into(),
+            names: vec!["Chancellor's".into()],
+        }];
+        config
+            .policy_overrides
+            .insert(Category::Gear, Policy::Highlight);
+        config.audio.volume = 222;
+        config.audio.tier_modes = [
+            (SoundTier::Protected, TierAlert::Positional),
+            (
+                SoundTier::Unique,
+                TierAlert::RequiredCustom("Unique drop.wav".into()),
+            ),
+            (SoundTier::Highlight, TierAlert::Disabled),
+            (
+                SoundTier::BuildTarget,
+                TierAlert::OptionalCustom("Craft.mp3;Base.wav".into()),
+            ),
+            (
+                SoundTier::IdentifiedTarget,
+                TierAlert::RequiredCustom("Perfect.wav".into()),
+            ),
+        ]
+        .into_iter()
+        .collect();
+        let text = emit(&config, &view).unwrap();
+        assert_eq!(text, emit(&config, &view).unwrap());
+        for line in [
+            "PlayAlertSoundPositional 1 222",
+            "CustomAlertSound \"Unique drop.wav\" 222",
+            "PlayAlertSound None",
+            "PlayAlertSound 4 222\n    CustomAlertSoundOptional \"Craft.mp3;Base.wav\" 222",
+            "CustomAlertSound \"Perfect.wav\" 222",
+        ] {
+            assert!(text.contains(line), "missing {line}");
+        }
+        let doc = Document::parse(&text);
+        assert!(
+            doc.lint(|_| true)
+                .iter()
+                .all(|d| d.severity != Severity::Error)
+        );
+        for names in ["../bad.wav", "https://example.com/a.mp3", "", "foo.wav;"] {
+            config.audio.tier_modes.insert(
+                SoundTier::BuildTarget,
+                TierAlert::OptionalCustom(names.into()),
+            );
+            assert!(matches!(
+                emit(&config, &view),
+                Err(GeneratorError::InvalidAudio(_))
+            ));
+        }
     }
 
     #[test]
