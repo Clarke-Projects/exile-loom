@@ -85,6 +85,39 @@ pub struct Report {
     pub excluded: Vec<Excluded>,
 }
 
+impl Report {
+    pub fn known(&self, recipient: Recipient, kind: Kind) -> Option<i64> {
+        self.sources
+            .iter()
+            .any(|entry| entry.recipient == recipient && entry.kind == kind)
+            .then(|| {
+                let v = match recipient {
+                    Recipient::Wearer => self.wearer,
+                    Recipient::Minions => self.minions,
+                };
+                match kind {
+                    Kind::GeneralLife => v.general_life_pct,
+                    Kind::AdditionalElementalLife => v.additional_elemental_life_pct,
+                    Kind::IncreasedRecoupSpeed => v.increased_speed_pct,
+                }
+            })
+    }
+}
+impl Source {
+    pub fn explanation(&self) -> String {
+        match self {
+            Self::Passive { node, name, text } => format!("{name} · #{node}: {text}"),
+            Self::Item {
+                name,
+                slot,
+                stat,
+                evidence,
+                ..
+            } => format!("{name} · {slot}: {stat} ({evidence:?})"),
+        }
+    }
+}
+
 pub struct Passive<'a> {
     pub id: &'a str,
     pub name: &'a str,

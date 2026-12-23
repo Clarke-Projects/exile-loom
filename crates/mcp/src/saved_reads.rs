@@ -26,6 +26,13 @@ const ROWS: &[(&str, Stat, &str)] = &[
     ("maximum_mana", Stat::MaximumMana, "resources"),
     ("mana_regeneration", Stat::ManaRegeneration, "resources"),
     ("mana_flask_recovery", Stat::ManaFlaskRecovery, "resources"),
+    ("life_recoup", Stat::LifeRecoup, "resources"),
+    (
+        "elemental_life_recoup",
+        Stat::ElementalLifeRecoup,
+        "resources",
+    ),
+    ("recoup_speed", Stat::RecoupSpeed, "resources"),
     (
         "fire_resistance_contribution",
         Stat::FireResistanceContribution,
@@ -189,6 +196,7 @@ fn stat_json(e: Explanation, describe: bool) -> Value {
                 Unavailable::MissingLevel => "missing_level",
                 Unavailable::UnverifiedEnergyShield => "unverified_energy_shield",
                 Unavailable::UnverifiedRunicWard => "unverified_runic_ward",
+                Unavailable::UnrecordedRecoup => "unrecorded_recoup",
                 Unavailable::UnverifiedSpiritPool => "unverified_spirit_pool",
                 Unavailable::UnverifiedReservation => "unverified_reservation",
                 Unavailable::UnsupportedWorkspaceStat => "unsupported_workspace_stat",
@@ -208,6 +216,7 @@ fn stat_json(e: Explanation, describe: bool) -> Value {
             EvidenceScope::ArmourAndEvasion => "armour_and_evasion",
             EvidenceScope::EnergyShieldSection => "energy_shield_section",
             EvidenceScope::RunicWardSection => "runic_ward_section",
+            EvidenceScope::LifeRecoupSection => "life_recoup_section",
             EvidenceScope::SpiritBudget => "spirit_budget",
             EvidenceScope::None => "none",
         });

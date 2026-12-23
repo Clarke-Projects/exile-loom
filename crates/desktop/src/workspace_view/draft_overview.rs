@@ -234,10 +234,10 @@ pub(super) fn known_sheet(build: &Build, ctrl: &Controller) -> gtk::Box {
         ward_max,
     ];
     let placeholder = |name, key| stat(name, "—", "", Vec::new(), key);
-    let recoup =
-        crate::build_view::life_recoup_view::draft(ctrl).map_err(|error| error.to_string());
-    let [life_recoup, recoup_speed] =
-        crate::build_view::life_recoup_view::tiles(recoup.as_ref().map_err(String::as_str));
+    let recoup = r
+        .ok_or("Verified character sheet unavailable.")
+        .and_then(|report| report.life_recoup.as_ref().map_err(|reason| *reason));
+    let [life_recoup, recoup_speed] = crate::build_view::life_recoup_view::tiles(recoup);
     let recovery = [
         {
             let mut sources = stat_lines(
@@ -376,7 +376,7 @@ pub(super) fn known_sheet(build: &Build, ctrl: &Controller) -> gtk::Box {
     b.append(&crate::build_view::passive_coverage_panel(
         &crate::build_view::life_recoup_view::visible_omissions(
             r.map_or_else(Vec::new, |report| report.omitted_passives.clone()),
-            recoup.as_ref().ok(),
+            recoup.ok(),
         ),
     ));
     let conditions = ctrl.ordinary().and_then(|route| {
@@ -925,6 +925,65 @@ mod stats_layout_tests {
         labels(unknown.upcast_ref(), false, &mut rows);
         assert!(rows.iter().any(|row| row == "—"), "{rows:?}");
         assert!(!rows.iter().any(|row| row == "0.0/s"), "{rows:?}");
+    }
+
+    #[test]
+    #[ignore = "requires a local GTK display"]
+    fn native_radius_recoup_uses_shared_sheet_for_each_weapon_set() {
+        gtk::init().unwrap();
+        let db = Rc::new(builds::Store::memory().unwrap());
+        let release = catalog::default_release();
+        let build = db
+            .create("Radius recoup QA", "Witch", "Infernalist", false)
+            .unwrap();
+        let mut w = Workspace::default();
+        w.weapon_scope = Some(
+            json!({"schema":1,"class":"Witch","sharedPool":15,"perSetCap":1,
+            "shared":["44871","56216","9485","60685","1826","39037","57710","40783","15358","10320","14548","3443","55180","28544"],
+            "set1":["63545"],"set2":["41905"]}),
+        );
+        w.jewels = Some(
+            json!({"schema":1,"catalog":catalog::DATASET,"socketed":{"28544":{
+                "id":"Metadata/Items/Jewels/JewelRadiusInt","rarity":"Magic","mods":[{"id":"JewelRadiusLifeRecoup","roll":1}]
+            }}}),
+        );
+        db.save_workspace(build.id, 0, &w, &release).unwrap();
+        let ctrl = Controller::open(&build, &release, db.clone(), Rc::new(|_| {})).unwrap();
+        fn find(w: &gtk::Widget, name: &str) -> Option<gtk::Widget> {
+            if w.widget_name() == name {
+                return Some(w.clone());
+            }
+            let mut cursor = w.first_child();
+            while let Some(child) = cursor {
+                if let Some(v) = find(&child, name) {
+                    return Some(v);
+                }
+                cursor = child.next_sibling();
+            }
+            None
+        }
+        fn collect(w: &gtk::Widget, labels: &mut Vec<String>) {
+            if let Some(l) = w.downcast_ref::<gtk::Label>() {
+                labels.push(l.text().into());
+            }
+            let mut cursor = w.first_child();
+            while let Some(child) = cursor {
+                collect(&child, labels);
+                cursor = child.next_sibling();
+            }
+        }
+        for (set, n) in [(1, 1), (2, 2)] {
+            ctrl.edit(|w, _| {
+                w.weapon_view = set;
+                Ok(())
+            })
+            .unwrap();
+            let board = known_sheet(&build, &ctrl);
+            let tile = find(board.upcast_ref(), "stat-life-recoup").unwrap();
+            let mut labels = Vec::new();
+            collect(&tile, &mut labels);
+            assert!(labels.iter().any(|s| s == &format!("{n}%")), "{labels:?}");
+        }
     }
 
     #[test]

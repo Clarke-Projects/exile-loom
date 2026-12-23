@@ -27,7 +27,84 @@ const fn rule(
     }
 }
 
-pub(super) const AFFIXES: [Affix; 7] = [
+pub(super) const AFFIXES: [Affix; 18] = [
+    rule(
+        "UniqueJewelRadiusDamageAsChaos",
+        "ChaosDamage",
+        2,
+        4,
+        "non_skill_base_all_damage_%_to_gain_as_chaos",
+    ),
+    rule(
+        "UniqueJewelRadiusDamageAsCold",
+        "ColdDamage",
+        2,
+        4,
+        "non_skill_base_all_damage_%_to_gain_as_cold",
+    ),
+    rule(
+        "UniqueJewelRadiusDamageAsFire",
+        "FireDamage",
+        2,
+        4,
+        "non_skill_base_all_damage_%_to_gain_as_fire",
+    ),
+    rule(
+        "UniqueJewelRadiusDamageAsLightning",
+        "LightningDamage",
+        2,
+        4,
+        "non_skill_base_all_damage_%_to_gain_as_lightning",
+    ),
+    rule(
+        "UniqueJewelRadiusMaxChaosResistance",
+        "MaximumChaosResistance",
+        1,
+        1,
+        "base_maximum_chaos_damage_resistance_%",
+    ),
+    rule(
+        "UniqueJewelRadiusMaxColdResistance",
+        "MaximumColdResist",
+        1,
+        1,
+        "base_maximum_cold_damage_resistance_%",
+    ),
+    rule(
+        "UniqueJewelRadiusMaxFireResistance",
+        "MaximumFireResist",
+        1,
+        1,
+        "base_maximum_fire_damage_resistance_%",
+    ),
+    rule(
+        "UniqueJewelRadiusMaxLightningResistance",
+        "MaximumLightningResistance",
+        1,
+        1,
+        "base_maximum_lightning_damage_resistance_%",
+    ),
+    rule(
+        "UniqueJewelRadiusPercentDexterity",
+        "PercentageDexterity",
+        2,
+        3,
+        "dexterity_+%",
+    ),
+    rule(
+        "UniqueJewelRadiusPercentIntelligence",
+        "PercentageIntelligence",
+        2,
+        3,
+        "intelligence_+%",
+    ),
+    rule(
+        "UniqueJewelRadiusPercentStrenth",
+        "PercentageStrength",
+        2,
+        3,
+        "strength_+%",
+    ),
     rule(
         "UniqueJewelRadiusIncreasedLife",
         "IncreasedLife",
@@ -75,6 +152,19 @@ pub(super) const AFFIXES: [Affix; 7] = [
 
 pub fn title(id: &str) -> Option<&'static str> {
     Some(match id {
+        "UniqueJewelRadiusDamageAsChaos" => "Notables: gain Damage as Extra Chaos Damage",
+        "UniqueJewelRadiusDamageAsCold" => "Notables: gain Damage as Extra Cold Damage",
+        "UniqueJewelRadiusDamageAsFire" => "Notables: gain Damage as Extra Fire Damage",
+        "UniqueJewelRadiusDamageAsLightning" => "Notables: gain Damage as Extra Lightning Damage",
+        "UniqueJewelRadiusMaxChaosResistance" => "Notables: additional Maximum Chaos Resistance",
+        "UniqueJewelRadiusMaxColdResistance" => "Notables: additional Maximum Cold Resistance",
+        "UniqueJewelRadiusMaxFireResistance" => "Notables: additional Maximum Fire Resistance",
+        "UniqueJewelRadiusMaxLightningResistance" => {
+            "Notables: additional Maximum Lightning Resistance"
+        }
+        "UniqueJewelRadiusPercentDexterity" => "Notables: increased Dexterity",
+        "UniqueJewelRadiusPercentIntelligence" => "Notables: increased Intelligence",
+        "UniqueJewelRadiusPercentStrenth" => "Notables: increased Strength",
         "UniqueJewelRadiusIncreasedLife" => "Small passives also grant maximum Life",
         "UniqueJewelRadiusIncreasedMana" => "Small passives also grant maximum Mana",
         "UniqueJewelRadiusFireResistance" => "Small passives also grant Fire Resistance",
@@ -89,6 +179,39 @@ pub fn title(id: &str) -> Option<&'static str> {
 pub(super) fn line(roll: &Roll, kind: NodeKind) -> Option<String> {
     let n = roll.roll;
     Some(match (roll.id.as_str(), kind) {
+        ("UniqueJewelRadiusDamageAsChaos", NodeKind::Notable) => {
+            format!("Gain {n}% of Damage as Extra Chaos Damage")
+        }
+        ("UniqueJewelRadiusDamageAsCold", NodeKind::Notable) => {
+            format!("Gain {n}% of Damage as Extra Cold Damage")
+        }
+        ("UniqueJewelRadiusDamageAsFire", NodeKind::Notable) => {
+            format!("Gain {n}% of Damage as Extra Fire Damage")
+        }
+        ("UniqueJewelRadiusDamageAsLightning", NodeKind::Notable) => {
+            format!("Gain {n}% of Damage as Extra Lightning Damage")
+        }
+        ("UniqueJewelRadiusMaxChaosResistance", NodeKind::Notable) => {
+            format!("+{n}% to Maximum Chaos Resistance")
+        }
+        ("UniqueJewelRadiusMaxColdResistance", NodeKind::Notable) => {
+            format!("+{n}% to Maximum Cold Resistance")
+        }
+        ("UniqueJewelRadiusMaxFireResistance", NodeKind::Notable) => {
+            format!("+{n}% to Maximum Fire Resistance")
+        }
+        ("UniqueJewelRadiusMaxLightningResistance", NodeKind::Notable) => {
+            format!("+{n}% to Maximum Lightning Resistance")
+        }
+        ("UniqueJewelRadiusPercentDexterity", NodeKind::Notable) => {
+            format!("{n}% increased Dexterity")
+        }
+        ("UniqueJewelRadiusPercentIntelligence", NodeKind::Notable) => {
+            format!("{n}% increased Intelligence")
+        }
+        ("UniqueJewelRadiusPercentStrenth", NodeKind::Notable) => {
+            format!("{n}% increased Strength")
+        }
         ("UniqueJewelRadiusIncreasedLife", NodeKind::Small) => format!("+{n} to maximum Life"),
         ("UniqueJewelRadiusIncreasedMana", NodeKind::Small) => format!("+{n} to maximum Mana"),
         ("UniqueJewelRadiusFireResistance", NodeKind::Small) => format!("+{n}% to Fire Resistance"),
@@ -146,4 +269,44 @@ pub(super) fn verify(release: &Path, jewel: &Jewel) -> Result<(), Error> {
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::jewels::Rarity;
+    #[test]
+    fn exact_all_additive_current_unique_rows() {
+        let release = catalog::default_release();
+        for a in AFFIXES {
+            let other = AFFIXES
+                .iter()
+                .find(|r| r.id != a.id && r.group != a.group)
+                .unwrap();
+            let roll = Roll {
+                id: a.id.into(),
+                roll: a.max,
+            };
+            let j = Jewel::new(
+                ID,
+                Rarity::Unique,
+                vec![
+                    roll.clone(),
+                    Roll {
+                        id: other.id.into(),
+                        roll: other.max,
+                    },
+                ],
+            )
+            .unwrap();
+            verify(&release, &j).unwrap_or_else(|e| panic!("{} {e}", a.id));
+            assert_ne!(
+                line(&roll, NodeKind::Small).is_some(),
+                line(&roll, NodeKind::Notable).is_some(),
+                "{}",
+                a.id
+            );
+            assert!(line(&roll, NodeKind::Attribute).is_none());
+        }
+    }
 }

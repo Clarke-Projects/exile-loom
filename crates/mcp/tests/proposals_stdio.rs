@@ -1449,6 +1449,68 @@ fn native_disconnected_jewel_proposal_and_dependency_refusal_over_stdio() {
 
 #[test]
 #[ignore = "requires pinned release data"]
+fn native_radius_recoup_shared_resources_over_stdio() {
+    let release = catalog::default_release();
+    let db = Wire::temp_db("radius-recoup");
+    let store = builds::Store::open(&db).unwrap();
+    let build = store
+        .create("Radius Recoup", "Witch", "Infernalist", false)
+        .unwrap();
+    let mut w = builds::drafts::Workspace::default();
+    w.weapon_scope = Some(
+        json!({"schema":1,"class":"Witch","sharedPool":15,"perSetCap":1,
+        "shared":["44871","56216","9485","60685","1826","39037","57710","40783","15358","10320","14548","3443","55180","28544"],
+        "set1":["63545"],"set2":["41905"]}),
+    );
+    w.jewels = Some(
+        json!({"schema":1,"catalog":catalog::DATASET,"socketed":{"28544":{
+            "id":"Metadata/Items/Jewels/JewelRadiusInt","rarity":"Magic",
+            "mods":[{"id":"JewelRadiusLifeRecoup","roll":1}]
+        }}}),
+    );
+    store.save_workspace(build.id, 0, &w, &release).unwrap();
+    let before = store.export_backup(build.id).unwrap();
+    let mut wire = Wire::launch(&[
+        "--builds-db",
+        db.to_str().unwrap(),
+        "--with-saved-calculations",
+    ]);
+    wire.session("radius-recoup-native");
+    for (set, n) in [("I", 1), ("II", 2)] {
+        let meta = wire.call(
+            2,
+            "get_build_state",
+            json!({"build_id":build.id,"source":"planned","weapon_set":set,"section":"metadata"}),
+        );
+        let expected = meta["result"]["structuredContent"]["expected"].clone();
+        let resp=wire.call(3,"calculate_saved_build",json!({"build_id":build.id,"source":"planned","weapon_set":set,"section":"resources","expected":expected}));
+        let value = &resp["result"]["structuredContent"]["output"]["life_recoup"];
+        assert_eq!(value["value"], n, "{resp}");
+        let resp=wire.call(4,"explain_saved_stat",json!({"build_id":build.id,"source":"planned","weapon_set":set,"stat":"life_recoup","expected":expected}));
+        let value = &resp["result"]["structuredContent"]["output"];
+        assert_eq!(value["value"], n, "{resp}");
+        assert_eq!(value["evidence_scope"], "life_recoup_section");
+        assert_eq!(
+            value["sources"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter(|x| x
+                    .as_str()
+                    .unwrap()
+                    .contains("Radius jewel in socket #28544"))
+                .count(),
+            n as usize
+        );
+    }
+    assert_eq!(store.export_backup(build.id).unwrap(), before);
+    drop(wire);
+    drop(store);
+    std::fs::remove_dir_all(db.parent().unwrap()).unwrap();
+}
+
+#[test]
+#[ignore = "requires pinned release data"]
 fn native_runic_ward_capacity_and_regeneration_over_stdio() {
     let release = catalog::default_release();
     let db = Wire::temp_db("runic-ward");

@@ -237,6 +237,19 @@ pub fn evaluate_workspace(
             .find(|row| row.id == contribution.node)
             .ok_or("Jewel contribution has no eligible active passive.")?;
         for stat in source.stats {
+            if let Ok(recoup) = &mut result.life_recoup {
+                // Each new jewel row is appended after the original passive
+                // lines. Rename the last matching still-unattributed source.
+                if let Some(entry) = recoup.sources.iter_mut().rfind(|entry| {
+                    matches!(&entry.source, calc::life_recoup::Source::Passive {
+                        node, name, text,
+                    } if node == &owner.id && name == &owner.name && text == &stat)
+                }) {
+                    if let calc::life_recoup::Source::Passive { name, .. } = &mut entry.source {
+                        *name = source.name.clone();
+                    }
+                }
+            }
             let passive_source = format!("{} #{}: {stat}", owner.name, owner.id);
             // Replace the contribution's generic node trace, not another
             // source of the same stat text (for example the original node).
@@ -1124,6 +1137,96 @@ mod tests {
                 let actual = if is_added { a.0 - b.0 } else { a.1 - b.1 };
                 assert_eq!(actual, expected as f64, "{cond:?} {metric:?}");
             }
+        }
+    }
+
+    #[test]
+    fn radius_recoup_and_unique_cap_use_the_shared_sheet_for_both_sets() {
+        use calc::life_recoup::{Kind, Recipient};
+        let release = catalog::default_release();
+        let tree = catalog::tree_for(&release, "Witch", None).unwrap();
+        let graph = RouteGraph::new(&tree, "Witch").unwrap();
+        let weapon_graph = WeaponGraph::new(&tree, "Witch").unwrap();
+        let mut w = Workspace::default();
+        let route = RouteState::default();
+        w.weapon_scope = Some(
+            serde_json::json!({"schema":1,"class":"Witch","sharedPool":15,"perSetCap":1,
+            "shared":["44871","56216","9485","60685","1826","39037","57710","40783","15358","10320","14548","3443","55180","28544"],
+            "set1":["63545"],"set2":["41905"]}),
+        );
+        let evaluate = |w: &Workspace| {
+            evaluate_workspace(WorkspaceInput {
+                workspace: w,
+                release: &release,
+                tree: &tree,
+                route_graph: &graph,
+                weapon_graph: Some(&weapon_graph),
+                jewel_context: None,
+                saved_route: &route,
+                base_attributes: [7, 7, 15],
+                campaign: Totals::default(),
+            })
+            .unwrap()
+            .0
+        };
+        for (set, notables, small) in [(1, 1, 5), (2, 2, 4)] {
+            w.weapon_view = set;
+            w.jewels = None;
+            let before = evaluate(&w);
+            let initial = before.life_recoup.as_ref().unwrap().wearer.general_life_pct;
+            w.jewels = Some(
+                serde_json::json!({"schema":1,"catalog":catalog::DATASET,"socketed":{"28544":{
+                    "id":"Metadata/Items/Jewels/JewelRadiusDiamond","rarity":"Rare","mods":[
+                        {"id":"JewelRadiusLifeRecoup","roll":1},{"id":"JewelRadiusSpellDamage","roll":2}]
+                }}}),
+            );
+            let after = evaluate(&w);
+            let recoup = after.life_recoup.as_ref().unwrap();
+            assert_eq!(
+                recoup.known(Recipient::Wearer, Kind::GeneralLife),
+                Some(initial + notables)
+            );
+            let count = recoup
+                .sources
+                .iter()
+                .filter(|s| {
+                    s.source
+                        .explanation()
+                        .contains("Radius jewel in socket #28544")
+                })
+                .count();
+            assert_eq!(count, notables as usize);
+            let active = active_passives(&w, &route, Some(&weapon_graph)).unwrap();
+            let effects =
+                radius_passive_inputs(&w, &release, Some(&weapon_graph), &active, None).unwrap();
+            assert_eq!(
+                effects
+                    .iter()
+                    .flat_map(|x| &x.source.stats)
+                    .filter(|s| s.as_str() == "2% increased Spell Damage")
+                    .count(),
+                small
+            );
+            w.jewels = Some(
+                serde_json::json!({"schema":1,"catalog":catalog::DATASET,"socketed":{"28544":{
+                    "id":"unique:267","rarity":"Unique","mods":[
+                        {"id":"UniqueJewelRadiusMaxFireResistance","roll":1},{"id":"UniqueJewelRadiusPercentIntelligence","roll":3}]
+                }}}),
+            );
+            let unique = evaluate(&w);
+            assert_eq!(
+                unique.max_resistance_contributions[0] - before.max_resistance_contributions[0],
+                notables
+            );
+            assert_eq!(
+                &unique.max_resistance_contributions[1..],
+                &before.max_resistance_contributions[1..]
+            );
+            assert!(unique.attributes[2] >= before.attributes[2]);
+            assert_eq!(&unique.attributes[..2], &before.attributes[..2]);
+            let effects =
+                radius_passive_inputs(&w, &release, Some(&weapon_graph), &active, None).unwrap();
+            assert_eq!(effects.len(), notables as usize);
         }
     }
 

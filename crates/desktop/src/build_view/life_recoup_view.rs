@@ -1,78 +1,10 @@
 use super::*;
-use calc::life_recoup::{self, Kind, Passive, Recipient, Report, Source};
+use calc::life_recoup::{self, Kind, Recipient, Report, Source};
 use std::collections::BTreeSet;
 type UiResult<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
-fn from_active_nodes(
-    data: &catalog::Tree,
-    active: &BTreeSet<String>,
-) -> UiResult<Vec<(String, String, Vec<String>)>> {
-    data.nodes
-        .iter()
-        .filter(|node| active.contains(&node.id))
-        .map(|node| {
-            let raw: Value = serde_json::from_str(&node.raw)?;
-            let lines = raw["stats"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .filter_map(Value::as_str)
-                .map(str::to_owned)
-                .collect();
-            Ok((node.id.clone(), node.name.clone(), lines))
-        })
-        .collect()
-}
-
-fn rows(owned: &[(String, String, Vec<String>)]) -> Vec<Passive<'_>> {
-    owned
-        .iter()
-        .map(|(id, name, lines)| Passive { id, name, lines })
-        .collect()
-}
-
-pub(crate) fn draft(ctrl: &crate::workspace_view::Controller) -> UiResult<Report> {
-    let workspace = ctrl.snapshot();
-    let route = ctrl.ordinary()?;
-    ctrl.route_graph()?
-        .validate(&route)
-        .map_err(|error| error.note())?;
-    let active = ctrl.active_passives(&workspace, &route)?;
-    let tree = ctrl.tree_data()?;
-    let owned = from_active_nodes(tree.as_ref(), &active)?;
-    let gear = ctrl.calculation_equipment(&workspace)?;
-    Ok(life_recoup::evaluate(&rows(&owned), gear.context())?)
-}
-
 pub(super) fn snapshot(data: &Value) -> UiResult<Report> {
-    let tree_rows = data["tree"]
-        .as_array()
-        .ok_or("Missing pinned snapshot route.")?;
-    // Most reference snapshots have no recoup passives; the snapshot's
-    // checked equipment is still evaluated without loading the graph.
-    let recoup_allocated = tree_rows.iter().any(|row| {
-        row["id"] == calc::passive_coverage::NECROMANTIC_TALISMAN
-            || row["stats"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .filter_map(Value::as_str)
-                .any(|text| text.to_ascii_lowercase().contains("recoup"))
-    });
-    let owned = if recoup_allocated {
-        let class = text(data, "character_class");
-        let ascendancy = text(data, "ascendancy");
-        let tree = catalog::tree_for(&overview_release(), class, Some(ascendancy))?;
-        let graph = passives::RouteGraph::with_ascendancy(&tree, class, ascendancy)
-            .map_err(|error| error.note())?;
-        let checked = graph
-            .seed_snapshot(&data["tree"])
-            .map_err(|error| error.note())?;
-        from_active_nodes(&tree, &checked.all_allocated())?
-    } else {
-        Vec::new()
-    };
-    Ok(life_recoup::evaluate_snapshot(&rows(&owned), data)?)
+    app_core::recoup::snapshot(data, &overview_release())
 }
 
 fn source_label(source: &Source) -> String {

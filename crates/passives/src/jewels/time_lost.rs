@@ -112,6 +112,272 @@ const fn extra(
 const EXTRA: &[Extra] = &[
     extra(
         rule(
+            "JewelRadiusArmour",
+            Side::Prefix,
+            "GlobalPhysicalDamageReductionRatingPercent",
+            2,
+            3,
+            "physical_damage_reduction_rating_+%",
+        ),
+        0b1001,
+        NodeKind::Small,
+        "Small passives: increased Armour",
+        "{n}% increased Armour",
+    ),
+    extra(
+        rule(
+            "JewelRadiusEvasion",
+            Side::Prefix,
+            "GlobalEvasionRatingPercent",
+            2,
+            3,
+            "evasion_rating_+%",
+        ),
+        0b1010,
+        NodeKind::Small,
+        "Small passives: increased Evasion Rating",
+        "{n}% increased Evasion Rating",
+    ),
+    extra(
+        rule(
+            "JewelRadiusAttackDamage",
+            Side::Prefix,
+            "AttackDamage",
+            1,
+            2,
+            "attack_damage_+%",
+        ),
+        0b1011,
+        NodeKind::Small,
+        "Small passives: increased Attack Damage",
+        "{n}% increased Attack Damage",
+    ),
+    extra(
+        rule(
+            "JewelRadiusElementalDamage",
+            Side::Prefix,
+            "ElementalDamagePercent",
+            1,
+            2,
+            "elemental_damage_+%",
+        ),
+        0b1111,
+        NodeKind::Small,
+        "Small passives: increased Elemental Damage",
+        "{n}% increased Elemental Damage",
+    ),
+    extra(
+        rule(
+            "JewelRadiusFireDamage",
+            Side::Prefix,
+            "FireDamagePercentage",
+            1,
+            2,
+            "fire_damage_+%",
+        ),
+        0b1001,
+        NodeKind::Small,
+        "Small passives: increased Fire Damage",
+        "{n}% increased Fire Damage",
+    ),
+    extra(
+        rule(
+            "JewelRadiusColdDamage",
+            Side::Prefix,
+            "ColdDamagePercentage",
+            1,
+            2,
+            "cold_damage_+%",
+        ),
+        0b1100,
+        NodeKind::Small,
+        "Small passives: increased Cold Damage",
+        "{n}% increased Cold Damage",
+    ),
+    extra(
+        rule(
+            "JewelRadiusLightningDamage",
+            Side::Prefix,
+            "LightningDamagePercentage",
+            1,
+            2,
+            "lightning_damage_+%",
+        ),
+        0b1010,
+        NodeKind::Small,
+        "Small passives: increased Lightning Damage",
+        "{n}% increased Lightning Damage",
+    ),
+    extra(
+        rule(
+            "JewelRadiusChaosDamage",
+            Side::Prefix,
+            "IncreasedChaosDamage",
+            1,
+            2,
+            "chaos_damage_+%",
+        ),
+        0b1100,
+        NodeKind::Small,
+        "Small passives: increased Chaos Damage",
+        "{n}% increased Chaos Damage",
+    ),
+    extra(
+        rule(
+            "JewelRadiusSpellDamage",
+            Side::Prefix,
+            "WeaponSpellDamage",
+            1,
+            2,
+            "spell_damage_+%",
+        ),
+        0b1100,
+        NodeKind::Small,
+        "Small passives: increased Spell Damage",
+        "{n}% increased Spell Damage",
+    ),
+    extra(
+        rule(
+            "JewelRadiusMeleeDamage",
+            Side::Prefix,
+            "MeleeDamage",
+            1,
+            2,
+            "melee_damage_+%",
+        ),
+        0b1001,
+        NodeKind::Small,
+        "Small passives: increased Melee Damage",
+        "{n}% increased Melee Damage",
+    ),
+    extra(
+        rule(
+            "JewelRadiusPlantDamage",
+            Side::Prefix,
+            "PlantDamageForJewel",
+            1,
+            2,
+            "plant_skill_damage_+%",
+        ),
+        0b1111,
+        NodeKind::Small,
+        "Small passives: increased Damage with Plant Skills",
+        "{n}% increased Damage with Plant Skills",
+    ),
+    extra(
+        rule(
+            "JewelRadiusCriticalDamage",
+            Side::Suffix,
+            "CriticalStrikeMultiplier",
+            6,
+            9,
+            "base_critical_strike_multiplier_+",
+        ),
+        0b1111,
+        NodeKind::Notable,
+        "Notables: increased Critical Damage Bonus",
+        "{n}% increased Critical Damage Bonus",
+    ),
+    extra(
+        rule(
+            "JewelRadiusLifeRecoup",
+            Side::Suffix,
+            "LifeRecoupForJewel",
+            1,
+            1,
+            "damage_taken_goes_to_life_over_4_seconds_%",
+        ),
+        0b1100,
+        NodeKind::Notable,
+        "Notables: Damage taken Recouped as Life",
+        "{n}% of Damage taken Recouped as Life",
+    ),
+    extra(
+        rule(
+            "JewelRadiusMinionLife",
+            Side::Prefix,
+            "MinionLife",
+            1,
+            2,
+            "minion_maximum_life_+%",
+        ),
+        0b1001,
+        NodeKind::Small,
+        "Small passives: Minions have increased maximum Life",
+        "Minions have {n}% increased maximum Life",
+    ),
+    extra(
+        rule(
+            "JewelRadiusMinionResistances",
+            Side::Suffix,
+            "MinionElementalResistance",
+            1,
+            2,
+            "minion_elemental_resistance_%",
+        ),
+        0b1100,
+        NodeKind::Small,
+        "Small passives: Minion Elemental Resistances",
+        "Minions have +{n}% to all Elemental Resistances",
+    ),
+    extra(
+        rule(
+            "JewelRadiusPresenceRadius",
+            Side::Prefix,
+            "PresenceRadius",
+            8,
+            12,
+            "presence_area_+%",
+        ),
+        0b1101,
+        NodeKind::Notable,
+        "Notables: increased Presence Area of Effect",
+        "{n}% increased Presence Area of Effect",
+    ),
+    extra(
+        rule(
+            "JewelRadiusArmourBreak",
+            Side::Prefix,
+            "ArmourBreak",
+            1,
+            2,
+            "armour_break_amount_+%",
+        ),
+        0b1001,
+        NodeKind::Small,
+        "Small passives: increased Armour Break",
+        "Break {n}% increased Armour",
+    ),
+    extra(
+        rule(
+            "JewelRadiusAilmentEffect",
+            Side::Prefix,
+            "AilmentEffect",
+            4,
+            6,
+            "ailment_effect_+%",
+        ),
+        0b1110,
+        NodeKind::Notable,
+        "Notables: increased Magnitude of Ailments you inflict",
+        "{n}% increased Magnitude of Ailments you inflict",
+    ),
+    extra(
+        rule(
+            "JewelRadiusEnergyShieldDelay",
+            Side::Prefix,
+            "EnergyShieldDelay",
+            5,
+            7,
+            "energy_shield_delay_-%",
+        ),
+        0b1100,
+        NodeKind::Notable,
+        "Notables: faster start of Energy Shield Recharge",
+        "{n}% faster start of Energy Shield Recharge",
+    ),
+    extra(
+        rule(
             "JewelRadiusImpaleSurpassingExtract",
             Side::Suffix,
             "ImpaleSurpassingChanceExtraction",
@@ -724,6 +990,38 @@ mod tests {
                     "{} {kind:?}",
                     row.affix.id
                 );
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::jewels::{Jewel, Rarity, Roll};
+    #[test]
+    fn exact_additive_radius_rules_match_all_four_pools() {
+        let release = catalog::default_release();
+        for f in radius::FAMILIES
+            .iter()
+            .filter(|f| f.kind == radius::Kind::TimeLost)
+        {
+            for a in affixes(f.id).unwrap() {
+                let selected = Roll {
+                    id: a.id.into(),
+                    roll: a.max,
+                };
+                let jewel = Jewel::new(f.id, Rarity::Magic, vec![selected.clone()]).unwrap();
+                verify(&release, &jewel).unwrap_or_else(|e| panic!("{} {} {e}", f.name, a.id));
+                if a.id != "JewelRadiusMediumSize" {
+                    assert_ne!(
+                        line(&selected, NodeKind::Small).is_some(),
+                        line(&selected, NodeKind::Notable).is_some(),
+                        "{}",
+                        a.id
+                    );
+                }
+                assert!(line(&selected, NodeKind::Attribute).is_none());
             }
         }
     }

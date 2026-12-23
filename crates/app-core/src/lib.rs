@@ -6,6 +6,7 @@ pub mod default_weapon;
 pub mod game_text;
 pub mod gear_diff;
 pub mod gear_search;
+pub mod recoup;
 pub mod route_preview;
 pub mod saved_calculation;
 pub mod skills;

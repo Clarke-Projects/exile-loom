@@ -27,6 +27,9 @@ pub enum Stat {
     KnownSpiritReservation,
     AvailableSpirit,
     ManaFlaskRecovery,
+    LifeRecoup,
+    ElementalLifeRecoup,
+    RecoupSpeed,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -52,6 +55,7 @@ pub enum Unavailable {
     MissingLevel,
     UnverifiedEnergyShield,
     UnverifiedRunicWard,
+    UnrecordedRecoup,
     UnverifiedSpiritPool,
     UnverifiedReservation,
     UnsupportedWorkspaceStat,
@@ -64,6 +68,7 @@ pub enum EvidenceScope {
     ArmourAndEvasion,
     EnergyShieldSection,
     RunicWardSection,
+    LifeRecoupSection,
     SpiritBudget,
     None,
 }
@@ -104,7 +109,10 @@ pub fn explain_stat(report: &Calculation, stat: Stat) -> Explanation {
         FireResistanceContribution
         | ColdResistanceContribution
         | LightningResistanceContribution
-        | ChaosResistanceContribution => Unit::PercentagePoints,
+        | ChaosResistanceContribution
+        | LifeRecoup
+        | ElementalLifeRecoup
+        | RecoupSpeed => Unit::PercentagePoints,
         _ => Unit::Points,
     };
     let mut out = Explanation {
@@ -194,6 +202,35 @@ pub fn explain_stat(report: &Calculation, stat: Stat) -> Explanation {
                         .and_then(known);
                     out.sources.extend(r.sources.iter().cloned());
                     out.limits.extend(r.notes.iter().cloned());
+                }
+                Err(reason) => out.value = Err(Unavailable::Engine(reason)),
+            }
+        }
+        LifeRecoup | ElementalLifeRecoup | RecoupSpeed => {
+            out.evidence_scope = EvidenceScope::LifeRecoupSection;
+            use calc::life_recoup::{Kind, Recipient};
+            let kind = match stat {
+                LifeRecoup => Kind::GeneralLife,
+                ElementalLifeRecoup => Kind::AdditionalElementalLife,
+                _ => Kind::IncreasedRecoupSpeed,
+            };
+            match &sheet.life_recoup {
+                Ok(r) => {
+                    out.value = r
+                        .known(Recipient::Wearer, kind)
+                        .map(Value::Integer)
+                        .ok_or(Unavailable::UnrecordedRecoup)
+                        .and_then(known);
+                    out.sources = r
+                        .sources
+                        .iter()
+                        .filter(|row| row.recipient == Recipient::Wearer && row.kind == kind)
+                        .map(|row| row.source.explanation())
+                        .collect();
+                    out.limits.push("Known player modifiers; does not estimate incoming damage, recovery rate or uptime.".into());
+                    out.limits.extend(r.excluded.iter().map(|row| {
+                        format!("Excluded {:?}: {}", row.reason, row.source.explanation())
+                    }));
                 }
                 Err(reason) => out.value = Err(Unavailable::Engine(reason)),
             }

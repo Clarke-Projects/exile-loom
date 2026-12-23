@@ -76,6 +76,7 @@ pub struct Sheet {
     pub defences: Result<crate::defences::Report, &'static str>,
     pub energy_shield: Result<crate::energy_shield::DraftReport, &'static str>,
     pub runic_ward: Result<crate::runic_ward::Report, &'static str>,
+    pub life_recoup: Result<crate::life_recoup::Report, &'static str>,
     pub sources: Vec<String>,
     pub omitted: Vec<String>,
     pub omitted_passives: Vec<crate::passive_coverage::OmittedLine>,
@@ -649,6 +650,17 @@ pub fn evaluate(i: Input<'_>) -> Result<Sheet, &'static str> {
                 .contains(&(row.id.clone(), row.text.clone()))
         });
     }
+    let life_recoup = crate::life_recoup::evaluate(
+        &i.ordinary
+            .iter()
+            .map(|p| crate::life_recoup::Passive {
+                id: &p.id,
+                name: &p.name,
+                lines: &p.stats,
+            })
+            .collect::<Vec<_>>(),
+        i.gear,
+    );
     let pool = crate::spirit::total_pool(
         mods.pool[2] as f64,
         mods.pool_inc[2] as f64,
@@ -698,6 +710,7 @@ pub fn evaluate(i: Input<'_>) -> Result<Sheet, &'static str> {
         defences,
         energy_shield,
         runic_ward,
+        life_recoup,
         sources,
         omitted,
         omitted_passives,

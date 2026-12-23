@@ -618,7 +618,46 @@ pub fn calculate(
                         if s.section == "spirit" {
                             json!({"spirit_pool":r.spirit_total,"known_reserved":r.spirit_reserved,"available":r.spirit_unreserved,"reservations":r.reservations.iter().map(|x|json!({"name":x.name,"level":x.level,"count":x.count,"base_each":x.base_each,"reserved_each":x.reserved_each})).collect::<Vec<_>>(),"sources":r.sources})
                         } else {
-                            json!({"maximum_life":r.maximum_life,"maximum_mana":r.maximum_mana,"maximum_energy_shield":r.maximum_es,"mana_regeneration":r.mana_regen,"mana_flask_recovery":r.mana_flask,"energy_shield_recharge":r.es_recharge,"energy_shield_recharge_delay":r.es_recharge_delay,"energy_shield_regeneration":r.es_regen,"sources":r.sources})
+                            let mut out = json!({"maximum_life":r.maximum_life,"maximum_mana":r.maximum_mana,"maximum_energy_shield":r.maximum_es,"mana_regeneration":r.mana_regen,"mana_flask_recovery":r.mana_flask,"energy_shield_recharge":r.es_recharge,"energy_shield_recharge_delay":r.es_recharge_delay,"energy_shield_regeneration":r.es_regen,"sources":r.sources});
+                            let recoup = app_core::recoup::snapshot(model, release);
+                            use calc::life_recoup::{Kind, Recipient};
+                            for (field, kind) in [
+                                ("life_recoup", Kind::GeneralLife),
+                                ("elemental_life_recoup", Kind::AdditionalElementalLife),
+                                ("recoup_speed", Kind::IncreasedRecoupSpeed),
+                            ] {
+                                out[field] = json!(
+                                    recoup
+                                        .as_ref()
+                                        .ok()
+                                        .and_then(|r| r.known(Recipient::Wearer, kind))
+                                );
+                                out[format!("{field}_sources")] =
+                                    json!(recoup.as_ref().ok().map(|r| {
+                                        r.sources
+                                            .iter()
+                                            .filter(|row| {
+                                                row.recipient == Recipient::Wearer
+                                                    && row.kind == kind
+                                            })
+                                            .map(|row| row.source.explanation())
+                                            .collect::<Vec<_>>()
+                                    }));
+                            }
+                            out["recoup_notes"] = match recoup {
+                                Ok(r) => json!(
+                                    r.excluded
+                                        .iter()
+                                        .map(|row| format!(
+                                            "Excluded {:?}: {}",
+                                            row.reason,
+                                            row.source.explanation()
+                                        ))
+                                        .collect::<Vec<_>>()
+                                ),
+                                Err(e) => json!([e.to_string()]),
+                            };
+                            out
                         }
                     }
                     Err(e) => unavailable(e),
@@ -774,7 +813,7 @@ pub fn explain_schema() -> Value {
     map.remove("condition_threshold");
     map.remove("condition_facts");
     map.remove("condition_target");
-    map.insert("stat".into(),json!({"type":"string","enum":["strength","dexterity","intelligence","maximum_life","maximum_mana","mana_regeneration","mana_flask_recovery","energy_shield","energy_shield_recharge","energy_shield_recharge_delay","energy_shield_regeneration","armour","evasion","runic_ward","runic_ward_regeneration","spirit_pool","known_spirit_reservation","available_spirit","fire_resistance_contribution","cold_resistance_contribution","lightning_resistance_contribution","chaos_resistance_contribution"]}));
+    map.insert("stat".into(),json!({"type":"string","enum":["strength","dexterity","intelligence","maximum_life","maximum_mana","mana_regeneration","mana_flask_recovery","life_recoup","elemental_life_recoup","recoup_speed","energy_shield","energy_shield_recharge","energy_shield_recharge_delay","energy_shield_regeneration","armour","evasion","runic_ward","runic_ward_regeneration","spirit_pool","known_spirit_reservation","available_spirit","fire_resistance_contribution","cold_resistance_contribution","lightning_resistance_contribution","chaos_resistance_contribution"]}));
     schema
 }
 pub fn explain(store: &Store, release: &Path, args: &Map<String, Value>) -> Result<Value, String> {
@@ -858,7 +897,16 @@ pub fn explain(store: &Store, release: &Path, args: &Map<String, Value>) -> Resu
             };
             r[field].clone()
         };
-        if value.is_null() {
+        let recoup_stat = matches!(
+            stat,
+            "life_recoup" | "elemental_life_recoup" | "recoup_speed"
+        );
+        if recoup_stat {
+            json!({"status":if value.is_null() {"unavailable"} else {"verified_subtotal"},
+                "value":value,"unit":"percentage_points","sources":r[format!("{stat}_sources")],
+                "notes":r["recoup_notes"],"evidence_scope":"life_recoup_section",
+                "scope":"Known player modifiers only; no recovery rate or uptime inferred."})
+        } else if value.is_null() {
             if stat.starts_with("runic_ward") {
                 json!({"status":"unavailable","reason":"Ward inputs are not fully verified","notes":r["ward_notes"],"sources":r["ward_sources"]})
             } else if r["status"] == "unavailable" {
