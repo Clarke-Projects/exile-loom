@@ -161,7 +161,7 @@ impl Metric {
             Self::ImpaleColdAsPhysical => "Cold contributes to Impale magnitude",
             Self::DamageGainAsPhysical => "Damage gained as extra Physical",
             Self::CriticalDamageBonusPerPersonallyPinned => {
-                "Increased critical damage bonus per enemy personally pinned in the last 8s"
+                "Increased critical damage bonus per enemy personally pinned in the last 8s (up to 50%)"
             }
             Self::AdditionalResistanceReduction => "Additional resistance reduction (pp)",
             Self::ChaosDamageAsArmourBreak => "Chaos damage as armour break",
@@ -207,7 +207,10 @@ impl Modifier {
             }
             Metric::DamageGainAsPhysical => format!("{:.1}% of converted base damage", self.added),
             Metric::CriticalDamageBonusPerPersonallyPinned => {
-                format!("{:.1}% increased per personally pinned enemy", self.added)
+                format!(
+                    "{:.1}% increased per personally pinned enemy, up to 50%",
+                    self.added
+                )
             }
             Metric::ImpalesPerHit | Metric::ImpaleAdditionalExtraction => {
                 format!("{:.0}", self.added)
@@ -553,10 +556,15 @@ fn add_unresolved(out: &mut Effects, line: &str, source: &str) {
 pub fn passive(out: &mut ActorEffects, name: &str, line: &str) {
     let l = line.trim().to_ascii_lowercase();
     let src = format!("{name}: {line}");
-    if let Some((
-        n,
-        "increased critical damage bonus for each enemy you've pinned in the past 8 seconds",
-    )) = numeric(&l)
+    // Current installed game: the exact stat on passive #5284 has a fixed
+    // +50% cap in its stat-description template. The pinned GGG graph's
+    // earlier wording omitted the cap, so accept both exact descriptions.
+    if let Some((n, term)) = numeric(&l)
+        && matches!(
+            term,
+            "increased critical damage bonus for each enemy you've pinned in the past 8 seconds"
+                | "increased critical damage bonus for each enemy you've pinned in the past 8 seconds, up to 50%"
+        )
         && (0. ..=100.).contains(&n)
     {
         out.player.add(

@@ -1895,8 +1895,17 @@ fn native_personal_pin_count_is_explicit_over_stdio_in_both_sets() {
             "{counted}"
         );
         assert_eq!(hit["conditional_hit_damage_requires_recalculation"], false);
+        args["condition_target"] = json!({"player_recently_pinned_count":20});
+        let capped = wire.call(7, "calculate_saved_build", args.clone());
+        let hit = &capped["result"]["structuredContent"]["output"]["groups"]["rows"][0]["hits"][0]
+            ["condition_scenario"];
+        assert_eq!(
+            hit["personally_pinned_crit_bonus"],
+            baseline + 50.,
+            "{capped}"
+        );
         args["condition_target"] = json!({"player_recently_pinned_count":1001});
-        let bad = wire.call(7, "calculate_saved_build", args);
+        let bad = wire.call(8, "calculate_saved_build", args);
         assert!(
             bad["result"]["isError"] == true || bad["error"].is_object(),
             "{bad}"

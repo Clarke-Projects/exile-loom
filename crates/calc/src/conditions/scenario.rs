@@ -306,7 +306,8 @@ impl HitInput {
                 if (100. + base_inc).max(0.) != baseline || !base_inc.is_finite() {
                     return None;
                 }
-                let bonus = (100. + base_inc + pct * f64::from(count)).max(0.);
+                // The current stat description fixes this contribution at +50%.
+                let bonus = (100. + base_inc + (pct * f64::from(count)).min(50.)).max(0.);
                 bonus.is_finite().then_some(bonus)
             });
         let count_unresolved = per_pin.is_some() && pin_bonus.is_none();
@@ -1234,6 +1235,23 @@ mod tests {
             "10% increased Critical Damage Bonus for each Enemy you've Pinned in the past 8 seconds",
         );
         assert!(a.minion.is_empty());
+        let mut current = super::super::ActorEffects::default();
+        super::super::passive(
+            &mut current,
+            "Shredding Force",
+            "10% increased Critical Damage Bonus for each Enemy you've Pinned in the past 8 seconds, up to 50%",
+        );
+        assert_eq!(
+            current
+                .player
+                .modifier(
+                    Condition::Pin,
+                    Metric::CriticalDamageBonusPerPersonallyPinned
+                )
+                .unwrap()
+                .added,
+            10.
+        );
         let basis = crate::damage::PlayerHitBasis {
             base: [100., 100.],
             converted: [1., 0., 0., 0., 0.],
@@ -1258,7 +1276,7 @@ mod tests {
         let missing = h.preview(&[Fact::EnemyPinned], None).unwrap();
         assert_eq!(missing["personally_pinned_count_unresolved"], true);
         assert!(missing["crit_chance"].is_null());
-        for (count, bonus) in [(0, 150.), (3, 180.)] {
+        for (count, bonus) in [(0, 150.), (3, 180.), (5, 200.), (6, 200.), (1000, 200.)] {
             let v = h
                 .preview_target(
                     &[],

@@ -1228,6 +1228,17 @@ mod tests {
             base + 30.,
             "{preview}"
         );
+        let capped = h
+            .preview_target(
+                &[],
+                None,
+                Target {
+                    player_recently_pinned_count: Some(20),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        assert_eq!(capped["personally_pinned_crit_bonus"], base + 50.);
         for g in r.groups.iter().filter(|g| g.actor == "minion") {
             assert!(
                 g.effects

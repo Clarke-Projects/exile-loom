@@ -1748,6 +1748,10 @@ mod tests {
         );
         count.set_value(3.);
         assert_ne!(result(), zero);
+        count.set_value(5.);
+        let capped = result();
+        count.set_value(20.);
+        assert_eq!(result(), capped);
         count.set_value(-1.);
         assert_eq!(result(), before);
     }
