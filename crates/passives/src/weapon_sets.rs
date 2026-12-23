@@ -4,7 +4,7 @@ use super::{LEGACY_MAX_BUDGET, MAX_BUDGET, RouteGraph, declares, flag, special};
 use catalog::Tree;
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
-use std::fmt;
+use std::{fmt, sync::Arc};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd)]
 pub enum Scope {
@@ -101,11 +101,15 @@ impl fmt::Display for Error {
 }
 impl std::error::Error for Error {}
 
+#[derive(Clone)]
 pub struct WeaponGraph {
     class: String,
     root: String,
-    adjacency: BTreeMap<String, BTreeSet<String>>,
-    shared_only: BTreeSet<String>,
+    adjacency: Arc<BTreeMap<String, BTreeSet<String>>>,
+    shared_only: Arc<BTreeSet<String>>,
+    // Independently attested direct eligibility from shared socket owners.
+    // These are not physical graph edges and never enter the BFS frontier.
+    grants: BTreeMap<String, BTreeSet<String>>,
 }
 impl WeaponGraph {
     pub fn new(tree: &Tree, class: &str) -> Result<Self, Error> {
@@ -169,8 +173,9 @@ impl WeaponGraph {
         Ok(Self {
             class: class.into(),
             root,
-            adjacency,
-            shared_only,
+            adjacency: Arc::new(adjacency),
+            shared_only: Arc::new(shared_only),
+            grants: BTreeMap::new(),
         })
     }
     pub fn class(&self) -> &str {
@@ -191,7 +196,10 @@ impl WeaponGraph {
         }
         Ok(())
     }
-    fn connected(&self, ids: &BTreeSet<&str>) -> bool {
+    pub(crate) fn add_grant(&mut self, socket: &str, targets: BTreeSet<String>) {
+        self.grants.insert(socket.into(), targets);
+    }
+    fn physical_reached<'a>(&'a self, ids: &BTreeSet<&str>) -> BTreeSet<&'a str> {
         let mut seen = BTreeSet::new();
         let mut queue = VecDeque::from([self.root.as_str()]);
         while let Some(on) = queue.pop_front() {
@@ -201,7 +209,16 @@ impl WeaponGraph {
                 }
             }
         }
-        seen.len() == ids.len()
+        seen
+    }
+    fn connected(&self, ids: &BTreeSet<&str>) -> bool {
+        let seen = self.physical_reached(ids);
+        ids.iter().all(|id| {
+            seen.contains(id)
+                || self.grants.iter().any(|(socket, targets)| {
+                    seen.contains(socket.as_str()) && targets.contains(*id)
+                })
+        })
     }
 }
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -308,6 +325,26 @@ impl WeaponRoutes {
             }
         }
         Ok(())
+    }
+    /// Direct eligibility from physically connected shared providers only.
+    /// Returned IDs are not allocated and still consume ordinary points.
+    pub fn direct_jewel_targets(&self, graph: &WeaponGraph) -> Result<BTreeSet<String>, Error> {
+        if self.class != graph.class {
+            return Err(Error::WrongClass);
+        }
+        let shared = self
+            .allocated(Scope::Shared)
+            .iter()
+            .map(String::as_str)
+            .collect();
+        let physical = graph.physical_reached(&shared);
+        Ok(graph
+            .grants
+            .iter()
+            .filter(|(socket, _)| physical.contains(socket.as_str()))
+            .flat_map(|(_, targets)| targets.iter().cloned())
+            .filter(|id| graph.allows(id, Scope::Shared))
+            .collect())
     }
     pub fn to_json(&self) -> Value {
         json!({"schema":1,"class":self.class,"sharedPool":self.budget.shared_pool,"perSetCap":self.budget.per_set_cap,

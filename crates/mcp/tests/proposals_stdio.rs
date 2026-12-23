@@ -1388,6 +1388,67 @@ fn native_ordinary_jewel_surpassing_branches_over_stdio() {
 
 #[test]
 #[ignore = "requires pinned release data"]
+fn native_disconnected_jewel_proposal_and_dependency_refusal_over_stdio() {
+    let release = catalog::default_release();
+    let db = Wire::temp_db("disconnected-jewel");
+    let store = builds::Store::open(&db).unwrap();
+    let build = store
+        .create("Disconnected fixture", "Witch", "Infernalist", false)
+        .unwrap();
+    let mut w = builds::drafts::Workspace::default();
+    w.weapon_scope = Some(
+        json!({"schema":1,"class":"Witch","sharedPool":20,"perSetCap":3,
+        "shared":["44871","56216","9485","60685","1826","39037","57710","40783","15358","10320","14548","3443","55180","28544"],"set1":[],"set2":[]}),
+    );
+    store.save_workspace(build.id, 0, &w, &release).unwrap();
+    let baseline = store.export_backup(build.id).unwrap();
+    let mut wire = Wire::launch(&[
+        "--builds-db",
+        db.to_str().unwrap(),
+        "--with-saved-calculations",
+    ]);
+    wire.session("disconnected-jewels");
+    let read = wire.call(2, "get_build", json!({"build_id":build.id}));
+    let expect = read["result"]["structuredContent"]["expect"].clone();
+    let edit=wire.call(3,"propose_build_edits",json!({"build_id":build.id,"expected":expect,"ops":[
+        {"op":"equip_jewel","node_id":"28544","jewel":{"id":"unique:263","rarity":"Unique","mods":[],"variant":{"keystone":"45202"}}},
+        {"op":"assign_passive_scope","node_id":"47420","scope":"set1"}
+    ]}));
+    let doc = &edit["result"]["structuredContent"]["proposal"];
+    assert_eq!(doc["status"], "pending", "{edit}");
+    assert_eq!(store.export_backup(build.id).unwrap(), baseline);
+    let id = doc["id"].as_str().unwrap();
+    builds::proposals::decide(&builds::proposals::inbox_dir(&db), id, true, None).unwrap();
+    builds::proposals::apply(&store, &db, &release, id).unwrap();
+    let after = store.export_backup(build.id).unwrap();
+    let (_, saved) = store.load_workspace(build.id, &release).unwrap().unwrap();
+    assert_eq!(
+        saved.weapon_scope.as_ref().unwrap()["set1"],
+        json!(["47420"])
+    );
+    assert_eq!(saved.weapon_scope.as_ref().unwrap()["set2"], json!([]));
+    let read = wire.call(4, "get_build", json!({"build_id":build.id}));
+    let expect = read["result"]["structuredContent"]["expect"].clone();
+    for op in [
+        json!({"op":"assign_passive_scope","node_id":"11048","scope":"set1"}),
+        json!({"op":"remove_jewel","node_id":"28544"}),
+        json!({"op":"refund_scoped_passive","node_id":"28544"}),
+    ] {
+        let rejected = wire.call(
+            5,
+            "propose_build_edits",
+            json!({"build_id":build.id,"expected":expect,"ops":[op]}),
+        );
+        assert_eq!(rejected["result"]["isError"], true, "{rejected}");
+        assert_eq!(store.export_backup(build.id).unwrap(), after);
+    }
+    drop(wire);
+    drop(store);
+    std::fs::remove_dir_all(db.parent().unwrap()).unwrap();
+}
+
+#[test]
+#[ignore = "requires pinned release data"]
 fn native_runic_ward_capacity_and_regeneration_over_stdio() {
     let release = catalog::default_release();
     let db = Wire::temp_db("runic-ward");

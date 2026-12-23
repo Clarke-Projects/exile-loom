@@ -3,7 +3,7 @@ use builds::{
     Build, Store,
     drafts::{Catalog, Workspace},
 };
-use passives::weapon_sets::{Scope, WeaponGraph, WeaponRoutes};
+use passives::weapon_sets::{Scope, WeaponRoutes};
 use serde_json::Value;
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -278,7 +278,9 @@ fn allocations(
         rows.insert(id.into(), r);
     };
     if let Some((draft, raw)) = draft.and_then(|d| d.weapon_scope.as_ref().map(|raw| (d, raw))) {
-        let graph = WeaponGraph::new(&tree, &b.class).map_err(|e| e.to_string())?;
+        let graph =
+            builds::drafts::scoped_weapon_graph(release, &tree, &b.class, draft.jewels.as_ref())
+                .map_err(|e| e.to_string())?;
         let scoped = WeaponRoutes::from_json(raw, &graph).map_err(|e| e.to_string())?;
         let attributes = draft.scope_attributes.as_ref().unwrap_or(&route.attributes);
         for (scope, label) in [

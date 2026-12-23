@@ -109,7 +109,11 @@ pub fn radius_passive_inputs(
                     format!("radius:{socket}:{node}")
                 },
                 name: if node == socket {
-                    format!("Ordinary jewel in socket #{socket}")
+                    if jewels["socketed"][&socket]["id"] == passives::jewels::CONTROLLED {
+                        format!("Controlled Metamorphosis in socket #{socket}")
+                    } else {
+                        format!("Ordinary jewel in socket #{socket}")
+                    }
                 } else {
                     format!("Radius jewel in socket #{socket} on passive #{node}")
                 },
@@ -402,7 +406,9 @@ pub fn evaluate_saved_workspace(
     let weapon_graph = workspace
         .weapon_scope
         .as_ref()
-        .map(|_| WeaponGraph::new(&tree, class))
+        .map(|_| {
+            builds::drafts::scoped_weapon_graph(release, &tree, class, workspace.jewels.as_ref())
+        })
         .transpose()?;
     evaluate_workspace(WorkspaceInput {
         workspace,
@@ -444,6 +450,52 @@ mod tests {
         fn drop(&mut self) {
             let _ = std::fs::remove_dir_all(&self.0);
         }
+    }
+
+    #[test]
+    fn controlled_metamorphosis_applies_penalty_and_direct_passive_for_exact_set() {
+        let release = catalog::default_release();
+        let mut w = Workspace::default();
+        w.weapon_scope = Some(
+            serde_json::json!({"schema":1,"class":"Witch","sharedPool":20,"perSetCap":3,
+            "shared":["44871","56216","9485","60685","1826","39037","57710","40783","15358","10320","14548","3443","55180","28544"],"set1":[],"set2":[]}),
+        );
+        let baseline = evaluate_saved_workspace(&w, &release, "Witch", "Infernalist", None, None)
+            .unwrap()
+            .0;
+        w.jewels = Some(
+            serde_json::json!({"schema":1,"catalog":catalog::DATASET,"socketed":{"28544":{
+            "id":"unique:264","rarity":"Unique","mods":[],"variant":{"ring":4,"elemental_resistance":-15}}}}),
+        );
+        w.weapon_scope.as_mut().unwrap()["set1"] = serde_json::json!(["23738"]);
+        let restored = Workspace::from_json(&w.to_json(), &release).unwrap();
+        for set in [1, 2] {
+            w.weapon_view = set;
+            let (sheet, _) =
+                evaluate_saved_workspace(&w, &release, "Witch", "Infernalist", None, None).unwrap();
+            for element in 0..3 {
+                assert_eq!(
+                    sheet.resistance_contributions[element],
+                    baseline.resistance_contributions[element] - 15
+                );
+            }
+            assert_eq!(
+                sheet.resistance_contributions[3],
+                baseline.resistance_contributions[3]
+            );
+            let graph = builds::drafts::scoped_weapon_graph(
+                &release,
+                &catalog::tree(&release).unwrap(),
+                "Witch",
+                w.jewels.as_ref(),
+            )
+            .unwrap();
+            let active = active_passives(&w, &RouteState::default(), Some(&graph)).unwrap();
+            assert_eq!(active.contains("23738"), set == 1);
+        }
+        let mut invalid = restored;
+        invalid.jewels = None;
+        assert!(Workspace::from_json(&invalid.to_json(), &release).is_err());
     }
 
     #[test]

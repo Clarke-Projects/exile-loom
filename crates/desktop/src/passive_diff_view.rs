@@ -5,7 +5,7 @@ use gtk4 as gtk;
 use passives::{
     Attribute, RouteGraph, RouteState,
     tree_diff::{Change, Snapshot, compare},
-    weapon_sets::{Set, WeaponGraph, WeaponRoutes},
+    weapon_sets::{Set, WeaponRoutes},
 };
 use std::{collections::BTreeMap, path::Path, rc::Rc};
 
@@ -49,10 +49,12 @@ fn load(
                 draft
                     .weapon_scope
                     .clone()
-                    .map(|route| (route, draft.scope_attributes))
+                    .map(|route| (route, draft.scope_attributes, draft.jewels))
             });
-        if let Some((raw, attributes)) = scoped {
-            let graph = WeaponGraph::new(tree, &build.class).map_err(|e| e.to_string())?;
+        if let Some((raw, attributes, jewels)) = scoped {
+            let graph =
+                builds::drafts::scoped_weapon_graph(release, tree, &build.class, jewels.as_ref())
+                    .map_err(|e| e.to_string())?;
             let route = WeaponRoutes::from_json(&raw, &graph).map_err(|e| e.to_string())?;
             let attributes = attributes.as_ref().unwrap_or(&ordinary.attributes);
             for id in route.active(set) {

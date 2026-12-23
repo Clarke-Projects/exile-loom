@@ -33,7 +33,7 @@ pub fn projection(model: &Value, r: &WeaponRoutes, set: Set) -> Value {
 pub fn page(ctrl: Controller) -> gtk::ScrolledWindow {
     let b = content();
     b.append(&heading("Weapon-set routes"));
-    b.append(&label("Shared nodes must connect on their own. Each set uses only its own nodes and the shared route. Its dedicated cap is part of the shared point pool, not additional points."));
+    b.append(&label("Shared nodes require a physical connection or an equipped jewel granting direct eligibility. Disconnected nodes cannot create new paths. Each set uses only its own nodes and the shared route; its cap is part of the point pool."));
     let (data, ordinary) = match (ctrl.tree_data(), ctrl.ordinary()) {
         (Ok(data), Ok(state)) => (data, state),
         _ => {
@@ -154,7 +154,7 @@ pub fn page(ctrl: Controller) -> gtk::ScrolledWindow {
     b.append(&detail);
     let list = Rc::new(RefCell::new(Vec::<String>::new()));
     let refresh: Rc<dyn Fn()> = {
-        let (c, q, p, a, z, m, h, out, g, ids) = (
+        let (c, q, p, a, z, m, h, out, ids) = (
             ctrl.clone(),
             filter.downgrade(),
             candidate.downgrade(),
@@ -163,7 +163,6 @@ pub fn page(ctrl: Controller) -> gtk::ScrolledWindow {
             mode.downgrade(),
             summary.downgrade(),
             detail.downgrade(),
-            graph.clone(),
             list.clone(),
         );
         Rc::new(move || {
@@ -179,6 +178,13 @@ pub fn page(ctrl: Controller) -> gtk::ScrolledWindow {
                 return;
             };
             let state = c.snapshot();
+            let g = match c.weapon_graph_for(&state) {
+                Ok(g) => g,
+                Err(e) => {
+                    h.set_text(&e.to_string());
+                    return;
+                }
+            };
             let current = state
                 .weapon_scope
                 .as_ref()
@@ -206,6 +212,10 @@ pub fn page(ctrl: Controller) -> gtk::ScrolledWindow {
             } else {
                 h.set_text("Not enabled. Your ordinary route remains the active tree; enabling keeps all its allocated IDs as shared.");
             }
+            let direct = current
+                .as_ref()
+                .and_then(|r| r.direct_jewel_targets(&g).ok())
+                .unwrap_or_default();
             let prior = ids.borrow().get(p.selected() as usize).cloned();
             let term = q.text().trim().to_lowercase();
             let rows = data
@@ -216,6 +226,7 @@ pub fn page(ctrl: Controller) -> gtk::ScrolledWindow {
                         && (if term.is_empty() {
                             current.as_ref().is_some_and(|r| {
                                 Scope::ALL.iter().any(|s| r.allocated(*s).contains(&n.id))
+                                    || direct.contains(&n.id)
                             })
                         } else {
                             n.id == term || n.name.to_lowercase().contains(&term)
@@ -231,10 +242,15 @@ pub fn page(ctrl: Controller) -> gtk::ScrolledWindow {
                     (
                         n.id.clone(),
                         format!(
-                            "#{} · {} · {}",
+                            "#{} · {} · {}{}",
                             n.id,
                             n.name,
-                            scope.map_or("unallocated", label_scope)
+                            scope.map_or("unallocated", label_scope),
+                            if direct.contains(&n.id) {
+                                " · jewel eligible"
+                            } else {
+                                ""
+                            }
                         ),
                     )
                 })
@@ -267,11 +283,10 @@ pub fn page(ctrl: Controller) -> gtk::ScrolledWindow {
         })
     };
     let refresh_attribute: Rc<dyn Fn()> = {
-        let (c, form, repo, graph, ids, picker, attr) = (
+        let (c, form, repo, ids, picker, attr) = (
             ctrl.clone(),
             attr_row.downgrade(),
             attr_graph.clone(),
-            graph.clone(),
             list.clone(),
             candidate.downgrade(),
             attr.downgrade(),
@@ -283,6 +298,10 @@ pub fn page(ctrl: Controller) -> gtk::ScrolledWindow {
                 return;
             };
             let w = c.snapshot();
+            let Ok(graph) = c.weapon_graph_for(&w) else {
+                form.set_visible(false);
+                return;
+            };
             let id = ids.borrow().get(picker.selected() as usize).cloned();
             let Some(id) = id.filter(|id| repo.attribute_point_value(id).is_some()) else {
                 form.set_visible(false);
@@ -322,9 +341,8 @@ pub fn page(ctrl: Controller) -> gtk::ScrolledWindow {
         candidate.connect_selected_notify(move |_| refresh());
     }
     {
-        let (c, g, repo, ids, picker, attr, status, redraw) = (
+        let (c, repo, ids, picker, attr, status, redraw) = (
             ctrl.clone(),
-            graph.clone(),
             attr_graph.clone(),
             list.clone(),
             candidate.clone(),
@@ -346,7 +364,7 @@ pub fn page(ctrl: Controller) -> gtk::ScrolledWindow {
                     .weapon_scope
                     .as_ref()
                     .ok_or("Enable a scoped layout before assigning attributes.")?;
-                let r = WeaponRoutes::from_json(v, &g)?;
+                let r = WeaponRoutes::from_json(v, c.weapon_graph_for(w)?.as_ref())?;
                 if repo.attribute_point_value(&id).is_none()
                     || !Scope::ALL.iter().any(|s| r.allocated(*s).contains(&id))
                 {
@@ -399,13 +417,13 @@ pub fn page(ctrl: Controller) -> gtk::ScrolledWindow {
         })
     };
     {
-        let (ctrl, graph, c, status) =
-            (ctrl.clone(), graph.clone(), commit.clone(), status.clone());
+        let (ctrl, c, status) = (ctrl.clone(), commit.clone(), status.clone());
         let ordinary = ordinary.clone();
         save_budget.connect_clicked(move |button|{
             pool.update();cap.update();
             let values=Budget{shared_pool:pool.value_as_int() as u16,per_set_cap:cap.value_as_int() as u16};
             let w=ctrl.snapshot();
+            let graph=match ctrl.weapon_graph_for(&w) { Ok(g)=>g,Err(e)=>{status.set_text(&e.to_string());return;} };
             let v=if let Some(current)=w.weapon_scope.as_ref(){
                 WeaponRoutes::from_json(current,&graph).and_then(|r|r.set_budget(values,&graph))
             }else{
@@ -423,10 +441,9 @@ pub fn page(ctrl: Controller) -> gtk::ScrolledWindow {
         filter.connect_search_changed(move |_| r());
     }
     for (button, refund) in [(assign, false), (clear, true)] {
-        let (c, p, g, ids, s, status, commit) = (
+        let (c, p, ids, s, status, commit) = (
             ctrl.clone(),
             candidate.clone(),
-            graph.clone(),
             list.clone(),
             scope.clone(),
             status.clone(),
@@ -434,6 +451,13 @@ pub fn page(ctrl: Controller) -> gtk::ScrolledWindow {
         );
         button.connect_clicked(move |_| {
             let d = c.snapshot();
+            let g = match c.weapon_graph_for(&d) {
+                Ok(g) => g,
+                Err(e) => {
+                    status.set_text(&e.to_string());
+                    return;
+                }
+            };
             let Some(v) = d.weapon_scope.as_ref() else {
                 return;
             };
@@ -476,6 +500,9 @@ pub fn page(ctrl: Controller) -> gtk::ScrolledWindow {
         if d.weapon_view == setting {
             return;
         }
+        let Ok(graph) = ctrl.weapon_graph_for(&d) else {
+            return;
+        };
         if let Some(r) = d
             .weapon_scope
             .as_ref()

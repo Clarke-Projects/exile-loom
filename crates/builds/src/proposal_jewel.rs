@@ -1,10 +1,7 @@
 //! Exact socketed jewel edits for the native scoped-route jewel engine. Radius
 //! previews that are not native-equippable do not become writable MCP records.
 use crate::{Result, drafts::Workspace};
-use passives::{
-    jewels::{Jewel, JewelContext, Jewels, Rarity, Roll},
-    weapon_sets::WeaponRoutes,
-};
+use passives::jewels::{Jewel, JewelContext};
 use serde_json::Value;
 use std::path::Path;
 
@@ -22,43 +19,7 @@ fn decode(op: &Value) -> Result<(&str, Option<Jewel>)> {
     match op["op"].as_str() {
         Some("remove_jewel") if fields.len() == 2 => Ok((node, None)),
         Some("equip_jewel") if fields.len() == 3 && fields.contains_key("jewel") => {
-            let j = &op["jewel"];
-            if !j.as_object().is_some_and(|f| f.len() == 3) {
-                return Err("Expected exact jewel fields id, rarity and mods.".into());
-            }
-            let id = j["id"]
-                .as_str()
-                .filter(|s| !s.is_empty() && s.len() <= 256)
-                .ok_or("Expected exact jewel catalog ID.")?;
-            let rarity = match j["rarity"].as_str() {
-                Some("Magic") => Rarity::Magic,
-                Some("Rare") => Rarity::Rare,
-                Some("Unique") => Rarity::Unique,
-                _ => return Err("Unknown jewel rarity.".into()),
-            };
-            let mods = j["mods"]
-                .as_array()
-                .filter(|a| a.len() <= 4)
-                .ok_or("Expected a bounded jewel modifier array.")?
-                .iter()
-                .map(|m| {
-                    if !m.as_object().is_some_and(|o| o.len() == 2) {
-                        return Err("Expected exact jewel roll fields id and roll.".into());
-                    }
-                    Ok(Roll {
-                        id: m["id"]
-                            .as_str()
-                            .filter(|s| !s.is_empty() && s.len() <= 96)
-                            .ok_or("Expected exact jewel modifier ID.")?
-                            .to_owned(),
-                        roll: m["roll"]
-                            .as_u64()
-                            .and_then(|n| u16::try_from(n).ok())
-                            .ok_or("Invalid jewel roll.")?,
-                    })
-                })
-                .collect::<Result<Vec<_>>>()?;
-            Ok((node, Some(Jewel::new(id, rarity, mods)?)))
+            Ok((node, Some(Jewel::from_json(&op["jewel"])?)))
         }
         _ => Err("Unknown jewel operation or fields.".into()),
     }
@@ -70,12 +31,12 @@ pub fn parse(op: &Value) -> Result<Value> {
 pub fn replay(op: &Value, workspace: &mut Workspace, release: &Path, class: &str) -> Result<()> {
     let (node, jewel) = decode(op)?;
     let ctx = JewelContext::open(release, class)?;
-    let routes = WeaponRoutes::from_json(
+    let (routes, set) = ctx.checked_state(
         workspace
             .weapon_scope
             .as_ref()
             .ok_or("Enable scoped passive routes and allocate a shared jewel socket first.")?,
-        ctx.graph(),
+        workspace.jewels.as_ref(),
     )?;
     if !ctx.is_ordinary_socket(node)
         || !routes
@@ -84,12 +45,6 @@ pub fn replay(op: &Value, workspace: &mut Workspace, release: &Path, class: &str
     {
         return Err("The jewel socket must be allocated in the shared route.".into());
     }
-    let set = workspace
-        .jewels
-        .as_ref()
-        .map(|doc| Jewels::from_json(doc, &ctx, &routes))
-        .transpose()?
-        .unwrap_or_default();
     workspace.jewels = Some(set.equip(node, jewel, &ctx, &routes)?.to_json());
     Ok(())
 }

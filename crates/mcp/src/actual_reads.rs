@@ -315,7 +315,12 @@ pub fn state(store: &Store, release: &Path, args: &Map<String, Value>) -> Result
             }
         }
         "passives" => {
-            json!({"saved_route":s.actual.route,"source_nodes":s.actual.model["tree"],"weapon_scope":s.actual.workspace.weapon_scope,"attribute_choices":s.actual.workspace.scope_attributes.as_ref().map(|m|m.iter().map(|(k,v)|(k,format!("{:?}",v))).collect::<std::collections::BTreeMap<_,_>>()),"jewels":s.actual.workspace.jewels})
+            let draft=&s.actual.workspace;
+            let direct=if s.planned && !s.actual.build.snapshot && draft.weapon_scope.is_some() {
+                let tree=catalog::tree_for(release,&s.actual.build.class,Some(&s.actual.build.ascendancy)).map_err(|e|e.to_string())?;
+                builds::drafts::direct_jewel_targets(release,&tree,&s.actual.build.class,draft).map_err(|e|e.to_string())?
+            }else{None};
+            json!({"saved_route":s.actual.route,"source_nodes":s.actual.model["tree"],"weapon_scope":draft.weapon_scope,"attribute_choices":draft.scope_attributes.as_ref().map(|m|m.iter().map(|(k,v)|(k,format!("{:?}",v))).collect::<std::collections::BTreeMap<_,_>>()),"jewels":draft.jewels,"direct_jewel_eligible_nodes":direct,"direct_jewel_scope":"eligibility only; each allocation costs ordinary passive points and cannot create a path unless physically connected"})
         }
         "campaign" => {
             json!({"ledger":s.actual.campaign,"choices":calc::campaign::catalog()["rows"],"scope":"Only explicit recorded claims are used"})

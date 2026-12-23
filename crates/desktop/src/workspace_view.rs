@@ -175,6 +175,18 @@ impl Controller {
         Ok(g)
     }
     pub(crate) fn weapon_graph(&self) -> Result<Rc<passives::weapon_sets::WeaponGraph>> {
+        self.weapon_graph_for(&self.snapshot())
+    }
+    pub(crate) fn weapon_graph_for(
+        &self,
+        draft: &Workspace,
+    ) -> Result<Rc<passives::weapon_sets::WeaponGraph>> {
+        if passives::jewels::JewelContext::requires_grants(draft.jewels.as_ref()) {
+            let context = self
+                .jewel_context(draft)?
+                .ok_or("Missing verified jewel geometry")?;
+            return Ok(Rc::new(context.graph_for(draft.jewels.as_ref())?));
+        }
         if let Some(g) = self.tree.weapon_graph.get() {
             return Ok(g.clone());
         }
@@ -238,7 +250,7 @@ impl Controller {
         let graph = draft
             .weapon_scope
             .as_ref()
-            .map(|_| self.weapon_graph())
+            .map(|_| self.weapon_graph_for(draft))
             .transpose()?;
         app_core::saved_calculation::active_passives(draft, saved, graph.as_deref())
     }
@@ -270,7 +282,7 @@ impl Controller {
         let graph = draft
             .weapon_scope
             .as_ref()
-            .map(|_| self.weapon_graph())
+            .map(|_| self.weapon_graph_for(draft))
             .transpose()?;
         let active = app_core::saved_calculation::active_passives(draft, &route, graph.as_deref())?;
         let jewel_context = self.jewel_context(draft)?;

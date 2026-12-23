@@ -86,6 +86,8 @@ env GDK_DISABLE=vulkan cargo test --locked --offline -p desktop native_item_gran
 grep -q "1 passed" "$1/item-grant-editor.log" || exit 30
 env GDK_DISABLE=vulkan cargo test --locked --offline -p desktop native_tree_jewel_editor_saves_exact_unique_rolls_and_removes_them -- --ignored > "$1/ordinary-jewel-editor.log" 2>&1 || exit 33
 grep -q "1 passed" "$1/ordinary-jewel-editor.log" || exit 33
+env GDK_DISABLE=vulkan cargo test --locked --offline -p desktop native_disconnected_jewel_editor_requires_variant_and_protects_dependent_passives -- --ignored > "$1/disconnected-jewel-editor.log" 2>&1 || exit 35
+grep -q "1 passed" "$1/disconnected-jewel-editor.log" || exit 35
 env GDK_DISABLE=vulkan EXILE_OVERVIEW_COMPARISON_QA_PNG="$1/overview-comparison.png" cargo test --locked --offline -p desktop native_overview_character_sheet_evidence -- --ignored > "$1/overview-comparison.log" 2>&1 || exit 34
 grep -q "1 passed" "$1/overview-comparison.log" || exit 34
 env GDK_DISABLE=vulkan EXILE_STATS_LAYOUT_QA_PNG="$1/stats-layout.png" cargo test --locked --offline -p desktop native_custom_character_stats_match_plant_magus_layout -- --ignored > "$1/stats-layout.log" 2>&1 || exit 34

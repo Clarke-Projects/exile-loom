@@ -3,11 +3,11 @@ use gtk::prelude::*;
 use gtk4 as gtk;
 use passives::{
     jewels::{
-        AGAINST_DARKNESS_ID, Effect, Jewel, JewelContext, Jewels, ORDINARY_BASES, Rarity, Roll,
-        radius_affix_title,
+        AGAINST_DARKNESS_ID, CONTROLLED, DisconnectedSelection, Effect, FROM_NOTHING, Jewel,
+        JewelContext, Jewels, ORDINARY_BASES, Rarity, Roll, radius_affix_title,
     },
     radius_jewels::{FAMILIES, Kind},
-    weapon_sets::{Scope, Set, WeaponRoutes},
+    weapon_sets::{Scope, Set},
 };
 use std::{
     cell::{Cell, RefCell},
@@ -72,7 +72,15 @@ fn editor(ctrl: Controller, ctx: Rc<JewelContext>, status: gtk::Label) -> gtk::B
             .chain(
                 FAMILIES
                     .iter()
-                    .filter(|f| matches!(f.kind, Kind::TimeLost | Kind::AgainstDarkness))
+                    .filter(|f| {
+                        matches!(
+                            f.kind,
+                            Kind::TimeLost
+                                | Kind::AgainstDarkness
+                                | Kind::FromNothing
+                                | Kind::ControlledMetamorphosis
+                        )
+                    })
                     .map(|f| (f.id, f.name)),
             )
             .collect::<Vec<_>>(),
@@ -91,6 +99,27 @@ fn editor(ctrl: Controller, ctx: Rc<JewelContext>, status: gtk::Label) -> gtk::B
     row.append(&label("Jewel rarity"));
     row.append(&rarity);
     b.append(&row);
+    let keys = Rc::new(match ctx.keystone_choices() {
+        Ok(v) => v,
+        Err(e) => {
+            status.set_text(&e.to_string());
+            Vec::new()
+        }
+    });
+    let selector = gtk::DropDown::from_strings(&["Select variant…"]);
+    selector.set_widget_name("tree-jewel-variant");
+    let penalty = gtk::SpinButton::with_range(-20., -5., 1.);
+    penalty.set_widget_name("tree-jewel-resistance-penalty");
+    penalty.set_numeric(true);
+    let recorded = gtk::CheckButton::with_label("Record exact elemental resistance roll");
+    recorded.set_widget_name("tree-jewel-resistance-recorded");
+    let variant_row = gtk::Box::new(gtk::Orientation::Horizontal, 7);
+    variant_row.append(&label("Exact variant"));
+    variant_row.append(&selector);
+    variant_row.append(&recorded);
+    variant_row.append(&penalty);
+    variant_row.set_visible(false);
+    b.append(&variant_row);
     let rows = vertical(5);
     b.append(&rows);
     let result = vertical(4);
@@ -129,7 +158,22 @@ fn editor(ctrl: Controller, ctx: Rc<JewelContext>, status: gtk::Label) -> gtk::B
             fields.clone(),
             guard.clone(),
         );
+        let (selector, penalty, recorded, variant_row, keys) = (
+            selector.downgrade(),
+            penalty.downgrade(),
+            recorded.downgrade(),
+            variant_row.downgrade(),
+            keys.clone(),
+        );
         Rc::new(move |reset_base| {
+            let (Some(selector), Some(penalty), Some(recorded), Some(variant_row)) = (
+                selector.upgrade(),
+                penalty.upgrade(),
+                recorded.upgrade(),
+                variant_row.upgrade(),
+            ) else {
+                return;
+            };
             let (Some(p), Some(r), Some(bp), Some(t), Some(s), Some(apply), Some(remove), Some(st)) = (
                 p.upgrade(),
                 r.upgrade(),
@@ -144,9 +188,9 @@ fn editor(ctrl: Controller, ctx: Rc<JewelContext>, status: gtk::Label) -> gtk::B
             };
             let result = (|| -> Result<()> {
                 let base = c.snapshot();
-                let route = WeaponRoutes::from_json(
+                let route = ctx.routes_for(
                     base.weapon_scope.as_ref().ok_or("No saved scoped route.")?,
-                    ctx.graph(),
+                    base.jewels.as_ref(),
                 )?;
                 let jewels = base
                     .jewels
@@ -193,7 +237,7 @@ fn editor(ctrl: Controller, ctx: Rc<JewelContext>, status: gtk::Label) -> gtk::B
                 let &(chosen_base, _) = types
                     .get(bp.selected() as usize)
                     .ok_or("Select a jewel base.")?;
-                if chosen_base == AGAINST_DARKNESS_ID {
+                if matches!(chosen_base, AGAINST_DARKNESS_ID | FROM_NOTHING | CONTROLLED) {
                     r.set_selected(2);
                     r.set_sensitive(false);
                 } else {
@@ -203,6 +247,44 @@ fn editor(ctrl: Controller, ctx: Rc<JewelContext>, status: gtk::Label) -> gtk::B
                     r.set_sensitive(true);
                 }
                 let live = live.filter(|j| j.id() == chosen_base);
+                let is_disconnected = matches!(chosen_base, FROM_NOTHING | CONTROLLED);
+                variant_row.set_visible(is_disconnected);
+                recorded.set_visible(chosen_base == CONTROLLED);
+                penalty.set_visible(chosen_base == CONTROLLED);
+                if is_disconnected {
+                    let mut options = vec!["Select variant…".to_owned()];
+                    if chosen_base == FROM_NOTHING {
+                        options.extend(keys.iter().map(|(id, name)| format!("{name} · #{id}")));
+                    } else {
+                        options.extend(
+                            passives::radius_jewels::RINGS
+                                .iter()
+                                .map(|r| format!("{} Ring", r.name())),
+                        );
+                    }
+                    selector.set_model(Some(&gtk::StringList::new(
+                        &options.iter().map(String::as_str).collect::<Vec<_>>(),
+                    )));
+                    selector.set_selected(0);
+                    recorded.set_active(false);
+                    if let Some(chosen) = live.and_then(Jewel::selection) {
+                        match chosen {
+                            DisconnectedSelection::Keystone(id) => selector.set_selected(
+                                keys.iter()
+                                    .position(|(key, _)| key == id)
+                                    .map_or(0, |i| i as u32 + 1),
+                            ),
+                            DisconnectedSelection::Ring {
+                                index,
+                                elemental_resistance,
+                            } => {
+                                selector.set_selected(u32::from(*index));
+                                penalty.set_value(f64::from(*elemental_resistance));
+                                recorded.set_active(true);
+                            }
+                        }
+                    }
+                }
                 while let Some(w) = s.first_child() {
                     s.remove(&w);
                 }
@@ -212,6 +294,16 @@ fn editor(ctrl: Controller, ctx: Rc<JewelContext>, status: gtk::Label) -> gtk::B
                 forms.borrow_mut().clear();
                 if let Some(id) = location {
                     st.set_text(&format!("Selected shared socket #{id}."));
+                    if let Some(j) = live.filter(|j| j.selection().is_some()) {
+                        let candidates = ctx.allocation_targets(&id, j)?;
+                        s.append(&label(&format!("{} directly eligible passive nodes. Allocate them using ordinary points in Weapon-set routes. They cannot start new paths.",candidates.len())));
+                        let detail = gtk::Expander::new(Some("Exact eligible passive IDs"));
+                        let list =
+                            label(&candidates.iter().cloned().collect::<Vec<_>>().join(", "));
+                        list.set_selectable(true);
+                        detail.set_child(Some(&list));
+                        s.append(&detail);
+                    }
                     for a in ctx.affixes_for(chosen_base) {
                         let row = gtk::Box::new(gtk::Orientation::Horizontal, 6);
                         let title =
@@ -287,7 +379,7 @@ fn editor(ctrl: Controller, ctx: Rc<JewelContext>, status: gtk::Label) -> gtk::B
                         }
                         for line in lines {
                             let source = if line.socket == line.node {
-                                format!("Socket #{} · ordinary jewel", line.socket)
+                                format!("Socket #{} · jewel", line.socket)
                             } else {
                                 format!("Socket #{} · passive #{}", line.socket, line.node)
                             };
@@ -334,6 +426,12 @@ fn editor(ctrl: Controller, ctx: Rc<JewelContext>, status: gtk::Label) -> gtk::B
             base_picker.clone(),
             types.clone(),
         );
+        let (selector, penalty, recorded, keys) = (
+            selector.clone(),
+            penalty.clone(),
+            recorded.clone(),
+            keys.clone(),
+        );
         button.connect_clicked(move |_| {
             let Some(id) = ids.borrow().get(p.selected() as usize).cloned() else {
                 return;
@@ -357,6 +455,34 @@ fn editor(ctrl: Controller, ctx: Rc<JewelContext>, status: gtk::Label) -> gtk::B
                 let &(base, _) = types
                     .get(base.selected() as usize)
                     .ok_or("Select a jewel base.")?;
+                if base == FROM_NOTHING {
+                    let i = selector
+                        .selected()
+                        .checked_sub(1)
+                        .ok_or("Select an exact keystone.")?;
+                    let (id, _) = keys.get(i as usize).ok_or("Select an exact keystone.")?;
+                    return Ok(Some(Jewel::disconnected(
+                        base,
+                        DisconnectedSelection::Keystone(id.clone()),
+                    )?));
+                }
+                if base == CONTROLLED {
+                    let index = u8::try_from(selector.selected())
+                        .ok()
+                        .filter(|n| (1..=8).contains(n))
+                        .ok_or("Select an exact ring.")?;
+                    if !recorded.is_active() {
+                        return Err("Record the exact elemental resistance roll.".into());
+                    }
+                    penalty.update();
+                    return Ok(Some(Jewel::disconnected(
+                        base,
+                        DisconnectedSelection::Ring {
+                            index,
+                            elemental_resistance: penalty.value_as_int() as i8,
+                        },
+                    )?));
+                }
                 let r = if base == AGAINST_DARKNESS_ID {
                     Rarity::Unique
                 } else if rarity.selected() == 1 {
@@ -368,9 +494,9 @@ fn editor(ctrl: Controller, ctx: Rc<JewelContext>, status: gtk::Label) -> gtk::B
             })();
             let update = proposal.and_then(|planned| {
                 c.edit(|w, _| {
-                    let route = WeaponRoutes::from_json(
+                    let route = ctx.routes_for(
                         w.weapon_scope.as_ref().ok_or("No saved scoped route")?,
-                        ctx.graph(),
+                        w.jewels.as_ref(),
                     )?;
                     let current = w
                         .jewels
@@ -418,6 +544,95 @@ mod tests {
             child = node.next_sibling();
         }
         None
+    }
+
+    #[test]
+    #[ignore = "requires an isolated native GTK display"]
+    fn native_disconnected_jewel_editor_requires_variant_and_protects_dependent_passives() {
+        gtk::init().unwrap();
+        let db = Rc::new(Store::memory().unwrap());
+        let build = db
+            .create("Disconnected jewel fixture", "Witch", "Infernalist", false)
+            .unwrap();
+        let release = catalog::default_release();
+        let ctrl = Controller::open(&build, &release, db.clone(), Rc::new(|_| {})).unwrap();
+        ctrl.edit(|w,_|{w.weapon_scope=Some(json!({"schema":1,"class":"Witch","sharedPool":20,"perSetCap":3,
+            "shared":["44871","56216","9485","60685","1826","39037","57710","40783","15358","10320","14548","3443","55180","28544"],
+            "set1":[],"set2":[]}));Ok(())}).unwrap();
+        let view = page(ctrl.clone(), "Witch");
+        let window = gtk::Window::builder().child(&view).build();
+        window.present();
+        let named = |name: &str| find(view.upcast_ref(), name).unwrap();
+        let click = |name| {
+            named(name)
+                .downcast::<gtk::Button>()
+                .unwrap()
+                .emit_clicked()
+        };
+        click("tree-jewel-editor-open");
+        let base = named("tree-jewel-base")
+            .downcast::<gtk::DropDown>()
+            .unwrap();
+        let model = base.model().unwrap();
+        let index = (0..model.n_items())
+            .find(|&i| {
+                model
+                    .item(i)
+                    .unwrap()
+                    .downcast::<gtk::StringObject>()
+                    .unwrap()
+                    .string()
+                    == "Controlled Metamorphosis"
+            })
+            .unwrap();
+        base.set_selected(index);
+        click("tree-jewel-save");
+        assert!(ctrl.snapshot().jewels.is_none());
+        named("tree-jewel-variant")
+            .downcast::<gtk::DropDown>()
+            .unwrap()
+            .set_selected(4);
+        named("tree-jewel-resistance-penalty")
+            .downcast::<gtk::SpinButton>()
+            .unwrap()
+            .set_value(-15.);
+        click("tree-jewel-save");
+        assert!(ctrl.snapshot().jewels.is_none());
+        named("tree-jewel-resistance-recorded")
+            .downcast::<gtk::CheckButton>()
+            .unwrap()
+            .set_active(true);
+        click("tree-jewel-save");
+        let saved = ctrl.snapshot();
+        assert_eq!(
+            saved.jewels.as_ref().unwrap()["socketed"]["28544"]["variant"],
+            json!({"ring":4,"elemental_resistance":-15})
+        );
+        let graph = ctrl.weapon_graph_for(&saved).unwrap();
+        let routes = passives::weapon_sets::WeaponRoutes::from_json(
+            saved.weapon_scope.as_ref().unwrap(),
+            &graph,
+        )
+        .unwrap();
+        let next = routes.assign("18913", Some(Scope::Set1), &graph).unwrap();
+        ctrl.edit(|w, _| {
+            w.weapon_scope = Some(next.to_json());
+            Ok(())
+        })
+        .unwrap();
+        click("tree-jewel-remove");
+        assert!(ctrl.snapshot().jewels.is_some());
+        let next = next.assign("18913", None, &graph).unwrap();
+        ctrl.edit(|w, _| {
+            w.weapon_scope = Some(next.to_json());
+            Ok(())
+        })
+        .unwrap();
+        click("tree-jewel-remove");
+        assert!(ctrl.snapshot().jewels.is_none());
+        let (_, saved) = db.load_workspace(build.id, &release).unwrap().unwrap();
+        assert!(saved.jewels.is_none());
+        window.close();
     }
 
     #[test]

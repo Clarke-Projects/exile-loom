@@ -800,7 +800,7 @@ fn page_inner(
     if edit.is_none() && !inline {
         // Source-only projections and non-persistent windows have no editor.
         shell.append(&label(if scoped_points.is_some() {
-            "This graph shows the active set. Edit scoped points in Weapon routes."
+            "This graph shows the active set. Cyan borders identify direct jewel eligibility, not available points. Edit scoped points in Weapon routes."
         } else {
             "This view is read-only. Open the saved build from Builds to edit its passive tree."
         }));
@@ -1280,21 +1280,30 @@ fn page_inner(
             .map(|(g, state, _)| (g.clone(), state.clone()));
         let revision = revision.clone();
         let frontier_cache = frontier_cache.clone();
+        let direct = if scoped_points.is_some() {
+            build["_direct_jewel_eligible"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_str)
+                .map(str::to_owned)
+                .collect::<BTreeSet<_>>()
+        } else {
+            BTreeSet::new()
+        };
         Rc::new(move |target, p, w, h| {
-            let Some((graph, state)) = edit.as_ref() else {
-                return;
-            };
-            let rev = revision.get();
-            let frontier: Rc<BTreeSet<String>> = {
+            let (frontier, marks) = if let Some((graph, state)) = edit.as_ref() {
+                let rev = revision.get();
                 let mut cached = frontier_cache.borrow_mut();
                 if cached.0 != rev {
                     cached.1 = Rc::new(graph.allocatable_frontier(&state.borrow()));
                     cached.0 = rev;
                 }
-                cached.1.clone()
+                (cached.1.clone(), state.borrow().marks.clone())
+            } else {
+                (Rc::new(BTreeSet::new()), BTreeSet::new())
             };
-            let marks = state.borrow().marks.clone();
-            if frontier.is_empty() && marks.is_empty() {
+            if frontier.is_empty() && marks.is_empty() && direct.is_empty() {
                 return;
             }
             let ids = ids.borrow();
@@ -1322,6 +1331,9 @@ fn page_inner(
                 let n = &data.nodes[i];
                 if frontier.contains(&n.id) {
                     ring(i, 1.6, (0.725, 0.925, 0.729), 1.3);
+                }
+                if direct.contains(&n.id) && !ids.contains(&n.id) {
+                    ring(i, 2.1, (0.32, 0.82, 0.94), 1.6);
                 }
                 if marks.contains(&n.id) {
                     ring(i, 2.8, (0.933, 0.765, 1.0), 1.8);

@@ -981,7 +981,7 @@ pub fn workspace(
     let weapon_graph = w
         .weapon_scope
         .as_ref()
-        .map(|_| passives::weapon_sets::WeaponGraph::new(&tree, class))
+        .map(|_| builds::drafts::scoped_weapon_graph(release, &tree, class, w.jewels.as_ref()))
         .transpose()?;
     let active = crate::saved_calculation::active_passives(w, &saved, weapon_graph.as_ref())?;
     let gear = crate::workspace_equipment::project(w, release, &tree, &active)?;

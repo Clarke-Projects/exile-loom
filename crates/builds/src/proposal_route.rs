@@ -5,7 +5,7 @@ use crate::{Result, drafts::Workspace};
 use catalog::Tree;
 use passives::{
     Attribute, MAX_BUDGET, Route, RouteGraph, RouteState,
-    weapon_sets::{Budget, Scope, WeaponGraph, WeaponRoutes},
+    weapon_sets::{Budget, Scope, WeaponRoutes},
 };
 use serde_json::Value;
 
@@ -184,13 +184,15 @@ pub fn replay(
     tree: &Tree,
     class: &str,
     ascendancy: &str,
+    release: &std::path::Path,
 ) -> Result<()> {
     parse(op)?;
     let name = op["op"].as_str().ok_or("Missing route operation name.")?;
     let graph = graph_result(RouteGraph::with_ascendancy(tree, class, ascendancy))?;
     if is_scoped(op) {
         graph_result(graph.validate(state))?;
-        let graph_scoped = WeaponGraph::new(tree, class)?;
+        let graph_scoped =
+            crate::drafts::scoped_weapon_graph(release, tree, class, workspace.jewels.as_ref())?;
         let current = workspace
             .weapon_scope
             .as_ref()
@@ -306,6 +308,7 @@ pub fn replay(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use passives::weapon_sets::WeaponGraph;
     use serde_json::json;
     fn context(class: &str, asc: &str) -> Tree {
         catalog::tree_for(&catalog::default_release(), class, Some(asc)).unwrap()
@@ -328,7 +331,17 @@ mod tests {
             })
             .unwrap();
         {
-            let mut apply = |op| replay(&op, &mut state, &mut ws, &tree, "Witch", "Infernalist");
+            let mut apply = |op| {
+                replay(
+                    &op,
+                    &mut state,
+                    &mut ws,
+                    &tree,
+                    "Witch",
+                    "Infernalist",
+                    &catalog::default_release(),
+                )
+            };
             apply(json!({"op":"allocate_passive","node_id":node})).unwrap();
             apply(json!({"op":"allocate_passive","node_id":node})).unwrap();
             apply(json!({"op":"set_passive_mark","node_id":node,"marked":true})).unwrap();
@@ -344,6 +357,7 @@ mod tests {
                 &tree,
                 "Witch",
                 "Infernalist",
+                &catalog::default_release(),
             )
             .unwrap();
         }
@@ -356,7 +370,8 @@ mod tests {
                 &mut ws,
                 &tree,
                 "Witch",
-                "Infernalist"
+                "Infernalist",
+                &catalog::default_release(),
             )
             .is_err()
         );
@@ -371,7 +386,15 @@ mod tests {
         };
         let mut ws = Workspace::default();
         let run = |op: Value, state: &mut RouteState, ws: &mut Workspace| {
-            replay(&op, state, ws, &tree, "Ranger", "Pathfinder")
+            replay(
+                &op,
+                state,
+                ws,
+                &tree,
+                "Ranger",
+                "Pathfinder",
+                &catalog::default_release(),
+            )
         };
         let goal = tree
             .nodes
@@ -446,7 +469,15 @@ mod tests {
             .find(|id| scoped.allows(id, Scope::Set1))
             .unwrap();
         let run = |op: Value, state: &mut RouteState, ws: &mut Workspace| {
-            replay(&op, state, ws, &tree, "Witch", "Infernalist")
+            replay(
+                &op,
+                state,
+                ws,
+                &tree,
+                "Witch",
+                "Infernalist",
+                &catalog::default_release(),
+            )
         };
         run(
             json!({"op":"set_scoped_budget","shared_pool":5,"per_set_cap":2}),

@@ -122,7 +122,9 @@ pub fn evaluate_workspace_groups(
     let weapon_graph = workspace
         .weapon_scope
         .as_ref()
-        .map(|_| passives::weapon_sets::WeaponGraph::new(&tree, class))
+        .map(|_| {
+            builds::drafts::scoped_weapon_graph(release, &tree, class, workspace.jewels.as_ref())
+        })
         .transpose()?;
     let set = ActiveWeaponSet::try_from(workspace.weapon_view)?;
     let active =

@@ -324,12 +324,12 @@ fn tree_and_campaign(
         // Don't construct an interactive graph while the user is still in
         // Builds, Overview or Equipment. On remap, only rebuild if the actual
         // workspace route or weapon scope changed.
-        let graph_state = RefCell::new(None::<(serde_json::Value, u8)>);
+        let graph_state = RefCell::new(None::<(serde_json::Value, u8, Option<serde_json::Value>)>);
         graph.connect_map(move |host| {
             if let Some(w) = w.as_ref() {
                 let state = w.snapshot();
                 if let Some(route) = state.weapon_scope.as_ref() {
-                    let cached = (route.clone(), state.weapon_view);
+                    let cached = (route.clone(), state.weapon_view, state.jewels.clone());
                     if graph_state.borrow().as_ref() == Some(&cached) {
                         return;
                     }
@@ -342,7 +342,11 @@ fn tree_and_campaign(
                         } else {
                             passives::weapon_sets::Set::I
                         };
-                        let projected = weapon_view::projection(&model, &routes, set);
+                        let Ok(direct) = routes.direct_jewel_targets(&g) else {
+                            return;
+                        };
+                        let mut projected = weapon_view::projection(&model, &routes, set);
+                        projected["_direct_jewel_eligible"] = serde_json::json!(direct);
                         graph_state.replace(Some(cached));
                         replace_page(
                             host,

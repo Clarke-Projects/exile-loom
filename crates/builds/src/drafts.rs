@@ -721,6 +721,34 @@ impl Default for Workspace {
         }
     }
 }
+pub fn scoped_weapon_graph(
+    release: &Path,
+    tree: &catalog::Tree,
+    class: &str,
+    jewels: Option<&Value>,
+) -> super::Result<passives::weapon_sets::WeaponGraph> {
+    if passives::jewels::JewelContext::requires_grants(jewels) {
+        let context = passives::jewels::JewelContext::open(release, class)?;
+        Ok(context.graph_for(jewels)?)
+    } else {
+        Ok(passives::weapon_sets::WeaponGraph::new(tree, class)?)
+    }
+}
+
+pub fn direct_jewel_targets(
+    release: &Path,
+    tree: &catalog::Tree,
+    class: &str,
+    workspace: &Workspace,
+) -> super::Result<Option<std::collections::BTreeSet<String>>> {
+    let Some(scope) = workspace.weapon_scope.as_ref() else {
+        return Ok(None);
+    };
+    let graph = scoped_weapon_graph(release, tree, class, workspace.jewels.as_ref())?;
+    let routes = passives::weapon_sets::WeaponRoutes::from_json(scope, &graph)?;
+    Ok(Some(routes.direct_jewel_targets(&graph)?))
+}
+
 impl Workspace {
     /// Snapshot My loadout stores independently validated equipment and level.
     /// No part of this draft is substituted into the protected calculations.
@@ -887,17 +915,35 @@ impl Workspace {
                     .ok_or("Character level must be between 1 and 100.")?,
             )
         };
-        let weapon_scope = if schema >= 2 && !v["weapon_scope"].is_null() {
+        let raw_jewels = (schema >= 3 && !v["jewels"].is_null()).then_some(&v["jewels"]);
+        let (scoped_routes, jewels) = if schema >= 2 && !v["weapon_scope"].is_null() {
             let scope = &v["weapon_scope"];
             let class = scope["class"]
                 .as_str()
                 .ok_or("Scoped draft is missing its player class.")?;
-            let data = catalog::tree(p)?;
-            let graph = passives::weapon_sets::WeaponGraph::new(&data, class)?;
-            Some(passives::weapon_sets::WeaponRoutes::from_json(scope, &graph)?.to_json())
+            if let Some(raw) = raw_jewels {
+                let ctx = passives::jewels::JewelContext::open(p, class)?;
+                let (routes, jewels) = ctx.checked_state(scope, Some(raw))?;
+                (Some(routes), Some(jewels.to_json()))
+            } else {
+                let data = catalog::tree(p)?;
+                let graph = passives::weapon_sets::WeaponGraph::new(&data, class)?;
+                (
+                    Some(passives::weapon_sets::WeaponRoutes::from_json(
+                        scope, &graph,
+                    )?),
+                    None,
+                )
+            }
         } else {
-            None
+            if raw_jewels.is_some() {
+                return Err("Allocate a common socket before saving a jewel.".into());
+            }
+            (None, None)
         };
+        let weapon_scope = scoped_routes
+            .as_ref()
+            .map(passives::weapon_sets::WeaponRoutes::to_json);
         let weapon_view = if schema >= 2 {
             v["weapon_view"]
                 .as_u64()
@@ -922,19 +968,6 @@ impl Workspace {
         } else {
             None
         };
-        let jewels = if schema >= 3 && !v["jewels"].is_null() {
-            let scope = weapon_scope
-                .as_ref()
-                .ok_or("Allocate a common socket before saving a jewel.")?;
-            let class = scope["class"]
-                .as_str()
-                .ok_or("Scoped route has no class.")?;
-            let ctx = passives::jewels::JewelContext::open(p, class)?;
-            let routes = passives::weapon_sets::WeaponRoutes::from_json(scope, ctx.graph())?;
-            Some(passives::jewels::Jewels::from_json(&v["jewels"], &ctx, &routes)?.to_json())
-        } else {
-            None
-        };
         let scope_attributes = if schema >= 4 && !v["scope_attributes"].is_null() {
             let input = v["scope_attributes"]
                 .as_object()
@@ -947,8 +980,9 @@ impl Workspace {
                 .as_str()
                 .ok_or("A scoped layout requires its class.")?;
             let data = catalog::tree(p)?;
-            let g = passives::weapon_sets::WeaponGraph::new(&data, class)?;
-            let routes = passives::weapon_sets::WeaponRoutes::from_json(scope, &g)?;
+            let routes = scoped_routes
+                .as_ref()
+                .ok_or("A scoped layout is required for weapon-route attributes.")?;
             let ordinary = passives::RouteGraph::new(&data, class).map_err(|e| e.note())?;
             let both = [
                 passives::weapon_sets::Set::I,

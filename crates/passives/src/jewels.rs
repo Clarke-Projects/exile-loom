@@ -9,6 +9,8 @@ use super::radius_jewels::{self as radius, NodeKind, Variant};
 use super::weapon_sets::{Scope, WeaponGraph, WeaponRoutes};
 use super::{MAX_BUDGET, flag, special};
 mod against_darkness;
+mod disconnected;
+pub use disconnected::{CONTROLLED, FROM_NOTHING, Selection as DisconnectedSelection};
 mod ordinary_extra;
 mod time_lost;
 pub use against_darkness::ID as AGAINST_DARKNESS_ID;
@@ -279,7 +281,7 @@ impl fmt::Display for Error {
                 f,
                 "Against the Darkness requires exactly two distinct verified Unique rolls."
             ),
-            UniqueLimit => write!(f, "Only one Against the Darkness can be socketed."),
+            UniqueLimit => write!(f, "Only one of each limited unique jewel can be socketed."),
         }
     }
 }
@@ -385,6 +387,56 @@ impl JewelContext {
     pub fn graph(&self) -> &WeaponGraph {
         &self.graph
     }
+    pub fn graph_for(&self, raw: Option<&Value>) -> Result<WeaponGraph, Error> {
+        raw.map(Jewels::decode)
+            .transpose()?
+            .unwrap_or_default()
+            .verified_graph(self)
+    }
+    pub fn routes_for(&self, scope: &Value, raw: Option<&Value>) -> Result<WeaponRoutes, Error> {
+        self.checked_state(scope, raw).map(|(route, _)| route)
+    }
+    /// Jointly validate the saved route and jewel ownership against a single
+    /// proof. Callers saving or reading the pair need not attest the catalog
+    /// and parse the documents a second time.
+    pub fn checked_state(
+        &self,
+        scope: &Value,
+        raw: Option<&Value>,
+    ) -> Result<(WeaponRoutes, Jewels), Error> {
+        let jewels = raw.map(Jewels::decode).transpose()?.unwrap_or_default();
+        let graph = jewels.verified_graph(self)?;
+        let route = WeaponRoutes::from_json(scope, &graph).map_err(Error::Route)?;
+        jewels.validate_owners(self, &route)?;
+        Ok((route, jewels))
+    }
+    /// Only these families change route topology; ordinary jewel callers may
+    /// retain the verified cached physical graph.
+    pub fn requires_grants(raw: Option<&Value>) -> bool {
+        raw.and_then(|v| v["socketed"].as_object())
+            .is_some_and(|o| {
+                o.values()
+                    .any(|j| j["id"].as_str().is_some_and(disconnected::is_family))
+            })
+    }
+    pub fn keystone_choices(&self) -> Result<Vec<(String, String)>, Error> {
+        let mut choices = self
+            .geometry()?
+            .keystones()
+            .map(|(id, name)| (id.to_owned(), name.to_owned()))
+            .collect::<Vec<_>>();
+        choices.sort_by(|a, b| a.1.cmp(&b.1).then(a.0.cmp(&b.0)));
+        Ok(choices)
+    }
+    pub fn allocation_targets(
+        &self,
+        socket: &str,
+        jewel: &Jewel,
+    ) -> Result<BTreeSet<String>, Error> {
+        let selection = jewel.selection().ok_or(Error::InvalidDocument)?;
+        disconnected::verify(&self.release, jewel)?;
+        selection.targets(self.geometry()?, socket, jewel.id())
+    }
     pub fn is_ordinary_socket(&self, id: &str) -> bool {
         self.sockets.contains(id)
     }
@@ -432,6 +484,19 @@ impl JewelContext {
     ) -> Result<Vec<RadiusLine>, Error> {
         let mut lines = vec![];
         for (socket, jewel) in jewels.socketed() {
+            if let Some(selection) = jewel.selection() {
+                if let Some(description) = selection.penalty() {
+                    if !active.contains(socket) {
+                        return Err(Error::SocketNotShared(socket.clone()));
+                    }
+                    lines.push(RadiusLine {
+                        node: socket.clone(),
+                        socket: socket.clone(),
+                        description,
+                    });
+                }
+                continue;
+            }
             if ordinary_affixes(jewel.id()).is_none() {
                 continue;
             }
@@ -520,6 +585,7 @@ pub struct Jewel {
     id: String,
     rarity: Rarity,
     mods: Vec<Roll>,
+    disconnected: Option<DisconnectedSelection>,
 }
 impl Jewel {
     pub fn new(id: &str, rarity: Rarity, mut mods: Vec<Roll>) -> Result<Self, Error> {
@@ -528,9 +594,68 @@ impl Jewel {
             id: id.into(),
             rarity,
             mods,
+            disconnected: None,
         };
         j.validate()?;
         Ok(j)
+    }
+    pub fn disconnected(id: &str, selection: DisconnectedSelection) -> Result<Self, Error> {
+        let j = Self {
+            id: id.into(),
+            rarity: Rarity::Unique,
+            mods: vec![],
+            disconnected: Some(selection),
+        };
+        j.validate()?;
+        Ok(j)
+    }
+    pub fn from_json(j: &Value) -> Result<Self, Error> {
+        let id = j["id"].as_str().ok_or(Error::InvalidDocument)?;
+        let obj = j.as_object().ok_or(Error::InvalidDocument)?;
+        if disconnected::is_family(id) {
+            if obj.len() != 4
+                || j["rarity"] != "Unique"
+                || !j["mods"].as_array().is_some_and(Vec::is_empty)
+            {
+                return Err(Error::InvalidDocument);
+            }
+            return Self::disconnected(id, DisconnectedSelection::from_json(id, &j["variant"])?);
+        }
+        if obj.len() != 3 {
+            return Err(Error::InvalidDocument);
+        }
+        let rarity = match j["rarity"].as_str() {
+            Some("Magic") => Rarity::Magic,
+            Some("Rare") => Rarity::Rare,
+            Some("Unique") if id == AGAINST_DARKNESS_ID => Rarity::Unique,
+            _ => return Err(Error::InvalidDocument),
+        };
+        let raw = j["mods"]
+            .as_array()
+            .filter(|a| a.len() <= 4)
+            .ok_or(Error::InvalidDocument)?;
+        let mut m = Vec::new();
+        for row in raw {
+            if !row.as_object().is_some_and(|o| o.len() == 2) {
+                return Err(Error::InvalidDocument);
+            }
+            let id = row["id"]
+                .as_str()
+                .filter(|s| s.len() <= 96)
+                .ok_or(Error::InvalidDocument)?;
+            let roll = row["roll"]
+                .as_u64()
+                .and_then(|n| u16::try_from(n).ok())
+                .ok_or(Error::InvalidDocument)?;
+            m.push(Roll {
+                id: id.into(),
+                roll,
+            });
+        }
+        Jewel::new(id, rarity, m)
+    }
+    pub fn selection(&self) -> Option<&DisconnectedSelection> {
+        self.disconnected.as_ref()
     }
     pub fn id(&self) -> &str {
         &self.id
@@ -542,6 +667,12 @@ impl Jewel {
         &self.mods
     }
     fn validate(&self) -> Result<(), Error> {
+        if let Some(selection) = &self.disconnected {
+            if self.rarity != Rarity::Unique || !self.mods.is_empty() {
+                return Err(Error::InvalidDocument);
+            }
+            return selection.validate(&self.id);
+        }
         let unique = self.id == AGAINST_DARKNESS_ID;
         if unique != (self.rarity == Rarity::Unique) || (unique && self.mods.len() != 2) {
             return Err(Error::UniqueRolls);
@@ -608,26 +739,45 @@ impl Jewels {
         &self.socketed
     }
     pub fn validate(&self, ctx: &JewelContext, route: &WeaponRoutes) -> Result<(), Error> {
-        route.validate(&ctx.graph).map_err(Error::Route)?;
-        let mut against_seen = false;
-        for (id, jewel) in &self.socketed {
+        let graph = self.verified_graph(ctx)?;
+        route.validate(&graph).map_err(Error::Route)?;
+        self.validate_owners(ctx, route)
+    }
+    fn validate_owners(&self, ctx: &JewelContext, route: &WeaponRoutes) -> Result<(), Error> {
+        for id in self.socketed.keys() {
             if !ctx.is_ordinary_socket(id) {
                 return Err(Error::UnsupportedSocket(id.clone()));
             }
             if !route.allocated(Scope::Shared).contains(id) {
                 return Err(Error::SocketNotShared(id.clone()));
             }
+        }
+        Ok(())
+    }
+    fn verified_graph(&self, ctx: &JewelContext) -> Result<WeaponGraph, Error> {
+        let mut graph = ctx.graph.clone();
+        let mut unique_seen = BTreeSet::new();
+        for (socket, jewel) in &self.socketed {
+            if !ctx.is_ordinary_socket(socket) {
+                return Err(Error::UnsupportedSocket(socket.clone()));
+            }
             jewel.validate()?;
+            if jewel.rarity == Rarity::Unique && !unique_seen.insert(jewel.id()) {
+                return Err(Error::UniqueLimit);
+            }
             if time_lost::family(jewel.id()).is_some() {
                 time_lost::verify(&ctx.release, jewel)?;
             } else if jewel.id() == AGAINST_DARKNESS_ID {
-                if std::mem::replace(&mut against_seen, true) {
-                    return Err(Error::UniqueLimit);
-                }
                 against_darkness::verify(&ctx.release, jewel)?;
+            } else if let Some(selection) = jewel.selection() {
+                disconnected::verify(&ctx.release, jewel)?;
+                graph.add_grant(
+                    socket,
+                    selection.targets(ctx.geometry()?, socket, jewel.id())?,
+                );
             }
         }
-        Ok(())
+        Ok(graph)
     }
     pub fn equip(
         &self,
@@ -652,7 +802,6 @@ impl Jewels {
         ctx: &JewelContext,
         route: &WeaponRoutes,
     ) -> Result<(Self, Vec<String>), Error> {
-        route.validate(&ctx.graph).map_err(Error::Route)?;
         let mut s = self.clone();
         let mut removed = Vec::new();
         s.socketed.retain(|id, _| {
@@ -667,12 +816,21 @@ impl Jewels {
     }
     pub fn to_json(&self) -> Value {
         let socketed=self.socketed.iter().map(|(id,j)|
-            (id.clone(),json!({"id":j.id,"rarity":j.rarity.key(),
-                "mods":j.mods.iter().map(|r|json!({"id":r.id,"roll":r.roll})).collect::<Vec<_>>() } )))
+            {
+                let mut value=json!({"id":j.id,"rarity":j.rarity.key(),
+                "mods":j.mods.iter().map(|r|json!({"id":r.id,"roll":r.roll})).collect::<Vec<_>>() });
+                if let Some(selection)=&j.disconnected {value["variant"]=selection.to_json();}
+                (id.clone(),value)
+            })
             .collect::<BTreeMap<_,_>>();
         json!({"schema":1,"catalog":catalog::DATASET,"socketed":socketed})
     }
     pub fn from_json(v: &Value, ctx: &JewelContext, route: &WeaponRoutes) -> Result<Self, Error> {
+        let state = Self::decode(v)?;
+        state.validate(ctx, route)?;
+        Ok(state)
+    }
+    fn decode(v: &Value) -> Result<Self, Error> {
         if !v.as_object().is_some_and(|o| o.len() == 3)
             || v["schema"].as_u64() != Some(1)
             || v["catalog"] != catalog::DATASET
@@ -689,44 +847,12 @@ impl Jewels {
                 || !socket
                     .parse::<u32>()
                     .is_ok_and(|n| n.to_string() == *socket)
-                || !j.as_object().is_some_and(|o| o.len() == 3)
             {
                 return Err(Error::InvalidDocument);
             }
-            let id = j["id"].as_str().ok_or(Error::InvalidDocument)?;
-            let rarity = match j["rarity"].as_str() {
-                Some("Magic") => Rarity::Magic,
-                Some("Rare") => Rarity::Rare,
-                Some("Unique") if id == AGAINST_DARKNESS_ID => Rarity::Unique,
-                _ => return Err(Error::InvalidDocument),
-            };
-            let raw = j["mods"]
-                .as_array()
-                .filter(|a| a.len() <= 4)
-                .ok_or(Error::InvalidDocument)?;
-            let mut m = Vec::new();
-            for row in raw {
-                if !row.as_object().is_some_and(|o| o.len() == 2) {
-                    return Err(Error::InvalidDocument);
-                }
-                let id = row["id"]
-                    .as_str()
-                    .filter(|s| s.len() <= 96)
-                    .ok_or(Error::InvalidDocument)?;
-                let roll = row["roll"]
-                    .as_u64()
-                    .and_then(|n| u16::try_from(n).ok())
-                    .ok_or(Error::InvalidDocument)?;
-                m.push(Roll {
-                    id: id.into(),
-                    roll,
-                });
-            }
-            socketed.insert(socket.clone(), Jewel::new(id, rarity, m)?);
+            socketed.insert(socket.clone(), Jewel::from_json(j)?);
         }
-        let state = Self { socketed };
-        state.validate(ctx, route)?;
-        Ok(state)
+        Ok(Self { socketed })
     }
 }
 
@@ -746,6 +872,114 @@ mod tests {
             "set1":["53975"],"set2":["30346"]});
         WeaponRoutes::from_json(&v, ctx.graph()).unwrap()
     }
+    #[test]
+    fn exact_disconnects_never_propagate_and_removal_requires_refund() {
+        let ctx = JewelContext::open(&catalog::default_release(), "Witch").unwrap();
+        let base = path(&ctx)
+            .set_budget(
+                Budget {
+                    shared_pool: 20,
+                    per_set_cap: 3,
+                },
+                ctx.graph(),
+            )
+            .unwrap();
+        for (family, selection, target, outside) in [
+            (
+                FROM_NOTHING,
+                DisconnectedSelection::Keystone("45202".into()),
+                "47420",
+                "11048",
+            ),
+            (
+                CONTROLLED,
+                DisconnectedSelection::Ring {
+                    index: 4,
+                    elemental_resistance: -15,
+                },
+                "18913",
+                "12419",
+            ),
+        ] {
+            let item = Jewel::disconnected(family, selection).unwrap();
+            let candidates = ctx.allocation_targets("28544", &item).unwrap();
+            assert!(candidates.contains(target));
+            assert!(!candidates.contains(outside));
+            assert!(!candidates.contains("28544"));
+            assert!(!candidates.contains("45202"));
+            assert!(base.assign(target, Some(Scope::Set1), ctx.graph()).is_err());
+            let saved = Jewels::default()
+                .equip("28544", Some(item), &ctx, &base)
+                .unwrap();
+            let doc = saved.to_json();
+            let graph = ctx.graph_for(Some(&doc)).unwrap();
+            let one = base.assign(target, Some(Scope::Set1), &graph).unwrap();
+            assert_eq!(one.active(Set::I).len(), base.active(Set::I).len() + 1);
+            assert!(!one.active(Set::II).contains(target));
+            assert!(
+                base.assign(outside, Some(Scope::Set1), ctx.graph())
+                    .is_err()
+            );
+            assert!(
+                one.assign(outside, Some(Scope::Set1), &graph).is_err(),
+                "{family} cannot propagate"
+            );
+            if family == CONTROLLED {
+                // Node 34520 physically touches existing #14548. When both
+                // it and Madness in the Bones are allocated the latter no
+                // longer depends on the ring; removing the jewel is legal.
+                let connected = base
+                    .assign("34520", Some(Scope::Set1), &graph)
+                    .unwrap()
+                    .assign("23738", Some(Scope::Set1), &graph)
+                    .unwrap();
+                assert!(saved.equip("28544", None, &ctx, &connected).is_ok());
+            }
+
+            assert!(one.assign("28544", None, &graph).is_err());
+            assert!(saved.equip("28544", None, &ctx, &one).is_err());
+            assert_eq!(ctx.routes_for(&one.to_json(), Some(&doc)).unwrap(), one);
+            let two = one.assign(target, Some(Scope::Set2), &graph).unwrap();
+            assert!(!two.active(Set::I).contains(target));
+            assert!(two.active(Set::II).contains(target));
+            let shared = two.assign(target, Some(Scope::Shared), &graph).unwrap();
+            assert!(shared.active(Set::I).contains(target));
+            assert!(shared.active(Set::II).contains(target));
+            let lines = ctx
+                .allocated_lines(
+                    Some(&doc),
+                    &shared,
+                    &shared
+                        .active(Set::I)
+                        .into_iter()
+                        .map(str::to_owned)
+                        .collect(),
+                )
+                .unwrap();
+            if family == CONTROLLED {
+                assert_eq!(
+                    lines,
+                    vec![RadiusLine {
+                        node: "28544".into(),
+                        socket: "28544".into(),
+                        description: "-15% to all Elemental Resistances".into()
+                    }]
+                );
+            } else {
+                assert!(lines.is_empty());
+            }
+            let restored = shared.assign(target, None, &graph).unwrap();
+            assert!(saved.equip("28544", None, &ctx, &restored).is_ok());
+            let mut bad = doc.clone();
+            bad["socketed"]["28544"]["variant"] = if family == CONTROLLED {
+                json!({"ring":9,"elemental_resistance":-15})
+            } else {
+                json!({"keystone":"999999"})
+            };
+            assert!(ctx.graph_for(Some(&bad)).is_err());
+        }
+    }
+
     #[test]
     fn exact_against_the_darkness_has_distinct_current_rolls_and_notable_scope() {
         let ctx = JewelContext::open(&catalog::default_release(), "Witch").unwrap();

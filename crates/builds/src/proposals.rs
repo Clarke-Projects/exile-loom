@@ -676,6 +676,7 @@ fn prepare(
                     tree,
                     &candidate.build.class,
                     &candidate.build.ascendancy,
+                    release,
                 )
             } else {
                 Err("Missing pinned route graph.".into())
