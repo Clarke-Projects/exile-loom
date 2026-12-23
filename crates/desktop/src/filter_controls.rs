@@ -756,6 +756,15 @@ pub fn panel(
         .build();
     cls_entry.set_widget_name("filter-rule-class");
     cls_entry.update_property(&[gtk::accessible::Property::Label("Class condition name")]);
+    let affix_mode = choices(&cmodes, "Named explicit modifier edit action");
+    affix_mode.set_widget_name("filter-rule-affix-mode");
+    let affix_count = spin(1., 16., 1.);
+    affix_count.set_widget_name("filter-rule-affix-count");
+    let affix_entry = gtk::Entry::builder()
+        .placeholder_text("Affix names separated by semicolons")
+        .max_length(2048)
+        .build();
+    affix_entry.set_widget_name("filter-rule-affix-names");
     let il_mode = choices(&cmodes, "Item level edit action");
     il_mode.set_widget_name("filter-rule-itemlevel-mode");
     let il_op = choices(&[">=", "=", "<="], "Item level operator");
@@ -911,6 +920,14 @@ pub fn panel(
         (
             "Class",
             vec![cls_mode.upcast_ref::<gtk::Widget>(), cls_entry.upcast_ref()],
+        ),
+        (
+            "Named mod count ≥",
+            vec![
+                affix_mode.upcast_ref::<gtk::Widget>(),
+                affix_count.upcast_ref(),
+                affix_entry.upcast_ref(),
+            ],
         ),
         (
             "Item level",
@@ -1086,6 +1103,8 @@ pub fn panel(
             il_op.clone(),
             il_value.clone(),
         );
+        let (affix_mode, affix_count, affix_entry) =
+            (affix_mode.clone(), affix_count.clone(), affix_entry.clone());
         let (rar_mode, rarity_checks, cor, mir) = (
             rar_mode.clone(),
             rarity_checks.clone(),
@@ -1183,6 +1202,14 @@ pub fn panel(
                     }
                     Edit::Keep => {}
                 }
+            }
+            match explicit(&affix_mode,()) {
+                Edit::Apply(_)=>{
+                    let text=affix_entry.text();let names=text.split(';').map(str::trim).filter(|s|!s.is_empty()).collect::<Vec<_>>();
+                    if names.is_empty()||names.iter().any(|s|s.contains('"')||s.chars().any(char::is_control)) {failed=Some("Enter affix names separated by semicolons, without quotes or control characters.".into());}
+                    else {let value=format!(">={} {}",affix_count.value_as_int(),names.iter().map(|n|format!("\"{n}\"")).collect::<Vec<_>>().join(" "));let r=set_directive(&doc,line,"HasExplicitMod",&value);attempt(&mut failed,&mut doc,r);}
+                },
+                Edit::Remove=>{let r=remove_directive(&doc,line,"HasExplicitMod");attempt(&mut failed,&mut doc,r);},Edit::Keep=>{}
             }
             for (name, mode, condition, value) in [
                 ("ItemLevel", &il_mode, &il_op, &il_value),
@@ -1297,6 +1324,9 @@ pub fn panel(
             bt_entry.set_text("");
             cls_mode.set_selected(0);
             cls_entry.set_text("");
+            affix_mode.set_selected(0);
+            affix_count.set_value(1.);
+            affix_entry.set_text("");
             il_mode.set_selected(0);
             il_op.set_selected(0);
             il_value.set_value(60.);
@@ -1385,6 +1415,30 @@ pub fn panel(
                     mode.set_selected(1);
                     entry.set_text(&vals[0]);
                 }
+            }
+            let affix_rules = b
+                .directives
+                .iter()
+                .filter(|d| d.name == "HasExplicitMod")
+                .collect::<Vec<_>>();
+            if let [directive] = affix_rules.as_slice()
+                && let Some((count, names)) = filters::explicit_mod_count(&directive.args)
+                && count <= 16
+                && names.len() <= 64
+                && names
+                    .iter()
+                    .all(|n| n.text.len() <= 128 && !n.text.contains(';'))
+            {
+                affix_count.set_value(count as f64);
+                affix_entry.set_text(
+                    &names
+                        .iter()
+                        .map(|t| t.text.as_str())
+                        .collect::<Vec<_>>()
+                        .join("; "),
+                );
+                // Reflect exact values but keep the unchanged source byte-for-byte.
+                affix_mode.set_selected(0);
             }
             for (name, mode, op_widget, value, minimum) in [
                 ("ItemLevel", &il_mode, &il_op, &il_value, 1),
@@ -1579,6 +1633,16 @@ pub fn panel(
     let always_show_dd = preview_bool("always_show", "Always show");
     let is_vaal_unique_dd = preview_bool("is_vaal_unique", "Is Vaal unique");
     let has_vaal_unique_mod_dd = preview_bool("has_vaal_unique_mod", "Has Vaal unique mod");
+    let explicit_mod_set = gtk::CheckButton::with_label("Known complete identified affix names");
+    explicit_mod_set.set_widget_name("filter-preview-explicit-mod-set");
+    let explicit_mod_entry = gtk::Entry::builder()
+        .placeholder_text("Exact affix names, separated by semicolons")
+        .max_length(2048)
+        .build();
+    explicit_mod_entry.set_widget_name("filter-preview-explicit-mod-names");
+    more_box.append(&explicit_mod_set);
+    more_box.append(&explicit_mod_entry);
+
     for dd in [
         &corrupted_dd,
         &mirrored_dd,
@@ -1627,8 +1691,12 @@ pub fn panel(
             let d=Document::parse(&source());
             // F2: every field the user did not explicitly set stays `None`, so
             // preview() fails closed (Indeterminate) for rules that depend on it.
+            let explicit_text=explicit_mod_entry.text();
+            let explicit_names=explicit_mod_set.is_active().then(||explicit_text.split(';').map(str::trim).filter(|s|!s.is_empty()).collect::<Vec<_>>());
+            if explicit_names.as_ref().is_some_and(|v| v.len()>16||v.iter().any(|s|s.len()>128)||opt_bool(&identified_dd)!=Some(true)){status.set_text("Complete affix names require Identified True; at most 16 names of 128 bytes.");return;}
             let item=Item{
                 name:name.trim(),
+                explicit_mod_names:explicit_names.as_deref(),
                 rarity,
                 class,
                 item_level:opt_num(&lv_set,&lv),

@@ -366,6 +366,8 @@ pub struct Item<'a> {
     pub quality: Option<u16>,
     pub sockets: Option<u16>,
     pub identified: Option<bool>,
+    /// Complete explicitly supplied affix names; absent is unknown.
+    pub explicit_mod_names: Option<&'a [&'a str]>,
     pub corrupted: Option<bool>,
     pub mirrored: Option<bool>,
     pub gem_level: Option<u16>,
@@ -442,6 +444,32 @@ fn test(item: &Item<'_>, d: &Directive) -> Option<bool> {
         "AreaLevel" => number(item.area_level?),
         "Quality" => number(item.quality?),
         "Sockets" => number(item.sockets?),
+        "HasExplicitMod" => {
+            if item.identified != Some(true) {
+                return None;
+            }
+            let actual = item.explicit_mod_names?;
+            let (n, patterns) = super::explicit_mod_count(&d.args)?;
+            let exact = actual
+                .iter()
+                .filter(|a| patterns.iter().any(|p| **a == p.text))
+                .collect::<std::collections::BTreeSet<_>>()
+                .len();
+            if exact >= n {
+                return Some(true);
+            }
+            // Partial wording is not assumed to be exact. If it could satisfy
+            // the count, refuse local certainty rather than fabricate a result.
+            let possible = actual
+                .iter()
+                .filter(|a| {
+                    patterns
+                        .iter()
+                        .any(|p| a.to_lowercase().contains(&p.text.to_lowercase()))
+                })
+                .count();
+            if possible < n { Some(false) } else { None }
+        }
         "Identified" => boolean(item.identified?),
         "Corrupted" => boolean(item.corrupted?),
         "Mirrored" => boolean(item.mirrored?),
@@ -644,7 +672,7 @@ pub fn delete_rule(document: &str, from: usize) -> Result<String, Error> {
 /// numeric and boolean conditions, rarity and the corruption/enchantment
 /// flags. Names outside this list stay manual in the source editor.
 const MAX_DIRECTIVE_VALUE_BYTES: usize = 4096;
-const EDITABLE: [&str; 25] = [
+const EDITABLE: [&str; 26] = [
     "BaseType",
     "Class",
     "ItemLevel",
@@ -670,6 +698,7 @@ const EDITABLE: [&str; 25] = [
     "Identified",
     "IsVaalUnique",
     "HasVaalUniqueMod",
+    "HasExplicitMod",
 ];
 fn unsupported(name: &str) -> Error {
     Error::Rejected(format!(
@@ -754,6 +783,19 @@ pub fn set_directive(
     });
     let candidate = format!("{indent}{name} {value}");
     let probe = Document::parse(&format!("Show\n{candidate}\n"));
+    if name == "HasExplicitMod"
+        && !probe
+            .blocks()
+            .first()
+            .and_then(|b| b.directives.first())
+            .and_then(|d| super::explicit_mod_count(&d.args))
+            .is_some_and(|(n, names)| {
+                n <= 16 && names.len() <= 64 && names.iter().all(|t| t.text.len() <= 128)
+            })
+    {
+        return Err(Error::Rejected("HasExplicitMod: use >=count and quoted affix names (count 1–16, up to 64 names of 128 bytes).".into()));
+    }
+
     if let Some(e) = probe
         .lint(|_| true)
         .into_iter()
@@ -982,7 +1024,15 @@ pub fn remove_directive(document: &str, rule_line: usize, name: &str) -> Result<
         [] => Ok(document.to_owned()),
         [line] => {
             let (bom, mut lines) = body_lines(document);
-            lines.drain(*line..*line + 1);
+            let entry = &lines[*line];
+            // Conditions have the same lossless comment ownership as styles.
+            if let Some(comment) = comment_start(entry) {
+                let lead = entry.len() - entry.trim_start_matches([' ', '\t']).len();
+                let preserved = format!("{}{}", &entry[..lead], &entry[comment..]);
+                lines[*line] = preserved;
+            } else {
+                lines.drain(*line..*line + 1);
+            }
             let mut out = bom;
             out.extend(lines);
             Ok(out)
@@ -1075,6 +1125,94 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(preview(&d, &miss), Decision::NoMatch);
+    }
+
+    #[test]
+    fn identified_affix_candidate_requires_right_base_and_complete_name_count() {
+        let d = Document::parse(
+            "Show\n    BaseType == \"Bone Wand\"\n    Identified True\n    Rarity Magic Rare\n    HasExplicitMod >=2 \"Runic\" \"of Finesse\"\nShow\n    BaseType == \"Bone Wand\"\nHide\n",
+        );
+        let sample = |name: &str, identified, mods: Option<&[&str]>| {
+            preview(
+                &d,
+                &Item {
+                    name,
+                    rarity: Some(Rarity::Rare),
+                    identified: Some(identified),
+                    explicit_mod_names: mods,
+                    ..Default::default()
+                },
+            )
+        };
+        assert_eq!(
+            sample("Bone Wand", true, Some(&["Runic", "of Finesse"])),
+            Decision::Matched {
+                line: 1,
+                action: Action::Show
+            }
+        );
+        assert_eq!(
+            sample("Bone Wand", true, Some(&["Runic"])),
+            Decision::Matched {
+                line: 6,
+                action: Action::Show
+            }
+        );
+        assert_eq!(
+            sample("Bone Wand", false, None),
+            Decision::Matched {
+                line: 6,
+                action: Action::Show
+            }
+        );
+        assert_eq!(
+            sample("Other Wand", true, Some(&["Runic", "of Finesse"])),
+            Decision::Matched {
+                line: 8,
+                action: Action::Hide
+            }
+        );
+        assert_eq!(sample("Bone Wand", true, None), Decision::Indeterminate);
+        assert_eq!(
+            sample("Bone Wand", true, Some(&["Runic", "Runic"])),
+            Decision::Indeterminate
+        );
+        assert_eq!(
+            sample(
+                "Bone Wand",
+                true,
+                Some(&["Runic of something", "of Finesse"])
+            ),
+            Decision::Indeterminate
+        );
+    }
+
+    #[test]
+    fn named_affix_condition_edit_is_typed_and_byte_preserving() {
+        let source = "Show\r\n    HasExplicitMod >=1 \"Runic\" # note\r\n    Continue\r\nHide\r\n";
+        let updated =
+            set_directive(source, 1, "HasExplicitMod", ">=2 \"Runic\" \"of Finesse\"").unwrap();
+        assert_eq!(
+            updated,
+            source.replace(">=1 \"Runic\"", ">=2 \"Runic\" \"of Finesse\"")
+        );
+        assert!(
+            remove_directive(&updated, 1, "HasExplicitMod")
+                .unwrap()
+                .contains("    # note\r\n")
+        );
+        for bad in [
+            "1 \"Runic\"",
+            ">=0 \"Runic\"",
+            ">=17 \"Runic\"",
+            ">=2 Runic",
+            ">=1 \"Runic\"\nHide",
+        ] {
+            assert!(
+                set_directive(source, 1, "HasExplicitMod", bad).is_err(),
+                "{bad}"
+            );
+        }
     }
 
     #[test]

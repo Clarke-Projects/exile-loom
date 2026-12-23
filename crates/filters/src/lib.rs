@@ -301,6 +301,7 @@ enum Kind {
     Number,
     Boolean,
     Rarity,
+    ExplicitMods,
     Style,
     Unsupported,
 }
@@ -325,6 +326,7 @@ fn directive_kind(s: &str) -> Kind {
         "Identified" | "Corrupted" | "TwiceCorrupted" | "Mirrored" | "AnyEnchantment"
         | "AlwaysShow" | "IsVaalUnique" | "HasVaalUniqueMod" => Kind::Boolean,
         "Rarity" => Kind::Rarity,
+        "HasExplicitMod" => Kind::ExplicitMods,
         "SetFontSize"
         | "SetTextColor"
         | "SetBackgroundColor"
@@ -343,6 +345,30 @@ fn directive_kind(s: &str) -> Kind {
 fn op(s: &str) -> bool {
     matches!(s, "=" | "==" | "!" | "!=" | "<" | ">" | "<=" | ">=")
 }
+/// Verified GGG numeric named-mod count form; compact and spaced >= count.
+pub fn explicit_mod_count(args: &[Token]) -> Option<(usize, &[Token])> {
+    let first = args.first()?;
+    if first.quoted {
+        return None;
+    }
+    let (n, names) = if first.text == ">=" {
+        let token = args.get(1)?;
+        if token.quoted {
+            return None;
+        }
+        (token.text.parse::<usize>().ok()?, &args[2..])
+    } else {
+        (
+            first.text.strip_prefix(">=")?.parse::<usize>().ok()?,
+            &args[1..],
+        )
+    };
+    if n == 0 || names.is_empty() || names.iter().any(|t| !t.quoted || t.text.is_empty()) {
+        return None;
+    }
+    Some((n, names))
+}
+
 fn lint_directive<'a>(
     d: &'a Directive,
     ds: &mut Vec<Diagnostic>,
@@ -432,6 +458,16 @@ fn lint_directive<'a>(
                     first(),
                     Severity::Warning,
                     "A rarity comparison against multiple values is not validated.",
+                ));
+            }
+        }
+        Kind::ExplicitMods => {
+            if explicit_mod_count(args).is_none() {
+                ds.push(diag(
+                    d.line,
+                    1,
+                    Severity::Warning,
+                    "HasExplicitMod form is preserved but not simulated.",
                 ));
             }
         }

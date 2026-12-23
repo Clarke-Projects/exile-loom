@@ -222,9 +222,12 @@ pub struct BuildTarget {
 pub struct BuildTargets {
     pub found: Vec<BuildTarget>,
     pub held: Vec<String>,
+    pub identified: Vec<filters::generator::IdentifiedTarget>,
+    pub held_affixes: Vec<String>,
 }
 impl BuildTargets {
     pub fn apply_to(&self, config: &mut filters::generator::GeneratorConfig) {
+        config.protection.identified_targets = self.identified.clone();
         config.protection.planned_base_types = self
             .found
             .iter()
@@ -267,6 +270,13 @@ pub fn planned_scope_model(
     sets: &[serde_json::Value],
     scope: PlannedScope,
 ) -> Result<serde_json::Value> {
+    planned_scope_model_with_proof(sets, scope, false)
+}
+pub fn planned_scope_model_with_proof(
+    sets: &[serde_json::Value],
+    scope: PlannedScope,
+    reviewed_snapshot: bool,
+) -> Result<serde_json::Value> {
     use serde_json::{Value, json};
     let mut items: Vec<Value> = Vec::new();
     let selected: &[usize] = match scope {
@@ -286,14 +296,24 @@ pub fn planned_scope_model(
                 )));
             }
             // Matching is identity and rarity only: rolls do not imply an unidentified item has the affix.
-            let projected =
-                json!({"slot":slot,"id":row["id"],"rarity":row["rarity"],"weapon_set":label});
+            let mut original = row.clone();
+            original["slot"] = json!(slot);
+            let builtin = if reviewed_snapshot && row["craft_exact"] != true {
+                builds::rolls::reviewed_item_modifiers(&original, slot)
+            } else {
+                Vec::new()
+            };
+            let projected = json!({"slot":slot,"id":row["id"],"rarity":row["rarity"],"ilvl":row["ilvl"],"weapon_set":label,"reviewed_mod_ids":builtin,"craft_exact":row["craft_exact"],"craft_stats":row["craft_stats"]});
             if row["id"].is_string()
                 && row["rarity"].is_string()
                 && let Some(existing) = items.iter_mut().find(|r| {
                     r["slot"] == projected["slot"]
                         && r["id"] == projected["id"]
                         && r["rarity"] == projected["rarity"]
+                        && r["ilvl"] == projected["ilvl"]
+                        && r["reviewed_mod_ids"] == projected["reviewed_mod_ids"]
+                        && r["craft_exact"] == projected["craft_exact"]
+                        && r["craft_stats"] == projected["craft_stats"]
                 })
             {
                 existing["weapon_set"] = json!("I + II");
@@ -303,6 +323,110 @@ pub fn planned_scope_model(
         }
     }
     Ok(json!({"items":items,"planned_scope":scope.label()}))
+}
+
+/// Resolve only catalog-eligible, source-verified ordinary named modifiers.
+/// A candidate's matching names must be distinct and non-ambiguous in the base pool.
+fn identified_affix_names(
+    release: &Path,
+    row: &serde_json::Value,
+    base_id: &str,
+) -> Result<(Vec<String>, Vec<String>)> {
+    use std::collections::BTreeMap;
+    let mut wanted: BTreeMap<String, Vec<(String, i64)>> = BTreeMap::new();
+    let craft = row["craft_exact"] == true;
+    if craft {
+        let Some(stats) = row["craft_stats"].as_array() else {
+            return Ok((vec![], vec!["No checked craft stat rows".into()]));
+        };
+        for stat in stats {
+            let Some((key, value, id)) = stat[0]
+                .as_str()
+                .zip(stat[1].as_i64())
+                .zip(stat[2].as_str())
+                .map(|((k, v), id)| (k, v, id))
+            else {
+                return Ok((vec![], vec!["Invalid checked craft stat row".into()]));
+            };
+            wanted
+                .entry(id.into())
+                .or_default()
+                .push((key.into(), value));
+        }
+    } else if let Some(ids) = row["reviewed_mod_ids"].as_array() {
+        for id in ids.iter().filter_map(serde_json::Value::as_str) {
+            wanted.entry(id.into()).or_default();
+        }
+    }
+    if wanted.is_empty() {
+        return Ok((vec![], vec![]));
+    }
+    let Some(ilvl) = row["ilvl"].as_u64().and_then(|n| u16::try_from(n).ok()) else {
+        return Ok((vec![], vec!["Item level missing".into()]));
+    };
+    let pool = catalog::pool_filter_affixes(release, base_id)
+        .map_err(|e| BridgeError::Catalog(e.to_string()))?;
+    let mut rows = Vec::new();
+    for (entry, level) in pool {
+        let d: serde_json::Value =
+            serde_json::from_str(&entry.detail).map_err(|e| BridgeError::Catalog(e.to_string()))?;
+        let Some(name) = d["affix"].as_str().filter(|n| !n.is_empty()) else {
+            continue;
+        };
+        rows.push((entry.id, level, name.to_owned(), d));
+    }
+    let mut names = Vec::new();
+    let mut held = Vec::new();
+    for (id, stats) in wanted {
+        let matching = rows
+            .iter()
+            .filter(|r| r.0 == id && r.1 <= ilvl && r.3["domain"] == "item")
+            .collect::<Vec<_>>();
+        let [r] = matching.as_slice() else {
+            held.push(format!("{id}: no unique ordinary eligible mod"));
+            continue;
+        };
+        let name = &r.2;
+        // Filter names may match substrings; no ambiguous names across the eligible base pool.
+        if rows
+            .iter()
+            .any(|other| other.0 != id && other.2.to_lowercase().contains(&name.to_lowercase()))
+        {
+            held.push(format!("{id}: ambiguous affix wording {name}"));
+            continue;
+        }
+        if craft {
+            let Some(source) = r.3["stats"].as_array() else {
+                held.push(format!("{id}: missing exact stats"));
+                continue;
+            };
+            if source.len() != stats.len()
+                || !source.iter().zip(&stats).all(|(s, (key, value))| {
+                    s["id"] == *key
+                        && s["min"]
+                            .as_i64()
+                            .zip(s["max"].as_i64())
+                            .is_some_and(|(lo, hi)| (lo..=hi).contains(value))
+                })
+            {
+                held.push(format!(
+                    "{id}: checked stats do not match exact modifier rows"
+                ));
+                continue;
+            }
+        }
+        names.push(name.clone());
+    }
+    names.sort();
+    names.dedup();
+    held.sort();
+    if names.len() > 6 {
+        return Ok((
+            vec![],
+            vec!["More than six ordinary affix candidates; not modeled".into()],
+        ));
+    }
+    Ok((names, held))
 }
 
 pub fn planned_build_targets(
@@ -391,6 +515,25 @@ pub fn planned_build_targets(
             .as_str()
             .filter(|s| matches!(*s, "I" | "II" | "I + II"))
             .map_or_else(|| slot.to_owned(), |set| format!("{slot} · set {set}"));
+        if !unique && matches!(rarity, Some("Rare" | "Magic")) {
+            let (names, held) = identified_affix_names(release, row, id)?;
+            result
+                .held_affixes
+                .extend(held.into_iter().map(|message| format!("{slot}: {message}")));
+            if names.is_empty() {
+                result.held_affixes.push(format!(
+                    "{slot}: no verified ordinary affix-name target; base candidate only"
+                ));
+            }
+            if !names.is_empty() {
+                result
+                    .identified
+                    .push(filters::generator::IdentifiedTarget {
+                        base: base.clone(),
+                        names,
+                    });
+            }
+        }
         result.found.push(BuildTarget {
             slot,
             item: entry.name,
@@ -402,6 +545,9 @@ pub fn planned_build_targets(
         .found
         .sort_by(|a, b| (&a.slot, &a.item).cmp(&(&b.slot, &b.item)));
     result.held.sort();
+    result.identified.sort();
+    result.identified.dedup();
+    result.held_affixes.sort();
     Ok(result)
 }
 
@@ -418,6 +564,19 @@ pub fn generate_preview(
     if let Some(model) = build {
         let targets = planned_build_targets(release, model, &view).map_err(|e| e.to_string())?;
         targets.apply_to(&mut config);
+        for target in &targets.identified {
+            notes.push(format!(
+                "Identified candidate: {} matches {} verified affix names; rolls not checked",
+                target.base,
+                target.names.len()
+            ));
+        }
+        notes.extend(
+            targets
+                .held_affixes
+                .iter()
+                .map(|s| format!("Held modifier: {s}")),
+        );
         for t in targets.found {
             notes.push(format!(
                 "{} · {} → {}{}",
@@ -491,6 +650,66 @@ mod tests {
     use super::*;
     use filters::generator::{GeneratorConfig, Strictness, coverage, emit};
     use filters::{Action, Document, Severity};
+
+    #[test]
+    fn reviewed_builtin_and_checked_craft_generate_only_eligible_identified_affix_names() {
+        let release = catalog::default_release();
+        let view = build_catalog_view(&release).unwrap();
+        let sets = builds::reference_equipment::planned_sets(&calc::planned());
+        let model = planned_scope_model_with_proof(&sets, PlannedScope::Both, true).unwrap();
+        let targets = planned_build_targets(&release, &model, &view).unwrap();
+        assert!(
+            targets
+                .identified
+                .iter()
+                .any(|r| r.base == "Bone Wand" && r.names.contains(&"Runic".into()))
+        );
+        assert!(
+            targets
+                .identified
+                .iter()
+                .all(|r| !r.names.iter().any(|n| n == "Amanamu's"))
+        );
+        assert!(!targets.held_affixes.is_empty());
+        let mut no_proof = GeneratorConfig::new("Unverified reference");
+        planned_build_targets(
+            &release,
+            &planned_scope_model(&sets, PlannedScope::Both).unwrap(),
+            &view,
+        )
+        .unwrap()
+        .apply_to(&mut no_proof);
+        assert!(no_proof.protection.identified_targets.is_empty());
+        let craft = serde_json::json!({"items":[{"slot":"off","id":"Metadata/Items/Weapons/OneHandWeapons/Sceptres/FourSceptre8","rarity":"Rare","ilvl":84,"craft_exact":true,"craft_stats":[["local_spirit_+%",38,"mod:LocalIncreasedSpiritAndMana7"],["base_maximum_mana",45,"mod:LocalIncreasedSpiritAndMana7"]]}]});
+        let result = planned_build_targets(&release, &craft, &view).unwrap();
+        assert_eq!(
+            result.identified,
+            vec![filters::generator::IdentifiedTarget {
+                base: "Clasped Sceptre".into(),
+                names: vec!["Chancellor's".into()]
+            }]
+        );
+        let mut invalid = craft.clone();
+        invalid["items"][0]["craft_stats"][1][1] = serde_json::json!(99);
+        assert!(
+            planned_build_targets(&release, &invalid, &view)
+                .unwrap()
+                .identified
+                .is_empty()
+        );
+        let mut cfg = GeneratorConfig::new("Identified QA");
+        targets.apply_to(&mut cfg);
+        let text = emit(&cfg, &view).unwrap();
+        let first = text
+            .find("Identified planned affix-name candidate: Bone Wand")
+            .unwrap();
+        let base = text
+            .find("Planned craft/base candidate: Bone Wand")
+            .unwrap();
+        assert!(first < base);
+        assert!(text.contains("HasExplicitMod >="));
+        assert!(text.contains("Identified True"));
+    }
 
     #[test]
     fn builtin_exact_fifteen_planned_slots_and_both_scope_without_invented_items() {

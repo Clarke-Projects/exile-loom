@@ -123,6 +123,43 @@ pub fn verify_model(v: &Value) -> Result<()> {
     super::gem_picker::unproject(&mut normalized)?;
     validate(&normalized)
 }
+/// Return only reviewed modifier IDs whose exact slot, base, stat coordinates,
+/// bounds and display line still match the pinned snapshot roll contract.
+/// The caller must establish that this is a native reviewed snapshot row.
+pub fn reviewed_item_modifiers(row: &Value, slot: &str) -> Vec<String> {
+    let model = json!({"items":[row]});
+    let mut ids = Vec::new();
+    for r in list()
+        .iter()
+        .filter(|r| r["slot"] == slot && r["item"] == row["id"])
+    {
+        let Ok(values) = group(&model, r) else {
+            continue;
+        };
+        let mut reconstructed = model.clone();
+        if write(&mut reconstructed, r, &values).is_err() {
+            continue;
+        }
+        let Some(index) = r["line_index"]
+            .as_u64()
+            .and_then(|n| usize::try_from(n).ok())
+        else {
+            continue;
+        };
+        if reconstructed["items"][0]["lines"][index] != row["lines"][index]
+            || !row["lines"][index].is_string()
+        {
+            continue;
+        }
+        if let Some(id) = r["mod"].as_str() {
+            ids.push(format!("mod:{id}"));
+        }
+    }
+    ids.sort();
+    ids.dedup();
+    ids
+}
+
 pub fn options(v: &Value) -> Result<Vec<Choice>> {
     validate(v)?;
     let mut out = Vec::new();

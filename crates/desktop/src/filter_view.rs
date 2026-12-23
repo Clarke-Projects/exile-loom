@@ -709,6 +709,13 @@ mod tests {
         let mut second = first.clone();
         second["main"]["id"] =
             serde_json::json!("Metadata/Items/Weapons/OneHandWeapons/Sceptres/FourSceptre8");
+        second["main"]["ilvl"] = serde_json::json!(84);
+        second["main"]["craft_exact"] = serde_json::json!(true);
+        second["main"]["craft_stats"] = serde_json::json!([
+            ["local_spirit_+%", 38, "mod:LocalIncreasedSpiritAndMana7"],
+            ["base_maximum_mana", 45, "mod:LocalIncreasedSpiritAndMana7"]
+        ]);
+
         model["_filter_planned_sets"] = serde_json::json!([first, second]);
         model["_filter_build_id"] = serde_json::json!(1);
         let active = Rc::new(RefCell::new(model.clone()));
@@ -782,6 +789,12 @@ mod tests {
         );
         assert!(buffer_text(generated).contains("PlayAlertSound 5 222"));
         assert!(buffer_text(generated).contains("Planned craft/base candidate: Clasped Sceptre"));
+        assert!(
+            buffer_text(generated)
+                .contains("Identified planned affix-name candidate: Clasped Sceptre")
+        );
+        assert!(buffer_text(generated).contains("HasExplicitMod >=1 \"Chancellor's\""));
+
         let scope = named("wizard-build-scope")
             .downcast_ref::<gtk::DropDown>()
             .unwrap();
@@ -796,6 +809,12 @@ mod tests {
         await_preview();
         assert!(!buffer_text(generated).contains("Planned craft/base candidate: Bone Wand"));
         assert!(buffer_text(generated).contains("Planned craft/base candidate: Clasped Sceptre"));
+        assert!(
+            buffer_text(generated)
+                .contains("Identified planned affix-name candidate: Clasped Sceptre")
+        );
+        assert!(buffer_text(generated).contains("HasExplicitMod >=1 \"Chancellor's\""));
+
         scope.set_selected(2);
         await_preview();
         source.buffer().set_text("Show\n    Rarity Rare\n");
@@ -1225,6 +1244,79 @@ mod tests {
         press("Apply rule appearance");
         assert!(buffer_text(source).contains("    # note\n    Continue"));
         assert!(buffer_text(source).contains("CustomAlertSound \"custom.wav\""));
+        win.close();
+    }
+
+    #[test]
+    #[ignore = "requires a local GTK display"]
+    fn native_loot_filter_named_affix_condition_edit_preserves_source() {
+        gtk::init().unwrap();
+        fn widgets(w: &gtk::Widget) -> Vec<gtk::Widget> {
+            let mut out = vec![w.clone()];
+            let mut child = w.first_child();
+            while let Some(c) = child {
+                out.extend(widgets(&c));
+                child = c.next_sibling();
+            }
+            out
+        }
+        let win = gtk::ApplicationWindow::builder()
+            .default_width(1200)
+            .default_height(800)
+            .build();
+        crate::build_view::install_theme(&win);
+        let view = page(
+            &win,
+            &catalog::default_release(),
+            Rc::new(RefCell::new(Value::Null)),
+        );
+        win.set_child(Some(&view));
+        win.present();
+        let all = widgets(view.upcast_ref());
+        let named = |name| {
+            all.iter()
+                .find(|w| w.widget_name() == name)
+                .unwrap_or_else(|| panic!("missing widget {name}"))
+        };
+        let press = |name| {
+            all.iter()
+                .filter_map(|w| w.downcast_ref::<gtk::Button>())
+                .find(|b| b.label().as_deref() == Some(name))
+                .unwrap()
+                .emit_clicked()
+        };
+        let source = all
+            .iter()
+            .find_map(|w| w.downcast_ref::<gtk::TextView>())
+            .unwrap();
+        let input = "Show\n    Identified True\n    HasExplicitMod >=1 \"Runic\" # note\nHide\n";
+        source.buffer().set_text(input);
+        press("Rule tools");
+        let mode = named("filter-rule-affix-mode")
+            .downcast_ref::<gtk::DropDown>()
+            .unwrap();
+        let count = named("filter-rule-affix-count")
+            .downcast_ref::<gtk::SpinButton>()
+            .unwrap();
+        let names = named("filter-rule-affix-names")
+            .downcast_ref::<gtk::Entry>()
+            .unwrap();
+        assert_eq!(mode.selected(), 0);
+        assert_eq!(count.value_as_int(), 1);
+        assert_eq!(names.text(), "Runic");
+        press("Apply rule conditions");
+        assert_eq!(buffer_text(source), input);
+        mode.set_selected(1);
+        count.set_value(2.);
+        names.set_text("Runic; of Finesse");
+        press("Apply rule conditions");
+        let expected = input.replace(">=1 \"Runic\"", ">=2 \"Runic\" \"of Finesse\"");
+        assert_eq!(buffer_text(source), expected);
+        assert_eq!(mode.selected(), 0);
+        assert_eq!(count.value_as_int(), 2);
+        mode.set_selected(2);
+        press("Apply rule conditions");
+        assert!(buffer_text(source).contains("    # note\nHide"));
         win.close();
     }
 

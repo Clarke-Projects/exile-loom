@@ -65,7 +65,7 @@ pub(super) fn simulate_item() -> Value {
         "base_energy_shield":{"type":"integer","minimum":0,"maximum":65535},
         "identified":{"type":"boolean"},"corrupted":{"type":"boolean"},"mirrored":{"type":"boolean"},
         "twice_corrupted":{"type":"boolean"},"any_enchantment":{"type":"boolean"},"always_show":{"type":"boolean"},
-        "is_vaal_unique":{"type":"boolean"},"has_vaal_unique_mod":{"type":"boolean"}
+        "is_vaal_unique":{"type":"boolean"},"has_vaal_unique_mod":{"type":"boolean"},"explicit_mod_names":{"type":"array","maxItems":16,"items":{"type":"string","minLength":1,"maxLength":128},"description":"Complete explicitly supplied actual affix names (not tooltip stats), only on identified items."}
     },"required":["name"],"additionalProperties":false})
 }
 fn unsigned(v: Option<&Value>, default: usize) -> Result<usize, String> {
@@ -273,6 +273,7 @@ impl Server {
                 "always_show",
                 "is_vaal_unique",
                 "has_vaal_unique_mod",
+                "explicit_mod_names",
             ],
         ) {
             return Err("Unknown item field.".into());
@@ -316,8 +317,31 @@ impl Server {
         if !names.contains(name) {
             return Err("Item name is not an exact base in the installed catalog.".into());
         }
+        let explicit_mod_names = if let Some(value) = item.get("explicit_mod_names") {
+            let list = value
+                .as_array()
+                .filter(|v| v.len() <= 16)
+                .ok_or("Invalid explicit_mod_names array.")?;
+            if boolean("identified")? != Some(true) {
+                return Err("Explicit mod names require Identified True".into());
+            }
+            Some(
+                list.iter()
+                    .map(|v| {
+                        v.as_str()
+                            .filter(|s| {
+                                !s.is_empty() && s.len() <= 128 && !s.chars().any(char::is_control)
+                            })
+                            .ok_or_else(|| "Invalid explicit modifier name.".to_owned())
+                    })
+                    .collect::<Result<Vec<_>, String>>()?,
+            )
+        } else {
+            None
+        };
         let item = Item {
             name,
+            explicit_mod_names: explicit_mod_names.as_deref(),
             rarity,
             class: string("class", 128)?,
             item_level: number("item_level")?,

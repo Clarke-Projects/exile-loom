@@ -113,13 +113,23 @@ fn config(v: &Value) -> Result<GeneratorConfig, String> {
         }
     }
     if let Some(v) = m.get("styles") {
-        for (key, value) in object(v, &["protected", "unique", "highlight", "build_target"])? {
+        for (key, value) in object(
+            v,
+            &[
+                "protected",
+                "unique",
+                "highlight",
+                "build_target",
+                "identified_target",
+            ],
+        )? {
             change_style(
                 match key.as_str() {
                     "protected" => &mut c.theme.protected,
                     "unique" => &mut c.theme.unique,
                     "highlight" => &mut c.theme.highlight,
                     "build_target" => &mut c.theme.build_target,
+                    "identified_target" => &mut c.theme.identified_target,
                     _ => unreachable!("checked fields"),
                 },
                 value,
@@ -134,6 +144,7 @@ fn config(v: &Value) -> Result<GeneratorConfig, String> {
                 "unique_alert",
                 "highlight_alert",
                 "build_target_alert",
+                "identified_target_alert",
                 "volume",
                 "silence_junk",
             ],
@@ -167,6 +178,13 @@ fn config(v: &Value) -> Result<GeneratorConfig, String> {
                         u64::from(AlertSound::MAX_ID),
                     )? as u8
                 }
+                "identified_target_alert" => {
+                    c.audio.identified_target_alert = number(
+                        value,
+                        u64::from(AlertSound::MIN_ID),
+                        u64::from(AlertSound::MAX_ID),
+                    )? as u8
+                }
                 "volume" => {
                     c.audio.volume = number(value, 0, u64::from(AlertSound::MAX_VOLUME))? as u16
                 }
@@ -188,7 +206,7 @@ pub fn schema() -> Value {
         .into_iter()
         .map(|x| (x.label().to_owned(), category.clone()))
         .collect::<Map<_, _>>();
-    json!({"profile":{"type":"object","additionalProperties":false,"required":["name"],"properties":{"name":{"type":"string","minLength":1,"maxLength":128},"strictness":{"enum":Strictness::ALL.map(Strictness::label)},"progression":{"enum":ProgressionStage::ALL.map(ProgressionStage::label)},"categories":{"type":"object","additionalProperties":false,"properties":categories},"styles":{"type":"object","additionalProperties":false,"properties":{"protected":style,"unique":style,"highlight":style,"build_target":style}},"audio":{"type":"object","additionalProperties":false,"properties":{"protected_alert":alert,"unique_alert":alert,"highlight_alert":alert,"build_target_alert":alert,"volume":{"type":"integer","minimum":0,"maximum":AlertSound::MAX_VOLUME},"silence_junk":{"type":"boolean"}}}}},"planned_build":{"type":"object","additionalProperties":false,"required":["build_id","weapon_set","expected"],"properties":{"build_id":{"type":"integer","minimum":0},"weapon_set":{"enum":["I","II","Both"]},"expected":{"type":"object"}}}})
+    json!({"profile":{"type":"object","additionalProperties":false,"required":["name"],"properties":{"name":{"type":"string","minLength":1,"maxLength":128},"strictness":{"enum":Strictness::ALL.map(Strictness::label)},"progression":{"enum":ProgressionStage::ALL.map(ProgressionStage::label)},"categories":{"type":"object","additionalProperties":false,"properties":categories},"styles":{"type":"object","additionalProperties":false,"properties":{"protected":style,"unique":style,"highlight":style,"build_target":style,"identified_target":style}},"audio":{"type":"object","additionalProperties":false,"properties":{"protected_alert":alert,"unique_alert":alert,"highlight_alert":alert,"build_target_alert":alert,"identified_target_alert":alert,"volume":{"type":"integer","minimum":0,"maximum":AlertSound::MAX_VOLUME},"silence_junk":{"type":"boolean"}}}}},"planned_build":{"type":"object","additionalProperties":false,"required":["build_id","weapon_set","expected"],"properties":{"build_id":{"type":"integer","minimum":0},"weapon_set":{"enum":["I","II","Both"]},"expected":{"type":"object"}}}})
 }
 pub fn preview(
     store: &builds::Store,
@@ -221,8 +239,12 @@ pub fn preview(
         if actual.build.is_reference() {
             sets[1] = Value::Null;
         }
-        let model = app_core::filter_generator::planned_scope_model(&sets, set)
-            .map_err(|e| e.to_string())?;
+        let model = app_core::filter_generator::planned_scope_model_with_proof(
+            &sets,
+            set,
+            actual.build.snapshot && !actual.build.is_reference(),
+        )
+        .map_err(|e| e.to_string())?;
         (
             Some(model),
             actual.pin,
