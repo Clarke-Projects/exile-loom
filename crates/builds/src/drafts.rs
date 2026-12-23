@@ -9,6 +9,7 @@ use std::{
 };
 
 pub mod hound_grant;
+pub mod item_grants;
 pub mod item_sockets;
 pub mod patched_skill;
 pub mod rules;
@@ -697,6 +698,7 @@ pub struct Workspace {
     pub(crate) bound_spectre: Option<String>,
     pub(crate) spirit_plan: spirit_plan::Plan,
     pub(crate) unique_rolls: Vec<unique_rolls::Record>,
+    pub(crate) item_grants: Vec<item_grants::Record>,
     pub equipment_edits: [Option<Box<Workspace>>; 2],
 }
 impl Default for Workspace {
@@ -714,6 +716,7 @@ impl Default for Workspace {
             bound_spectre: None,
             spirit_plan: Default::default(),
             unique_rolls: Vec::new(),
+            item_grants: Vec::new(),
             equipment_edits: Default::default(),
         }
     }
@@ -722,7 +725,8 @@ impl Workspace {
     /// Snapshot My loadout stores independently validated equipment and level.
     /// No part of this draft is substituted into the protected calculations.
     pub(super) fn validate_snapshot_equipment(&self) -> super::Result<()> {
-        if !self.spirit_plan.is_empty()
+        if !self.item_grants.is_empty()
+            || !self.spirit_plan.is_empty()
             || self.bound_spectre.is_some()
             || self.weapon_scope.is_some()
             || self.jewels.is_some()
@@ -738,6 +742,11 @@ impl Workspace {
         Ok(())
     }
     pub fn to_json(&self) -> Value {
+        if !self.item_grants.is_empty() {
+            let mut plain = self.clone();
+            plain.item_grants.clear();
+            return json!({"schema":10,"workspace":plain.to_json(),"item_grants":self.item_grants.iter().map(item_grants::Record::json).collect::<Vec<_>>()});
+        }
         if self.equipment_edits.iter().any(Option::is_some) {
             let mut plain = self.clone();
             plain.equipment_edits = Default::default();
@@ -802,6 +811,16 @@ impl Workspace {
     }
     pub fn from_json(v: &Value, p: &Path) -> super::Result<Self> {
         let schema = v["schema"].as_i64().unwrap_or_default();
+        if schema == 10 {
+            if v.as_object().is_none_or(|o| o.len() != 3)
+                || !matches!(v["workspace"]["schema"].as_i64(), Some(1..=9))
+            {
+                return Err("Malformed item grant workspace.".into());
+            }
+            let mut w = Self::from_json(&v["workspace"], p)?;
+            w.decode_item_grants(&v["item_grants"], &Catalog::new(p))?;
+            return Ok(w);
+        }
         if schema == 9 {
             if v.as_object().is_none_or(|o| o.len() != 3)
                 || !matches!(v["workspace"]["schema"].as_i64(), Some(1..=8))
@@ -1029,6 +1048,7 @@ impl Workspace {
             bound_spectre: None,
             spirit_plan: Default::default(),
             unique_rolls: Vec::new(),
+            item_grants: Vec::new(),
             equipment_edits: Default::default(),
         };
         if schema >= 5 {
@@ -1131,6 +1151,8 @@ impl Workspace {
         if changed {
             self.item_sockets.retain(|r| r.slot != slot || r.set != set);
             self.unique_rolls.retain(|r| r.slot != slot || r.set != set);
+            self.item_grants
+                .retain(|r| r.owner.slot != slot || r.owner.set != set);
         }
         self.ordinary_items
             .retain(|record| record.slot != slot || record.set != set);
@@ -1147,6 +1169,8 @@ impl Workspace {
             crafting::workbench::VerifiedSources::open(r.root).map_err(|e| e.to_string())?;
         let rec = verified_ordinary(slot, set, document, &sources)?;
         self.equip_base(slot, rec.document["item"]["base"].as_str(), r)?;
+        self.item_grants
+            .retain(|r| r.owner.slot != slot || r.owner.set != set);
         self.ordinary_items.push(rec);
         self.ordinary_items.sort_by_key(|r| (r.set, r.slot));
         Ok(())

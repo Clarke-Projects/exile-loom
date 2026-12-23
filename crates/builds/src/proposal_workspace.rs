@@ -25,6 +25,8 @@ pub const OPS: &[&str] = &[
     "set_reservation",
     "set_granted_support",
     "set_granted_count",
+    "set_item_grant_rank",
+    "set_item_grant_support",
 ];
 fn text(v: &Value) -> Result<&str> {
     v.as_str()
@@ -89,6 +91,8 @@ pub fn parse(v: &Value) -> Result<Value> {
         "bind_spectre" => &["monster_id"],
         "set_reservation" | "set_granted_count" => &["gem_id", "count"],
         "set_granted_support" => &["gem_id", "socket", "support_id"],
+        "set_item_grant_rank" => &["slot", "item_id", "gem_id", "rank"],
+        "set_item_grant_support" => &["slot", "item_id", "gem_id", "socket", "support_id"],
         _ => return Err("Unknown editor operation.".into()),
     };
     for key in v.as_object().ok_or("Expected operation object.")?.keys() {
@@ -106,7 +110,25 @@ pub fn parse(v: &Value) -> Result<Value> {
     if let Some(s) = v.get("weapon_set") {
         integer(s, 1, 2)?;
     }
-    if gear_op(name) {
+    if matches!(name, "set_item_grant_rank" | "set_item_grant_support") {
+        if v["source"] != "planned" {
+            return Err("Item grant edits require planned source.".into());
+        }
+        slot(&v["slot"])?;
+        text(&v["item_id"])?;
+        text(&v["gem_id"])?;
+        integer(&v["weapon_set"], 1, 2)?;
+        if name == "set_item_grant_rank" {
+            require(v, "rank")?;
+            if !v["rank"].is_null() {
+                integer(&v["rank"], 1, 40)?;
+            }
+        } else {
+            integer(&v["socket"], 0, (loadout::MAX_LINKS_PER_GROUP - 1) as u64)?;
+            require(v, "support_id")?;
+            optional_text(&v["support_id"])?;
+        }
+    } else if gear_op(name) {
         if name != "set_level" && (name != "clear_equipment" || !v["slot"].is_null()) {
             slot(&v["slot"])?;
         }
@@ -228,6 +250,41 @@ pub fn replay(
     let source = op["source"].as_str().unwrap_or("planned");
     if build.snapshot && op.get("source").is_none() {
         return Err("Snapshot edits require explicit source: planned or in_game.".into());
+    }
+    if matches!(name, "set_item_grant_rank" | "set_item_grant_support") {
+        if build.snapshot || source != "planned" {
+            return Err(
+                "Item-granted rank/link editing requires an editable native planned draft.".into(),
+            );
+        }
+        let set = op["weapon_set"].as_u64().unwrap() as u8;
+        let slot = slot(&op["slot"])?;
+        let saved = workspace.weapon_view;
+        let mut next = workspace.clone();
+        next.weapon_view = set;
+        let owner = next
+            .item_grant_views(set, &cat)
+            .into_iter()
+            .find(|r| {
+                r.owner.slot == slot
+                    && r.owner.item_id == op["item_id"]
+                    && r.owner.skill_id == op["gem_id"]
+            })
+            .ok_or("Exact item grant not present in the selected weapon set.")?
+            .owner;
+        if name == "set_item_grant_rank" {
+            next.record_item_grant_rank(&owner, op["rank"].as_u64().map(|n| n as u8), &cat)?;
+        } else {
+            next.set_item_grant_support(
+                &owner,
+                op["socket"].as_u64().unwrap() as usize,
+                optional_text(&op["support_id"])?,
+                &cat,
+            )?;
+        }
+        next.weapon_view = saved;
+        *workspace = next;
+        return Ok(());
     }
     if matches!(name, "set_granted_support" | "set_granted_count") {
         if build.snapshot || !matches!(source, "planned") {
