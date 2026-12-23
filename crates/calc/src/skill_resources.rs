@@ -111,7 +111,20 @@ fn support_mods(report: &mut Report, links: Option<&[Support<'_>]>) -> Mods {
             report.unavailable_reservation.push(link.name.into());
             continue;
         };
-        if let Some(row) = RESERVATION_PIN.rows.get(link.id) {
+        if link
+            .detail
+            .is_some_and(|d| d.get("sourceRequirements").is_some())
+        {
+            match number(&effect["sourceReservationMultiplier"], 1_000.).filter(|n| *n > 0.) {
+                Some(value) => {
+                    mods.spirit_multiplier *= value / 100.;
+                    if value != 100. {
+                        mods.spirit_sources.push(format!("{}: {value}% Spirit reservation multiplier (exact versioned action {}).",link.name,effect["id"].as_str().unwrap_or("")));
+                    }
+                }
+                None => report.unavailable_reservation.push(link.name.into()),
+            }
+        } else if let Some(row) = RESERVATION_PIN.rows.get(link.id) {
             if effect["id"] == row.action && (-99..=100).contains(&row.percent) {
                 mods.spirit_multiplier *= 1. + f64::from(row.percent) / 100.;
                 mods.spirit_sources.push(format!(
@@ -453,6 +466,31 @@ mod tests {
         let unrelated = evaluate(&detail, None, Some(&[]));
         assert_eq!(unrelated.actions.len(), 1);
         assert_eq!(unrelated.actions[0].spirit, Some(30.));
+    }
+
+    #[test]
+    fn exact_versioned_support_multiplier_is_not_limited_to_legacy_support_ids() {
+        let detail = json!({"effects":[{"id":"summon","name":"Summon","static":{"reservations":{"spirit":40}}}]});
+        let mut support = json!({"state":"released","sourceRequirements":{"1":{"level":1}},"effects":[{"id":"SupportCathasBrilliance","supportRules":{},"sourceReservationMultiplier":125,"static":{"cost_multiplier":100}}]});
+        let eval = |s: &Value| {
+            evaluate(
+                &detail,
+                Some(1),
+                Some(&[Support {
+                    id: "Metadata/Items/Gem/SupportGemCathasBrilliance",
+                    name: "Catha's Brilliance",
+                    detail: Some(s),
+                }]),
+            )
+        };
+        assert_eq!(eval(&support).actions[0].spirit_with_supports, Some(50.));
+        support["effects"][0]["sourceReservationMultiplier"] = json!(null);
+        assert!(eval(&support).actions[0].spirit_with_supports.is_none());
+        support["effects"][0]["sourceReservationMultiplier"] = json!(100);
+        let neutral = eval(&support);
+        assert!(neutral.unavailable_reservation.is_empty());
+        assert_eq!(neutral.actions[0].spirit, Some(40.));
+        assert!(neutral.actions[0].spirit_with_supports.is_none());
     }
 
     #[test]

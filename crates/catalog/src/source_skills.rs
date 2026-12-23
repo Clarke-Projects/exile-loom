@@ -121,6 +121,26 @@ pub fn normalize_action(id: &str, skills: &Value) -> Result<Value, String> {
         copy_nonempty(&mut out, "static", &Value::Object(checked));
     }
     let per = optional_object(&source["per_level"], "action per-level table")?;
+    if source["is_support"] == true {
+        // The source exporter omits the neutral multiplier. A future
+        // rank-varying multiplier is explicit unresolved evidence, not 100%.
+        let multiplier = if per.is_some_and(|p| {
+            p.values()
+                .any(|r| r.get("reservation_multiplier").is_some())
+        }) {
+            Value::Null
+        } else {
+            source["static"]
+                .get("reservation_multiplier")
+                .cloned()
+                .unwrap_or(json!(100))
+        };
+        if !multiplier.is_null() && !multiplier.as_u64().is_some_and(|v| v > 0 && v <= 1000) {
+            return Err(format!("Invalid support reservation multiplier for {id}."));
+        }
+        out.insert("sourceReservationMultiplier".into(), multiplier);
+    }
+
     let sets = data
         .get("stat_sets")
         .map(|v| array(v, "stat sets"))
