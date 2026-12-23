@@ -12,6 +12,7 @@ mod against_darkness;
 mod disconnected;
 pub use disconnected::{CONTROLLED, FROM_NOTHING, Selection as DisconnectedSelection};
 mod ordinary_extra;
+pub mod scaling;
 mod time_lost;
 pub use against_darkness::ID as AGAINST_DARKNESS_ID;
 use catalog::Module;

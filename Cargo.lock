@@ -855,6 +855,7 @@ version = "0.3.1"
 dependencies = [
  "catalog",
  "serde_json",
+ "sha2",
 ]
 
 [[package]]
