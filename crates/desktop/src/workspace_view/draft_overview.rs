@@ -936,7 +936,7 @@ mod stats_layout_tests {
         let build = db
             .create("Radius recoup QA", "Witch", "Infernalist", false)
             .unwrap();
-        let mut w = Workspace::default();
+        let mut w = builds::drafts::Workspace::default();
         w.weapon_scope = Some(
             json!({"schema":1,"class":"Witch","sharedPool":15,"perSetCap":1,
             "shared":["44871","56216","9485","60685","1826","39037","57710","40783","15358","10320","14548","3443","55180","28544"],
