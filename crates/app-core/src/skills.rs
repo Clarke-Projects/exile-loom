@@ -3390,4 +3390,98 @@ mod versioned_source_calculation_tests {
         );
         assert!(supported > 20);
     }
+    #[test]
+    #[ignore = "requires independently SHA-verified versioned source fixture"]
+    fn actual_patch_weapon_coefficients_and_conversion_use_selected_source() {
+        use serde_json::json;
+        let root =
+            std::path::PathBuf::from(std::env::var_os("EXILE_VERIFIED_SOURCE_INPUTS").unwrap());
+        let read = |file: &str| {
+            serde_json::from_slice::<Value>(&std::fs::read(root.join(file)).unwrap()).unwrap()
+        };
+        let data = catalog::source_skills::normalize_gems(
+            &read("rep-skill_gems.min.json"),
+            &read("rep-skills.min.json"),
+        )
+        .unwrap();
+        let bases = read("rep-base_items.json");
+        let classes = read("rep-item_classes.json");
+        let passives = HitModifiers::default();
+        let weapon = |b: &Value| json!({"slot":"main","name":b["name"],"source_item_class":b["item_class"],"source_item_schema":1,"catalog_base_units":true,"category":classes[b["item_class"].as_str().unwrap()]["name"],"properties":b["properties"]});
+        let calculate = |id: &str, detail: &Value, b: &Value| {
+            let gear = [weapon(b)];
+            evaluate_group(
+                id,
+                Input {
+                    detail,
+                    base: 20,
+                    equipment: GearContext::from_recorded(&gear),
+                    links: Some(&[]),
+                    passives: &passives,
+                },
+            )
+            .damage
+        };
+        let staff = bases
+            .as_object()
+            .unwrap()
+            .values()
+            .find(|r| r["name"] == "Wrapped Quarterstaff")
+            .unwrap();
+        let wind = &data["Metadata/Items/Gems/SkillGemWindBlast"];
+        let report = calculate(&wind.id, &wind.detail, staff).unwrap();
+        assert_eq!(
+            [report.parts[0].minimum, report.parts[0].maximum],
+            [21., 36.]
+        );
+        let storm = &data["Metadata/Items/Gem/SkillGemStormWave"];
+        let report = calculate(&storm.id, &storm.detail, staff).unwrap();
+        assert_eq!(
+            [report.parts[0].minimum, report.parts[0].maximum],
+            [24., 41.]
+        );
+        assert_eq!(report.parts[0].typed_damage.len(), 2);
+        let mut supported = 0;
+        for g in data
+            .values()
+            .filter(|g| g.module == catalog::Module::Skills && g.detail["state"] == "released")
+        {
+            let Ok(a) = calc::catalog_skill::evaluate(&g.detail, 20) else {
+                continue;
+            };
+            let Some(action) = a
+                .actions
+                .iter()
+                .find(|a| a.activity == calc::catalog_skill::Activity::Attack)
+            else {
+                continue;
+            };
+            let Some(base) = bases.as_object().unwrap().values().find(|r| {
+                r["release_state"] == "released"
+                    && r["properties"]["physical_damage_max"].is_u64()
+                    && r["item_class"]
+                        .as_str()
+                        .is_some_and(|c| action.weapon_restrictions.iter().any(|w| w == c))
+            }) else {
+                continue;
+            };
+            if let Ok(report) = calculate(&g.id, &g.detail, base) {
+                assert!(
+                    report
+                        .parts
+                        .iter()
+                        .all(|p| p.minimum <= p.maximum && p.minimum.is_finite())
+                );
+                assert!(
+                    report
+                        .sources
+                        .iter()
+                        .any(|s| s.contains("Exact current source stat sets"))
+                );
+                supported += 1;
+            }
+        }
+        println!("Current-source weapon hit contributions across {supported} released gems.");
+        assert!(supported > 35);
+    }
 }

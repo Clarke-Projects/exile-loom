@@ -26,7 +26,9 @@ fn verified_base_properties(base: &Entry, details: &Value) -> Value {
         .as_object()
         .cloned()
         .unwrap_or_default();
-    if let Some(ext) = EXTENSIONS["items"][&base.id].as_object() {
+    if details.get("sourceItemSchema").is_none()
+        && let Some(ext) = EXTENSIONS["items"][&base.id].as_object()
+    {
         for (key, value) in ext {
             // The snapshot only fills missing fields, never overrides a
             // property in the verified catalog.
@@ -166,7 +168,7 @@ impl<'a> Catalog<'a> {
         let mut outcome = json!({
             "slot":slot,"id":item.id,"name":item.name,"baseName":base.name,
             "rarity":rarity,"category":base.category,"evidence":evidence,
-            "properties":properties,"catalog_base_units":true,"requirements":base_d["requirements"],"catalog_art":item_d["art"],
+            "properties":properties,"catalog_base_units":true,"source_item_class":base_d["sourceClass"],"source_item_schema":base_d["sourceItemSchema"],"requirements":base_d["requirements"],"catalog_art":item_d["art"],
             "innate":innate,"lines":lines,"granted_skill_ids":base_d["grants"]
         });
         match kind {

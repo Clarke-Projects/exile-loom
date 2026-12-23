@@ -173,7 +173,7 @@ pub fn normalize(i: Inputs<'_>) -> Result<SourceItems, String> {
         } else {
             Module::Bases
         };
-        let mut d = json!({"state":state,"requirements":value_or(b,"requirements",json!({})),"dropLevel":b["drop_level"],"properties":value_or(b,"properties",json!({})),"tags":value_or(b,"tags",json!([])),"size":[b["inventory_width"],b["inventory_height"]],"implicits":value_or(b,"implicits",json!([])),"grants":value_or(b,"skills_granted",json!([]))});
+        let mut d = json!({"sourceItemSchema":1,"sourceClass":class,"state":state,"requirements":value_or(b,"requirements",json!({})),"dropLevel":b["drop_level"],"properties":value_or(b,"properties",json!({})),"tags":value_or(b,"tags",json!([])),"size":[b["inventory_width"],b["inventory_height"]],"implicits":value_or(b,"implicits",json!([])),"grants":value_or(b,"skills_granted",json!([]))});
         if let Some(pool) = out.base_pool.get(id) {
             d["pool"] = json!(pool);
         }

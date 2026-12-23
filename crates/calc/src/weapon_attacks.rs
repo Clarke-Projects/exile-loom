@@ -301,6 +301,166 @@ pub(super) fn conversion_shares(source: &Value) -> Option<[u64; 5]> {
     Some(shares)
 }
 
+/// Current-source physical weapon contribution. Each stat set's exact
+/// damage multiplier and intrinsic conversion are used at the recorded
+/// effective rank. No compiled legacy attack curve or other skill ID is
+/// consulted. Dual-wield, proxy and unsupported converted weapon bases are
+/// outside this initial verified contribution.
+pub(crate) fn evaluate_versioned(
+    skill_id: &str,
+    input: &crate::skill_system::Input<'_>,
+    rank: &crate::skill_system::SkillRank,
+) -> Result<SkillReport, &'static str> {
+    use crate::catalog_skill::{self, Activity};
+    let catalog = catalog_skill::evaluate(input.detail, rank.effective)?;
+    let mut actions = catalog.actions.iter().filter(|a| {
+        a.activity == Activity::Attack
+            && a.has_type("Hit")
+            && a.has_exact_level
+            && !a.has_type("Minion")
+            && !a.has_type("MinionSkill")
+    });
+    let action = actions
+        .next()
+        .ok_or("No exact direct current-source weapon action.")?;
+    if actions.next().is_some() {
+        return Err("Multiple direct attacks must be evaluated separately.");
+    }
+    let gear = input.equipment.wearer_rows();
+    let main = gear
+        .iter()
+        .find(|r| r["slot"] == "main" && r["catalog_base_units"] == true)
+        .ok_or("Select a verified main-hand weapon in the active set.")?;
+    if gear
+        .iter()
+        .any(|r| r["slot"] == "off" && r["category"].as_str().is_some_and(equipped_weapon_category))
+    {
+        return Err("Current-source dual-wield contribution requires separate hand ownership.");
+    }
+    let class = main["source_item_class"]
+        .as_str()
+        .ok_or("Current source weapon class is not verified.")?;
+    if !action.weapon_restrictions.iter().any(|r| r == class) {
+        return Err("The selected weapon is outside the current action restrictions.");
+    }
+    let range =
+        base_physical_range(main).ok_or("Selected weapon has no verified Physical hit range.")?;
+    let (base, local_sources) = local_physical_range(main, range)?;
+    let (scaling, gear_sources) = AttackScaling::from_inputs(
+        input.passives,
+        gear,
+        action.has_type("Melee") && action.has_type("Area"),
+    );
+    if scaling.typed.iter().any(|n| !(0. ..=100.).contains(n)) {
+        return Err("Invalid current attack multiplier.");
+    }
+    let mut parts = vec![];
+    let mut omitted = vec![];
+    for component in &action.components {
+        let Some(coefficient) = component
+            .source_weapon_damage_percent
+            .filter(|n| *n > 0 && *n <= 100_000)
+        else {
+            continue;
+        };
+        if component.source_stat_set_id.is_none() {
+            continue;
+        }
+        let mut shares = [10_000u64, 0, 0, 0, 0];
+        let mut unknown = false;
+        for (id, value) in &component.source_stats {
+            if let Some(element) =
+                id.strip_prefix("active_skill_base_physical_damage_%_to_convert_to_")
+            {
+                let Some(i) = ["fire", "cold", "lightning", "chaos"]
+                    .iter()
+                    .position(|v| *v == element)
+                else {
+                    unknown = true;
+                    break;
+                };
+                let Ok(percent) = u64::try_from(*value) else {
+                    unknown = true;
+                    break;
+                };
+                let Some(bps) = percent.checked_mul(100).filter(|v| *v <= 10_000) else {
+                    unknown = true;
+                    break;
+                };
+                let Some(left) = shares[0].checked_sub(bps) else {
+                    unknown = true;
+                    break;
+                };
+                shares[0] = left;
+                shares[i + 1] = bps;
+            }
+        }
+        if unknown {
+            omitted.push(component.label.clone());
+            continue;
+        }
+        let basis = super::PlayerHitBasis {
+            base: base.map(|v| v * coefficient as f64 / 100.),
+            converted: shares.map(|v| v as f64 / 10_000.),
+            gains: scaling.gains,
+            increased: scaling.typed,
+            more: [1.; 5],
+            maximum_only: [1.; 5],
+            attack_shares: Some(shares),
+            crit_increase_from_base100: None,
+        };
+        let damage = basis.project(0.);
+        let [lo, hi] = super::total_typed(&damage);
+        if !lo.is_finite() || !hi.is_finite() || lo < 0. || hi < lo {
+            return Err("Invalid current weapon hit.");
+        }
+        let mut part = hit(
+            format!("{} · weapon-base hit", component.label),
+            lo,
+            hi,
+            Some((lo + hi) / 2.),
+        );
+        part.kind = Basis::DraftSubtotal;
+        part.hit_basis = Some(basis);
+        part.typed_damage = damage;
+        part.note = Some(format!(
+            "{coefficient}% of exact Physical weapon contribution at selected source rank. Intrinsic conversion, checked local rolls and scoped gear/passive scaling; extra weapon elements, unsupported support effects, crit, conditions and mitigation excluded. Distinct actions are not summed."
+        ));
+        parts.push(part);
+    }
+    if parts.is_empty() {
+        return Err("No exact current-source weapon coefficient is available.");
+    }
+    let mut sources = rank.sources.clone();
+    sources.extend(local_sources);
+    sources.extend(gear_sources);
+    sources.push(format!(
+        "Exact current source stat sets for {} at effective level {}.",
+        action.id, rank.effective
+    ));
+    for label in omitted {
+        sources.push(format!("Unmodeled intrinsic conversion in {label}."));
+    }
+    for l in input.links.into_iter().flatten() {
+        if !rank.applied_supports.iter().any(|id| id == l.id) {
+            sources.push(format!(
+                "Linked support {}: hit effects not included in this weapon-base subtotal.",
+                l.name
+            ));
+        }
+    }
+    Ok(SkillReport {
+        group_id: skill_id.into(),
+        name: action.name.clone(),
+        actor: Actor::Player,
+        effective_level: rank.effective,
+        count: None,
+        repeatable: None,
+        parts,
+        sources,
+    })
+}
+
 pub(super) fn evaluate(
     row: &'static Value,
     base_level: u64,

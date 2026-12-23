@@ -107,6 +107,7 @@ pub struct Action {
     pub id: String,
     pub name: String,
     pub types: Vec<String>,
+    pub weapon_restrictions: Vec<String>,
     pub activity: Activity,
     /// Catalog cast time, not measured cadence (may be trap/command/placement).
     pub listed_cast_ms: Option<f64>,
@@ -299,6 +300,7 @@ pub fn evaluate(detail: &Value, exact_level: u64) -> Result<CatalogSkill, &'stat
                 .into(),
             activity: activity(&types),
             types,
+            weapon_restrictions: strings(&effect["weapons"]),
             listed_cast_ms: effect["castMs"]
                 .as_f64()
                 .filter(|ms| (1. ..=3_600_000.).contains(ms)),

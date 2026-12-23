@@ -10,7 +10,7 @@ use std::sync::LazyLock;
 #[path = "proxy_hits.rs"]
 mod proxy_hits;
 #[path = "weapon_attacks.rs"]
-mod weapon_attacks;
+pub(crate) mod weapon_attacks;
 
 pub const WORLDCUTTER: &str = "Metadata/Items/Gems/SkillGemWorldcutter";
 

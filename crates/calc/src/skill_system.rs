@@ -465,7 +465,11 @@ pub fn evaluate_group_with_options(
         .flatten()
         .map(|link| link.id.to_owned())
         .collect::<Vec<_>>();
-    let mut damage = if let Some(minion) =
+    let mut damage = if input.detail.get("sourceRequirements").is_some() {
+        // Selected-version weapon rows use exact source coefficients;
+        // never silently consult an older compiled curve.
+        crate::damage::weapon_attacks::evaluate_versioned(skill_id, &input, &catalog.rank)
+    } else if let Some(minion) =
         crate::damage::checked_minion_basic(skill_id, &input, &catalog.rank, minion_options)
     {
         Ok(minion)
