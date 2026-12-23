@@ -1,5 +1,6 @@
 pub mod coverage;
 pub mod skill_patch;
+mod snapshot_contract;
 use flate2::read::GzDecoder;
 use rusqlite::{Connection, OpenFlags, params};
 use serde_json::{Value, json};
@@ -353,7 +354,7 @@ pub fn verify_rule_catalog(release: &Path) -> Result<VerifiedRuleCatalog> {
     verify_snapshot(release, None)
 }
 
-fn verify_snapshot(release: &Path, required: Option<&str>) -> Result<VerifiedRuleCatalog> {
+fn read_release_manifest(release: &Path) -> Result<Value> {
     let mut metadata = Vec::new();
     fs::File::open(release.join("manifest.json"))?
         .take(65_537)
@@ -361,30 +362,13 @@ fn verify_snapshot(release: &Path, required: Option<&str>) -> Result<VerifiedRul
     if metadata.len() > 65_536 {
         return Err("Seed release manifest is too large.".into());
     }
-    let m: Value = serde_json::from_slice(&metadata)?;
-    let id = m["id"].as_str().unwrap_or_default();
-    let legacy_migration = required == Some(LEGACY_PATCH_100C_SNAPSHOT);
-    let known = if legacy_migration {
-        id == LEGACY_PATCH_100C_SNAPSHOT && m["catalog_sha256"] == LEGACY_CATALOG_SHA
-    } else {
-        [DATASET, PATCH_100C_SNAPSHOT, PATCH_100C_V3_SNAPSHOT].contains(&id)
-            && m["catalog_sha256"] == CATALOG_SHA
-    };
-    if m["schema"] != 1
-        || !known
-        || required.is_some_and(|required| required != id)
-        || m["tree_content_sha256"] != TREE_SHA
-    {
-        return Err("Seed release manifest mismatch".into());
-    }
-    // tree_schema 2 adds the per-class effect override table. Schema 1
-    // releases (installed 1.0.0c snapshots v1/v2/v3) predate the table; they
-    // verify against the same anchors and resolve overrides from the pinned
-    // baseline in tree_for.
-    let tree_schema = m["tree_schema"].as_i64().unwrap_or(1);
-    if tree_schema != 1 && tree_schema != 2 {
-        return Err("Seed release manifest declares an unknown tree schema".into());
-    }
+    Ok(serde_json::from_slice(&metadata)?)
+}
+
+fn verify_snapshot(release: &Path, required: Option<&str>) -> Result<VerifiedRuleCatalog> {
+    let m = read_release_manifest(release)?;
+    let contract = snapshot_contract::for_manifest(&m, required)?;
+    let tree_schema = contract.tree_schema(&m)?;
     let expected = Module::ALL
         .map(Module::file)
         .into_iter()
@@ -410,48 +394,27 @@ fn verify_snapshot(release: &Path, required: Option<&str>) -> Result<VerifiedRul
         Ok(db.query_row(&format!("SELECT count(*) FROM {table}"), [], |r| r.get(0))?)
     };
     let mut sum = 0;
-    for (module, expected) in Module::ALL
-        .into_iter()
-        .zip([3474, 517, 3074, 2820, 12803, 644, 708, 318, 356])
-    {
+    for (module, expected) in Module::ALL.into_iter().zip(contract.module_counts) {
         let actual = count(module.file(), "entries")?;
         if actual != expected {
             return Err(format!("{} expected {expected}, found {actual}", module.file()).into());
         }
         sum += actual;
     }
-    if sum != 24714
-        || count("item-pools.sqlite", "base_pool")? != 2114
-        || count("item-pools.sqlite", "pool_mods")? != 102627
-        || count("tree-graph.sqlite", "nodes")? != 5593
-        || count("tree-graph.sqlite", "groups")? != 2046
-        || count("tree-graph.sqlite", "class_index")? != 12
+    if sum != contract.module_total
+        || count("item-pools.sqlite", "base_pool")? != contract.base_pool
+        || count("item-pools.sqlite", "pool_mods")? != contract.pool_mods
+        || count("tree-graph.sqlite", "nodes")? != contract.nodes
+        || count("tree-graph.sqlite", "groups")? != contract.groups
+        || count("tree-graph.sqlite", "class_index")? != contract.classes
     {
         return Err("release does not match the baseline count contract".into());
     }
-    if tree_schema == 2 && count("tree-graph.sqlite", "skill_overrides")? != 324 {
+    if tree_schema == 2 && count("tree-graph.sqlite", "skill_overrides")? != contract.override_count
+    {
         return Err("release does not match the baseline count contract".into());
     }
-    let mut anchor: BTreeMap<String, String> = serde_json::from_str(if legacy_migration {
-        LEGACY_PATCH_100C_ROWS
-    } else {
-        include_str!("../../../sources/seed-row-fingerprints.json")
-    })?;
-    if id == PATCH_100C_SNAPSHOT || id == PATCH_100C_V3_SNAPSHOT {
-        for (file, hash) in PATCH_100C_FINGERPRINTS {
-            anchor.insert(file.into(), hash.into());
-        }
-    }
-    if id == PATCH_100C_V3_SNAPSHOT {
-        anchor.insert(
-            "uniques.sqlite".into(),
-            "1e0d1a10f425028d217d4928da5413d8835656c2b830b2f0b9aff8dccb7c12a9".into(),
-        );
-        anchor.insert(
-            "skill-gems.sqlite".into(),
-            "05b8bec65de4cc71a1d778c45fe80e78ea2eadaee0ce027fb6bda0c129b4a1c4".into(),
-        );
-    }
+    let anchor = contract.row_anchors()?;
     let actual = semantic::fingerprints(release)?;
     for (name, value) in &actual {
         if anchor.get(name) != Some(value) {
@@ -464,13 +427,10 @@ fn verify_snapshot(release: &Path, required: Option<&str>) -> Result<VerifiedRul
     // The override table is pinned separately: the four-table semantic
     // fingerprint predates it, and pre-table releases legitimately carry no
     // table (tree_for resolves them from the verified baseline instead).
-    if let Some(pin) = skill_overrides_pin(&release.join("tree-graph.sqlite"))?
-        && pin != SKILL_OVERRIDES_SHA
-    {
-        return Err(format!(
-            "Pinned per-class effect overrides changed in tree-graph.sqlite: the table hashes to {pin}, expected {SKILL_OVERRIDES_SHA}. Do not edit the dataset in place."
-        )
-        .into());
+    match skill_overrides_pin(&release.join("tree-graph.sqlite"))? {
+        Some(pin) if pin != contract.override_sha => return Err(format!("Pinned per-class effect overrides changed in tree-graph.sqlite: the table hashes to {pin}, expected {}. Do not edit the dataset in place.",contract.override_sha).into()),
+        None if tree_schema == 2 => return Err("Verified tree schema 2 requires its exact override table.".into()),
+        _ => {}
     }
     let mut digest = Sha256::new();
     digest.update(b"exile-loom-rule-catalog-v1\0");
@@ -485,7 +445,7 @@ fn verify_snapshot(release: &Path, required: Option<&str>) -> Result<VerifiedRul
         }
     }
     Ok(VerifiedRuleCatalog {
-        snapshot: id.to_owned(),
+        snapshot: contract.id.to_owned(),
         module_rows_sha256: format!("{:x}", digest.finalize()),
         tree_rows_sha256: actual["tree-graph.sqlite"].clone(),
     })
@@ -1105,13 +1065,6 @@ const AUDITED_OVERRIDE_EXCLUSIONS: &[(&str, &str, &str)] =
 /// never conflated — Witch3b pairs apply only to a Witch3b resolution.
 const ASCENDANCY_GEOMETRY: &[(&str, &str)] = &[("Witch3b", "Witch3")];
 
-fn ascendancy_geometry(id: &str) -> &str {
-    ASCENDANCY_GEOMETRY
-        .iter()
-        .find(|(ascendancy, _)| *ascendancy == id)
-        .map_or(id, |(_, geometry)| *geometry)
-}
-
 /// Effect payload fields a resolved class effect replaces. Physical identity
 /// is never replaced: the node's ID slug, skill number, ascendancyId,
 /// geometry, group and connections stay pinned, because RouteGraph validates
@@ -1172,23 +1125,25 @@ fn skill_overrides_rows(path: &Path) -> Result<Option<BTreeMap<String, Value>>> 
 }
 
 fn class_effect_overrides(release: &Path) -> Result<BTreeMap<String, Value>> {
+    let manifest = read_release_manifest(release)?;
+    let contract = snapshot_contract::for_manifest(&manifest, None)?;
     if let Some(rows) = skill_overrides_rows(&release.join("tree-graph.sqlite"))? {
         return Ok(rows);
     }
-    // Pre-table release (installed 1.0.0c snapshots): the table is a pure
-    // function of the pinned export, so the verified baseline's table carries
-    // the same rows — but only when this release declares that exact tree
-    // content. Anything else fails closed.
-    let manifest: Value = serde_json::from_slice(&fs::read(release.join("manifest.json"))?)?;
-    if manifest["tree_content_sha256"].as_str() != Some(TREE_SHA) {
-        return Err(
-            "Release lacks the per-class override table and declares different tree content."
-                .into(),
-        );
+    // Only the historical schema-1 snapshots share the unchanged verified
+    // old tree. New release contracts must supply their own overrides.
+    if !contract.allows_legacy_tree_schema
+        || contract.tree_schema(&manifest)? != 1
+        || contract.tree_sha != TREE_SHA
+    {
+        return Err("Release lacks its required per-class override table.".into());
     }
     let baseline = default_release();
-    if baseline == release {
-        return Err("Pinned baseline lacks the per-class override table.".into());
+    if baseline == release
+        || skill_overrides_pin(&baseline.join("tree-graph.sqlite"))?.as_deref()
+            != Some(contract.override_sha)
+    {
+        return Err("Pinned historical override table is missing or changed.".into());
     }
     skill_overrides_rows(&baseline.join("tree-graph.sqlite"))?
         .ok_or("Pinned baseline lacks the per-class override table.".into())
@@ -1269,6 +1224,8 @@ fn resolve_effect_nodes(
 /// Missing or malformed declarations fail closed (except the two audited
 /// Druid pairs, which the export itself leaves dead).
 pub fn tree_for(release: &Path, class: &str, ascendancy: Option<&str>) -> Result<Tree> {
+    let manifest = read_release_manifest(release)?;
+    let contract = snapshot_contract::for_manifest(&manifest, None)?;
     let mut data = tree(release)?;
     if class.is_empty() {
         return Err("Class-resolved tree requires a class.".into());
@@ -1298,7 +1255,8 @@ pub fn tree_for(release: &Path, class: &str, ascendancy: Option<&str>) -> Result
         ),
     };
     let overrides = class_effect_overrides(release)?;
-    let class_exclusions: Vec<(&str, &str, &str)> = AUDITED_OVERRIDE_EXCLUSIONS
+    let class_exclusions: Vec<(&str, &str, &str)> = contract
+        .exclusions
         .iter()
         .copied()
         .filter(|(excluded, _, _)| *excluded == class)
@@ -1321,7 +1279,7 @@ pub fn tree_for(release: &Path, class: &str, ascendancy: Option<&str>) -> Result
             .iter()
             .find(|row| row["id"].as_str() == Some(id))
             .ok_or_else(|| format!("Ascendancy '{id}' is not declared for class."))?;
-        let geometry = ascendancy_geometry(id);
+        let geometry = contract.geometry(id);
         resolve_effect_nodes(
             &mut data,
             &override_pairs(panel)?,
