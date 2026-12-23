@@ -436,17 +436,35 @@ pub fn planned_snapshot_skill_equipment(data: &Value) -> Result<Vec<Value>, &'st
 /// the draft editor. Non-player actors retain separate reports.
 fn catalog_groups(
     data: &Value,
-    mut reports: Vec<SkillReport>,
+    reports: Vec<SkillReport>,
     root: &std::path::Path,
     options: calc::minions::MinionOptions,
 ) -> Vec<SkillReport> {
-    use calc::catalog_skill::IntrinsicDamage;
-    use calc::damage::DpsKind;
-    let catalog = builds::drafts::Catalog::new(root);
     let Ok(items) = calc::checked_snapshot_equipment(data) else {
         return reports;
     };
     let equipment = snapshot_skill_equipment(items);
+    catalog_groups_projected(
+        data,
+        reports,
+        root,
+        options,
+        calc::skill_system::GearContext::from_recorded(&equipment),
+    )
+}
+
+/// One set's explicitly attested equipment; selected-set projections do not
+/// use legacy whole-fixture damage or copy reports from the other set.
+pub(crate) fn catalog_groups_projected(
+    data: &Value,
+    mut reports: Vec<SkillReport>,
+    root: &std::path::Path,
+    options: calc::minions::MinionOptions,
+    equipment: calc::skill_system::GearContext<'_>,
+) -> Vec<SkillReport> {
+    use calc::catalog_skill::IntrinsicDamage;
+    use calc::damage::DpsKind;
+    let catalog = builds::drafts::Catalog::new(root);
     let nodes = array(&data["tree"])
         .iter()
         .filter_map(|row| {
@@ -525,7 +543,7 @@ fn catalog_groups(
             calc::skill_system::Input {
                 detail: &detail,
                 base: level,
-                equipment: calc::skill_system::GearContext::from_recorded(&equipment),
+                equipment,
                 links: verified_links.is_some().then_some(&links),
                 passives: &passives,
             },

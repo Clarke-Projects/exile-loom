@@ -411,10 +411,88 @@ pub fn snapshot_projected(
     fixture: &Value,
     release: &Path,
 ) -> Result<Report, Box<dyn std::error::Error>> {
+    let items = crate::skills::planned_snapshot_skill_equipment(fixture)?;
+    let reports = crate::skills::evaluate_snapshot_groups(fixture, release, Default::default());
+    snapshot_with_equipment(
+        fixture,
+        release,
+        &items,
+        calc::skill_system::GearContext::from_recorded(&items),
+        &reports,
+    )
+}
+/// Explicit alternate saved set. Each selected row must match either a
+/// shared row independently verified against the complete original snapshot
+/// or an exact native workspace item projection for Set II. Empty alternate
+/// weapon slots remain empty. Never copy Set I hit or rank reports.
+pub fn snapshot_selected(
+    model: &Value,
+    selected: &Value,
+    workspace: Option<&builds::drafts::Workspace>,
+    release: &Path,
+) -> Result<Report, Box<dyn std::error::Error>> {
+    let fixture = builds::socket_projection::evaluate(model)?.fixture;
+    let shared = crate::skills::planned_snapshot_skill_equipment(&fixture)?;
+    let original = builds::reference_equipment::planned(model);
+    let normalized = builds::reference_equipment::planned(&fixture);
+    let native = workspace
+        .map(|w| {
+            let mut w = w.clone();
+            w.weapon_view = 2;
+            w.calculation_items(release)
+        })
+        .unwrap_or_default();
+    let mut rows = Vec::new();
+    for (slot, value) in selected
+        .as_object()
+        .ok_or("Missing explicit alternate equipment rows")?
+    {
+        let mut row = value.clone();
+        row["slot"] = json!(slot);
+        // Only non-weapon rows may be inherited across sets, and only when
+        // the independently selected record agrees byte-for-byte.
+        if slot != "main" && slot != "off" && (original[slot] == row || normalized[slot] == row) {
+            rows.push(
+                shared
+                    .iter()
+                    .find(|r| r["slot"] == *slot)
+                    .ok_or("Unverified shared armour record")?
+                    .clone(),
+            );
+        } else if let Some(item) = native.iter().find(|r| r["slot"] == *slot && **r == row) {
+            rows.push(item.clone());
+        } else {
+            return Err(format!(
+                "Set II equipment row {slot} lacks exact selected-source provenance"
+            )
+            .into());
+        }
+    }
+    let gear = calc::skill_system::GearContext::from_selected_set(
+        calc::skill_system::ActiveWeaponSet::II,
+        &rows,
+    );
+    let reports = crate::skills::catalog_groups_projected(
+        &fixture,
+        vec![],
+        release,
+        Default::default(),
+        gear,
+    );
+    let mut report = snapshot_with_equipment(&fixture, release, &rows, gear, &reports)?;
+    report.notes.push("Explicit Weapon Set II; empty weapon slots and exact shared item records retained; no Set I weapon or hit assumptions.".into());
+    Ok(report)
+}
+fn snapshot_with_equipment(
+    fixture: &Value,
+    release: &Path,
+    items: &[Value],
+    gear: calc::skill_system::GearContext<'_>,
+    reports: &[SkillReport],
+) -> Result<Report, Box<dyn std::error::Error>> {
     let c = builds::drafts::Catalog::new(release);
     let mut report = Report::default();
-    let items = crate::skills::planned_snapshot_skill_equipment(fixture)?;
-    conditions::equipment(&mut report.global, &items);
+    conditions::equipment(&mut report.global, items);
     let mut seen = std::collections::BTreeSet::new();
     for row in fixture["tree"]
         .as_array()
@@ -460,16 +538,11 @@ pub fn snapshot_projected(
             .is_some_and(|d| d.is_empty())
         });
         if let Some(mut g) = group(&c, id, level, verified) {
-            player_rank(
-                &mut g,
-                &c,
-                calc::skill_system::GearContext::from_recorded(&items),
-            );
+            player_rank(&mut g, &c, gear);
             groups.push(g);
         }
     }
-    let reports = crate::skills::evaluate_snapshot_groups(fixture, release, Default::default());
-    assemble(&mut report, &c, groups, &reports);
+    assemble(&mut report, &c, groups, reports);
     Ok(report)
 }
 pub fn workspace(
@@ -619,5 +692,49 @@ mod tests {
                 .modifier(Condition::Freeze, Metric::Buildup)
                 .is_some_and(|m| m.multiplier() >= 2.)
         }));
+    }
+    #[test]
+    fn exact_alternate_snapshot_never_requires_or_copies_set_i_weapons() {
+        let root = catalog::default_release();
+        let data = calc::planned();
+        let rows = builds::reference_equipment::planned_sets(&data);
+        let report = snapshot_selected(&data, &rows[1], None, &root).unwrap();
+        let group = report
+            .groups
+            .iter()
+            .find(|g| g.name == "Entangle" && g.actor == "player")
+            .unwrap();
+        assert_eq!(
+            group
+                .effects
+                .modifier(Condition::Freeze, Metric::Buildup)
+                .unwrap()
+                .multiplier(),
+            2.625
+        );
+        assert!(report.notes.iter().any(|s| s.contains("Weapon Set II")));
+        let mut forged = rows[1].clone();
+        forged["main"] = rows[0]["main"].clone();
+        assert!(snapshot_selected(&data, &forged, None, &root).is_err());
+        let mut native = builds::reference_equipment::planned_seed(&root, &data);
+        native.weapon_view = 2;
+        let catalog = builds::drafts::Catalog::new(&root);
+        native
+            .equip_base(
+                loadout::Slot::MainHand,
+                Some("Metadata/Items/Weapons/OneHandWeapons/Sceptres/FourSceptre8"),
+                &catalog,
+            )
+            .unwrap();
+        let alt = builds::reference_equipment::items(
+            &root,
+            &rows,
+            &builds::reference_equipment::planned_seed(&root, &data),
+            &native,
+            2,
+        );
+        let alternate = snapshot_selected(&data, &alt, Some(&native), &root).unwrap();
+        assert!(alternate.groups.iter().any(|g| g.name == "Entangle"));
+        assert!(snapshot_selected(&data, &alt, None, &root).is_err());
     }
 }

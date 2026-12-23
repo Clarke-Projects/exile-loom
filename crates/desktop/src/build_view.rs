@@ -1444,6 +1444,15 @@ fn append_periodic_life_recovery(card: &gtk::Box, profile: &Value) {
 }
 
 pub(super) fn planned_reference_sheet(data: &Value) -> gtk::Box {
+    planned_reference_sheet_with_conditions(
+        data,
+        app_core::condition_report::snapshot(data, &overview_release()),
+    )
+}
+pub(super) fn planned_reference_sheet_with_conditions(
+    data: &Value,
+    conditions: Result<app_core::condition_report::Report, Box<dyn std::error::Error>>,
+) -> gtk::Box {
     let c = gear_panel(
         "Character Stats",
         "Planned gear · calculated values",
@@ -1477,9 +1486,7 @@ pub(super) fn planned_reference_sheet(data: &Value) -> gtk::Box {
         recoup.as_ref().ok(),
     ));
     append_periodic_life_recovery(&c, data);
-    c.append(&crate::condition_view::panel(
-        app_core::condition_report::snapshot(data, &overview_release()),
-    ));
+    c.append(&crate::condition_view::panel(conditions));
     c.append(&note_line("Calculated from the selected planned gear and available verified inputs. Campaign bonuses are not assumed."));
     c
 }
@@ -1491,6 +1498,7 @@ pub fn overview_campaign(
     gem_action: Option<crate::skill_browser::GemEdit>,
     access: Option<crate::passive_view::HubAccess>,
 ) -> gtk::Widget {
+    let original_model = data;
     let projected = builds::socket_projection::evaluate(data);
     let fixture = match projected.as_ref() {
         Ok(p) => &p.fixture,
@@ -1811,20 +1819,27 @@ pub fn overview_campaign(
     alt_stats.append(&note_line(
         "Planned gear · Set II. Open Equipment to view this set's other calculated stats.",
     ));
-    let mut alternate_model = data.clone();
-    alternate_model["items"] = Value::Array(
-        alternate
-            .as_object()
-            .into_iter()
-            .flat_map(|m| m.values())
-            .cloned()
-            .collect(),
-    );
-    builds::socket_projection::retain_placements(&mut alternate_model, |p| {
-        p["slot"] != "main" && p["slot"] != "off"
+    let raw_alternate = if original_model["_equipment_plan_set_ii"].is_object() {
+        original_model["_equipment_plan_set_ii"].clone()
+    } else {
+        builds::reference_equipment::planned_sets(original_model)[1].clone()
+    };
+    let selected_workspace = access.as_ref().and_then(|a| {
+        a.store
+            .load_workspace(a.build.id, &overview_release())
+            .ok()
+            .flatten()
+            .map(|(_, w)| w)
     });
     alt_stats.append(&crate::condition_view::panel(
-        app_core::condition_report::snapshot(&alternate_model, &overview_release()),
+        app_core::condition_report::snapshot_selected(
+            original_model,
+            &raw_alternate,
+            selected_workspace
+                .as_ref()
+                .and_then(|w| w.equipment_edits[0].as_deref()),
+            &overview_release(),
+        ),
     ));
     let (alt_inventory, alt_inspector) =
         reference_inventory(&alternate, &alt_stats, stack, "planned", 2);

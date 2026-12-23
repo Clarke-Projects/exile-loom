@@ -981,26 +981,42 @@ impl Screen {
         } else if let (Source::Planned, Some(reference)) =
             (self.source.get(), self.references.as_ref())
         {
-            replace(
-                &self.stats,
-                &build_view::planned_reference_sheet(&{
-                    let mut model = reference.plan.clone();
-                    if let Some(view) = &self.planned {
-                        let current = view.ctrl.snapshot();
-                        if current.level != view.seed.level {
-                            model["level"] = serde_json::json!(current.level);
-                        }
-                    }
-                    model["items"] = Value::Array(
-                        data.as_object()
-                            .into_iter()
-                            .flat_map(|rows| rows.values())
-                            .cloned()
-                            .collect(),
-                    );
-                    model
-                }),
-            );
+            let mut model = reference.plan.clone();
+            if let Some(view) = &self.planned {
+                let current = view.ctrl.snapshot();
+                if current.level != view.seed.level {
+                    model["level"] = serde_json::json!(current.level);
+                }
+            }
+            if self.set_name() == "II" {
+                let workspace = self.planned.as_ref().map(|view| view.ctrl.snapshot());
+                let conditions = app_core::condition_report::snapshot_selected(
+                    &model,
+                    &data,
+                    workspace.as_ref(),
+                    self.gear().release(),
+                );
+                model["items"] = Value::Array(
+                    data.as_object()
+                        .into_iter()
+                        .flat_map(|rows| rows.values())
+                        .cloned()
+                        .collect(),
+                );
+                replace(
+                    &self.stats,
+                    &build_view::planned_reference_sheet_with_conditions(&model, conditions),
+                );
+            } else {
+                model["items"] = Value::Array(
+                    data.as_object()
+                        .into_iter()
+                        .flat_map(|rows| rows.values())
+                        .cloned()
+                        .collect(),
+                );
+                replace(&self.stats, &build_view::planned_reference_sheet(&model));
+            }
         } else {
             replace(
                 &self.stats,

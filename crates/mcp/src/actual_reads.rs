@@ -422,7 +422,16 @@ pub fn calculate(
         }
     } else if s.section == "conditions" {
         let report = if s.actual.build.snapshot {
-            app_core::condition_report::snapshot(&s.model(), release)
+            if s.set == 2 {
+                app_core::condition_report::snapshot_selected(
+                    &s.actual.model,
+                    s.rows(),
+                    s.actual.workspace.equipment_edits[0].as_deref(),
+                    release,
+                )
+            } else {
+                app_core::condition_report::snapshot(&s.model(), release)
+            }
         } else {
             app_core::condition_report::workspace(
                 &s.equipment_workspace(release),
@@ -431,8 +440,11 @@ pub fn calculate(
                 &s.actual.build.ascendancy,
                 s.actual.route.as_ref(),
             )
-        }
-        .map_err(|e| e.to_string())?;
+        };
+        let report = match report {
+            Ok(r) => r,
+            Err(e) => return Ok(s.response(unavailable(e.to_string()))),
+        };
         let mut result = report.json();
         result["groups"] = s.page(
             report
