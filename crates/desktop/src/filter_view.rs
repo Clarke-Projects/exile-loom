@@ -1193,15 +1193,15 @@ mod tests {
         assert_eq!(id.value_as_int(), 2);
         assert_eq!(vol.value_as_int(), 100);
         mode.set_selected(1);
-        id.set_value(5.);
+        id.set_value(16.);
         vol.set_value(222.);
         drop.set_selected(1);
         press("Apply rule appearance");
         let expected = input
-            .replace("2 100 # note", "5 222 # note")
+            .replace("2 100 # note", "16 222 # note")
             .replace("    Continue", "    DisableDropSound True\n    Continue");
         assert_eq!(buffer_text(source), expected);
-        assert!(info.text().contains("Alert 5 · volume 222"));
+        assert!(info.text().contains("Alert 16 · volume 222"));
         assert_eq!(mode.selected(), 0);
         assert_eq!(drop.selected(), 0);
         let list = named("filter-rule-list")

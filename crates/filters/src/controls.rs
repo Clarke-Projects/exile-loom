@@ -100,15 +100,19 @@ pub enum Edit<T> {
     Apply(T),
     Remove,
 }
-/// Numbered PoE2 alert sounds verified by the pinned filter exports.
+/// Numbered alerts 1–16 and volume 0–300: official GGG item-filter reference.
+/// Pinned PoE2 exports independently exercise IDs 1–6.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct AlertSound {
     pub id: u8,
     pub volume: u16,
 }
 impl AlertSound {
+    pub const MIN_ID: u8 = 1;
+    pub const MAX_ID: u8 = 16;
+    pub const MAX_VOLUME: u16 = 300;
     pub fn new(id: u8, volume: u16) -> Result<Self, Error> {
-        if !(1..=6).contains(&id) || volume > 300 {
+        if !(Self::MIN_ID..=Self::MAX_ID).contains(&id) || volume > Self::MAX_VOLUME {
             return Err(Error::Range);
         }
         Ok(Self { id, volume })
@@ -1080,7 +1084,7 @@ mod tests {
             &Document::parse(source),
             1,
             Style {
-                alert: Edit::Apply(AlertSound::new(6, 222).unwrap()),
+                alert: Edit::Apply(AlertSound::new(16, 222).unwrap()),
                 silence_drop: Edit::Apply(()),
                 ..Default::default()
             },
@@ -1089,7 +1093,7 @@ mod tests {
         assert_eq!(
             edited,
             source
-                .replace("2 100 # keep note", "6 222 # keep note")
+                .replace("2 100 # keep note", "16 222 # keep note")
                 .replace("    Continue", "    DisableDropSound True\r\n    Continue")
         );
         let removed = remove_directive(&edited, 1, "PlayAlertSound").unwrap();
@@ -1097,7 +1101,7 @@ mod tests {
         assert!(removed.contains("CustomAlertSound \"My sound.wav\""));
         for bad in [
             "0 100",
-            "7 100",
+            "17 100",
             "1 301",
             "1 -1",
             "1 100\nHide",

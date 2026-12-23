@@ -1,4 +1,5 @@
 //! Read-only native filter generation. No managed copy or filesystem writes.
+use filters::controls::AlertSound;
 use filters::generator::{
     Category, GeneratorConfig, Policy, ProgressionStage, Rgb, Strictness, TierStyle,
 };
@@ -138,11 +139,37 @@ fn config(v: &Value) -> Result<GeneratorConfig, String> {
             ],
         )? {
             match key.as_str() {
-                "protected_alert" => c.audio.protected_alert = number(value, 1, 6)? as u8,
-                "unique_alert" => c.audio.unique_alert = number(value, 1, 6)? as u8,
-                "highlight_alert" => c.audio.highlight_alert = number(value, 1, 6)? as u8,
-                "build_target_alert" => c.audio.build_target_alert = number(value, 1, 6)? as u8,
-                "volume" => c.audio.volume = number(value, 0, 300)? as u16,
+                "protected_alert" => {
+                    c.audio.protected_alert = number(
+                        value,
+                        u64::from(AlertSound::MIN_ID),
+                        u64::from(AlertSound::MAX_ID),
+                    )? as u8
+                }
+                "unique_alert" => {
+                    c.audio.unique_alert = number(
+                        value,
+                        u64::from(AlertSound::MIN_ID),
+                        u64::from(AlertSound::MAX_ID),
+                    )? as u8
+                }
+                "highlight_alert" => {
+                    c.audio.highlight_alert = number(
+                        value,
+                        u64::from(AlertSound::MIN_ID),
+                        u64::from(AlertSound::MAX_ID),
+                    )? as u8
+                }
+                "build_target_alert" => {
+                    c.audio.build_target_alert = number(
+                        value,
+                        u64::from(AlertSound::MIN_ID),
+                        u64::from(AlertSound::MAX_ID),
+                    )? as u8
+                }
+                "volume" => {
+                    c.audio.volume = number(value, 0, u64::from(AlertSound::MAX_VOLUME))? as u16
+                }
                 "silence_junk" => {
                     c.audio.silence_junk = value.as_bool().ok_or("Invalid silence_junk flag")?
                 }
@@ -155,13 +182,13 @@ fn config(v: &Value) -> Result<GeneratorConfig, String> {
 pub fn schema() -> Value {
     let rgb = json!({"type":"string","pattern":"^#[0-9A-Fa-f]{6}$"});
     let style = json!({"type":"object","additionalProperties":false,"properties":{"text":rgb,"border":rgb,"background":rgb,"font_size":{"type":"integer","minimum":18,"maximum":45},"minimap":{"type":"string","description":"Verified size color shape, e.g. 1 Cyan Triangle"},"effect":{"type":"string","description":"Verified beam color"}}});
-    let alert = json!({"type":"integer","minimum":1,"maximum":6});
+    let alert = json!({"type":"integer","minimum":AlertSound::MIN_ID,"maximum":AlertSound::MAX_ID});
     let category = json!({"type":"object","additionalProperties":false,"properties":{"policy":{"enum":["Show","Highlight"]},"hide_below":{"type":"integer","minimum":1,"maximum":100},"protect":{"type":"boolean"}}});
     let categories = Category::ALL
         .into_iter()
         .map(|x| (x.label().to_owned(), category.clone()))
         .collect::<Map<_, _>>();
-    json!({"profile":{"type":"object","additionalProperties":false,"required":["name"],"properties":{"name":{"type":"string","minLength":1,"maxLength":128},"strictness":{"enum":Strictness::ALL.map(Strictness::label)},"progression":{"enum":ProgressionStage::ALL.map(ProgressionStage::label)},"categories":{"type":"object","additionalProperties":false,"properties":categories},"styles":{"type":"object","additionalProperties":false,"properties":{"protected":style,"unique":style,"highlight":style,"build_target":style}},"audio":{"type":"object","additionalProperties":false,"properties":{"protected_alert":alert,"unique_alert":alert,"highlight_alert":alert,"build_target_alert":alert,"volume":{"type":"integer","minimum":0,"maximum":300},"silence_junk":{"type":"boolean"}}}}},"planned_build":{"type":"object","additionalProperties":false,"required":["build_id","weapon_set","expected"],"properties":{"build_id":{"type":"integer","minimum":0},"weapon_set":{"enum":["I","II","Both"]},"expected":{"type":"object"}}}})
+    json!({"profile":{"type":"object","additionalProperties":false,"required":["name"],"properties":{"name":{"type":"string","minLength":1,"maxLength":128},"strictness":{"enum":Strictness::ALL.map(Strictness::label)},"progression":{"enum":ProgressionStage::ALL.map(ProgressionStage::label)},"categories":{"type":"object","additionalProperties":false,"properties":categories},"styles":{"type":"object","additionalProperties":false,"properties":{"protected":style,"unique":style,"highlight":style,"build_target":style}},"audio":{"type":"object","additionalProperties":false,"properties":{"protected_alert":alert,"unique_alert":alert,"highlight_alert":alert,"build_target_alert":alert,"volume":{"type":"integer","minimum":0,"maximum":AlertSound::MAX_VOLUME},"silence_junk":{"type":"boolean"}}}}},"planned_build":{"type":"object","additionalProperties":false,"required":["build_id","weapon_set","expected"],"properties":{"build_id":{"type":"integer","minimum":0},"weapon_set":{"enum":["I","II","Both"]},"expected":{"type":"object"}}}})
 }
 pub fn preview(
     store: &builds::Store,

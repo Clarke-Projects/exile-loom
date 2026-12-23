@@ -399,9 +399,13 @@ pub fn panel(
     visual.append(&audio_status);
     let alert_mode = choices(&modes, "Alert sound edit action");
     alert_mode.set_widget_name("filter-alert-mode");
-    let alert_id = spin(1., 6., 1.);
+    let alert_id = spin(
+        f64::from(AlertSound::MIN_ID),
+        f64::from(AlertSound::MAX_ID),
+        1.,
+    );
     alert_id.set_widget_name("filter-alert-id");
-    let alert_volume = spin(0., 300., 300.);
+    let alert_volume = spin(0., f64::from(AlertSound::MAX_VOLUME), 300.);
     alert_volume.set_widget_name("filter-alert-volume");
     let drop_mode = choices(&modes, "Ordinary drop sound suppression action");
     drop_mode.set_widget_name("filter-drop-sound-mode");
@@ -409,7 +413,7 @@ pub fn panel(
         .column_spacing(7)
         .row_spacing(8)
         .build();
-    audio_grid.attach(&label("Numbered alert (1–6)"), 0, 0, 1, 1);
+    audio_grid.attach(&label("Numbered alert (1–16)"), 0, 0, 1, 1);
     audio_grid.attach(&alert_mode, 1, 0, 1, 1);
     audio_grid.attach(&alert_id, 2, 0, 1, 1);
     audio_grid.attach(&alert_volume, 3, 0, 1, 1);

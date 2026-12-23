@@ -429,7 +429,7 @@ fn native_generated_filter_preview_uses_exact_planned_set_and_is_read_only() {
     );
     let pin = meta["result"]["structuredContent"]["expected"].clone();
     assert!(pin.is_object(), "{meta}");
-    let profile = json!({"name":"Exact filter QA","strictness":"Uber-Endgame","progression":"Endgame","styles":{"build_target":{"effect":"Cyan","minimap":"1 Cyan Triangle","text":"#123456"}},"audio":{"build_target_alert":5,"volume":222}});
+    let profile = json!({"name":"Exact filter QA","strictness":"Uber-Endgame","progression":"Endgame","styles":{"build_target":{"effect":"Cyan","minimap":"1 Cyan Triangle","text":"#123456"}},"audio":{"build_target_alert":16,"volume":222}});
     for (number, set, base, other) in [
         (3, "I", "Bone Wand", "Clasped Sceptre"),
         (4, "II", "Clasped Sceptre", "Bone Wand"),
@@ -443,7 +443,7 @@ fn native_generated_filter_preview_uses_exact_planned_set_and_is_read_only() {
         assert!(
             text.contains("Planned unique-base candidate (identity unconfirmed): Lattice Sandals")
         );
-        assert!(text.contains("PlayAlertSound 5 222"));
+        assert!(text.contains("PlayAlertSound 16 222"));
         assert!(text.contains("MinimapIcon 1 Cyan Triangle"));
         assert_eq!(result["writes"], false);
         assert_eq!(result["game_reload_verified"], false);
@@ -466,7 +466,7 @@ fn native_generated_filter_preview_uses_exact_planned_set_and_is_read_only() {
     let invalid = wire.call(
         6,
         "preview_generated_filter",
-        json!({"profile":{"name":"Bad","audio":{"build_target_alert":7}}}),
+        json!({"profile":{"name":"Bad","audio":{"build_target_alert":17}}}),
     );
     assert_eq!(invalid["result"]["isError"], true);
     let standalone = wire.call(
@@ -509,7 +509,7 @@ fn typed_sound_rule_proposal_is_lossless_and_requires_review() {
     let h = builds::managed_filter::HANDLE;
     let read = wire.call(2, "get_filter", json!({"target":h}));
     let pin = read["result"]["structuredContent"]["expected"].clone();
-    let changed=wire.call(3,"propose_filter",json!({"target":h,"expected":pin,"ops":[{"op":"set_directive","rule_line":1,"name":"PlayAlertSound","value":"5 222"},{"op":"set_directive","rule_line":1,"name":"DisableDropSound","value":"True"}]}));
+    let changed=wire.call(3,"propose_filter",json!({"target":h,"expected":pin,"ops":[{"op":"set_directive","rule_line":1,"name":"PlayAlertSound","value":"16 222"},{"op":"set_directive","rule_line":1,"name":"DisableDropSound","value":"True"}]}));
     let id = changed["result"]["structuredContent"]["proposal"]["id"]
         .as_str()
         .unwrap_or_else(|| panic!("{changed}"));
@@ -519,10 +519,10 @@ fn typed_sound_rule_proposal_is_lossless_and_requires_review() {
     assert_eq!(
         persisted["text"],
         source
-            .replace("2 100 # note", "5 222 # note")
+            .replace("2 100 # note", "16 222 # note")
             .replace("    Continue", "    DisableDropSound True\n    Continue")
     );
-    for (number, line, value) in [(4, 1, "7 300"), (5, 4, "1 300"), (6, 1, "1 300\nHide")] {
+    for (number, line, value) in [(4, 1, "17 300"), (5, 4, "1 300"), (6, 1, "1 300\nHide")] {
         let rejected=wire.call(number,"validate_filter",json!({"target":h,"expected":pin,"ops":[{"op":"set_directive","rule_line":line,"name":"PlayAlertSound","value":value}]}));
         assert_eq!(rejected["result"]["isError"], true, "{rejected}");
     }

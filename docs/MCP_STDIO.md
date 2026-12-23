@@ -168,7 +168,7 @@ the agent from the intended build, and `remove_overlay` removes only the native
 marked block. These operations share the native exact-base editor; selection
 is explicit, not a live build binding, and the owner reviews the exact names.
 The supported condition fields and typed font, text/background/border color,
-beam, minimap icons, numbered `PlayAlertSound` (1–6, volume 0–300), and
+beam, minimap icons, numbered `PlayAlertSound` (1–16, volume 0–300), and
 `DisableDropSound True` use the native filter editor. Custom/positional sounds and
 unknown conditions are preserved, not interpreted; conflicting edits are refused. Exact BaseType checks use the
 same pinned catalog as GTK. Local lint is conservative, not game validation;
@@ -189,7 +189,7 @@ read-only draft using the native GTK wizard's typed generator and verified catal
 Supply `profile` with `name`, optional `strictness` and `progression` (choose the
 exact tool-schema labels), category policy/level/protection overrides, the four
 style tiers (`protected`, `unique`, `highlight`, `build_target`) and audio
-settings (alert sound 1–6, volume 0–300). Optional `planned_build` requires
+settings (alert sound 1–16, volume 0–300). Optional `planned_build` requires
 `build_id`, `weapon_set` (`I`, `II` or `Both`), and the exact `expected` pin from
 `get_build_state` metadata; stale pins refuse generation. The result contains
 paste-ready `text`, coverage, and explicit source/set scope. An unidentified

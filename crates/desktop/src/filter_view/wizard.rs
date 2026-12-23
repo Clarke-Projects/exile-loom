@@ -2,7 +2,7 @@
 use super::{Active, MAX_BYTES};
 use crate::{heading, label, scrolled, vertical};
 use filters::{
-    controls::{Color, Shape},
+    controls::{AlertSound, Color, Shape},
     generator::{
         self, AudioTheme, Category, GeneratorConfig, Policy, ProgressionStage, Rgb, Strictness,
         TierStyle, VisualTheme,
@@ -244,22 +244,42 @@ impl Controls {
             &defaults.theme.build_target,
         );
         let sounds = grid();
-        let protected_alert = spin(1., 6., f64::from(defaults.audio.protected_alert));
-        let unique_alert = spin(1., 6., f64::from(defaults.audio.unique_alert));
-        let highlight_alert = spin(1., 6., f64::from(defaults.audio.highlight_alert));
-        let target_alert = spin(1., 6., f64::from(defaults.audio.build_target_alert));
+        let protected_alert = spin(
+            f64::from(AlertSound::MIN_ID),
+            f64::from(AlertSound::MAX_ID),
+            f64::from(defaults.audio.protected_alert),
+        );
+        let unique_alert = spin(
+            f64::from(AlertSound::MIN_ID),
+            f64::from(AlertSound::MAX_ID),
+            f64::from(defaults.audio.unique_alert),
+        );
+        let highlight_alert = spin(
+            f64::from(AlertSound::MIN_ID),
+            f64::from(AlertSound::MAX_ID),
+            f64::from(defaults.audio.highlight_alert),
+        );
+        let target_alert = spin(
+            f64::from(AlertSound::MIN_ID),
+            f64::from(AlertSound::MAX_ID),
+            f64::from(defaults.audio.build_target_alert),
+        );
         target_alert.set_widget_name("wizard-target-alert");
-        let volume = spin(0., 300., f64::from(defaults.audio.volume));
+        let volume = spin(
+            0.,
+            f64::from(AlertSound::MAX_VOLUME),
+            f64::from(defaults.audio.volume),
+        );
         volume.set_widget_name("wizard-alert-volume");
-        grid_field(&sounds, 0, "Protected alert sound (1–6)", &protected_alert);
-        grid_field(&sounds, 1, "Unique alert sound (1–6)", &unique_alert);
+        grid_field(&sounds, 0, "Protected alert sound (1–16)", &protected_alert);
+        grid_field(&sounds, 1, "Unique alert sound (1–16)", &unique_alert);
         grid_field(
             &sounds,
             2,
-            "Highlighted alert sound (1–6)",
+            "Highlighted alert sound (1–16)",
             &highlight_alert,
         );
-        grid_field(&sounds, 3, "Planned equipment sound (1–6)", &target_alert);
+        grid_field(&sounds, 3, "Planned equipment sound (1–16)", &target_alert);
         grid_field(&sounds, 4, "Alert volume (0–300)", &volume);
         let silence = gtk::CheckButton::with_label("Silence hidden junk drops");
         silence.set_active(defaults.audio.silence_junk);
