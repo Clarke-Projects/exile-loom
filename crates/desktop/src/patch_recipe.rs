@@ -807,8 +807,8 @@ fn install_and_select(
             .and_then(SelectionTarget::parse_id)
             .ok_or("Current snapshot is not an exact selectable version.")?
     };
-    if read_pointer(parent)? != Some(previous) {
-        select_snapshot(baseline, parent, previous)?;
+    if read_pointer(parent)? != Some(previous.clone()) {
+        select_snapshot(baseline, parent, previous.clone())?;
     }
     let mut result = install_at(prepared, baseline, parent)?;
     let chosen = result
@@ -844,13 +844,15 @@ fn install_at(prepared: PreparedPatch, baseline: &Path, parent: &Path) -> Result
 
 /// The owner's explicit choice of active dataset. Snapshot variants map
 /// 1:1 onto the immutable snapshot directory names.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SelectionTarget {
     /// The packaged, pinned 1.0.0.4 release.
     Baseline,
     Supported100cV3,
     Supported100cV2,
     Legacy100cV1,
+    /// Content-identified current source snapshot, regardless of patch number.
+    Versioned(String),
 }
 
 impl SelectionTarget {
@@ -862,25 +864,44 @@ impl SelectionTarget {
     ];
     /// Human label for controls and receipts.
     #[allow(dead_code)] // owner-rollback API; HAL's native controls consume it (board claim 18:58 CET)
-    pub fn label(self) -> &'static str {
+    pub fn label(&self) -> &str {
         match self {
             Self::Baseline => "Packaged 1.0.0.4 baseline",
             Self::Supported100cV3 => "1.0.0c · 16 supported catalog changes",
             Self::Supported100cV2 => "1.0.0c · 9 supported catalog changes",
             Self::Legacy100cV1 => "Legacy 1.0.0c snapshot (v1)",
+            Self::Versioned(id) => id.as_str(),
         }
     }
     /// Stable pointer id: "baseline" or the immutable snapshot directory name.
-    pub fn id(self) -> &'static str {
+    pub fn id(&self) -> &str {
         match self {
             Self::Baseline => "baseline",
             Self::Supported100cV3 => catalog::PATCH_100C_V3_SNAPSHOT,
             Self::Supported100cV2 => catalog::PATCH_100C_SNAPSHOT,
             Self::Legacy100cV1 => catalog::LEGACY_PATCH_100C_SNAPSHOT,
+            Self::Versioned(id) => id.as_str(),
         }
     }
     fn parse_id(id: &str) -> Option<Self> {
-        Self::ALL.into_iter().find(|t| t.id() == id)
+        if let Some(t) = Self::ALL.into_iter().find(|t| t.id() == id) {
+            return Some(t);
+        }
+        let (version, hash) = id.strip_prefix("poe2-")?.split_once("-native-source-")?;
+        let parts = version.split('.').collect::<Vec<_>>();
+        if version.len() > 40
+            || !(4..=5).contains(&parts.len())
+            || parts
+                .iter()
+                .any(|p| p.is_empty() || !p.bytes().all(|b| b.is_ascii_digit()))
+            || hash.len() != 64
+            || !hash
+                .bytes()
+                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+        {
+            return None;
+        }
+        Some(Self::Versioned(id.into()))
     }
 }
 
@@ -911,7 +932,7 @@ pub struct SelectionStatus {
     pub explicit_active: bool,
 }
 
-fn require_dir(path: &Path, target: SelectionTarget) -> ApiResult<()> {
+fn require_dir(path: &Path, target: &SelectionTarget) -> ApiResult<()> {
     if std::fs::symlink_metadata(path).is_ok_and(|m| m.is_dir()) {
         Ok(())
     } else {
@@ -924,7 +945,7 @@ fn require_dir(path: &Path, target: SelectionTarget) -> ApiResult<()> {
 
 /// Verify a target right now, with the same rules as implicit resolution.
 /// Pure verification: never installs, migrates, or modifies anything.
-fn verify_target(baseline: &Path, parent: &Path, target: SelectionTarget) -> ApiResult<PathBuf> {
+fn verify_target(baseline: &Path, parent: &Path, target: &SelectionTarget) -> ApiResult<PathBuf> {
     catalog::verify_base(baseline)
         .map_err(|e| format!("Packaged baseline verification failed: {e}"))?;
     let path = match target {
@@ -953,6 +974,22 @@ fn verify_target(baseline: &Path, parent: &Path, target: SelectionTarget) -> Api
         }
         SelectionTarget::Legacy100cV1 => {
             return Err("Legacy v1 is a migration source, not a compatible active catalog. Select a verified current snapshot instead.".into());
+        }
+        SelectionTarget::Versioned(id) => {
+            if SelectionTarget::parse_id(id).as_ref() != Some(target) {
+                return Err("Invalid versioned snapshot identity.".into());
+            }
+            let p = parent.join(id);
+            require_dir(&p, target)?;
+            // A legal directory name does not authorize activation. Require
+            // the catalog verifier's independently established exact identity.
+            let proof = catalog::verify_rule_catalog(&p).map_err(|e| {
+                format!("Current source snapshot is not verified for activation: {e}")
+            })?;
+            if proof.snapshot() != id {
+                return Err("Verified snapshot identity differs from requested version.".into());
+            }
+            p
         }
     };
     Ok(path)
@@ -994,7 +1031,7 @@ fn read_pointer(parent: &Path) -> ApiResult<Option<SelectionTarget>> {
         .ok_or_else(|| format!("{SELECTION_FILE} names an unknown target {id:?}."))
 }
 
-fn write_pointer(parent: &Path, target: SelectionTarget) -> ApiResult<()> {
+fn write_pointer(parent: &Path, target: &SelectionTarget) -> ApiResult<()> {
     use std::{
         io::Write,
         os::unix::fs::OpenOptionsExt,
@@ -1051,14 +1088,14 @@ pub fn select_snapshot(
     // An explicit choice can replace an invalid pointer, but only after its
     // requested target passes full verification. Never follow the old file.
     let previous = read_pointer(parent).ok().flatten();
-    let path = verify_target(baseline, parent, target)?;
+    let path = verify_target(baseline, parent, &target)?;
     let receipt = SelectionReceipt {
         previous,
-        selected: target,
+        selected: target.clone(),
         verified: format!("{} verified at {}", target.label(), path.display()),
         path,
     };
-    write_pointer(parent, target)?;
+    write_pointer(parent, &target)?;
     Ok(receipt)
 }
 
@@ -1079,7 +1116,7 @@ pub fn clear_selection(parent: &Path) -> ApiResult<Option<SelectionTarget>> {
 /// version without the owner's action.
 pub fn resolve_active(baseline: &Path, parent: &Path) -> ApiResult<PathBuf> {
     if let Some(target) = read_pointer(parent)? {
-        return verify_target(baseline, parent, target);
+        return verify_target(baseline, parent, &target);
     }
     catalog::verify_base(baseline)
         .map_err(|e| format!("Packaged baseline verification failed: {e}"))?;
@@ -1123,13 +1160,26 @@ pub fn select_active_snapshot(
 
 pub fn available_active_targets(baseline: &Path) -> Vec<(SelectionTarget, ApiResult<()>)> {
     let parent = install_parent().map_err(|e| e.to_string());
-    SelectionTarget::ALL
+    let mut targets = SelectionTarget::ALL.to_vec();
+    if let Ok(parent) = &parent
+        && let Ok(entries) = std::fs::read_dir(parent)
+    {
+        let mut dynamic = entries
+            .filter_map(|entry| entry.ok())
+            .filter(|entry| entry.file_type().is_ok_and(|t| t.is_dir()))
+            .filter_map(|entry| SelectionTarget::parse_id(entry.file_name().to_str()?))
+            .filter(|t| matches!(t, SelectionTarget::Versioned(_)))
+            .collect::<Vec<_>>();
+        dynamic.sort_by(|a, b| a.id().cmp(b.id()));
+        targets.extend(dynamic);
+    }
+    targets
         .into_iter()
         .map(|target| {
             let verified = parent
                 .as_ref()
                 .map_err(Clone::clone)
-                .and_then(|parent| verify_target(baseline, parent, target).map(|_| ()));
+                .and_then(|parent| verify_target(baseline, parent, &target).map(|_| ()));
             (target, verified)
         })
         .collect()
@@ -1149,6 +1199,23 @@ pub fn active_selection_status(baseline: &Path) -> SelectionStatus {
 
 #[cfg(test)]
 pub(crate) mod tests {
+    #[test]
+    fn versioned_selection_requires_canonical_content_id_and_independent_verification() {
+        let id = format!("poe2-1.0.1.1-native-source-{}", "a".repeat(64));
+        let target = super::SelectionTarget::parse_id(&id).unwrap();
+        assert_eq!(target.id(), id);
+        assert!(super::SelectionTarget::parse_id("../other").is_none());
+        assert!(super::SelectionTarget::parse_id("poe2-1.0.1.1-native-source-../other").is_none());
+        assert!(
+            super::SelectionTarget::parse_id("poe2-1.0.1-prepatch-native-source-aaaa").is_none()
+        );
+        let fabricated = super::SelectionTarget::Versioned("../other".into());
+        assert_ne!(
+            super::SelectionTarget::parse_id(fabricated.id()).as_ref(),
+            Some(&fabricated)
+        );
+    }
+
     use super::*;
     pub(crate) fn archive() -> Archive {
         let mut a = Archive::default();
@@ -1917,7 +1984,7 @@ pub(crate) mod tests {
         assert!(std::fs::symlink_metadata(&pointer).unwrap().is_file());
         assert_eq!(resolve_active(&base, &parent).unwrap(), base);
         assert!(
-            verify_target(&base, &parent, SelectionTarget::Legacy100cV1)
+            verify_target(&base, &parent, &SelectionTarget::Legacy100cV1)
                 .unwrap_err()
                 .contains("migration source")
         );

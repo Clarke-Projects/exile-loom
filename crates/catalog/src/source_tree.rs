@@ -476,6 +476,40 @@ pub fn stage_official(
     result
 }
 
+/// Resolve an authenticated, staged current tree through the same resolver
+/// as active historical builds. This is a source-preview verification path;
+/// it does not mark the complete catalog or calculation engine active.
+pub fn resolve_verified_stage(
+    target: &std::path::Path,
+    official: &Value,
+    graph: &Value,
+    official_sha: &str,
+    class: &str,
+    ascendancy: Option<&str>,
+) -> crate::Result<crate::Tree> {
+    // Re-derive native semantic rows from both authoritative inputs and
+    // verify byte-independent content before any resolver use.
+    let receipt = stage_official(target, official, graph, official_sha)?;
+    if receipt["identity"]["class_override_table_present"] != true {
+        return Err("Missing verified current class effect table.".into());
+    }
+    let overrides = crate::skill_overrides_rows(&target.join("tree-graph.sqlite"))?
+        .ok_or("Missing verified override rows.")?;
+    crate::resolve_tree_for(
+        target,
+        class,
+        ascendancy,
+        &overrides,
+        crate::AUDITED_OVERRIDE_EXCLUSIONS,
+        &|id| {
+            graph["ascendancies"][id]["overrides_ascendancy"]
+                .as_str()
+                .unwrap_or(id)
+                .to_owned()
+        },
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -550,6 +584,71 @@ mod tests {
             stage_official(&target, &official, &graph, &"a".repeat(64)).unwrap(),
             receipt
         );
+        let witch = resolve_verified_stage(
+            &target,
+            &official,
+            &graph,
+            &"a".repeat(64),
+            "Witch",
+            Some("Infernalist"),
+        )
+        .unwrap();
+        let sorc = resolve_verified_stage(
+            &target,
+            &official,
+            &graph,
+            &"a".repeat(64),
+            "Sorceress",
+            None,
+        )
+        .unwrap();
+        let node = |tree: &crate::Tree| {
+            tree.nodes
+                .iter()
+                .find(|r| r.id == "4739")
+                .unwrap()
+                .raw
+                .clone()
+        };
+        let w: Value = serde_json::from_str(&node(&witch)).unwrap();
+        let s: Value = serde_json::from_str(&node(&sorc)).unwrap();
+        assert_ne!(w["stats"], s["stats"]);
+        assert_eq!(w["skill"], s["skill"]);
+        let ab = resolve_verified_stage(
+            &target,
+            &official,
+            &graph,
+            &"a".repeat(64),
+            "Witch",
+            Some("Abyssal Lich"),
+        )
+        .unwrap();
+        let li = resolve_verified_stage(
+            &target,
+            &official,
+            &graph,
+            &"a".repeat(64),
+            "Witch",
+            Some("Lich"),
+        )
+        .unwrap();
+        let n = |t: &crate::Tree| {
+            t.nodes
+                .iter()
+                .find(|r| r.id == "23352")
+                .unwrap()
+                .name
+                .clone()
+        };
+        assert_ne!(n(&ab), n(&li));
+        println!(
+            "Actual 1.0.1 Witch/Sorceress #4739: {} vs {}; alternate Lich #23352: {} vs {}",
+            w["stats"],
+            s["stats"],
+            n(&ab),
+            n(&li)
+        );
+
         std::fs::remove_dir_all(temp).unwrap();
     }
 }

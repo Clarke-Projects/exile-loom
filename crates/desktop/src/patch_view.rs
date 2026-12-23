@@ -547,18 +547,19 @@ fn connect_snapshot_selection(
                     // GTK may select the first row automatically when a model
                     // is installed. A real placeholder requires an explicit
                     // choice even for the first verified catalog.
-                    let mut labels = vec!["Choose verified version…"];
+                    let mut labels = vec!["Choose verified version…".to_owned()];
                     let mut notes = Vec::new();
                     for (target, result) in choices {
                         match result {
                             Ok(()) => {
-                                labels.push(target.label());
+                                labels.push(target.label().to_owned());
                                 targets.borrow_mut().push(target);
                             }
                             Err(reason) => notes.push(format!("{}: {reason}", target.label())),
                         }
                     }
-                    l.set_model(Some(&gtk::StringList::new(&labels)));
+                    let refs = labels.iter().map(String::as_str).collect::<Vec<_>>();
+                    l.set_model(Some(&gtk::StringList::new(&refs)));
                     l.set_selected(0);
                     l.set_sensitive(labels.len() > 1);
                     s.set_sensitive(false);
@@ -608,7 +609,7 @@ fn connect_snapshot_selection(
             let Some(target) = list
                 .selected()
                 .checked_sub(1)
-                .and_then(|index| targets.borrow().get(index as usize).copied())
+                .and_then(|index| targets.borrow().get(index as usize).cloned())
             else {
                 return;
             };

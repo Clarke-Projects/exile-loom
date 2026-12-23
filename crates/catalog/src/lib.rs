@@ -1242,6 +1242,27 @@ fn resolve_effect_nodes(
 pub fn tree_for(release: &Path, class: &str, ascendancy: Option<&str>) -> Result<Tree> {
     let manifest = read_release_manifest(release)?;
     let contract = snapshot_contract::for_manifest(&manifest, None)?;
+    let overrides = class_effect_overrides(release)?;
+    resolve_tree_for(
+        release,
+        class,
+        ascendancy,
+        &overrides,
+        contract.exclusions,
+        &|id| contract.geometry(id).to_owned(),
+    )
+}
+
+/// Common tree resolver. The calling version verifier supplies its checked
+/// per-class overrides, audited exclusions and alternate geometry mapping.
+fn resolve_tree_for(
+    release: &Path,
+    class: &str,
+    ascendancy: Option<&str>,
+    overrides: &BTreeMap<String, Value>,
+    exclusions: &[(&str, &str, &str)],
+    geometry_for: &dyn Fn(&str) -> String,
+) -> Result<Tree> {
     let mut data = tree(release)?;
     if class.is_empty() {
         return Err("Class-resolved tree requires a class.".into());
@@ -1270,9 +1291,7 @@ pub fn tree_for(release: &Path, class: &str, ascendancy: Option<&str>) -> Result
                 .clone(),
         ),
     };
-    let overrides = class_effect_overrides(release)?;
-    let class_exclusions: Vec<(&str, &str, &str)> = contract
-        .exclusions
+    let class_exclusions: Vec<(&str, &str, &str)> = exclusions
         .iter()
         .copied()
         .filter(|(excluded, _, _)| *excluded == class)
@@ -1280,7 +1299,7 @@ pub fn tree_for(release: &Path, class: &str, ascendancy: Option<&str>) -> Result
     resolve_effect_nodes(
         &mut data,
         &override_pairs(&source)?,
-        &overrides,
+        overrides,
         &class_exclusions,
         class,
         &|node| node.ascendancy.is_none(),
@@ -1295,14 +1314,14 @@ pub fn tree_for(release: &Path, class: &str, ascendancy: Option<&str>) -> Result
             .iter()
             .find(|row| row["id"].as_str() == Some(id))
             .ok_or_else(|| format!("Ascendancy '{id}' is not declared for class."))?;
-        let geometry = contract.geometry(id);
+        let geometry = geometry_for(id);
         resolve_effect_nodes(
             &mut data,
             &override_pairs(panel)?,
-            &overrides,
+            overrides,
             &[],
             class,
-            &|node| node.ascendancy.as_deref() == Some(geometry),
+            &|node| node.ascendancy.as_deref() == Some(geometry.as_str()),
         )?;
     }
     Ok(data)
