@@ -172,18 +172,26 @@ pub fn evaluate_workspace_groups(
                 detail: detail.as_ref(),
             })
             .collect::<Vec<_>>();
-        let r = skill_system::evaluate_group_with_options(
-            g.gem(),
-            skill_system::Input {
-                detail: &detail,
-                base: u64::from(level),
-                equipment: items.context(),
-                links: verified.then_some(links.as_slice()),
-                passives: &mods,
-            },
-            Default::default(),
-        );
-        if let Ok(mut report) = r.damage {
+        let input = skill_system::Input {
+            detail: &detail,
+            base: u64::from(level),
+            equipment: items.context(),
+            links: verified.then_some(links.as_slice()),
+            passives: &mods,
+        };
+        let damage = if g.gem() == builds::drafts::BIND_SPECTRE {
+            let summon = catalog.skill_detail(calc::spectre_projectile::SUMMON);
+            bound_spectre_action(
+                g.gem(),
+                workspace.bound_spectre(),
+                summon.as_ref(),
+                &input,
+                Default::default(),
+            )
+        } else {
+            skill_system::evaluate_group_with_options(g.gem(), input, Default::default()).damage
+        };
+        if let Ok(mut report) = damage {
             if let Some(roster) = workspace_minion_count(workspace, set, &catalog, g.gem()) {
                 roster.attach(&mut report);
             }

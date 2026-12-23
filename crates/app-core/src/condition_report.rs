@@ -72,6 +72,7 @@ struct GroupInput {
     detail: Value,
     rank: u64,
     links: Option<Vec<String>>,
+    bound_spectre: Option<String>,
 }
 fn group(
     c: &builds::drafts::Catalog<'_>,
@@ -85,6 +86,7 @@ fn group(
         detail: c.skill_detail(id)?,
         rank,
         links,
+        bound_spectre: None,
     })
 }
 fn player_rank(
@@ -237,6 +239,50 @@ fn skill_actions(detail: &Value, rank: u64, group: &Effects, player: bool) -> Ve
     }
     result
 }
+/// Exact checked actor/basic-action pair, not a summon wrapper or localized
+/// name guess. Source: PoB2 v0.26.0 Data/Minions.lua sha256 e7179200…
+/// and minion.lua sha256 cb506cc8… (see pinned minion extract). Basic flags
+/// are read from the stat set, not the broad SkillType union (bow lists Melee).
+fn basic_minion_action(
+    id: &str,
+    part: &str,
+) -> Option<(&'static str, &'static str, bool, Option<&'static str>)> {
+    let id = id.replace("/Items/Gem/", "/Items/Gems/");
+    let (actor, action, melee, intrinsic) = match id.strip_prefix("Metadata/Items/Gems/SkillGem")? {
+        "SkeletalBrute" => (
+            "RaisedSkeletonBrute",
+            "MinionMeleeStep",
+            true,
+            Some("50% more Stun Buildup"),
+        ),
+        "SkeletalFrostMage" => (
+            "RaisedSkeletonFrostMage",
+            "FrostBoltSkeletonMageMinion",
+            false,
+            Some("100% more Freeze Buildup"),
+        ),
+        "SkeletalWarriorWeaponSkill" => ("RaisedSkeletonWarriors", "MinionMeleeStep", true, None),
+        "SkeletalReaver" => ("RaisedSkeletonReaver", "MinionMeleeStep", true, None),
+        "AscendancySummonInfernalHound" => ("SummonedHellhound", "MinionMelee", true, None),
+        "RaiseZombie" => ("RaisedZombie", "MinionMeleeStep", true, None),
+        "SkeletalSniper" | "SkeletalWarrior" => {
+            ("RaisedSkeletonSniper", "MinionMeleeBow", false, None)
+        }
+        "RhoaMount" => ("SummonedRhoa", "MinionMelee", true, None),
+        _ => return None,
+    };
+    if part
+        != if action == "FrostBoltSkeletonMageMinion" {
+            "Ice Shard projectile"
+        } else {
+            "Basic Attack"
+        }
+    {
+        return None;
+    }
+    Some((actor, action, melee, intrinsic))
+}
+
 fn assemble(
     report: &mut Report,
     c: &builds::drafts::Catalog<'_>,
@@ -289,7 +335,35 @@ fn assemble(
                     Actor::CatalogEffect => ("catalog effect", Effects::default()),
                 };
                 let mut notes = Vec::new();
-                if r.actor == Actor::Minion {
+                let basic = (r.actor == Actor::Minion && r.parts.len() == 1)
+                    .then(|| basic_minion_action(&g.id, &r.parts[0].name))
+                    .flatten();
+                let spectre = (r.actor == Actor::Minion && g.id == builds::drafts::BIND_SPECTRE)
+                    .then_some(g.bound_spectre.as_deref())
+                    .flatten()
+                    .and_then(|id| {
+                        if let Some(action) = calc::spectre_basic::action_id(id) {
+                            (r.parts.len() == 1
+                                && r.parts[0].name == "Basic Attack"
+                                && action == "MASExtraAttackDistance6")
+                                .then_some((id, action, true))
+                        } else {
+                            calc::spectre_projectile::action_id(id)
+                                .map(|action| (id, action, false))
+                        }
+                    });
+                if let Some((actor, action, _, intrinsic)) = basic {
+                    if let Some(line) = intrinsic {
+                        conditions::intrinsic(
+                            &mut effects,
+                            &format!("{actor} · {action} · pinned PoB2 v0.26.0"),
+                            line,
+                        );
+                    }
+                    notes.push(format!("Exact owned basic action: {actor} · {action}."));
+                } else if let Some((actor, action, _)) = spectre {
+                    notes.push(format!("Exact bound Spectre action: {actor} · {action}."));
+                } else if r.actor == Actor::Minion {
                     notes.push("Heavy stun reference includes verified minion physical scaling; unidentified melee classification is not inferred.".into());
                 }
                 // Only attach a validated group's support modifiers to its
@@ -368,8 +442,13 @@ fn assemble(
                                 .all(|a| !a.changes_hit_conditions)
                                 && matches!(r.actor, Actor::Player | Actor::Minion)
                             {
-                                let melee = r.actor == Actor::Player
-                                    && calc::catalog_skill::evaluate(&g.detail, r.effective_level)
+                                let melee = basic.is_some_and(|(_, _, melee, _)| melee)
+                                    || spectre.is_some_and(|(_, _, melee)| melee)
+                                    || r.actor == Actor::Player
+                                        && calc::catalog_skill::evaluate(
+                                            &g.detail,
+                                            r.effective_level,
+                                        )
                                         .is_ok_and(|d| {
                                             let mut hits =
                                                 d.actions.iter().filter(|a| a.has_type("Hit"));
@@ -619,6 +698,9 @@ pub fn workspace(
         let verified = (!diagnostics.iter().any(|e| e.group == i)).then(|| g.supports().to_vec());
         if let Some(mut g) = group(&c, g.gem(), u64::from(level), verified) {
             player_rank(&mut g, &c, gear.context());
+            if g.id == builds::drafts::BIND_SPECTRE {
+                g.bound_spectre = w.bound_spectre().map(str::to_owned);
+            }
             groups.push(g);
         }
     }
@@ -664,6 +746,85 @@ mod tests {
         assert_eq!(e.modifiers().next().unwrap().multiplier(), 1.5);
         let r = workspace(&w, &root, "Sorceress", "", None).unwrap();
         assert!(r.groups.iter().any(|r| r.name == "Entangle"));
+    }
+    #[test]
+    fn frost_mage_and_brute_intrinsics_are_applied_to_the_exact_owned_hits() {
+        let root = catalog::default_release();
+        let r = snapshot(&calc::planned(), &root).unwrap();
+        let mage = r
+            .groups
+            .iter()
+            .find(|r| r.name == "Skeletal Frost Mage")
+            .unwrap();
+        assert_eq!(
+            mage.effects
+                .modifier(Condition::Freeze, Metric::Buildup)
+                .unwrap()
+                .multiplier(),
+            3.
+        );
+        assert!(mage.hits.iter().any(|h| h.freeze_cold_input.is_some()));
+        let brute = r
+            .groups
+            .iter()
+            .find(|r| r.name == "Skeletal Brute")
+            .unwrap();
+        assert_eq!(
+            brute
+                .effects
+                .modifier(Condition::Stun, Metric::Buildup)
+                .unwrap()
+                .multiplier(),
+            1.5
+        );
+        assert!(brute.hits.iter().any(|h| {
+            h.condition_references
+                .iter()
+                .any(|r| r.condition == Condition::Stun)
+        }));
+        assert!(
+            basic_minion_action(
+                "Metadata/Items/Gems/SkillGemSkeletalBrute",
+                "Frozen explosion"
+            )
+            .is_none()
+        );
+        assert!(
+            basic_minion_action("Metadata/Items/Gems/SkillGemSkeletalSniper", "Basic Attack")
+                .is_some_and(|(_, _, m, _)| !m)
+        );
+    }
+    #[test]
+    fn bound_spectre_is_included_in_shared_saved_condition_report() {
+        let root = catalog::default_release();
+        let c = builds::drafts::Catalog::new(&root);
+        let mut w = builds::drafts::Workspace::default();
+        w.place_skill(0, builds::drafts::BIND_SPECTRE, &c).unwrap();
+        w.set_planned_gem_level(0, Some(17), &c).unwrap();
+        let report = workspace(&w, &root, "Witch", "", None).unwrap();
+        assert!(report.groups.iter().all(|g| g.hits.is_empty()));
+        w.set_bound_spectre(Some("Metadata/Monsters/Anchorite/AnchoriteFlathead"))
+            .unwrap();
+        let report = workspace(&w, &root, "Witch", "", None).unwrap();
+        let group = report
+            .groups
+            .iter()
+            .find(|g| g.id == builds::drafts::BIND_SPECTRE)
+            .unwrap();
+        assert!(
+            group
+                .notes
+                .iter()
+                .any(|n| n.contains("MASExtraAttackDistance6"))
+        );
+        assert_eq!(group.hits.len(), 1);
+        assert!(
+            group.hits[0]
+                .condition_references
+                .iter()
+                .any(|r| r.condition == Condition::Stun)
+        );
+        assert!(group.hits[0].rate.is_none());
     }
     #[test]
     fn exact_rank_conditions_for_unrelated_catalog_skills() {
