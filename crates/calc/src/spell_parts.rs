@@ -159,8 +159,18 @@ pub fn evaluate(b: &Value, spell: PlayerSpell) -> Result<SpellReport, &'static s
                 "lightning_damage_+%" => m.lightning += v,
                 "non_skill_base_all_damage_%_to_gain_as_physical" => m.extra_physical += v,
                 "non_skill_base_all_damage_%_to_gain_as_cold" => m.extra_cold += v,
-                "spell_skill_gem_level_+" => m.levels += v as u64,
-                "physical_spell_skill_gem_level_+" if is_vines => m.levels += v as u64,
+                key if crate::skill_system::stat_applies(key, |tag| {
+                    known["tags"].as_array().is_some_and(|tags| {
+                        tags.iter().any(|t| {
+                            t.as_str()
+                                .is_some_and(|name| name.eq_ignore_ascii_case(tag))
+                        })
+                    })
+                }) && (1. ..=20.).contains(&v)
+                    && v.fract() == 0. =>
+                {
+                    m.levels += v as u64
+                }
                 "wand_mod_all_spell_damage_+%_final" => m.more.push(1.0 + v / 100.0),
                 "spell_critical_strike_chance_+%" | "critical_strike_chance_+%" => m.crit_inc += v,
                 "base_critical_strike_multiplier_+" | "base_spell_critical_strike_multiplier_+" => {

@@ -49,16 +49,33 @@ pub(super) fn equipped_weapon_category(category: &str) -> bool {
     )
 }
 
-fn attack_level_key(key: &str, types: &[Value]) -> Option<&'static str> {
-    let carries = |tag: &str| types.iter().any(|t| t == tag);
-    Some(match key {
-        "all_skill_gem_level_+" => "all Skills",
-        "attack_skill_gem_level_+" => "all Attack Skills",
-        "melee_skill_gem_level_+" if carries("Melee") => "all Melee Skills",
-        "projectile_skill_gem_level_+" if carries("Projectile") => "all Projectile Skills",
-        "physical_skill_gem_level_+" if carries("Physical") => "all Physical Skills",
-        _ => return None,
-    })
+fn attack_level_key(key: &str, types: &[Value]) -> Option<String> {
+    // These are exact attack skill types from the pinned curve. No match on
+    // prose or on a weapon merely looking like a tagged skill.
+    let carries = |tag: &str| {
+        tag == "attack"
+            || types.iter().any(|t| {
+                t.as_str()
+                    .is_some_and(|name| name.eq_ignore_ascii_case(tag))
+            })
+    };
+    if !crate::skill_system::stat_applies(key, carries) {
+        return None;
+    }
+    let label = match key {
+        "all_skill_gem_level_+" => "all Skills".to_owned(),
+        "attack_skill_gem_level_+" => "all Attack Skills".to_owned(),
+        "melee_skill_gem_level_+" => "all Melee Skills".to_owned(),
+        "projectile_skill_gem_level_+" => "all Projectile Skills".to_owned(),
+        "physical_skill_gem_level_+" => "all Physical Skills".to_owned(),
+        _ => format!(
+            "{} skill gems",
+            key.strip_suffix("_skill_gem_level_+")
+                .unwrap_or(key)
+                .replace('_', " ")
+        ),
+    };
+    Some(label)
 }
 
 pub(super) fn effective_level(
@@ -80,6 +97,7 @@ pub(super) fn effective_level(
         for (field, label) in [
             ("craft_stats", "checked ordinary roll"),
             ("fixed_implicit_stats", "fixed base implicit"),
+            ("socket_stats", "checked socket"),
         ] {
             if field == "craft_stats" && item["craft_exact"] != true {
                 continue;

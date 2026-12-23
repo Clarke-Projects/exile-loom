@@ -1,4 +1,4 @@
-//! Exact ordinary socket resources verified against the pinned 1.0.0.4
+//! Exact ordinary socket resource and skill-rank effects verified against the pinned 1.0.0.4
 //! native augment rows (their checksums live in seed-row-fingerprints.json).
 //! Numeric effects are checked metadata, not parsed from tooltip text.
 //! Selecting a target, maintaining per-set limits, and proving an occupied

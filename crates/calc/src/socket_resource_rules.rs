@@ -1,4 +1,4 @@
-//! Pinned socket resource effects; validated by the native catalog adapter.
+//! Pinned ordinary socket resource and skill-rank effects; validated by the native catalog adapter.
 pub struct Row {
     pub id: &'static str,
     pub required: Option<u8>,
@@ -30,6 +30,19 @@ const fn mana(
         key: MANA,
         label,
         amount,
+        local: false,
+    }
+}
+const fn tagged_weapon_rank(id: &'static str, key: &'static str, label: &'static str) -> Row {
+    Row {
+        id,
+        required: Some(50),
+        scope: "Weapon",
+        kind: "SoulCore",
+        limited: true,
+        key,
+        label,
+        amount: 1,
         local: false,
     }
 }
@@ -91,6 +104,72 @@ pub const ROWS: &[Row] = &[
         CASTER,
         "35% increased Mana Regeneration Rate",
         35,
+    ),
+    // Exact released Jiquani Soul Core entries in the pinned augment catalog.
+    tagged_weapon_rank(
+        "SoulCoreSpecial16",
+        "totem_skill_gem_level_+",
+        "+1 to Level of all Totem Skill Gems",
+    ),
+    tagged_weapon_rank(
+        "SoulCoreSpecial17",
+        "curse_skill_gem_level_+",
+        "+1 to Level of all Curse Skills",
+    ),
+    tagged_weapon_rank(
+        "SoulCoreSpecial18",
+        "mark_skill_gem_level_+",
+        "+1 to Level of all Mark Skills",
+    ),
+    tagged_weapon_rank(
+        "SoulCoreSpecial19",
+        "warcry_skill_gem_level_+",
+        "+1 to Level of all Warcry Skill Gems",
+    ),
+    tagged_weapon_rank(
+        "SoulCoreSpecial20",
+        "herald_skill_gem_level_+",
+        "+1 to Level of all Herald Skill Gems",
+    ),
+    tagged_weapon_rank(
+        "SoulCoreSpecial21",
+        "strike_skill_gem_level_+",
+        "+1 to Level of all Strike Skill Gems",
+    ),
+    tagged_weapon_rank(
+        "SoulCoreSpecial22",
+        "nova_skill_gem_level_+",
+        "+1 to Level of all Nova Skill Gems",
+    ),
+    tagged_weapon_rank(
+        "SoulCoreSpecial23",
+        "slam_skill_gem_level_+",
+        "+1 to Level of all Slam Skill Gems",
+    ),
+    tagged_weapon_rank(
+        "SoulCoreSpecial24",
+        "grenade_skill_gem_level_+",
+        "+1 to Level of all Grenade Skill Gems",
+    ),
+    tagged_weapon_rank(
+        "SoulCoreSpecial25",
+        "hazard_skill_gem_level_+",
+        "+1 to Level of all Hazard Skill Gems",
+    ),
+    tagged_weapon_rank(
+        "SoulCoreSpecial26",
+        "plant_skill_gem_level_+",
+        "+1 to Level of all Plant Skill Gems",
+    ),
+    tagged_weapon_rank(
+        "SoulCoreSpecial27",
+        "wind_skill_gem_level_+",
+        "+1 to Level of all Wind Skill Gems",
+    ),
+    tagged_weapon_rank(
+        "SoulCoreSpecial28",
+        "storm_skill_gem_level_+",
+        "+1 to Level of all Storm Skill Gems",
     ),
     Row {
         id: "TalismanSpecial7",

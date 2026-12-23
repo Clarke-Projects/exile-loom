@@ -163,7 +163,12 @@ fn infer_applied(v: &Value, raw: &Value) -> R<Vec<ConfirmedSockets>> {
 // typed projection. Rebuild the suffix from the same pinned rune/resource
 // tables, rather than trusting a marker, prose or arbitrary appended rolls.
 // Presentation fields never substitute for the original item evidence.
-fn native_socket_suffix(item: &Value, seed: &Value, level: u64) -> R<Vec<Value>> {
+fn native_socket_suffix(
+    item: &Value,
+    seed: &Value,
+    level: u64,
+    limited: &mut BTreeSet<String>,
+) -> R<Vec<Value>> {
     let rows = item["sockets"]
         .as_array()
         .ok_or("Missing native socket records")?;
@@ -205,7 +210,6 @@ fn native_socket_suffix(item: &Value, seed: &Value, level: u64) -> R<Vec<Value>>
         return Err("Native socket evidence exceeds reviewed ordinary item scope");
     }
     let mut suffix = Vec::new();
-    let mut limited = BTreeSet::new();
     for (number, (row, detail)) in rows.iter().zip(details).enumerate() {
         let fields = row.as_object().ok_or("Malformed native socket record")?;
         if row["state"] != detail["state"] || row["id"] != detail["id"] {
@@ -220,11 +224,16 @@ fn native_socket_suffix(item: &Value, seed: &Value, level: u64) -> R<Vec<Value>>
         let short = full
             .strip_prefix("Metadata/Items/SoulCores/")
             .ok_or("Invalid native augment ID")?;
-        let resource = crate::socket_resource_rules::ROWS
-            .iter()
-            .find(|r| r.id == short && (r.scope == category || r.scope == target));
+        let resource = crate::socket_resource_rules::ROWS.iter().find(|r| {
+            r.id == short
+                && (r.scope == category
+                        || r.scope == target
+                        // Only the pinned reviewed weapon categories reach this
+                        // proof. Never generalise an armour or unknown target.
+                        || (r.scope == "Weapon" && matches!(target, "Wand or Staff" | "Sceptres")))
+        });
         if let Some(r) = resource {
-            if r.limited && !limited.insert(short) {
+            if r.limited && !limited.insert(short.to_owned()) {
                 return Err("Repeated limited socket augment");
             }
             if number < ordinary && level >= u64::from(r.required.unwrap_or(1)) {
@@ -318,6 +327,8 @@ pub(super) fn verify(v: &Value, seed: &Value) -> R<VerifiedGear> {
     // still follow the existing independent proof; never stack on a native slot.
     let mut check = v.clone();
     let mut native = BTreeMap::new();
+    // Limited weapon augments are unique per equipped set, never per slot.
+    let mut limited = BTreeSet::new();
     for (i, item) in actual.iter().enumerate() {
         if item.get("socket_details").is_none() {
             continue;
@@ -327,6 +338,7 @@ pub(super) fn verify(v: &Value, seed: &Value) -> R<VerifiedGear> {
             item,
             &expected["items"][i],
             v["level"].as_u64().ok_or("Missing character level")?,
+            &mut limited,
         )?;
         let stripped = check["items"][i]
             .as_object_mut()

@@ -174,7 +174,7 @@ pub struct Report {
     pub repeatable: Option<crate::repeatable_player::Output>,
 }
 
-fn stat_applies(key: &str, has: impl Fn(&str) -> bool) -> bool {
+pub(crate) fn stat_applies(key: &str, has: impl Fn(&str) -> bool) -> bool {
     match key {
         "all_skill_gem_level_+" => true,
         "spell_skill_gem_level_+" => has("spell"),
@@ -197,6 +197,16 @@ fn stat_applies(key: &str, has: impl Fn(&str) -> bool) -> bool {
         "curse_skill_gem_level_+" => has("curse"),
         "warcry_skill_gem_level_+" => has("warcry"),
         "sword_skill_gem_level_+" => has("sword"),
+        "storm_skill_gem_level_+" => has("storm"),
+        "wind_skill_gem_level_+" => has("wind"),
+        "plant_skill_gem_level_+" => has("plant"),
+        "hazard_skill_gem_level_+" => has("hazard"),
+        "grenade_skill_gem_level_+" => has("grenade"),
+        "slam_skill_gem_level_+" => has("slam"),
+        "nova_skill_gem_level_+" => has("nova"),
+        "strike_skill_gem_level_+" => has("strike"),
+        "herald_skill_gem_level_+" => has("herald"),
+        "totem_skill_gem_level_+" => has("totem"),
         _ => false,
     }
 }
@@ -269,8 +279,11 @@ pub fn rank(input: &Input<'_>) -> SkillRank {
         }
         let name = item["name"].as_str().unwrap_or("Equipped item");
         for (field, evidence) in [
-            ("craft_stats", "checked ordinary roll"),
+            // Snapshot adapter merges independently verified socket suffixes
+            // into this exact typed field. Avoid labelling those as craft rolls.
+            ("craft_stats", "checked equipped stat"),
             ("fixed_implicit_stats", "fixed base implicit"),
+            ("socket_stats", "checked socket"),
         ] {
             if field == "craft_stats" && item["craft_exact"] != true {
                 continue;
@@ -285,8 +298,9 @@ pub fn rank(input: &Input<'_>) -> SkillRank {
                         .strip_suffix("_skill_gem_level_+")
                         .unwrap_or(key)
                         .replace('_', " ");
+                    let label = stat[2].as_str().unwrap_or(key);
                     sources.push(format!(
-                        "{name}: +{value} {family} skill levels ({evidence})."
+                        "{name}: +{value} {family} skill levels ({evidence}). Source: {label}"
                     ));
                 }
             }

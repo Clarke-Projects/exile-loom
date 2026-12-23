@@ -685,9 +685,8 @@ pub fn draft_with_weapon(
 }
 
 /// Whole active-set equipment projection from a validated native workspace.
-/// Only two typed Entangle level stats are modeled, and only on exact base
-/// implicit or checked equipped ordinary-roll inputs. No prose or unique
-/// template range is promoted to an actual roll.
+/// Compatibility entry point for exact reviewed level stats on verified
+/// equipment. The native planner uses the shared catalog group evaluator.
 pub fn draft_from_equipment(
     skill_id: &str,
     base_level: Option<u64>,
@@ -767,16 +766,23 @@ fn entangle_gear_levels(equipment: &[Value]) -> (u64, Vec<String>) {
         for (field, evidence) in [
             ("craft_stats", "exact ordinary roll"),
             ("fixed_implicit_stats", "fixed base implicit"),
+            ("socket_stats", "checked socket"),
         ] {
             if field == "craft_stats" && item["craft_exact"] != true {
                 continue;
             }
             for stat in item[field].as_array().into_iter().flatten() {
-                let stat_name = match stat[0].as_str() {
-                    Some("spell_skill_gem_level_+") => "all Spell Skills",
-                    Some("physical_spell_skill_gem_level_+") => "all Physical Spell Skills",
-                    _ => continue,
+                let Some(key) = stat[0].as_str().filter(|key| {
+                    crate::skill_system::stat_applies(key, |tag| {
+                        matches!(tag, "spell" | "physical" | "plant")
+                    })
+                }) else {
+                    continue;
                 };
+                let stat_name = key
+                    .strip_suffix("_skill_gem_level_+")
+                    .unwrap_or(key)
+                    .replace('_', " ");
                 if let Some(value) = stat[1].as_u64().filter(|v| (1..=20).contains(v)) {
                     levels += value;
                     sources.push(format!(

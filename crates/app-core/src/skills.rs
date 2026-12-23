@@ -2250,3 +2250,281 @@ fn staged_flameblast_and_volcano_are_not_a_channel_loop_or_projectile_sum() {
         );
     }
 }
+
+#[cfg(test)]
+mod tagged_socket_rank_tests {
+    use super::*;
+    use builds::drafts::{Catalog, Workspace};
+    use calc::skill_system::{self, ActiveWeaponSet, GearContext, Input};
+    use loadout::Slot;
+    use serde_json::json;
+    use sockets::Socket;
+
+    const WAND: &str = "Metadata/Items/Weapons/OneHandWeapons/Wands/FourWand2";
+    const ENTANGLE: &str = "Metadata/Items/Gem/SkillGemEntangle";
+    const VINES: &str = "Metadata/Items/Gem/SkillGemThrashingVines";
+    const STORM: &str = "Metadata/Items/Gems/SkillGemThunderstorm";
+    const FIREBALL: &str = "Metadata/Items/Gem/SkillGemFireball";
+
+    #[test]
+    fn every_released_tagged_core_is_projected_for_exact_tag_and_selected_weapon_set() {
+        let root = catalog::default_release();
+        let c = Catalog::new(&root);
+        let rows = [
+            (16, "totem", "Metadata/Items/Gem/SkillGemFlameEffigy"),
+            (17, "curse", "Metadata/Items/Gems/SkillGemConductivity"),
+            (18, "mark", "Metadata/Items/Gems/SkillGemAssassinsMark"),
+            (19, "warcry", "Metadata/Items/Gem/SkillGemAncestralCry"),
+            (20, "herald", "Metadata/Items/Gems/SkillGemHeraldOfAsh"),
+            (21, "strike", "Metadata/Items/Gems/SkillGemArmourBreaker"),
+            (22, "nova", "Metadata/Items/Gem/SkillGemBoneCage"),
+            (23, "slam", "Metadata/Items/Gems/SkillGemEarthquake"),
+            (24, "grenade", "Metadata/Items/Gem/SkillGemExplosiveGrenade"),
+            (25, "hazard", "Metadata/Items/Gems/SkillGemClusterTrap"),
+            (26, "plant", ENTANGLE),
+            (27, "wind", "Metadata/Items/Gem/SkillGemCyclone"),
+            (28, "storm", STORM),
+        ];
+        let mut w = Workspace::default();
+        w.equip_base(Slot::MainHand, Some(WAND), &c).unwrap();
+        w.level = Some(90);
+        w.weapon_view = 2;
+        w.equip_base(Slot::MainHand, Some(WAND), &c).unwrap();
+        w.weapon_view = 1;
+        let unrelated = c.skill_detail(FIREBALL).unwrap();
+        for (number, tag, gem) in rows {
+            let core = format!("SoulCoreSpecial{number}");
+            let key = format!("{tag}_skill_gem_level_+");
+            let detail = c.skill_detail(gem).unwrap();
+            assert!(
+                detail["tags"].as_array().unwrap().iter().any(|v| v == tag),
+                "{gem} {tag}"
+            );
+            // Gem rank ownership is independent of whether the current weapon
+            // can execute its action; only the actual selected gear is supplied.
+            assert!(
+                !unrelated["tags"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|v| v == tag)
+            );
+            w.set_item_sockets(Slot::MainHand, Some(vec![Socket::Filled(core.clone())]), &c)
+                .unwrap();
+            let level_at = |set: u8, d: &Value, workspace: &Workspace| {
+                let items = workspace.items_for_set(&root, set);
+                let ctx =
+                    GearContext::from_selected_set(ActiveWeaponSet::try_from(set).unwrap(), &items);
+                skill_system::rank(&Input {
+                    detail: d,
+                    base: 20,
+                    equipment: ctx,
+                    links: Some(&[]),
+                    passives: &Default::default(),
+                })
+            };
+            let rank = level_at(1, &detail, &w);
+            assert_eq!(rank.effective, 21, "{core} {gem}");
+            assert!(
+                rank.sources
+                    .iter()
+                    .any(|s| s.contains("Soul Core") && s.contains("socket 1")),
+                "{core} {:?}",
+                rank.sources
+            );
+            assert_eq!(w.items_for_set(&root, 1)[0]["socket_stats"][0][0], key);
+            assert_eq!(
+                level_at(1, &unrelated, &w).effective,
+                20,
+                "{core} affects unrelated gem"
+            );
+            assert_eq!(
+                level_at(2, &detail, &w).effective,
+                20,
+                "{core} leaked across sets"
+            );
+            let mut ineligible = w.clone();
+            ineligible.level = Some(49);
+            assert_eq!(
+                level_at(1, &detail, &ineligible).effective,
+                20,
+                "{core} ignored level gate"
+            );
+            // The identical limited augment may be used on a distinct set,
+            // but only selected-set gear contributes at any one time.
+            w.weapon_view = 2;
+            w.set_item_sockets(Slot::MainHand, Some(vec![Socket::Filled(core)]), &c)
+                .unwrap();
+            assert_eq!(level_at(2, &detail, &w).effective, 21);
+            w.set_item_sockets(Slot::MainHand, None, &c).unwrap();
+            w.weapon_view = 1;
+        }
+        // A planned empty or unrecorded socket is not a rank bonus.
+        for state in [Socket::Empty, Socket::Unknown] {
+            w.set_item_sockets(Slot::MainHand, Some(vec![state]), &c)
+                .unwrap();
+            let items = w.items_for_set(&root, 1);
+            let d = c.skill_detail(ENTANGLE).unwrap();
+            let rank = skill_system::rank(&Input {
+                detail: &d,
+                base: 20,
+                equipment: GearContext::from_selected_set(ActiveWeaponSet::I, &items),
+                links: Some(&[]),
+                passives: &Default::default(),
+            });
+            assert_eq!(rank.effective, 20);
+        }
+    }
+
+    #[test]
+    fn plant_storm_rank_proof_reaches_snapshot_and_draft_reports_without_magus_leakage() {
+        let root = catalog::default_release();
+        let c = Catalog::new(&root);
+        let source = calc::planned();
+        let baseline = evaluate_snapshot_groups(&source, &root, Default::default());
+        let player = |reports: &[SkillReport], id: &str| {
+            reports
+                .iter()
+                .find(|r| r.group_id == id && r.actor == calc::damage::Actor::Player)
+                .map(|r| {
+                    (
+                        r.effective_level,
+                        r.parts[0].minimum,
+                        r.parts[0].maximum,
+                        r.parts[0].dps,
+                        r.parts[0].mana_per_use,
+                    )
+                })
+                .unwrap()
+        };
+        let magus = |reports: &[SkillReport]| {
+            reports
+                .iter()
+                .filter(|r| r.actor == calc::damage::Actor::DemonMagus)
+                .map(|r| {
+                    (
+                        r.name.clone(),
+                        r.effective_level,
+                        r.parts[0].minimum,
+                        r.parts[0].maximum,
+                    )
+                })
+                .collect::<Vec<_>>()
+        };
+        assert!(!magus(&baseline).is_empty());
+        for id in [ENTANGLE, VINES, STORM] {
+            assert!(player(&baseline, id).0 > 0);
+        }
+        for (core, tag, boosted, excluded) in [
+            ("SoulCoreSpecial26", "plant", [ENTANGLE, VINES], STORM),
+            ("SoulCoreSpecial28", "storm", [STORM, STORM], ENTANGLE),
+        ] {
+            let mut model = source.clone();
+            let mut w = builds::reference_equipment::planned_seed(&root, &model);
+            w.set_item_sockets(Slot::MainHand, Some(vec![Socket::Filled(core.into())]), &c)
+                .unwrap();
+            let mut container = Workspace::default();
+            container.equipment_edits[0] = Some(Box::new(w));
+            builds::reference_equipment::project_planned(&root, &mut model, &container);
+            let exact = builds::socket_projection::evaluate(&model).unwrap().fixture;
+            let checked = calc::checked_snapshot_equipment(&exact).unwrap();
+            let candidates = checked.iter().find(|r| r["slot"] == "main").unwrap()["stats"]
+                .as_array()
+                .unwrap();
+            assert_eq!(
+                candidates.last().unwrap()[0],
+                format!("{tag}_skill_gem_level_+")
+            );
+            let reports = evaluate_snapshot_groups(&exact, &root, Default::default());
+            assert_eq!(reports.len(), baseline.len());
+            for id in boosted {
+                let before = player(&baseline, id);
+                let after = player(&reports, id);
+                assert_eq!(after.0, before.0 + 1, "{id}");
+                assert!(
+                    after.1 >= before.1 && after.2 > before.2,
+                    "{id} {before:?} {after:?}"
+                );
+                if let (Some(a), Some(b)) = (before.4, after.4) {
+                    assert!(b >= a, "{id} incorrect mana rank");
+                }
+                assert!(
+                    reports
+                        .iter()
+                        .find(|r| r.group_id == id && r.actor == calc::damage::Actor::Player)
+                        .unwrap()
+                        .sources
+                        .iter()
+                        .any(|s| s.contains("Soul Core") && s.contains("socket 1"))
+                );
+            }
+            assert_eq!(player(&reports, excluded), player(&baseline, excluded));
+            // The wearer's rank stat is not a minion allocation or minion gem
+            // bonus. Do not silently transfer it to the Magus's cast skills.
+            assert_eq!(magus(&reports), magus(&baseline));
+            let mut tampered = exact.clone();
+            let item = tampered["items"]
+                .as_array_mut()
+                .unwrap()
+                .iter_mut()
+                .find(|r| r["slot"] == "main")
+                .unwrap();
+            item["stats"].as_array_mut().unwrap().last_mut().unwrap()[1] = json!(999);
+            assert!(calc::checked_snapshot_equipment(&tampered).is_err());
+            // Forge a second instance in the other weapon. Both individual
+            // socket records otherwise replay exactly, but the per-set limit
+            // independently prevents double-counting the same Soul Core.
+            let mut duplicate = exact.clone();
+            let main = duplicate["items"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|r| r["slot"] == "main")
+                .unwrap()
+                .clone();
+            let off = duplicate["items"]
+                .as_array_mut()
+                .unwrap()
+                .iter_mut()
+                .find(|r| r["slot"] == "off")
+                .unwrap();
+            off["sockets"] = main["sockets"].clone();
+            off["socket_details"] = main["socket_details"].clone();
+            off["socket_notes"] = main["socket_notes"].clone();
+            off["stats"]
+                .as_array_mut()
+                .unwrap()
+                .push(main["stats"].as_array().unwrap().last().unwrap().clone());
+            assert_eq!(
+                calc::checked_snapshot_equipment(&duplicate).unwrap_err(),
+                "Repeated limited socket augment"
+            );
+        }
+        // Native ordinary draft path consumes socket_stats before determining
+        // damage and resource ranks, not merely the display projection.
+        let mut draft = Workspace::default();
+        draft.equip_base(Slot::MainHand, Some(WAND), &c).unwrap();
+        draft.level = Some(90);
+        for (i, id) in [ENTANGLE, VINES, STORM].into_iter().enumerate() {
+            draft.place_skill(i, id, &c).unwrap();
+            draft.set_planned_gem_level(i, Some(20), &c).unwrap();
+        }
+        let calc = |d: &Workspace| {
+            evaluate_workspace_groups(d, &root, "Witch", "Infernalist", None).unwrap()
+        };
+        let before = calc(&draft);
+        draft
+            .set_item_sockets(
+                Slot::MainHand,
+                Some(vec![Socket::Filled("SoulCoreSpecial26".into())]),
+                &c,
+            )
+            .unwrap();
+        let after = calc(&draft);
+        for id in [ENTANGLE, VINES] {
+            assert_eq!(player(&after, id).0, player(&before, id).0 + 1);
+            assert!(player(&after, id).2 > player(&before, id).2);
+        }
+        assert_eq!(player(&after, STORM), player(&before, STORM));
+    }
+}

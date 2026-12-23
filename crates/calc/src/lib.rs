@@ -176,7 +176,11 @@ pub(crate) fn evaluate_entangle(b: &Value, fissure: bool) -> Result<Report, &'st
                     phys_gain += n;
                     true
                 }
-                "spell_skill_gem_level_+" | "physical_spell_skill_gem_level_+" => {
+                key if crate::skill_system::stat_applies(key, |tag| {
+                    matches!(tag, "spell" | "physical" | "plant")
+                }) && (1. ..=20.).contains(&n)
+                    && n.fract() == 0. =>
+                {
                     levels += n;
                     true
                 }
