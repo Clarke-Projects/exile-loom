@@ -379,32 +379,18 @@ pub fn workspace_hit_modifiers(
     graph: Option<&passives::weapon_sets::WeaponGraph>,
     jewel_context: Option<&passives::jewels::JewelContext>,
 ) -> Result<calc::skill_modifiers::HitModifiers, Box<dyn std::error::Error>> {
-    let radius = crate::saved_calculation::radius_passive_inputs(
+    let projection = crate::saved_calculation::effective_passives(
         workspace,
         release,
+        data,
         graph,
         active,
         jewel_context,
     )?;
-    let mut rows = Vec::new();
-    for node in data.nodes.iter().filter(|n| active.contains(&n.id)) {
-        let raw: Value = serde_json::from_str(&node.raw)?;
-        let lines = raw["stats"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter_map(Value::as_str)
-            .map(crate::game_text::clean_game_text)
-            .collect::<Vec<_>>();
-        rows.push((node.id.clone(), node.name.clone(), lines));
-    }
-    rows.extend(radius.into_iter().map(|effect| {
-        let s = effect.source;
-        (s.id, s.name, s.stats)
-    }));
     Ok(calc::skill_modifiers::HitModifiers::from_allocated(
-        rows.iter()
-            .map(|(id, name, lines)| (id.as_str(), name.as_str(), lines.as_slice())),
+        projection
+            .lines()
+            .map(|row| (row.id.as_str(), row.name.as_str(), row.stats.as_slice())),
     ))
 }
 

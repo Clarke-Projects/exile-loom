@@ -124,6 +124,55 @@ pub fn radius_passive_inputs(
         .collect())
 }
 
+/// One projection of active passive effects, used by character, damage and
+/// condition calculations. Keep jewel ownership separate from physical node
+/// identity: adding an effect does not allocate another passive. Future
+/// replacements/scaling must transform these rows before any consumer sees
+/// them, rather than independently interpreting the raw tree.
+pub struct EffectivePassives {
+    pub nodes: Vec<PassiveInput>,
+    pub jewels: Vec<RadiusPassiveInput>,
+}
+impl EffectivePassives {
+    pub fn lines(&self) -> impl Iterator<Item = &PassiveInput> {
+        self.nodes
+            .iter()
+            .chain(self.jewels.iter().map(|j| &j.source))
+    }
+}
+
+pub fn effective_passives(
+    workspace: &Workspace,
+    release: &Path,
+    data: &catalog::Tree,
+    graph: Option<&WeaponGraph>,
+    active: &BTreeSet<String>,
+    checked: Option<&JewelContext>,
+) -> Result<EffectivePassives> {
+    let nodes = data
+        .nodes
+        .iter()
+        .filter(|node| active.contains(&node.id))
+        .map(|node| {
+            let raw: Value = serde_json::from_str(&node.raw)?;
+            let stats = raw["stats"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_str)
+                .map(crate::game_text::clean_game_text)
+                .collect();
+            Ok(PassiveInput {
+                id: node.id.clone(),
+                name: node.name.clone(),
+                stats,
+            })
+        })
+        .collect::<Result<Vec<_>>>()?;
+    let jewels = radius_passive_inputs(workspace, release, graph, active, checked)?;
+    Ok(EffectivePassives { nodes, jewels })
+}
+
 /// Only the provided canonical input is used; there is no profile fallback.
 /// The caller may reuse already-loaded verified graph/catalog handles.
 pub fn evaluate_workspace(
@@ -185,31 +234,17 @@ pub fn evaluate_workspace(
     } else {
         &saved.attributes
     };
-    let mut ordinary = data
-        .nodes
-        .iter()
-        .filter(|n| {
-            active.contains(&n.id)
-                && (graph.attribute_point_value(&n.id).is_none()
-                    || !attribute_choices.contains_key(&n.id))
+    let EffectivePassives {
+        nodes,
+        jewels: radius,
+    } = effective_passives(w, release, data, weapon_graph, &active, jewel_context)?;
+    let mut ordinary = nodes
+        .into_iter()
+        .filter(|node| {
+            graph.attribute_point_value(&node.id).is_none()
+                || !attribute_choices.contains_key(&node.id)
         })
-        .map(|n| {
-            let raw: Value = serde_json::from_str(&n.raw)?;
-            let rows = raw["stats"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .filter_map(Value::as_str)
-                .map(crate::game_text::clean_game_text)
-                .collect::<Vec<_>>();
-            Ok(PassiveInput {
-                id: n.id.clone(),
-                name: n.name.clone(),
-                stats: rows,
-            })
-        })
-        .collect::<Result<Vec<_>>>()?;
-    let radius = radius_passive_inputs(w, release, weapon_graph, &active, jewel_context)?;
+        .collect::<Vec<_>>();
     for contribution in &radius {
         let owner = ordinary
             .iter_mut()

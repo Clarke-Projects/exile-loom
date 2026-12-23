@@ -990,30 +990,26 @@ pub fn workspace(
     if let Some(note) = gear.ownership_note() {
         report.notes.push(note.into());
     }
-    for node in tree.nodes.iter().filter(|n| active.contains(&n.id)) {
-        let raw: Value = serde_json::from_str(&node.raw)?;
-        for l in raw["stats"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter_map(Value::as_str)
-        {
-            conditions::passive(
-                &mut report.global,
-                &format!("{} · #{}", node.name, node.id),
-                &crate::game_text::clean_game_text(l),
-            );
-        }
-    }
-    for effect in crate::saved_calculation::radius_passive_inputs(
+    let projection = crate::saved_calculation::effective_passives(
         w,
         release,
+        &tree,
         weapon_graph.as_ref(),
         &active,
         None,
-    )? {
-        for line in effect.source.stats {
-            conditions::passive(&mut report.global, &effect.source.name, &line);
+    )?;
+    for node in &projection.nodes {
+        for line in &node.stats {
+            conditions::passive(
+                &mut report.global,
+                &format!("{} · #{}", node.name, node.id),
+                line,
+            );
+        }
+    }
+    for effect in &projection.jewels {
+        for line in &effect.source.stats {
+            conditions::passive(&mut report.global, &effect.source.name, line);
         }
     }
     let diagnostics = w.loadout.validate(&c)?;
