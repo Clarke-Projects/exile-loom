@@ -322,10 +322,14 @@ fn stats_grid(rows: &[gtk::Box], breakpoint: i32) -> gtk::Box {
     let grid = vertical(8);
     grid.set_margin_start(3);
     grid.set_margin_end(3);
-    for pair in rows.as_chunks::<2>().0 {
+    let (pairs, remainder) = rows.as_chunks::<2>();
+    for pair in pairs {
         grid.append(&crate::overview_layout::Layout::stat_pair(
             &pair[0], &pair[1], breakpoint,
         ));
+    }
+    for tile in remainder {
+        grid.append(tile);
     }
     grid
 }
@@ -351,7 +355,7 @@ pub(super) fn stats_core(
     b
 }
 pub(super) fn stats_resources(
-    resources: [gtk::Box; 6],
+    resources: [gtk::Box; 7],
     recovery: [gtk::Box; 6],
     spirit: [gtk::Box; 2],
     details: &gtk::Box,
@@ -470,7 +474,7 @@ fn verified_resources(
             return stat_tile(title, "—", None, "");
         };
         let value = if is_armour { d.armour } else { d.evasion };
-        let sources = d
+        let mut sources = d
             .sources
             .iter()
             .filter(|r| {
@@ -482,6 +486,14 @@ fn verified_resources(
             })
             .map(|r| format!("{} · {}", r.source, r.modifier))
             .collect::<Vec<_>>();
+        sources.extend(d.notes.iter().cloned());
+        if value == [0, 0] {
+            sources.push(if d.partial {
+                "Zero in the verified subtotal; incomplete effects are not zero.".into()
+            } else {
+                "Verified zero from the selected planned input, not a missing value.".into()
+            });
+        }
         sourced_stat(title, &pair(value), None, "", &sources)
     };
     let body = [
@@ -503,6 +515,9 @@ fn verified_resources(
         resource("Spirit", int(resources.spirit_total), &["spirit"][..]),
         defence(true),
         defence(false),
+        sourced_stat("Runic Ward", "—", None, "", &[
+            "No verified character Ward total for the planned equipment. Recorded item headers and base ratings are not a calculated maximum.".into()
+        ]),
     ];
     let [life_recoup, recoup_speed] = life_recoup_view::tiles(recoup);
     let recovery = [
@@ -763,7 +778,19 @@ fn character_sheet_evidence(
         (
             "Armour",
             "armour",
-            defences.map(|r| pair(r.armour)).unwrap_or_else(missing),
+            defences
+                .map(|r| {
+                    if r.armour == [0, 0] {
+                        if r.partial {
+                            "0 · known subtotal".into()
+                        } else {
+                            "0 · calculated".into()
+                        }
+                    } else {
+                        pair(r.armour)
+                    }
+                })
+                .unwrap_or_else(missing),
             false,
         ),
         (
@@ -772,7 +799,7 @@ fn character_sheet_evidence(
             defences.map(|r| pair(r.evasion)).unwrap_or_else(missing),
             false,
         ),
-        ("Ward", "ward", missing(), false),
+        ("Runic Ward", "ward", "Not yet calculated".into(), false),
         (
             "Total Spirit",
             "spirit",
@@ -795,6 +822,7 @@ fn character_sheet_evidence(
     body.append(&note_line(&format!(
         "Archived in-game capture, level {level} versus current planned inputs. Different gear and levels: this is not a calculator discrepancy test."
     )));
+    body.append(&note_line("Runic Ward on the right is a recorded character value; no verified planned Ward total is available. Calculated zero Armour is distinct from an unknown value."));
     if let Some(source) = sheet["captured"].as_str() {
         body.append(&note_line(source));
     }
@@ -806,7 +834,11 @@ fn character_sheet_evidence(
         .into_iter()
         .enumerate()
     {
-        grid.attach(&styled(title, "kicker"), column as i32, 0, 1, 1);
+        let header = styled(title, "kicker");
+        header.set_xalign(0.);
+        header.set_hexpand(true);
+        header.set_wrap(true);
+        grid.attach(&header, column as i32, 0, 1, 1);
     }
     for (i, (name, key, model, resistance)) in rows.into_iter().enumerate() {
         let row = (i + 1) as i32;
@@ -1195,6 +1227,56 @@ fn dashboard_card(kicker: &str, title: &str, detail: &str) -> gtk::Box {
     c
 }
 
+/// Show saved top-level skill identities, not inferred active or triggered
+/// actions. Use the same catalog tags and wrapping layout for every build.
+pub(super) fn overview_skill_pills<'a>(
+    release: &Path,
+    ids: impl IntoIterator<Item = &'a str>,
+) -> gtk::Box {
+    let c = builds::drafts::Catalog::new(release);
+    let mut seen = std::collections::BTreeSet::new();
+    let panel = vertical(4);
+    panel.set_widget_name("overview-skill-pills");
+    let pills = gtk::FlowBox::builder()
+        .selection_mode(gtk::SelectionMode::None)
+        .column_spacing(4)
+        .row_spacing(4)
+        .max_children_per_line(4)
+        .build();
+    pills.set_halign(gtk::Align::Start);
+    for id in ids {
+        if !seen.insert(id) {
+            continue;
+        }
+        let Some(name) = c.gem_label(id, false) else {
+            continue;
+        };
+        let cold = c
+            .skill_detail(id)
+            .and_then(|d| {
+                d["tags"]
+                    .as_array()
+                    .map(|tags| tags.iter().any(|tag| tag == "cold"))
+            })
+            .unwrap_or(false);
+        let tag = styled(
+            &name,
+            if cold {
+                "skill-pill-cold"
+            } else {
+                "skill-pill"
+            },
+        );
+        tag.set_tooltip_text(Some(&name));
+        pills.insert(&tag, -1);
+    }
+    if pills.first_child().is_some() {
+        panel.append(&styled("SAVED SKILL GROUPS", "kicker"));
+        panel.append(&pills);
+    }
+    panel
+}
+
 fn has_gem(data: &Value, name: &str) -> bool {
     data["gems"]
         .as_array()
@@ -1570,33 +1652,15 @@ pub fn overview_campaign(
         sub.push_str(&format!(" · {}", text(data, "ascendancy")));
     }
     copy.append(&note_line(&sub));
-    let pills = gtk::FlowBox::builder()
-        .selection_mode(gtk::SelectionMode::None)
-        .column_spacing(4)
-        .row_spacing(4)
-        .max_children_per_line(4)
-        .build();
-    pills.set_halign(gtk::Align::Start);
-    for name in [
-        "Entangle",
-        "Thrashing Vines",
-        "Thunderstorm",
-        "Heart of Ice",
-    ] {
-        if has_gem(data, name) {
-            pills.insert(
-                &styled(
-                    name,
-                    if matches!(name, "Thunderstorm" | "Heart of Ice") {
-                        "skill-pill-cold"
-                    } else {
-                        "skill-pill"
-                    },
-                ),
-                -1,
-            );
-        }
-    }
+    let release = overview_release();
+    let pills = overview_skill_pills(
+        &release,
+        data["gems"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|row| row["id"].as_str()),
+    );
     if pills.first_child().is_some() {
         copy.append(&pills);
     }

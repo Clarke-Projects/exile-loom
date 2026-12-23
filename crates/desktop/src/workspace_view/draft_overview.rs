@@ -157,6 +157,13 @@ pub(super) fn known_sheet(build: &Build, ctrl: &Controller) -> gtk::Box {
                     .map(|row| format!("{}: {}", row.source, row.modifier))
                     .collect::<Vec<_>>();
                 lines.extend(report.notes.iter().cloned());
+                if [low, high] == [0, 0] {
+                    lines.push(if report.partial {
+                        "Zero in the verified subtotal; incomplete effects are not zero.".into()
+                    } else {
+                        "Verified zero from selected planned input, not a missing value.".into()
+                    });
+                }
                 stat(name, &value, "", lines, "")
             }
             Err(reason) => stat(
@@ -223,6 +230,16 @@ pub(super) fn known_sheet(build: &Build, ctrl: &Controller) -> gtk::Box {
         spirit,
         rating("Armour", true),
         rating("Evasion Rating", false),
+        stat(
+            "Runic Ward",
+            "—",
+            "",
+            vec![format!(
+                "No verified character Ward total. Known selected item base subtotal: {}.",
+                base(3)
+            )],
+            "",
+        ),
     ];
     let placeholder = |name, key| stat(name, "—", "", Vec::new(), key);
     let recoup =
@@ -493,6 +510,8 @@ pub fn overview(
     copy.append(&styled("EXILE LOOM  /  BUILD OVERVIEW", "kicker"));
     copy.append(&heading(&build.name));
     copy.append(&note(&identity(build)));
+    let pill_host = vertical(0);
+    copy.append(&pill_host);
     hero.append(&copy);
     out.append(&hero);
 
@@ -654,6 +673,7 @@ pub fn overview(
             set_i,
             set_ii,
             search_cell,
+            pills,
         ) = (
             board_cell.downgrade(),
             sheet.downgrade(),
@@ -664,6 +684,7 @@ pub fn overview(
             set_i.downgrade(),
             set_ii.downgrade(),
             search_parts.downgrade(),
+            pill_host.downgrade(),
         );
         let (b, c) = (build.clone(), ctrl.clone());
         let (edit_slot, selected) = (edit_slot.clone(), selected.clone());
@@ -691,6 +712,15 @@ pub fn overview(
                 return;
             };
             let w = c.snapshot();
+            if let Some(pills) = pills.upgrade() {
+                replace(
+                    &pills,
+                    &crate::build_view::overview_skill_pills(
+                        c.release(),
+                        w.loadout.groups().iter().map(|group| group.gem()),
+                    ),
+                );
+            }
             level.set_text(&w.level.map_or_else(
                 || "Level not recorded.".into(),
                 |n| format!("Saved character level: {n}"),
@@ -1305,6 +1335,7 @@ mod stats_layout_tests {
             "Spirit",
             "Armour",
             "Evasion Rating",
+            "Runic Ward",
             "RECOVERY RATES",
             "Mana regen",
             "ES recharge",
@@ -1343,6 +1374,8 @@ mod stats_layout_tests {
         assert_eq!(value(&custom, "Dexterity"), "11");
         assert_eq!(value(&reference, "Intelligence"), "195");
         assert_eq!(value(&custom, "Armour"), "0");
+        assert_eq!(value(&custom, "Runic Ward"), "—");
+        assert_eq!(value(&reference, "Runic Ward"), "—");
         assert_eq!(value(&custom, "Evasion Rating"), "7");
         assert_eq!(value(&custom, "Maximum Mana"), "—");
         assert_eq!(value(&custom, "Mana regen"), "—");
