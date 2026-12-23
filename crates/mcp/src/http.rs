@@ -192,7 +192,7 @@ fn handle(s: &mut TcpStream, hosts: &[String], server: &mut Server) -> io::Resul
         }
         body
     };
-    let result = match serde_json::from_slice::<Value>(&body) {
+    let result = match builds::strict_json::parse(&body) {
         Ok(v) => {
             if v.get("method").is_none()
                 && v["jsonrpc"] == "2.0"

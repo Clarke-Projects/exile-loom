@@ -2,6 +2,7 @@
 //! hold a blank model or a copy of the pinned source; they don't change legacy files.
 pub mod actual_read;
 pub mod reference_equipment;
+pub mod strict_json;
 use rusqlite::{Connection, OptionalExtension, params};
 mod deletion;
 pub use deletion::DeletedBuild;
@@ -1082,7 +1083,7 @@ impl Store {
         if bytes.len() > MAX_BACKUP {
             return Err("Build backup exceeds the 2 MB limit.".into());
         }
-        let doc: Value = serde_json::from_slice(bytes)?;
+        let doc = strict_json::parse(bytes)?;
         if doc["kind"] != BACKUP_KIND || !matches!(doc["schema"].as_u64(), Some(1..=7)) {
             return Err("Not a supported native planner backup. Use Import .build reference for a GGG guide.".into());
         }
@@ -2399,6 +2400,18 @@ mod tests {
         assert_eq!(copy.payload, lower.payload);
         assert!(db.undo_roll(&copy).is_err());
         assert_eq!(db.undo_roll(&lower).unwrap().payload, base.payload);
+    }
+    #[test]
+    fn native_backup_rejects_duplicate_fields_before_creating_build() {
+        let db = Store::memory().unwrap();
+        let exported = db.export_backup(0).unwrap();
+        let text = std::str::from_utf8(&exported).unwrap();
+        let duplicate = text.replacen('{', "{\"kind\":\"forged\",", 1);
+        assert!(db.import_backup(duplicate.as_bytes()).is_err());
+        let nested = text.replacen("\"profile\": {", "\"profile\": {\"name\":\"forged\",", 1);
+        assert_ne!(nested, text);
+        assert!(db.import_backup(nested.as_bytes()).is_err());
+        assert_eq!(db.list().unwrap().len(), 1);
     }
     #[test]
     fn backup_roundtrip_isolated_and_fails_closed() {

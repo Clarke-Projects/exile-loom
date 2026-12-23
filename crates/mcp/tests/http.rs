@@ -57,6 +57,16 @@ impl Drop for Endpoint {
 }
 
 #[test]
+fn duplicate_json_rpc_fields_are_refused_over_http() {
+    let ep = Endpoint::launch();
+    let ambiguous = r#"{"jsonrpc":"2.0","id":1,"method":"not-initialize","method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"ambiguous","version":"1"}}}"#;
+    let (status, response) = ep.request("POST", "", ambiguous);
+    assert_eq!(status, 200);
+    assert_eq!(response.unwrap()["error"]["code"], -32700);
+    let valid = r#"{"jsonrpc":"2.0","id":2,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"valid","version":"1"}}}"#;
+    assert!(ep.request("POST", "", valid).1.unwrap()["result"].is_object());
+}
+#[test]
 fn native_http_initialize_list_call_lifecycle_and_origin() {
     let mut ep = Endpoint::launch();
     let init = json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"native-http-test","version":"1"}}});

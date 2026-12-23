@@ -62,8 +62,8 @@ impl Upload {
             let mut candidate = String::with_capacity(prefix.len() + chunk.len());
             candidate.push_str(prefix);
             candidate.push_str(chunk);
-            let v: Value =
-                serde_json::from_str(&candidate).map_err(|_| "Backup is not valid JSON.")?;
+            let v: Value = builds::strict_json::parse(candidate.as_bytes())
+                .map_err(|_| "Backup is not valid unambiguous JSON.")?;
             if !v.is_object() {
                 return Err("Expected native backup object.".into());
             }
@@ -89,8 +89,8 @@ impl Upload {
                     {
                         return Err("Invalid or incomplete staged backup upload.".into());
                     }
-                    let content: Value =
-                        serde_json::from_str(&self.buffer).map_err(|_| "Invalid staged JSON.")?;
+                    let content: Value = builds::strict_json::parse(self.buffer.as_bytes())
+                        .map_err(|_| "Invalid staged JSON.")?;
                     *op = json!({"op":"import_native_backup","backup":content});
                 }
             }

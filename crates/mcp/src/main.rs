@@ -1048,7 +1048,7 @@ fn run(mut input: impl BufRead, mut output: impl Write, mut server: Server) -> i
         if end.is_none() {
             continue;
         }
-        let reply = match serde_json::from_slice::<Value>(&frame) {
+        let reply = match builds::strict_json::parse(&frame) {
             Ok(m) => server.receive(m),
             Err(_) => Some(err(Value::Null, -32700, "Parse error.")),
         };

@@ -71,6 +71,7 @@ dependencies = [
  "loadout",
  "passives",
  "rusqlite",
+ "serde_core",
  "serde_json",
  "sha2",
  "sockets",
