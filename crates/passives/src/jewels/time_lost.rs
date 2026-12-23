@@ -32,6 +32,22 @@ const fn rule(
     }
 }
 
+// The affix exclusion group and weighted pool family are distinct identities.
+const fn rule_with_pool(
+    id: &'static str,
+    side: Side,
+    group: &'static str,
+    pool_family: &'static str,
+    min: u16,
+    max: u16,
+    stat: &'static str,
+) -> Affix {
+    Affix {
+        pool_family,
+        ..rule(id, side, group, min, max, stat)
+    }
+}
+
 const AFFIXES: [Affix; 6] = [
     rule(
         "JewelRadiusPhysicalDamage",
@@ -57,10 +73,11 @@ const AFFIXES: [Affix; 6] = [
         2,
         "minion_damage_+%",
     ),
-    rule(
+    rule_with_pool(
         "JewelRadiusEnergyShield",
         Side::Prefix,
         "EnergyShieldPercent",
+        "GlobalEnergyShieldPercent",
         2,
         3,
         "maximum_energy_shield_+%",
@@ -111,9 +128,10 @@ const fn extra(
 }
 const EXTRA: &[Extra] = &[
     extra(
-        rule(
+        rule_with_pool(
             "JewelRadiusArmour",
             Side::Prefix,
+            "IncreasedPhysicalDamageReductionRatingPercent",
             "GlobalPhysicalDamageReductionRatingPercent",
             2,
             3,
@@ -125,9 +143,10 @@ const EXTRA: &[Extra] = &[
         "{n}% increased Armour",
     ),
     extra(
-        rule(
+        rule_with_pool(
             "JewelRadiusEvasion",
             Side::Prefix,
+            "EvasionRatingPercent",
             "GlobalEvasionRatingPercent",
             2,
             3,
@@ -223,9 +242,10 @@ const EXTRA: &[Extra] = &[
         "{n}% increased Chaos Damage",
     ),
     extra(
-        rule(
+        rule_with_pool(
             "JewelRadiusSpellDamage",
             Side::Prefix,
+            "WeaponCasterDamagePrefix",
             "WeaponSpellDamage",
             1,
             2,
@@ -251,9 +271,10 @@ const EXTRA: &[Extra] = &[
         "{n}% increased Melee Damage",
     ),
     extra(
-        rule(
+        rule_with_pool(
             "JewelRadiusPlantDamage",
             Side::Prefix,
+            "DamageForm",
             "PlantDamageForJewel",
             1,
             2,
@@ -279,9 +300,10 @@ const EXTRA: &[Extra] = &[
         "{n}% increased Critical Damage Bonus",
     ),
     extra(
-        rule(
+        rule_with_pool(
             "JewelRadiusLifeRecoup",
             Side::Suffix,
+            "DamageTakenGainedAsLife",
             "LifeRecoupForJewel",
             1,
             1,
@@ -307,9 +329,10 @@ const EXTRA: &[Extra] = &[
         "Minions have {n}% increased maximum Life",
     ),
     extra(
-        rule(
+        rule_with_pool(
             "JewelRadiusMinionResistances",
             Side::Suffix,
+            "MinionElementalResistances",
             "MinionElementalResistance",
             1,
             2,
@@ -405,10 +428,11 @@ const EXTRA: &[Extra] = &[
         "{n}% increased Impale Magnitude",
     ),
     extra(
-        rule(
+        rule_with_pool(
             "JewelRadiusBleedingEffect",
             Side::Prefix,
             "BleedingDamage",
+            "BleedDotMultiplier",
             4,
             6,
             "base_bleeding_effect_+%",
@@ -433,10 +457,11 @@ const EXTRA: &[Extra] = &[
         "{n}% increased Ignite Magnitude",
     ),
     extra(
-        rule(
+        rule_with_pool(
             "JewelRadiusCurseEffect",
             Side::Prefix,
             "CurseEffectiveness",
+            "CurseEffectivenessForJewel",
             1,
             1,
             "curse_effect_+%",
@@ -573,10 +598,11 @@ const EXTRA: &[Extra] = &[
         "{n}% increased Duration of Ignite, Shock and Chill on Enemies",
     ),
     extra(
-        rule(
+        rule_with_pool(
             "JewelRadiusFasterAilments",
             Side::Suffix,
             "FasterAilmentDamage",
+            "FasterAilmentDamageForJewel",
             2,
             3,
             "damaging_ailments_deal_damage_+%_faster",
@@ -643,10 +669,11 @@ const EXTRA: &[Extra] = &[
         "Minions have {n}% increased Attack and Cast Speed",
     ),
     extra(
-        rule(
+        rule_with_pool(
             "JewelRadiusMinionCriticalChance",
             Side::Suffix,
             "MinionCriticalStrikeChance",
+            "MinionCriticalStrikeChanceIncrease",
             6,
             9,
             "minion_critical_strike_chance_+%",
@@ -769,10 +796,11 @@ const EXTRA: &[Extra] = &[
         "{n}% increased Withered Magnitude",
     ),
     extra(
-        rule(
+        rule_with_pool(
             "JewelRadiusMarkEffect",
             Side::Prefix,
             "CurseEffectiveness",
+            "MarkEffect",
             2,
             3,
             "mark_effect_+%",
