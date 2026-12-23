@@ -337,6 +337,58 @@ fn filter_tools_round_trip_over_the_wire() {
 }
 
 #[test]
+fn simulate_filter_typed_preview_fields_over_stdio() {
+    let db = Wire::temp_db("filter-simulate");
+    let store = builds::Store::open(&db).unwrap();
+    let mut w = Wire::launch(&["--builds-db", db.to_str().unwrap()]);
+    w.session("filter-simulate");
+    let h = builds::managed_filter::HANDLE;
+    // The granted filter uses the typed preview fields end to end.
+    let source = "Show\n    AreaLevel >= 65\n    GemLevel >= 20\n    IsVaalUnique True\n";
+    builds::managed_filter::grant_copy(&store, source).unwrap();
+    let read = w.call(2, "get_filter", json!({"target": h}));
+    let pin = read["result"]["structuredContent"]["expected"].clone();
+    // Supplied fields decide: a matched Show.
+    let hit = w.call(
+        3,
+        "simulate_filter",
+        json!({"target": h, "expected": pin.clone(),
+            "item": {"name": "Bone Wand", "area_level": 70, "gem_level": 25,
+                "is_vaal_unique": true}}),
+    );
+    assert_eq!(
+        hit["result"]["structuredContent"]["decision"]["status"], "matched",
+        "{hit}"
+    );
+    assert_eq!(
+        hit["result"]["structuredContent"]["decision"]["action"], "Show",
+        "{hit}"
+    );
+    // A missing supplied field stays indeterminate, never false.
+    let partial = w.call(
+        4,
+        "simulate_filter",
+        json!({"target": h, "expected": pin.clone(),
+            "item": {"name": "Bone Wand", "area_level": 70, "gem_level": 25}}),
+    );
+    assert_eq!(
+        partial["result"]["structuredContent"]["decision"]["status"],
+        "indeterminate",
+        "{partial}"
+    );
+    // An unmodeled item field is rejected by the strict decoder.
+    let unknown = w.call(
+        5,
+        "simulate_filter",
+        json!({"target": h, "expected": pin,
+            "item": {"name": "Bone Wand", "invented_field": 1}}),
+    );
+    assert_eq!(unknown["result"]["isError"], true, "{unknown}");
+    drop(w);
+    std::fs::remove_dir_all(db.parent().unwrap()).unwrap();
+}
+
+#[test]
 fn filter_grant_reads_revision_line_edits_styles_and_large_upload() {
     let db = Wire::temp_db("filter-parity");
     let store = builds::Store::open(&db).unwrap();
