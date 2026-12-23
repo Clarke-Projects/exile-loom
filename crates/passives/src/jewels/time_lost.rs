@@ -682,3 +682,49 @@ pub(super) fn verify(release: &Path, jewel: &Jewel) -> Result<(), Error> {
     }
     Ok(())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::jewels::Rarity;
+    #[test]
+    fn exact_current_radius_affixes_have_pinned_pool_and_node_kind() {
+        let release = catalog::default_release();
+        for row in EXTRA {
+            for (i, family) in radius::FAMILIES.iter().take(4).enumerate() {
+                let allowed = row.mask & (1 << i) != 0;
+                let candidate = Jewel::new(
+                    family.id,
+                    Rarity::Magic,
+                    vec![Roll {
+                        id: row.affix.id.into(),
+                        roll: row.affix.min,
+                    }],
+                );
+                assert_eq!(candidate.is_ok(), allowed, "{} {}", family.id, row.affix.id);
+                if let Ok(jewel) = candidate {
+                    verify(&release, &jewel)
+                        .unwrap_or_else(|e| panic!("{} {}: {e}", family.id, row.affix.id));
+                }
+            }
+            for kind in [
+                NodeKind::Small,
+                NodeKind::Notable,
+                NodeKind::Attribute,
+                NodeKind::Keystone,
+                NodeKind::Socket,
+            ] {
+                let roll = Roll {
+                    id: row.affix.id.into(),
+                    roll: row.affix.max,
+                };
+                assert_eq!(
+                    line(&roll, kind).is_some(),
+                    kind == row.kind,
+                    "{} {kind:?}",
+                    row.affix.id
+                );
+            }
+        }
+    }
+}

@@ -877,6 +877,79 @@ mod tests {
     }
 
     #[test]
+    fn time_lost_condition_mods_apply_only_to_their_exact_active_node_kind() {
+        use calc::conditions::{Condition, Metric};
+        let release = catalog::default_release();
+        let tree = catalog::tree_for(&release, "Witch", None).unwrap();
+        let graph = WeaponGraph::new(&tree, "Witch").unwrap();
+        let mut w = Workspace::default();
+        let route = RouteState::default();
+        w.weapon_scope = Some(serde_json::json!({
+            "schema":1,"class":"Witch","sharedPool":15,"perSetCap":1,
+            "shared":["44871","56216","9485","60685","1826","39037","57710","40783","15358","10320","14548","3443","55180","28544"],
+            "set1":["63545"],"set2":["41905"],
+        }));
+        let record = serde_json::json!({"schema":1,"catalog":catalog::DATASET,
+        "socketed":{"28544":{"id":"Metadata/Items/Jewels/JewelRadiusDiamond","rarity":"Rare","mods":[
+          {"id":"JewelRadiusImpaleSurpassingExtract","roll":4},
+          {"id":"JewelRadiusImpaleMagnitude","roll":3},
+          {"id":"JewelRadiusFreezeAmount","roll":9},
+          {"id":"JewelRadiusPoisonDamage","roll":6}
+        ]}}});
+        for (set, small, notable) in [(1, 5, 1), (2, 4, 2)] {
+            w.weapon_view = set;
+            w.jewels = None;
+            let before =
+                crate::condition_report::workspace(&w, &release, "Witch", "", None).unwrap();
+            w.jewels = Some(record.clone());
+            let active = active_passives(&w, &route, Some(&graph)).unwrap();
+            let effects = radius_passive_inputs(&w, &release, Some(&graph), &active, None).unwrap();
+            assert!(effects.iter().all(|effect| effect.node != "28544"));
+            let count = |needle: &str| {
+                effects
+                    .iter()
+                    .flat_map(|x| &x.source.stats)
+                    .filter(|s| s.as_str() == needle)
+                    .count()
+            };
+            assert_eq!(
+                count("4% Surpassing chance to extract an additional Impale"),
+                notable
+            );
+            assert_eq!(count("3% increased Impale Magnitude"), small);
+            assert_eq!(count("9% increased Freeze Buildup"), notable);
+            assert_eq!(
+                count("6% increased Magnitude of Poison you inflict"),
+                notable
+            );
+            let after =
+                crate::condition_report::workspace(&w, &release, "Witch", "", None).unwrap();
+            let effect = |r: &crate::condition_report::Report, c, m| {
+                r.global
+                    .player
+                    .modifier(c, m)
+                    .map_or((0., 0.), |a| (a.added, a.increased))
+            };
+            for (cond, metric, is_added, expected) in [
+                (
+                    Condition::Impale,
+                    Metric::ImpaleSurpassingExtractionChance,
+                    true,
+                    4 * notable,
+                ),
+                (Condition::Impale, Metric::Magnitude, false, 3 * small),
+                (Condition::Freeze, Metric::Buildup, false, 9 * notable),
+                (Condition::Poison, Metric::Magnitude, false, 6 * notable),
+            ] {
+                let b = effect(&before, cond, metric);
+                let a = effect(&after, cond, metric);
+                let actual = if is_added { a.0 - b.0 } else { a.1 - b.1 };
+                assert_eq!(actual, expected as f64, "{cond:?} {metric:?}");
+            }
+        }
+    }
+
+    #[test]
     fn exact_time_lost_jewel_uses_active_weapon_nodes_without_consuming_another_point() {
         let release = catalog::default_release();
         let tree = catalog::tree_for(&release, "Witch", None).unwrap();

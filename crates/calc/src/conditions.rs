@@ -1396,3 +1396,50 @@ mod reference_tests {
         );
     }
 }
+
+#[cfg(test)]
+#[test]
+fn exact_damaging_ailment_duration_and_faster_radius_text_is_shared() {
+    let mut effects = ActorEffects::default();
+    passive(
+        &mut effects,
+        "Verified radius jewel",
+        "5% increased Duration of Damaging Ailments on Enemies",
+    );
+    passive(
+        &mut effects,
+        "Verified radius jewel",
+        "Damaging Ailments deal damage 3% faster",
+    );
+    for c in [Condition::Poison, Condition::Bleeding, Condition::Ignite] {
+        assert_eq!(
+            effects
+                .player
+                .modifier(c, Metric::Duration)
+                .unwrap()
+                .increased,
+            5.
+        );
+        assert_eq!(
+            effects
+                .player
+                .modifier(c, Metric::FasterDamage)
+                .unwrap()
+                .increased,
+            3.
+        );
+        assert!(effects.minion.modifier(c, Metric::FasterDamage).is_none());
+    }
+    assert!(
+        effects
+            .player
+            .modifier(Condition::Freeze, Metric::Duration)
+            .is_none()
+    );
+    assert!(
+        effects
+            .player
+            .modifier(Condition::Shock, Metric::FasterDamage)
+            .is_none()
+    );
+}
