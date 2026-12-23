@@ -1102,10 +1102,35 @@ mod tests {
             .collect();
         assert_eq!(
             all.len(),
-            155,
-            "154 additive rolls + Medium geometry; three special modifiers held"
+            158,
+            "154 additive rolls plus two geometry modifiers and two scaling modifiers"
         );
+        for id in [
+            "JewelRadiusLargeSize",
+            "JewelRadiusSmallNodeEffect",
+            "JewelRadiusNotableEffectNew",
+        ] {
+            assert!(all.contains(id));
+        }
         let base = radius::FAMILIES[3].id;
+        assert!(
+            Jewel::new(
+                base,
+                Rarity::Rare,
+                vec![
+                    Roll {
+                        id: "JewelRadiusLargeSize".into(),
+                        roll: 300
+                    },
+                    Roll {
+                        id: "JewelRadiusMediumSize".into(),
+                        roll: 150
+                    },
+                ]
+            )
+            .is_err(),
+            "two radius size modifiers cannot coexist"
+        );
         let key = "JewelRadiusSlowEffectOnSelf";
         let item =
             Jewel::from_json(&json!({"id":base,"rarity":"Magic","mods":[{"id":key,"roll":-5}]}))
