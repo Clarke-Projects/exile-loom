@@ -877,6 +877,88 @@ mod tests {
     }
 
     #[test]
+    fn expanded_ordinary_jewel_mods_use_existing_damage_and_condition_engine() {
+        use calc::{
+            conditions::{Condition, Metric},
+            skill_modifiers::DamageType,
+        };
+        let release = catalog::default_release();
+        let tree = catalog::tree_for(&release, "Witch", None).unwrap();
+        let graph = WeaponGraph::new(&tree, "Witch").unwrap();
+        let route = RouteState::default();
+        let mut w = Workspace::default();
+        w.weapon_scope = Some(
+            serde_json::json!({"schema":1,"class":"Witch","sharedPool":15,"perSetCap":1,
+            "shared":["44871","56216","9485","60685","1826","39037","57710","40783","15358","10320","14548","3443","55180","28544"],
+            "set1":["63545"],"set2":["41905"]}),
+        );
+        let record = serde_json::json!({"schema":1,"catalog":catalog::DATASET,
+        "socketed":{"28544":{"id":"Metadata/Items/Jewels/JewelDiamond","rarity":"Rare","mods":[
+          {"id":"JewelPhysicalDamage","roll":12},{"id":"JewelPoisonDamage","roll":12},
+          {"id":"JewelAdditionalMaximumImpale","roll":2},{"id":"JewelPoisonDuration","roll":9}
+        ]}}});
+        for set in [1, 2] {
+            w.weapon_view = set;
+            w.jewels = None;
+            let active = active_passives(&w, &route, Some(&graph)).unwrap();
+            let hit = |w: &Workspace| {
+                crate::skills::workspace_hit_modifiers(
+                    w,
+                    &release,
+                    &tree,
+                    &active,
+                    Some(&graph),
+                    None,
+                )
+                .unwrap()
+            };
+            let before = hit(&w);
+            let effects =
+                crate::condition_report::workspace(&w, &release, "Witch", "", None).unwrap();
+            w.jewels = Some(record.clone());
+            let after = hit(&w);
+            let report =
+                crate::condition_report::workspace(&w, &release, "Witch", "", None).unwrap();
+            assert!(
+                (after.spell_multiplier(DamageType::Physical)
+                    - before.spell_multiplier(DamageType::Physical)
+                    - 0.12)
+                    .abs()
+                    < 1e-8
+            );
+            assert!(
+                (after.physical_attack_multiplier() - before.physical_attack_multiplier() - 0.12)
+                    .abs()
+                    < 1e-8
+            );
+            assert_eq!(
+                after.spell_multiplier(DamageType::Fire),
+                before.spell_multiplier(DamageType::Fire)
+            );
+            let modifier = |r: &crate::condition_report::Report, c, m| {
+                r.global
+                    .player
+                    .modifier(c, m)
+                    .map_or((0., 0.), |a| (a.added, a.increased))
+            };
+            let p = modifier(&report, Condition::Poison, Metric::Magnitude).1
+                - modifier(&effects, Condition::Poison, Metric::Magnitude).1;
+            let dur = modifier(&report, Condition::Poison, Metric::Duration).1
+                - modifier(&effects, Condition::Poison, Metric::Duration).1;
+            let impale = modifier(&report, Condition::Impale, Metric::MaxStacks).0
+                - modifier(&effects, Condition::Impale, Metric::MaxStacks).0;
+            assert_eq!((p, dur, impale), (12., 9., 2.));
+            assert!(
+                report
+                    .global
+                    .minion
+                    .modifier(Condition::Impale, Metric::MaxStacks)
+                    .is_none()
+            );
+        }
+    }
+
+    #[test]
     fn time_lost_condition_mods_apply_only_to_their_exact_active_node_kind() {
         use calc::conditions::{Condition, Metric};
         let release = catalog::default_release();

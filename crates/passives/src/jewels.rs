@@ -286,7 +286,7 @@ impl fmt::Display for Error {
 impl std::error::Error for Error {}
 
 /// Owns the graph and socket definitions from the same verified release as
-/// the six affix definitions. Open once (database/file verification is I/O).
+/// the supported affix definitions. Open once (database/file verification is I/O).
 pub struct JewelContext {
     graph: WeaponGraph,
     sockets: BTreeSet<String>,
