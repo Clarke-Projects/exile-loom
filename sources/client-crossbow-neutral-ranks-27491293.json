@@ -1,0 +1,49 @@
+{
+  "schema": 1,
+  "source": "local game client Steam app 2694490, installed build 27491293, verified pre-1.0.1",
+  "raw_table": "Data/Balance/GrantedEffectStatSetsPerLevel.datc64",
+  "raw_table_sha256": "78ed5d623ec682e0c8fe3c604762aa725812ba89a853b18852eaadc030b9a395",
+  "schema_sha256": "6f25e6da3117e96baa476754546331263607fbd37a42a84478ca1733282c32eb",
+  "proofs": [
+    {
+      "effect": "FragmentationRoundsPlayer",
+      "statset": "FragmentationRoundsPlayer",
+      "label": "Projectile",
+      "rank": 25,
+      "base_multiplier": 0,
+      "vector_bps_sha256": "ef78f29a5278c9477715806c086f22da099b5f3a81bdec0fe8f3e259a686f9e9"
+    },
+    {
+      "effect": "GlacialBoltPlayer",
+      "statset": "GlacialBoltPlayer",
+      "label": "Projectile",
+      "rank": 14,
+      "base_multiplier": 0,
+      "vector_bps_sha256": "9951cd1477852676ef2cd8525898986eb751200ef7ccf705116f50034a2dfd5a"
+    },
+    {
+      "effect": "RapidShotPlayer",
+      "statset": "RapidShotPlayer",
+      "label": "Projectile",
+      "rank": 21,
+      "base_multiplier": 0,
+      "vector_bps_sha256": "afc31f855d695cce759e20210fcc7df7a833683bb1921893ad9d0f5db529751e"
+    },
+    {
+      "effect": "SiegeCascadePlayer",
+      "statset": "SiegeCascadePlayer",
+      "label": "Impact",
+      "rank": 14,
+      "base_multiplier": 0,
+      "vector_bps_sha256": "9951cd1477852676ef2cd8525898986eb751200ef7ccf705116f50034a2dfd5a"
+    },
+    {
+      "effect": "StormblastBoltsPlayer",
+      "statset": "StormblastBoltsPlayer",
+      "label": "Impact",
+      "rank": 25,
+      "base_multiplier": 0,
+      "vector_bps_sha256": "ef78f29a5278c9477715806c086f22da099b5f3a81bdec0fe8f3e259a686f9e9"
+    }
+  ]
+}

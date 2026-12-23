@@ -386,6 +386,40 @@ def verified_dual_only_parts(effect, body, raw_action, parts):
     return verified
 
 
+def apply_verified_client_neutral_ranks(rows, raw_actions):
+    """Fill only independently attested exact omitted ranks, not default values."""
+    source = (ROOT / "sources/client-crossbow-neutral-ranks-27491293.json").read_bytes()
+    proof_sha = hashlib.sha256(source).hexdigest()
+    if proof_sha != "6cf313274f313064d1212f68b7783ad50cf16cf432730874671e25d7b89c767f":
+        raise ValueError("Pinned client rank proof checksum mismatch")
+    proof = json.loads(source)
+    if proof["schema"] != 1 or len(proof["proofs"]) != 5:
+        raise ValueError("Wrong pinned client rank proof schema or count")
+    for item in proof["proofs"]:
+        effect, statset, label, rank = (item[k] for k in ("effect", "statset", "label", "rank"))
+        matching = [r for r in rows.values() if r["effect_id"] == effect and "ammunition_load_effect_id" in r]
+        if len(matching) != 1 or item["base_multiplier"] != 0:
+            raise ValueError(f"Exact loaded-shot proof missing: {effect}")
+        parts = [p for p in matching[0]["parts"] if p["label"] == label]
+        sets = [p for p in raw_actions[effect]["stat_sets"] if p["id"] == statset and p.get("label") and p["label"][1] == label]
+        if len(parts) != 1 or len(sets) != 1:
+            raise ValueError(f"Exact statset proof missing: {effect}/{statset}")
+        part = parts[0]
+        record = sets[0]["per_level"].get(str(rank))
+        levels = part["levels_bps"]
+        if record is None or "damage_multiplier" in record or len(levels) != 40 or levels[rank - 1] is not None or levels.count(None) != 1:
+            raise ValueError(f"Expected one independently attested omitted rank: {effect}/{rank}")
+        # Raw client's signed additive basis-point multiplier is exactly 0;
+        # validate the entire reconstructed 40-rank vector against the raw
+        # table's independent digest, not adjacent-rank interpolation.
+        levels[rank - 1] = 10000 + item["base_multiplier"]
+        actual_sha = hashlib.sha256(json.dumps(levels, separators=(",", ":")).encode()).hexdigest()
+        if actual_sha != item["vector_bps_sha256"]:
+            raise ValueError(f"Client vector differs from pinned export: {effect}")
+        part["client_verified_ranks"] = [rank]
+    return proof_sha
+
+
 def export(catalog, archive, repoe_archive):
     actions, hashes = po_actions(archive)
     with tarfile.open(repoe_archive, "r:gz") as src:
@@ -465,9 +499,10 @@ def export(catalog, archive, repoe_archive):
                 )
             if loader is not None:
                 out[gem_id]["ammunition_load_effect_id"] = loader["id"]
+    proof_sha = apply_verified_client_neutral_ranks(out, raw_actions)
     return {
-        "schema": 1, "source": "PathOfBuilding-PoE2 v0.26.0 + pinned RePoE 1.0.0.4 skills",
-        "skills_sqlite_sha256": source_hash, "pob_sha256": hashes, "rows": out,
+        "schema": 1, "source": "PathOfBuilding-PoE2 v0.26.0 + pinned RePoE 1.0.0.4 skills + five exact local client rank proofs",
+        "skills_sqlite_sha256": source_hash, "pob_sha256": hashes, "client_rank_proof_sha256": proof_sha, "rows": out,
     }
 
 
