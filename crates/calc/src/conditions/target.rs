@@ -1,6 +1,8 @@
 //! Standard enemy effects, conditional on an actual application. These values
 //! are modifiers to the enemy, not extra hit damage or assumed uptime.
 //! Pinned PoB2 v0.26.0 Misc.lua; CalcSetup.lua; CalcPerform.lua.
+//! GGG 1.0.0 full-release notes supersede older default Exposure (30pp):
+//! https://pathofexile2.com/community/post/683/comment/1831
 use super::{Condition, Effects, Metric, application::Element};
 use serde::Serialize;
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -119,10 +121,12 @@ pub fn standard(e: &Effects) -> Vec<TargetEffect> {
     if !e.disabled.contains(&Condition::Exposure) {
         let mut elements = Vec::new();
         for a in &e.applications {
-            // Only explicit standard elemental applications, not unknown
-            // magnitudes from local weapons or generic presence exposure.
+            // Both exact chance-on-hit stat IDs and the elemental
+            // ailment-triggered support lines apply standard Exposure.
+            // Duration need not be known to show its default magnitude.
+            // Unspecified elements are never guessed.
             if a.condition == Condition::Exposure
-                && a.duration_seconds == Some(8.)
+                && a.chance_percent.is_some_and(|p| p > 0.)
                 && let Some(element @ (Element::Cold | Element::Fire | Element::Lightning)) =
                     a.element
                 && !elements.contains(&element)
@@ -135,7 +139,7 @@ pub fn standard(e: &Effects) -> Vec<TargetEffect> {
                     Condition::Exposure,
                     Some(element),
                     "resistance reduction (pp)",
-                    ((20. + extra) * mult(Condition::Exposure)).floor(),
+                    ((30. + extra) * mult(Condition::Exposure)).floor(),
                     "strongest source per element",
                 );
             }
@@ -147,6 +151,29 @@ pub fn standard(e: &Effects) -> Vec<TargetEffect> {
 mod tests {
     use super::*;
     use crate::conditions::{ActorEffects, passive, support};
+    #[test]
+    fn release_one_standard_exposure_has_thirty_point_base_even_without_duration() {
+        let mut a = ActorEffects::default();
+        crate::conditions::equipment(
+            &mut a,
+            &[
+                serde_json::json!({"name":"exact socket fixture","catalog_base_units":true,
+            "socket_stats":[["base_inflict_fire_exposure_on_hit_%_chance",25.]]}),
+            ],
+        );
+        let rows = standard(&a.player);
+        assert!(
+            rows.iter().any(|r| r.condition == Condition::Exposure
+                && r.element == Some(Element::Fire)
+                && r.amount == 30.),
+            "{rows:?}"
+        );
+        assert!(
+            !rows
+                .iter()
+                .any(|r| r.condition == Condition::Exposure && r.element != Some(Element::Fire))
+        );
+    }
     #[test]
     fn standard_effects_are_target_modifiers_and_exposure_flat_is_distinct() {
         let mut a = ActorEffects::default();
@@ -165,7 +192,7 @@ mod tests {
         assert!(
             standard(&a.player)
                 .iter()
-                .any(|r| r.condition == Condition::Exposure && r.amount == 32.)
+                .any(|r| r.condition == Condition::Exposure && r.amount == 45.)
         );
         assert!(
             standard(&a.player)

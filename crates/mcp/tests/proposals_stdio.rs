@@ -372,8 +372,7 @@ fn simulate_filter_typed_preview_fields_over_stdio() {
             "item": {"name": "Bone Wand", "area_level": 70, "gem_level": 25}}),
     );
     assert_eq!(
-        partial["result"]["structuredContent"]["decision"]["status"],
-        "indeterminate",
+        partial["result"]["structuredContent"]["decision"]["status"], "indeterminate",
         "{partial}"
     );
     // An unmodeled item field is rejected by the strict decoder.
@@ -1037,6 +1036,68 @@ fn native_free_hound_grant_is_visible_over_stdio_without_a_gem_slot() {
         0
     );
     assert_eq!(saved.loadout.groups()[0].supports(), &[support.to_owned()]);
+    drop(wire);
+    drop(store);
+    std::fs::remove_dir_all(db.parent().unwrap()).unwrap();
+}
+
+#[test]
+#[ignore = "requires pinned dataset"]
+fn native_release_one_target_debuffs_apply_to_exact_saved_hit() {
+    let release = catalog::default_release();
+    let db = Wire::temp_db("release-one-target");
+    let store = builds::Store::open(&db).unwrap();
+    let build = store
+        .create("Debuff fixture", "Witch", "Infernalist", false)
+        .unwrap();
+    let c = builds::drafts::Catalog::new(&release);
+    let mut w = builds::drafts::Workspace::default();
+    w.place_skill(0, "Metadata/Items/Gem/SkillGemEntangle", &c)
+        .unwrap();
+    w.set_planned_gem_level(0, Some(20), &c).unwrap();
+    store.save_workspace(build.id, 0, &w, &release).unwrap();
+    let before = store.export_backup(build.id).unwrap();
+    let mut wire = Wire::launch(&[
+        "--builds-db",
+        db.to_str().unwrap(),
+        "--with-saved-calculations",
+    ]);
+    wire.session("native-release-one-target");
+    for set in ["I", "II"] {
+        let meta = wire.call(
+            2,
+            "get_build_state",
+            json!({"build_id":build.id,"source":"planned","weapon_set":set,"section":"metadata"}),
+        );
+        let expected = meta["result"]["structuredContent"]["expected"].clone();
+        let mut args = json!({"build_id":build.id,"source":"planned","weapon_set":set,"section":"conditions","expected":expected,"condition_target":{"defences":{"armour":0,"cold":0,"fire":0,"lightning":0,"chaos":0}}});
+        let base = wire.call(3, "calculate_saved_build", args.clone());
+        let hit = &base["result"]["structuredContent"]["output"]["groups"]["rows"][0]["hits"][0]["condition_scenario"];
+        let chance = hit["crit_chance"].as_f64().unwrap();
+        let normal = hit["effective_normal_hit"][0].as_f64().unwrap();
+        args["condition_target"]["critical_weakness_stacks"] = json!(3);
+        args["condition_facts"] = json!(["enemy_fully_armour_broken"]);
+        let changed = wire.call(4, "calculate_saved_build", args.clone());
+        let hit = &changed["result"]["structuredContent"]["output"]["groups"]["rows"][0]["hits"][0]
+            ["condition_scenario"];
+        assert_eq!(
+            hit["critical_weakness_adjusted_chance"],
+            (chance + 3.).min(100.),
+            "{changed}"
+        );
+        assert_eq!(hit["effective_normal_hit"][0], normal * 1.25);
+        args["condition_facts"] = json!(["enemy_fully_armour_broken", "enemy_sundered_armour"]);
+        let r = wire.call(5, "calculate_saved_build", args.clone());
+        let hit = &r["result"]["structuredContent"]["output"]["groups"]["rows"][0]["hits"][0]["condition_scenario"];
+        assert_eq!(hit["effective_normal_hit"][0], normal * 1.5);
+        args["condition_target"]["critical_weakness_stacks"] = json!(11);
+        let invalid = wire.call(6, "calculate_saved_build", args);
+        assert!(
+            invalid["result"]["isError"] == true || invalid["error"].is_object(),
+            "{invalid}"
+        );
+    }
+    assert_eq!(store.export_backup(build.id).unwrap(), before);
     drop(wire);
     drop(store);
     std::fs::remove_dir_all(db.parent().unwrap()).unwrap();

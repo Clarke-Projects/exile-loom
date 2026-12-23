@@ -33,6 +33,8 @@ pub struct Target {
     pub player_recently_pinned_count: Option<u32>,
     /// A selected verified active Pin source from the current build report.
     pub breaking_pin_source: Option<u32>,
+    /// Explicit standard surviving Critical Weakness stacks on the target.
+    pub critical_weakness_stacks: Option<u32>,
 }
 impl Target {
     pub fn validate(self) -> Result<Self, &'static str> {
@@ -61,6 +63,9 @@ impl Target {
         if self.player_recently_pinned_count.is_some_and(|n| n > 1000) {
             return Err("Personally pinned enemy count must be between zero and 1000.");
         }
+        if self.critical_weakness_stacks.is_some_and(|n| n > 10) {
+            return Err("Critical Weakness stack count must be between zero and ten.");
+        }
         Ok(self)
     }
     fn threshold(self, c: Condition, common: Option<f64>) -> Option<f64> {
@@ -77,6 +82,7 @@ impl Target {
 fn defended(
     parts: &[TypedDamage],
     d: crate::target_hit::Defences,
+    physical_taken_multiplier: f64,
 ) -> Result<Vec<TypedDamage>, &'static str> {
     let before = crate::damage::total_typed(parts);
     let p = crate::target_hit::preview(parts, before, d)?;
@@ -84,7 +90,11 @@ fn defended(
         .into_iter()
         .map(|(kind, bounds)| TypedDamage {
             kind,
-            bounds,
+            bounds: if kind == DamageType::Physical {
+                bounds.map(|v| v * physical_taken_multiplier)
+            } else {
+                bounds
+            },
             share_bps: None,
         })
         .collect())
@@ -149,6 +159,27 @@ impl HitInput {
             return Err("Reference threshold must be positive and at most one billion.");
         }
         validate_facts(user)?;
+        // GGG 1.0.0: fully broken armour +25% increased Physical taken;
+        // Sundered adds another 25 percentage points, not another 1.25x.
+        // Defences already include armour/resistance effects, but do not
+        // include taken modifiers. Refuse contradictory armour input.
+        let physical_taken = if user.contains(&Fact::EnemyFullyArmourBroken) {
+            if target
+                .defences
+                .and_then(|d| d.armour)
+                .is_some_and(|a| a != 0)
+            {
+                return Err("Fully Broken Armour requires zero remaining effective Armour.");
+            }
+            if user.contains(&Fact::EnemySunderedArmour) {
+                1.5
+            } else {
+                1.25
+            }
+        } else {
+            1.
+        };
+
         if user.iter().any(|f| !Fact::USER.contains(f)) {
             return Err("Action and critical facts come from the verified action, not the target.");
         }
@@ -174,7 +205,9 @@ impl HitInput {
         let gain_unresolved = (gain.is_some() || crit_gain.is_some()) && gained.is_none();
         let normal_parts = gained.as_deref().unwrap_or(&self.parts);
         let nrefs = hit_references(&normal, normal_parts, self.minion, self.melee);
-        let defended_normal = target.defences.map(|d| defended(normal_parts, d));
+        let defended_normal = target
+            .defences
+            .map(|d| defended(normal_parts, d, physical_taken));
         let effective_normal = match &defended_normal {
             Some(Ok(parts)) => Some(parts.as_slice()),
             Some(Err(_)) => None,
@@ -217,8 +250,19 @@ impl HitInput {
                 bonus.is_finite().then_some(bonus)
             });
         let count_unresolved = per_pin.is_some() && pin_bonus.is_none();
-        let crit = self
-            .crit_chance
+        // GGG 1.0.0: each surviving Critical Weakness stack adds one
+        // percentage point to total chance, never to its base before modifiers.
+        // Unknown/zero chance cannot prove a hit is eligible to critically hit.
+        let adjusted_chance = target.critical_weakness_stacks.and_then(|count| {
+            self.crit_chance
+                .filter(|p| p.is_finite() && (0. ..=100.).contains(p) && (*p > 0. || count == 0))
+                .filter(|_| !hit_changes(&normal) && !hit_changes(&critical))
+                .map(|p| (p + f64::from(count)).min(100.))
+        });
+        let weakness_unresolved =
+            target.critical_weakness_stacks.is_some() && adjusted_chance.is_none();
+        let crit = adjusted_chance
+            .or(self.crit_chance)
             .zip(pin_bonus.or(self.crit_bonus))
             .filter(|(p, b)| {
                 p.is_finite()
@@ -226,6 +270,7 @@ impl HitInput {
                     && b.is_finite()
                     && *b >= 0.
                     && !count_unresolved
+                    && !weakness_unresolved
                     && !hit_changes(&normal)
                     && !hit_changes(&critical)
             });
@@ -244,7 +289,7 @@ impl HitInput {
         let defended_critical = target
             .defences
             .zip(crit_parts.as_ref())
-            .map(|(d, p)| defended(p, d));
+            .map(|(d, p)| defended(p, d, physical_taken));
         let effective_critical = match &defended_critical {
             Some(Ok(parts)) => Some(parts.as_slice()),
             Some(Err(_)) => None,
@@ -321,7 +366,7 @@ impl HitInput {
             armour_break = Some(json!({
                 "normal":normal_break,"critical":critical_break,
                 "active_breaking_pin_flat":flat,"mitigated":target.defences.is_some(),
-                "remaining_effective_armour":cap,
+                "remaining_effective_armour":cap,"standard_armour_break_base_duration_seconds":15,
                 "normal_reduction_to_zero":cap.zip(normal_break).map(|(a,r)|r.map(|v|v.min(a))),
                 "critical_reduction_to_zero":cap.zip(critical_break).map(|(a,r)|r.map(|v|v.min(a))),
                 "scope":"Sum of modeled hit-based break coefficients and selected active Pin's flat break per landed hit. Missing damage mitigation leaves the combined outcome unresolved; no poison ticks, below-zero break, immunity, duration, refresh or other attacks assumed."
@@ -542,13 +587,98 @@ impl HitInput {
             }
         }
         Ok(
-            json!({"scope":"Hypothetical reference from verified baseline damage; explicit effective target defences apply to poise/shock/chill and hit-based armour break only. Damaging ailments use pre-mitigation source damage and are unmitigated application references. Verified gain-as-extra damage and counted personal-Pin critical bonus are recomputed; other conditional hit changes remain unresolved. No monster defaults, proc uptime or automatic enemy debuffs.","target":target,"active_breaking_pin":pin,"conditional_gain_hit":gained.as_ref().map(|p| crate::damage::total_typed(p)),"personally_pinned_crit_bonus":pin_bonus,"personally_pinned_count_unresolved":count_unresolved,"effective_normal_hit":target.defences.and(effective_normal).map(crate::damage::total_typed),"effective_critical_hit":target.defences.and(effective_critical).map(crate::damage::total_typed),"mitigation_unavailable":defended_normal.as_ref().and_then(|v|v.as_ref().err()).or_else(||defended_critical.as_ref().and_then(|v|v.as_ref().err())),"armour_break_per_hit":armour_break,"facts":user,"action_facts":self.action_facts,"normal_modifiers":normal.json(),"critical_modifiers":critical.json(),"normal_hit_references":nrefs,"critical_hit_references":crefs,"poise_by_outcome":poise,"damaging_applications":damaging,"chance_references":chance_refs,"crit_chance":crit.map(|(p,_)|p),"conditional_hit_damage_requires_recalculation":count_unresolved||hit_changes(&normal)||hit_changes(&critical)}),
+            json!({"scope":"Hypothetical reference from verified baseline damage; explicit effective target defences apply to poise/shock/chill and hit-based armour break only. Damaging ailments use pre-mitigation source damage and are unmitigated application references. Verified gain-as-extra damage and counted personal-Pin critical bonus are recomputed; other conditional hit changes remain unresolved. No monster defaults, proc uptime or automatic enemy debuffs.","target":target,"critical_weakness_adjusted_chance":adjusted_chance,"critical_weakness_unresolved":weakness_unresolved,"standard_physical_taken_multiplier":physical_taken,"active_breaking_pin":pin,"conditional_gain_hit":gained.as_ref().map(|p| crate::damage::total_typed(p)),"personally_pinned_crit_bonus":pin_bonus,"personally_pinned_count_unresolved":count_unresolved,"effective_normal_hit":target.defences.and(effective_normal).map(crate::damage::total_typed),"effective_critical_hit":target.defences.and(effective_critical).map(crate::damage::total_typed),"mitigation_unavailable":defended_normal.as_ref().and_then(|v|v.as_ref().err()).or_else(||defended_critical.as_ref().and_then(|v|v.as_ref().err())),"armour_break_per_hit":armour_break,"facts":user,"action_facts":self.action_facts,"normal_modifiers":normal.json(),"critical_modifiers":critical.json(),"normal_hit_references":nrefs,"critical_hit_references":crefs,"poise_by_outcome":poise,"damaging_applications":damaging,"chance_references":chance_refs,"crit_chance":crit.map(|(p,_)|p),"conditional_hit_damage_requires_recalculation":weakness_unresolved||count_unresolved||hit_changes(&normal)||hit_changes(&critical)}),
         )
     }
 }
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn release_one_critical_weakness_and_broken_armour_are_explicit_target_inputs() {
+        let h = HitInput {
+            parts: vec![
+                TypedDamage {
+                    kind: DamageType::Physical,
+                    bounds: [100., 100.],
+                    share_bps: None,
+                },
+                TypedDamage {
+                    kind: DamageType::Cold,
+                    bounds: [100., 100.],
+                    share_bps: None,
+                },
+            ],
+            hit_basis: None,
+            effects: Effects::default(),
+            action_facts: vec![Fact::Spell],
+            minion: false,
+            melee: false,
+            crit_chance: Some(20.),
+            crit_bonus: Some(100.),
+            repeatable: None,
+        };
+        let base = Target {
+            defences: Some(crate::target_hit::Defences {
+                armour: Some(0),
+                cold: Some(50),
+                ..Default::default()
+            }),
+            critical_weakness_stacks: Some(3),
+            ..Default::default()
+        };
+        let ordinary = h.preview_target(&[], None, base).unwrap();
+        assert_eq!(ordinary["effective_normal_hit"], json!([150., 150.]));
+        assert_eq!(ordinary["crit_chance"], 23.);
+        let broken = h
+            .preview_target(&[Fact::EnemyFullyArmourBroken], None, base)
+            .unwrap();
+        assert_eq!(broken["effective_normal_hit"], json!([175., 175.]));
+        assert_eq!(broken["effective_critical_hit"], json!([350., 350.]));
+        let sundered = h
+            .preview_target(
+                &[Fact::EnemyFullyArmourBroken, Fact::EnemySunderedArmour],
+                None,
+                base,
+            )
+            .unwrap();
+        assert_eq!(sundered["effective_normal_hit"], json!([200., 200.]));
+        assert!(
+            h.preview_target(&[Fact::EnemySunderedArmour], None, base)
+                .is_err()
+        );
+        assert!(
+            h.preview_target(
+                &[Fact::EnemyFullyArmourBroken],
+                None,
+                Target {
+                    defences: Some(crate::target_hit::Defences {
+                        armour: Some(100),
+                        cold: Some(50),
+                        ..Default::default()
+                    }),
+                    ..base
+                }
+            )
+            .is_err()
+        );
+        assert!(
+            h.preview_target(
+                &[],
+                None,
+                Target {
+                    critical_weakness_stacks: Some(11),
+                    ..base
+                }
+            )
+            .is_err()
+        );
+        let mut no_crit = h.clone();
+        no_crit.crit_chance = Some(0.);
+        let v = no_crit.preview_target(&[], None, base).unwrap();
+        assert_eq!(v["critical_weakness_unresolved"], true);
+        assert!(v["crit_chance"].is_null());
+    }
     #[test]
     fn selected_breaking_pin_is_target_wide_and_capped_once() {
         let mut a = super::super::ActorEffects::default();
