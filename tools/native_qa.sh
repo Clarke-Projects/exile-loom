@@ -59,6 +59,7 @@ for t in \
   native_loot_filter_rule_tools_is_a_tab_not_a_popup \
   native_loot_filter_rule_list_reorders_and_deletes \
   native_loot_filter_rule_conditions_apply \
+  native_loot_filter_rule_numeric_conditions_above_100_reflect_and_write_back \
   native_loot_filter_rule_continue_toggle_is_reflected_and_byte_exact \
   native_loot_filter_rule_droplevel_and_sockets_are_typed_and_reflected \
   native_loot_filter_preview_evaluates_area_level_visibility \
