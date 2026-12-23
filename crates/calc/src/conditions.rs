@@ -4,6 +4,8 @@
 use serde::Serialize;
 use serde_json::Value;
 use std::collections::BTreeMap;
+pub mod application;
+pub mod conditional;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -21,6 +23,23 @@ pub enum Condition {
     ArmourBreak,
     ArmourReduction,
     Flammability,
+    Exposure,
+    Wither,
+    Blind,
+    Maim,
+    Hinder,
+    Intimidate,
+    Taunt,
+    CorruptedBlood,
+    Impale,
+    Ailment,
+    Curse,
+    Mark,
+    Unnerve,
+    Debilitate,
+    Crushed,
+    Incision,
+    Drenched,
 }
 impl Condition {
     pub fn label(self) -> &'static str {
@@ -38,6 +57,23 @@ impl Condition {
             Self::ArmourBreak => "Armour Break",
             Self::ArmourReduction => "Curse flat armour reduction",
             Self::Flammability => "Flammability",
+            Self::Exposure => "Exposure",
+            Self::Wither => "Withered",
+            Self::Blind => "Blind",
+            Self::Maim => "Maim",
+            Self::Hinder => "Hinder",
+            Self::Intimidate => "Intimidate",
+            Self::Taunt => "Taunt",
+            Self::CorruptedBlood => "Corrupted Blood",
+            Self::Impale => "Impale",
+            Self::Ailment => "Ailment",
+            Self::Curse => "Curse",
+            Self::Mark => "Mark",
+            Self::Unnerve => "Unnerve",
+            Self::Debilitate => "Debilitate",
+            Self::Crushed => "Crushed",
+            Self::Incision => "Incision",
+            Self::Drenched => "Drenched",
         }
     }
 }
@@ -55,6 +91,21 @@ pub enum Metric {
     MaxStacks,
     EnemyThreshold,
     FlatArmourReduction,
+    HitDamage,
+    PhysicalHitDamage,
+    Damage,
+    CriticalChance,
+    CriticalDamageBonus,
+    AdditionalResistanceReduction,
+    ChaosDamageAsArmourBreak,
+    OwnThreshold,
+    AvoidChance,
+    SelfDuration,
+    Immunity,
+    Unaffected,
+    ActivationSpeed,
+    BaseDuration,
+    BuildupCapExclusive,
 }
 impl Metric {
     pub fn label(self) -> &'static str {
@@ -70,6 +121,21 @@ impl Metric {
             Self::MaxStacks => "Additional stacks",
             Self::EnemyThreshold => "Enemy threshold while in presence",
             Self::FlatArmourReduction => "Armour while cursed",
+            Self::HitDamage => "Conditional hit damage",
+            Self::PhysicalHitDamage => "Conditional physical hit damage",
+            Self::Damage => "Conditional damage",
+            Self::CriticalChance => "Conditional critical chance",
+            Self::CriticalDamageBonus => "Conditional critical damage bonus",
+            Self::AdditionalResistanceReduction => "Additional resistance reduction (pp)",
+            Self::ChaosDamageAsArmourBreak => "Chaos damage as armour break",
+            Self::OwnThreshold => "Own threshold (defensive)",
+            Self::AvoidChance => "Avoidance chance (defensive)",
+            Self::SelfDuration => "Duration on self (defensive)",
+            Self::Immunity => "Immune (defensive)",
+            Self::Unaffected => "Unaffected (defensive)",
+            Self::ActivationSpeed => "Activation speed",
+            Self::BaseDuration => "Base duration seconds",
+            Self::BuildupCapExclusive => "Exclusive buildup cap (%)",
         }
     }
 }
@@ -88,17 +154,23 @@ impl Modifier {
     }
     pub fn description(&self) -> String {
         match self.metric {
-            Metric::Chance => format!(
+            Metric::Chance | Metric::AvoidChance => format!(
                 "{:+.1} percentage points added · {:.3}× chance modifier",
                 self.added,
                 self.multiplier()
             ),
             Metric::PhysicalDamageAsArmourBreak
             | Metric::FireDamageAsArmourBreak
-            | Metric::PoisonDamageAsArmourBreak => {
+            | Metric::PoisonDamageAsArmourBreak
+            | Metric::ChaosDamageAsArmourBreak => {
                 format!("{:.1}% of qualifying damage dealt", self.added)
             }
-            Metric::MaxStacks | Metric::FlatArmourReduction => format!("{:+.0}", self.added),
+            Metric::MaxStacks
+            | Metric::FlatArmourReduction
+            | Metric::AdditionalResistanceReduction => format!("{:+.0}", self.added),
+            Metric::BaseDuration => format!("{:.1} s", self.added),
+            Metric::BuildupCapExclusive => format!("below {:.0}%", self.added),
+            Metric::Immunity | Metric::Unaffected => "Yes".into(),
             Metric::FasterDamage => format!("{:+.1}%", self.increased),
             _ => format!(
                 "{:.3}× ({:+.1}% increased, {:+.1}% more)",
@@ -122,6 +194,8 @@ pub struct Effects {
     pub disabled: Vec<Condition>,
     pub rules: Vec<String>,
     pub unresolved: Vec<String>,
+    pub conditional: Vec<conditional::Rule>,
+    pub applications: Vec<application::Application>,
     #[serde(skip)]
     redirect_stun: bool,
 }
@@ -137,6 +211,8 @@ impl Effects {
             && self.disabled.is_empty()
             && self.rules.is_empty()
             && self.unresolved.is_empty()
+            && self.conditional.is_empty()
+            && self.applications.is_empty()
     }
     fn add(&mut self, c: Condition, m: Metric, op: Operation, n: f64, source: String) {
         let bound = if m == Metric::FlatArmourReduction {
@@ -184,6 +260,8 @@ impl Effects {
         }
         self.rules.extend(other.rules.clone());
         self.unresolved.extend(other.unresolved.clone());
+        self.conditional.extend(other.conditional.clone());
+        self.applications.extend(other.applications.clone());
         self.redirect_stun |= other.redirect_stun;
     }
     pub fn finish(&mut self) {
@@ -199,14 +277,33 @@ impl Effects {
             if !self.disabled.contains(&Condition::Stun) {
                 self.disabled.push(Condition::Stun);
             }
-            self.redirect_stun = false;
+            // Keep the redirect proof available for later explicit scenario modifiers.
         }
+    }
+    /// Compute only an explicit hypothetical context; baseline is never mutated.
+    pub fn scenario(&self, facts: &[conditional::Fact]) -> Result<Self, &'static str> {
+        conditional::validate_facts(facts)?;
+        let mut r = self.clone();
+        r.conditional.clear();
+        for rule in &self.conditional {
+            if rule.requires.iter().all(|f| facts.contains(f)) {
+                r.add(
+                    rule.condition,
+                    rule.metric,
+                    rule.operation.into(),
+                    rule.value,
+                    rule.source.clone(),
+                );
+            }
+        }
+        r.finish();
+        Ok(r)
     }
     pub fn json(&self) -> Value {
         serde_json::json!({"modifiers":self.modifiers().map(|m|serde_json::json!({
             "condition":m.condition,"metric":m.metric,"increased":m.increased,"more_multiplier":m.more,
             "added":m.added,"multiplier":m.multiplier(),"sources":m.sources
-        })).collect::<Vec<_>>(),"disabled":self.disabled,"rules":self.rules,"unresolved":self.unresolved})
+        })).collect::<Vec<_>>(),"disabled":self.disabled,"rules":self.rules,"unresolved":self.unresolved,"conditional":self.conditional,"applications":self.applications})
     }
 }
 #[derive(Default, Clone, Debug)]
@@ -255,6 +352,13 @@ fn relevant(s: &str) -> bool {
         "maim",
         "blind",
         "immobilisation",
+        "taunt",
+        "hinder",
+        "intimidate",
+        "impale",
+        "corrupted blood",
+        "ailment application",
+        "duration of ailments",
         "break armour",
         "breaks armour",
     ]
@@ -296,6 +400,24 @@ fn modifier_term(term: &str) -> Option<(Condition, Metric)> {
         "bleeding duration" => (Bleeding, Duration),
         "ignite duration on enemies" | "ignite duration" => (Ignite, Duration),
         "armour break duration" => (ArmourBreak, Duration),
+        "exposure effect" => (Exposure, Magnitude),
+        "withered magnitude" | "wither magnitude" => (Wither, Magnitude),
+        "blind effect" => (Blind, Magnitude),
+        "maim effect" => (Maim, Magnitude),
+        "hinder effect" => (Hinder, Magnitude),
+        "daze duration" => (Daze, Duration),
+        "curse duration" => (Curse, Duration),
+        "curse magnitude" | "curse magnitudes" => (Curse, Magnitude),
+        "mark duration" => (Mark, Duration),
+        "mark magnitude" => (Mark, Magnitude),
+        "withered duration" | "wither duration" => (Wither, Duration),
+        "exposure duration" => (Exposure, Duration),
+        "blind duration" => (Blind, Duration),
+        "maim duration" => (Maim, Duration),
+        "chance to inflict withered on hit" | "chance to wither on hit" => (Wither, Chance),
+        "chance to maim on hit" => (Maim, Chance),
+        "chance to blind on hit" => (Blind, Chance),
+        "chance to daze on hit" => (Daze, Chance),
         _ => return None,
     })
 }
@@ -324,6 +446,9 @@ fn parse_numeric(out: &mut Effects, line: &str, source: &str) -> bool {
         out.add(c, m, op, n, source.into());
         return true;
     }
+    if conditional::expand_unconditional(out, term, op, n, source) {
+        return true;
+    }
     // Two exact multi-effect descriptions in the pinned passive catalogue.
     if matches!(op, Increased | More) {
         let cs: &[Condition] = match term {
@@ -349,6 +474,9 @@ fn add_unresolved(out: &mut Effects, line: &str, source: &str) {
 pub fn passive(out: &mut ActorEffects, name: &str, line: &str) {
     let l = line.trim().to_ascii_lowercase();
     let src = format!("{name}: {line}");
+    if application::defense(&mut out.player, line, &src) {
+        return;
+    }
     let (effects, term) = if let Some(s) = l
         .strip_prefix("minions cause ")
         .or_else(|| l.strip_prefix("minions have "))
@@ -357,6 +485,9 @@ pub fn passive(out: &mut ActorEffects, name: &str, line: &str) {
     } else {
         (&mut out.player, l.as_str())
     };
+    if application::special(effects, name, line, &src) {
+        return;
+    }
     if parse_numeric(effects, term, &src) {
         return;
     }
@@ -410,6 +541,9 @@ pub fn passive(out: &mut ActorEffects, name: &str, line: &str) {
     } else {
         &mut out.player
     };
+    if conditional::parse(effects, &l, &src) {
+        return;
+    }
     add_unresolved(effects, line, &src);
 }
 /// Exact global stat IDs from the pinned native affix/augment tables. Local
@@ -443,6 +577,17 @@ pub fn equipment(out: &mut ActorEffects, rows: &[Value]) {
                     "base_chance_to_poison_on_hit_%" => (Poison, Chance, Added, false),
                     "minions_chance_to_poison_on_hit_%" => (Poison, Chance, Added, true),
                     "base_chance_to_inflict_bleeding_%" => (Bleeding, Chance, Added, false),
+                    "exposure_effect_+%" => (Exposure, Magnitude, Increased, false),
+                    "withered_magnitude_+%" => (Wither, Magnitude, Increased, false),
+                    "blind_effect_+%" => (Blind, Magnitude, Increased, false),
+                    "curse_effect_+%" => (Curse, Magnitude, Increased, false),
+                    "base_curse_duration_+%" | "curse_skill_effect_duration_+%" => {
+                        (Curse, Duration, Increased, false)
+                    }
+                    "mark_effect_+%" => (Mark, Magnitude, Increased, false),
+                    "mark_skill_duration_+%" => (Mark, Duration, Increased, false),
+                    "global_chance_to_blind_on_hit_%" => (Blind, Chance, Added, false),
+                    "minions_%_chance_to_blind_on_hit" => (Blind, Chance, Added, true),
                     "base_chance_to_daze_%" => (Daze, Chance, Added, false),
                     "shock_chance_+%" => (Shock, Chance, Increased, false),
                     "poison_chance_+%" => (Poison, Chance, Increased, false),
@@ -475,7 +620,40 @@ pub fn equipment(out: &mut ActorEffects, rows: &[Value]) {
                         (ArmourBreak, PhysicalDamageAsArmourBreak, Added, true)
                     }
                     _ => {
-                        if id == "chill_and_freeze_duration_+%" {
+                        if id == "minion_hit_damage_immobilisation_multiplier_+%" {
+                            for c in [Freeze, Stun, Pin, Electrocute] {
+                                out.minion.add(c, Buildup, Increased, n, source.clone());
+                            }
+                        } else if id == "attacks_chance_to_blind_on_hit_%"
+                            || id == "maim_on_hit_%"
+                            || id == "spells_have_x%_chance_inflict_withered_on_hit"
+                        {
+                            let (condition, fact) = match id {
+                                "attacks_chance_to_blind_on_hit_%" => {
+                                    (Blind, conditional::Fact::Attack)
+                                }
+                                "maim_on_hit_%" => (Maim, conditional::Fact::Attack),
+                                _ => (Wither, conditional::Fact::Spell),
+                            };
+                            out.player.conditional.push(conditional::Rule {
+                                requires: vec![fact],
+                                condition,
+                                metric: Chance,
+                                operation: conditional::Mode::Added,
+                                value: n,
+                                source: source.clone(),
+                            });
+                        } else if id == "withered_on_hit_for_4_seconds_%_chance" {
+                            out.player.applications.push(application::Application {
+                                condition: Wither,
+                                event: application::Event::Hit,
+                                element: None,
+                                chance_percent: Some(n),
+                                duration_seconds: Some(4.),
+                                requires: vec![],
+                                source: source.clone(),
+                            });
+                        } else if id == "chill_and_freeze_duration_+%" {
                             for c in [Chill, Freeze] {
                                 out.player.add(c, Duration, Increased, n, source.clone());
                             }
@@ -516,6 +694,9 @@ pub fn support(out: &mut Effects, name: &str, line: &str) {
         .join(" ")
         .to_ascii_lowercase();
     let src = format!("{name}: {line}");
+    if application::defense(out, line, &src) || application::special(out, name, line, &src) {
+        return;
+    }
     if !relevant(&normalized) {
         return;
     }
@@ -537,6 +718,10 @@ pub fn support(out: &mut Effects, name: &str, line: &str) {
             "inflict shock" => &[Shock],
             "inflict bleeding" => &[Bleeding],
             "inflict daze" => &[Daze],
+            "inflict blind" => &[Blind],
+            "inflict maim" => &[Maim],
+            "inflict poison" => &[Poison],
+            "inflict exposure" => &[Exposure],
             "break armour" => &[ArmourBreak],
             "inflict freeze, shock or ignite" => &[Freeze, Shock, Ignite],
             _ => &[],
@@ -601,6 +786,9 @@ pub fn support(out: &mut Effects, name: &str, line: &str) {
             return;
         }
     }
+    if conditional::parse(out, l, &src) {
+        return;
+    }
     add_unresolved(out, line, &src);
 }
 /// Exact intrinsic action/stat-set modifiers. Caller keeps each stat set
@@ -612,6 +800,9 @@ pub fn intrinsic(out: &mut Effects, source: &str, line: &str) {
         .join(" ")
         .to_ascii_lowercase();
     let src = format!("{source}: {line}");
+    if application::special(out, source, line, &src) {
+        return;
+    }
     if let Some((n, "less freeze threshold")) = l
         .strip_prefix("enemies in your presence have ")
         .and_then(numeric)
@@ -680,6 +871,9 @@ pub fn intrinsic(out: &mut Effects, source: &str, line: &str) {
             }
         }
         out.rules.push(src);
+        return;
+    }
+    if conditional::parse(out, &l, &src) {
         return;
     }
     if relevant(&l) {
@@ -776,7 +970,7 @@ mod tests {
                 .totals
                 .contains_key(&(Condition::Shock, Metric::Chance))
         );
-        assert_eq!(a.player.unresolved.len(), 1);
+        assert_eq!(a.player.conditional.len(), 1);
     }
 }
 
@@ -924,6 +1118,7 @@ pub fn hit_references(
         for (ty, metric) in [
             (Physical, Metric::PhysicalDamageAsArmourBreak),
             (Fire, Metric::FireDamageAsArmourBreak),
+            (Chaos, Metric::ChaosDamageAsArmourBreak),
         ] {
             if let Some(m) = e.modifier(ArmourBreak, metric) {
                 let [a, z] = sum(&[ty]);
