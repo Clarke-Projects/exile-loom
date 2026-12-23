@@ -416,13 +416,17 @@ pub fn checked_infernal_hound_basic(
             .as_array()?
             .iter()
             .any(|e| e["id"] == "SummonInfernalHoundPlayer")
-        || input.links.is_none_or(|links| !links.is_empty())
+        || input.links.is_none_or(|links| {
+            links
+                .iter()
+                .any(|link| crate::skill_resources::support_effect(link).is_none())
+        })
     {
         return None;
     }
     let rank = crate::skill_system::rank(input);
     let mut report = project_minion_basic(id, input, &rank, options)?;
-    report.sources.insert(0, format!("Exact Loyal Hellhound grant: base rank {level} at character level {character_level}; unlinked basic action."));
+    report.sources.insert(0, format!("Exact Loyal Hellhound grant: base rank {level} at character level {character_level}; basic action with checked links."));
     Some(report)
 }
 

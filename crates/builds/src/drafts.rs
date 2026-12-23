@@ -8,6 +8,7 @@ use std::{
     path::Path,
 };
 
+pub mod hound_grant;
 pub mod item_sockets;
 pub mod patched_skill;
 pub mod rules;

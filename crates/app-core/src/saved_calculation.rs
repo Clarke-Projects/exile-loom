@@ -558,9 +558,9 @@ mod tests {
         let graph = RouteGraph::with_ascendancy(&tree, "Witch", "Infernalist").unwrap();
         let mut route = RouteState::default();
         let w = Workspace::default();
-        let calc = |route: &RouteState| {
+        let calc = |route: &RouteState, w: &Workspace| {
             evaluate_workspace(WorkspaceInput {
-                workspace: &w,
+                workspace: w,
                 release: &release,
                 tree: &tree,
                 route_graph: &graph,
@@ -576,20 +576,48 @@ mod tests {
             .unwrap()
             .1
         };
-        assert_eq!(calc(&route).available, Some(42.));
+        assert_eq!(calc(&route, &w).available, Some(42.));
         for id in ["39470", "17754"] {
             route = graph.toggle(&route, id).unwrap();
         }
-        let one = calc(&route);
+        let one = calc(&route, &w);
         assert_eq!(one.available, Some(42.), "{:?}", one.unresolved);
         assert!(one.lines.iter().any(|s| s.contains("granted roster 1")));
         for id in ["770", "10694"] {
             route = graph.toggle(&route, id).unwrap();
         }
-        let three = calc(&route);
+        let three = calc(&route, &w);
         assert_eq!(three.available, Some(42.), "{:?}", three.unresolved);
         assert!(three.lines.iter().any(|s| s.contains("granted roster 3")));
         assert_eq!(three.known_reserved, Some(0.));
+        let c = Catalog::new(&release);
+        let grant = builds::drafts::hound_grant::HoundGrant::checked(
+            &tree,
+            "Witch",
+            "Infernalist",
+            &route,
+            &c,
+        )
+        .unwrap();
+        let mut linked = w.clone();
+        linked
+            .set_hound_support(
+                grant,
+                0,
+                Some("Metadata/Items/Gems/SupportGemMeatShieldTwo"),
+                &c,
+            )
+            .unwrap();
+        linked.record_hound_count(grant, 1, Some(3), &c).unwrap();
+        let linked_calc = calc(&route, &linked);
+        assert_eq!(
+            linked_calc.available,
+            Some(42.),
+            "{:?}",
+            linked_calc.unresolved
+        );
+        assert_eq!(linked_calc.known_reserved, Some(0.));
+
         let mut altered = tree.clone();
         let node = altered.nodes.iter_mut().find(|n| n.id == "17754").unwrap();
         let mut raw: serde_json::Value = serde_json::from_str(&node.raw).unwrap();

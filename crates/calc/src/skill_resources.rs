@@ -200,6 +200,15 @@ fn support_mods(report: &mut Report, links: Option<&[Support<'_>]>) -> Mods {
     mods
 }
 
+/// A verified free grant remains free only if every linked effect is checked,
+/// with no added reservation and no unresolved cost rule. A positive flat
+/// cost needs separate grant activation semantics, never inferred per minion.
+pub fn free_grant_links_are_free(links: &[Support<'_>]) -> bool {
+    let mut report = Report::default();
+    let mods = support_mods(&mut report, Some(links));
+    report.unavailable_reservation.is_empty() && mods.spirit == 0.
+}
+
 /// Exact upfront Mana for an action with verified active scoped modifiers.
 pub(crate) fn upfront_mana(
     base: f64,

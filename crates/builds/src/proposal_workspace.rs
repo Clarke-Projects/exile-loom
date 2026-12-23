@@ -23,6 +23,8 @@ pub const OPS: &[&str] = &[
     "set_linked_skill",
     "bind_spectre",
     "set_reservation",
+    "set_granted_support",
+    "set_granted_count",
 ];
 fn text(v: &Value) -> Result<&str> {
     v.as_str()
@@ -85,7 +87,8 @@ pub fn parse(v: &Value) -> Result<Value> {
         "set_support" => &["group", "socket", "support_id"],
         "set_linked_skill" => &["group", "socket", "gem_id", "level"],
         "bind_spectre" => &["monster_id"],
-        "set_reservation" => &["gem_id", "count"],
+        "set_reservation" | "set_granted_count" => &["gem_id", "count"],
+        "set_granted_support" => &["gem_id", "socket", "support_id"],
         _ => return Err("Unknown editor operation.".into()),
     };
     for key in v.as_object().ok_or("Expected operation object.")?.keys() {
@@ -153,7 +156,10 @@ pub fn parse(v: &Value) -> Result<Value> {
         ) {
             integer(&v["group"], 0, 63)?;
         }
-        if matches!(name, "set_support" | "set_linked_skill") {
+        if matches!(
+            name,
+            "set_support" | "set_linked_skill" | "set_granted_support"
+        ) {
             integer(&v["socket"], 0, 9)?;
         }
         if matches!(name, "set_gem" | "set_linked_skill") {
@@ -168,7 +174,7 @@ pub fn parse(v: &Value) -> Result<Value> {
                 integer(&v["level"], 1, 20)?;
             }
         }
-        if name == "set_support" {
+        if matches!(name, "set_support" | "set_granted_support") {
             require(v, "support_id")?;
             optional_text(&v["support_id"])?;
         }
@@ -176,7 +182,7 @@ pub fn parse(v: &Value) -> Result<Value> {
             require(v, "monster_id")?;
             optional_text(&v["monster_id"])?;
         }
-        if name == "set_reservation" {
+        if matches!(name, "set_reservation" | "set_granted_count") {
             text(&v["gem_id"])?;
             require(v, "count")?;
             if !v["count"].is_null() {
@@ -185,12 +191,18 @@ pub fn parse(v: &Value) -> Result<Value> {
             integer(&v["weapon_set"], 1, 2)?;
         }
         // Planned gem groups are shared, not separate weapon-set skill boards.
-        if v.get("weapon_set").is_some() && name != "set_reservation" {
+        if v.get("weapon_set").is_some() && !matches!(name, "set_reservation" | "set_granted_count")
+        {
             return Err(
                 "This planned gem operation is shared across weapon sets; no weapon_set accepted."
                     .into(),
             );
         }
+    }
+    if matches!(name, "set_granted_support" | "set_granted_count")
+        && (v["gem_id"] != crate::drafts::hound_grant::HOUND_GEM || v["source"] != "planned")
+    {
+        return Err("Select the exact planned class grant.".into());
     }
     Ok(v.clone())
 }
@@ -203,6 +215,7 @@ pub fn replay(
     workspace: &mut Workspace,
     payload: &mut Option<Value>,
     release: &Path,
+    route: &passives::RouteState,
 ) -> Result<()> {
     let op = parse(op)?;
     if build.is_reference() {
@@ -215,6 +228,34 @@ pub fn replay(
     let source = op["source"].as_str().unwrap_or("planned");
     if build.snapshot && op.get("source").is_none() {
         return Err("Snapshot edits require explicit source: planned or in_game.".into());
+    }
+    if matches!(name, "set_granted_support" | "set_granted_count") {
+        if build.snapshot || !matches!(source, "planned") {
+            return Err("Use a native editable draft for class-grant links and roster.".into());
+        }
+        let tree = catalog::tree_for(release, &build.class, Some(&build.ascendancy))?;
+        let grant = crate::drafts::hound_grant::HoundGrant::checked(
+            &tree,
+            &build.class,
+            &build.ascendancy,
+            route,
+            &cat,
+        )
+        .ok_or("Allocate the exact class grant first.")?;
+        if name == "set_granted_support" {
+            return workspace.set_hound_support(
+                grant,
+                op["socket"].as_u64().unwrap() as usize,
+                optional_text(&op["support_id"])?,
+                &cat,
+            );
+        }
+        return workspace.record_hound_count(
+            grant,
+            op["weapon_set"].as_u64().unwrap() as u8,
+            op["count"].as_u64().map(|n| n as u16),
+            &cat,
+        );
     }
     if name == "set_snapshot_roll" {
         if !build.snapshot || build.id == 0 || source != "planned" || op["weapon_set"] != 1 {
@@ -392,6 +433,17 @@ pub fn replay(
         return Ok(());
     }
     let w = workspace;
+    if matches!(
+        name,
+        "set_gem" | "set_gem_level" | "set_support" | "set_linked_skill"
+    ) && w
+        .loadout
+        .groups()
+        .get(group)
+        .is_some_and(|g| crate::drafts::hound_grant::is_hound(g.gem()))
+    {
+        return Err("Use the allocated class-grant editor for this group.".into());
+    }
     match name {
         "set_gem" => {
             if let Some(id) = optional_text(&op["gem_id"])? {

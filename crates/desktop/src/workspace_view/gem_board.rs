@@ -7,6 +7,7 @@ use crate::skill_browser as ui;
 enum Socket {
     Main(usize),
     Support(usize, usize),
+    HoundSupport(usize),
 }
 
 #[derive(Default)]
@@ -36,6 +37,21 @@ pub fn gem_board(ctrl: Controller) -> gtk::Box {
     ctrl.on_workspace_edit(&redraw);
     board.connect_map(move |_| redraw());
     board
+}
+
+fn checked_hound(
+    ctrl: &Controller,
+    catalog: &Catalog<'_>,
+) -> Option<builds::drafts::hound_grant::HoundGrant> {
+    let tree = ctrl.tree_data().ok()?;
+    let route = ctrl.ordinary().ok()?;
+    builds::drafts::hound_grant::HoundGrant::checked(
+        &tree,
+        &ctrl.class,
+        &ctrl.ascendancy,
+        &route,
+        catalog,
+    )
 }
 
 fn summary(
@@ -120,7 +136,16 @@ fn summary(
         .selected
         .borrow()
         .as_ref()
-        .and_then(|id| groups.iter().position(|g| g.gem() == id))
+        .and_then(|id| {
+            groups
+                .iter()
+                .position(|g| g.gem() == id && !builds::drafts::hound_grant::is_hound(g.gem()))
+        })
+        .or_else(|| {
+            groups
+                .iter()
+                .position(|g| !builds::drafts::hound_grant::is_hound(g.gem()))
+        })
         .unwrap_or(0);
     let diagnostics = draft.loadout.validate(&catalog);
     let hound_route = ctrl.ordinary().ok().filter(|route| {
@@ -155,6 +180,9 @@ fn summary(
         card_deck.append(&note(&format!("Passive modifiers unavailable: {error}")));
     }
     for (i, group) in groups.iter().enumerate() {
+        if builds::drafts::hound_grant::is_hound(group.gem()) {
+            continue;
+        }
         let card = ui::card("skill-browser-tile");
         let panel = ui::card("skill-browser-inspector");
         panel.append(&ui::style("SELECTED GEM", "kicker"));
@@ -629,10 +657,12 @@ fn summary(
         order.add(&jump);
         flow.add(&card);
     }
-    if !groups.is_empty() {
+    if groups
+        .iter()
+        .any(|g| !builds::drafts::hound_grant::is_hound(g.gem()))
+    {
         selection.set_visible_child_name(&selected_index.to_string());
-    }
-    if groups.is_empty() {
+    } else {
         order_box.set_visible(false);
         let empty = ui::card("skill-browser-inspector");
         empty.append(&ui::style("SELECTED GEM", "kicker"));
@@ -685,22 +715,81 @@ fn summary(
                 "Set the build's character level to calculate the granted skill rank.",
             ));
         }
+        let saved_group = draft.hound_group_index().map(|i| &groups[i]);
+        let links = saved_group.map_or(&[][..], |g| g.supports());
+        let sockets = crate::skill_layout::Rows::wrap(false);
+        for slot in 0..loadout::MAX_LINKS_PER_GROUP {
+            let gem = links
+                .get(slot)
+                .and_then(|id| catalog.gem_label(id, true).map(|name| (id, name)));
+            let button = socket_button(
+                ctrl,
+                Socket::HoundSupport(slot),
+                gem.as_ref().map(|(id, name)| (id.as_str(), name.as_str())),
+                None,
+                false,
+            );
+            button.set_sensitive(slot <= links.len());
+            sockets.add(&button);
+        }
+        card.append(&sockets);
+        let row = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+        row.append(&label(
+            "Planned active Hounds in this weapon set (-1 = unknown)",
+        ));
+        let count = gtk::SpinButton::with_range(-1., grant.capacity as f64, 1.);
+        count.set_widget_name("draft-hound-count");
+        count.set_numeric(true);
+        count.set_value(
+            draft
+                .reservation_count(draft.weapon_view, app_core::ascendancy_grants::HOUND_GEM)
+                .filter(|n| u64::from(*n) <= grant.capacity)
+                .map_or(-1., f64::from),
+        );
+        let save = gtk::Button::with_label("Save count");
+        save.set_widget_name("draft-hound-count-save");
+        let status = note("");
+        let c = ctrl.clone();
+        let field = count.clone();
+        let message = status.clone();
+        let set = draft.weapon_view;
+        save.connect_clicked(move |_| {
+            field.update();
+            let value = field.value_as_int();
+            let result = c.edit(|w, cat| {
+                if w.weapon_view != set {
+                    return Err("Active weapon set changed; reopen this editor.".into());
+                }
+                let proof = checked_hound(&c, cat).ok_or("Allocate the exact Hound grant.")?;
+                w.record_hound_count(proof, set, u16::try_from(value).ok(), cat)
+            });
+            if let Err(e) = result {
+                message.set_text(&e.to_string());
+            }
+        });
+        row.append(&count);
+        row.append(&save);
+        card.append(&row);
+        card.append(&status);
         if let Some(report) = grant.damage {
             card.append(&note(&format!(
-                "Effective level {} · Unlinked basic action",
+                "Effective level {} · Basic action",
                 report.effective_level
             )));
             for part in &report.parts {
                 ui::render_part(&card, part);
             }
+            ui::render_minion_roster(&card, &report);
             ui::target_reports(&card, &report.parts);
             ui::sources(&card, &report.sources, "Calculation sources");
         } else if grant.base.is_some() {
             card.append(&note(
-                "No verified unlinked basic-action report for the saved grant.",
+                "No verified basic-action report for the saved grant.",
             ));
         }
-        card.append(&note("Capacity is not an active count. Linked-grant editing and command coverage are not yet available."));
+        card.append(&note(
+            "Capacity is not an active count. Command and innate Ignite coverage remain separate.",
+        ));
         card_deck.append(&card);
     }
     card_deck
@@ -1204,8 +1293,10 @@ fn socket_button(
     let is_main = matches!(socket, Socket::Main(_));
     let name = gem.map(|(_, n)| n).unwrap_or(match socket {
         Socket::Main(_) => "Empty skill slot",
-        Socket::Support(_, slot) if slot >= 2 => "Plan a support socket",
-        Socket::Support(_, _) => "Empty support socket",
+        Socket::Support(_, slot) | Socket::HoundSupport(slot) if slot >= 2 => {
+            "Plan a support socket"
+        }
+        Socket::Support(_, _) | Socket::HoundSupport(_) => "Empty support socket",
     });
     if is_main {
         b.add_css_class("skill-browser-gem-button");
@@ -1213,6 +1304,7 @@ fn socket_button(
     match socket {
         Socket::Main(i) => b.set_widget_name(&format!("draft-main-gem-{i}")),
         Socket::Support(i, j) => b.set_widget_name(&format!("draft-gem-socket-{i}-{j}")),
+        Socket::HoundSupport(j) => b.set_widget_name(&format!("draft-hound-socket-{j}")),
     }
     b.update_property(&[gtk::accessible::Property::Label(name)]);
     let edge = if is_main {
@@ -1930,11 +2022,19 @@ fn spectre_picker(host: &gtk::Window, ctrl: Controller) {
 }
 
 fn picker(host: &gtk::Window, ctrl: Controller, socket: Socket) {
+    let draft = ctrl.snapshot();
+    let hound = matches!(socket, Socket::HoundSupport(_));
     let (main, group, link) = match socket {
         Socket::Main(group) => (true, group, None),
         Socket::Support(group, link) => (false, group, Some(link)),
+        Socket::HoundSupport(link) => (
+            false,
+            draft
+                .hound_group_index()
+                .unwrap_or(draft.loadout.groups().len()),
+            Some(link),
+        ),
     };
-    let draft = ctrl.snapshot();
     let old = draft.loadout.groups().get(group);
     let current_id = old
         .and_then(|g| link.map_or(Some(g.gem()), |l| g.supports().get(l).map(String::as_str)))
@@ -1970,6 +2070,9 @@ fn picker(host: &gtk::Window, ctrl: Controller, socket: Socket) {
                 "Planned extra support. The in-game unlock is not recorded.",
             ));
         }
+    }
+    if hound && old.is_none() {
+        b.append(&note("Summon Infernal Hound · allocated class grant"));
     }
     if main && old.is_some() {
         b.append(&note("Replacing the skill clears its existing supports. Keeping it only updates its base level."));
@@ -2098,8 +2201,17 @@ fn picker(host: &gtk::Window, ctrl: Controller, socket: Socket) {
             let q = s.text();
             let catalog = Catalog::new(c.release());
             let w = c.snapshot();
-            let existing = w.loadout.groups().get(group);
-            let active = existing.and_then(|g| catalog.gem(g.gem()));
+            let existing = if hound {
+                w.hound_group_index().map(|i| &w.loadout.groups()[i])
+            } else {
+                w.loadout.groups().get(group)
+            };
+            let active = if hound {
+                catalog.gem(app_core::ascendancy_grants::HOUND_GEM)
+            } else {
+                existing.and_then(|g| catalog.gem(g.gem()))
+            };
+            let proof = hound.then(|| checked_hound(&c, &catalog)).flatten();
             let sibling_links = existing
                 .into_iter()
                 .flat_map(|g| g.supports())
@@ -2143,7 +2255,13 @@ fn picker(host: &gtk::Window, ctrl: Controller, socket: Socket) {
                                 && catalog.compatibility_with_links(skill, &support, &sibling_links)
                                     == Compatibility::Verified
                         })
-                        && if let Some(i) = link.filter(|&i| {
+                        && if hound {
+                            proof.is_some_and(|p| {
+                                w.clone()
+                                    .set_hound_support(p, link.unwrap(), Some(&entry.id), &catalog)
+                                    .is_ok()
+                            })
+                        } else if let Some(i) = link.filter(|&i| {
                             w.loadout
                                 .groups()
                                 .get(group)
@@ -2237,6 +2355,16 @@ fn picker(host: &gtk::Window, ctrl: Controller, socket: Socket) {
             level.update();
             let n = level.value_as_int() as u8;
             let changed = ctrl.edit(|w, r| {
+                if hound {
+                    let proof =
+                        checked_hound(&ctrl, r).ok_or("Allocate the exact class grant first.")?;
+                    return w.set_hound_support(
+                        proof,
+                        link.unwrap(),
+                        if removing { None } else { picked.as_deref() },
+                        r,
+                    );
+                }
                 if let Some(link) = link {
                     w.loadout = if removing {
                         let id = w
@@ -3651,7 +3779,7 @@ mod tests {
         for board in [&a, &b] {
             let read = card(board);
             assert!(read.contains("Effective level 19"), "{read}");
-            assert!(read.contains("Unlinked basic action"), "{read}");
+            assert!(read.contains("Basic action"), "{read}");
             assert!(read.contains("DPS"), "{read}");
             assert!(
                 text(&find(board.upcast_ref(), "draft-gem-capacity").unwrap()).contains("0 / 9")
@@ -3659,6 +3787,68 @@ mod tests {
         }
         assert_eq!(card(&a), card(&b));
         assert!(ctrl.snapshot().loadout.groups().is_empty());
+        let pane = vertical(5);
+        pane.append(&a);
+        pane.append(&b);
+        let win = gtk::Window::builder()
+            .default_width(1030)
+            .default_height(720)
+            .build();
+        win.add_css_class("planner-app");
+        crate::build_view::install_theme(&win);
+        win.set_child(Some(&scrolled(&pane)));
+        win.present();
+        while context.iteration(false) {}
+        find(a.upcast_ref(), "draft-hound-socket-0")
+            .unwrap()
+            .downcast::<gtk::Button>()
+            .unwrap()
+            .emit_clicked();
+        let dialog = gtk::Window::list_toplevels()
+            .into_iter()
+            .find(|w| w.is_visible() && w.widget_name() == "draft-socket-picker")
+            .unwrap();
+        let search = find(&dialog, "draft-socket-picker-search")
+            .unwrap()
+            .downcast::<gtk::SearchEntry>()
+            .unwrap();
+        search.set_text("Meat Shield II");
+        search.emit_by_name::<()>("activate", &[]);
+        find(&dialog, "draft-socket-picker-save")
+            .unwrap()
+            .downcast::<gtk::Button>()
+            .unwrap()
+            .emit_clicked();
+        assert!(!dialog.is_visible());
+        while context.iteration(false) {}
+        find(b.upcast_ref(), "draft-hound-count")
+            .unwrap()
+            .downcast::<gtk::SpinButton>()
+            .unwrap()
+            .set_value(3.);
+        find(b.upcast_ref(), "draft-hound-count-save")
+            .unwrap()
+            .downcast::<gtk::Button>()
+            .unwrap()
+            .emit_clicked();
+        while context.iteration(false) {}
+        for board in [&a, &b] {
+            assert!(card(board).contains("3 ×"), "{}", card(board));
+            assert!(card(board).contains("Meat Shield II"), "{}", card(board));
+            assert!(
+                text(&find(board.upcast_ref(), "draft-gem-capacity").unwrap()).contains("0 / 9")
+            );
+        }
+        let (_, saved) = db.load_workspace(build.id, &release).unwrap().unwrap();
+        assert_eq!(
+            saved.loadout.groups()[0].supports(),
+            &["Metadata/Items/Gems/SupportGemMeatShieldTwo".to_owned()]
+        );
+        assert_eq!(
+            saved.reservation_count(1, app_core::ascendancy_grants::HOUND_GEM),
+            Some(3)
+        );
+        win.close();
     }
 
     #[test]

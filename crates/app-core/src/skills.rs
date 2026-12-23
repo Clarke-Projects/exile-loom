@@ -228,34 +228,78 @@ pub fn workspace_hound_grant(
     let base = workspace
         .level
         .and_then(|n| calc::minions::infernal_hound_grant_level(u64::from(n)));
-    // A legacy saved grant row (with potentially linked supports) cannot be
-    // silently treated as an unlinked new grant.
-    let damage = if workspace.loadout.groups().iter().any(|g| {
-        g.gem() == HOUND_GEM
-            || g.gem() == "Metadata/Items/Gems/SkillGemAscendancySummonInfernalHound"
-    }) {
-        None
-    } else {
-        base.and_then(|base| {
-            let detail = catalog.skill_detail(HOUND_GEM)?;
-            let input = calc::skill_system::Input {
-                detail: &detail,
-                base,
-                equipment: gear,
-                links: Some(&[]),
-                passives,
-            };
-            let mut r = calc::damage::checked_infernal_hound_basic(
-                u64::from(workspace.level?),
-                &input,
-                Default::default(),
-            )?;
-            r.sources.push(format!(
-                "Verified grant capacity {capacity}; no active Hound count recorded."
-            ));
-            Some(r)
-        })
-    };
+    let damage = base.and_then(|base| {
+        let detail = catalog.skill_detail(HOUND_GEM)?;
+        let grant = workspace.hound_group_index();
+        if grant.is_none()
+            && workspace
+                .loadout
+                .groups()
+                .iter()
+                .any(|g| builds::drafts::hound_grant::is_hound(g.gem()))
+        {
+            return None;
+        }
+        let ids = grant.map_or(&[][..], |i| workspace.loadout.groups()[i].supports());
+        if let Some(i) = grant
+            && workspace
+                .loadout
+                .validate(catalog)
+                .ok()?
+                .iter()
+                .any(|d| d.group == i)
+        {
+            return None;
+        }
+        let exact = ids
+            .iter()
+            .map(|id| {
+                (
+                    id,
+                    catalog.gem_label(id, true).unwrap_or_else(|| id.clone()),
+                    catalog.support_detail(id),
+                )
+            })
+            .collect::<Vec<_>>();
+        let links = exact
+            .iter()
+            .map(|(id, name, detail)| calc::skill_resources::Support {
+                id,
+                name,
+                detail: detail.as_ref(),
+            })
+            .collect::<Vec<_>>();
+        let input = calc::skill_system::Input {
+            detail: &detail,
+            base,
+            equipment: gear,
+            links: Some(&links),
+            passives,
+        };
+        let mut r = calc::damage::checked_infernal_hound_basic(
+            u64::from(workspace.level?),
+            &input,
+            Default::default(),
+        )?;
+        r.sources.push(format!(
+            "Verified grant capacity {capacity}; not an active count."
+        ));
+        if let Some(count) = workspace.reservation_count(workspace.weapon_view, HOUND_GEM) {
+            if u64::from(count) <= capacity {
+                r.count = Some(u64::from(count));
+                r.sources.push(format!(
+                    "Explicit planned Hound count {count} in Weapon Set {}.",
+                    workspace.weapon_view
+                ));
+            } else {
+                r.sources.push(
+                    "Saved Hound roster exceeds the current grant capacity; aggregate unavailable."
+                        .into(),
+                );
+            }
+        }
+        Some(r)
+    });
     Some(HoundGrant {
         capacity,
         base,
@@ -392,6 +436,81 @@ mod roster_tests {
                 .unwrap()
                 .is_empty()
         );
+    }
+
+    #[test]
+    fn checked_hound_links_and_saved_counts_survive_reopen_and_route_refund() {
+        use builds::drafts::hound_grant::{HOUND_GEM, HoundGrant};
+        let root = catalog::default_release();
+        let tree = catalog::tree_for(&root, "Witch", Some("Infernalist")).unwrap();
+        let graph = passives::RouteGraph::with_ascendancy(&tree, "Witch", "Infernalist").unwrap();
+        let c = Catalog::new(&root);
+        let mut route = passives::RouteState::default();
+        for id in ["39470", "17754"] {
+            route = graph.toggle(&route, id).unwrap();
+        }
+        let one = route.clone();
+        let one_proof = HoundGrant::checked(&tree, "Witch", "Infernalist", &one, &c).unwrap();
+        for id in ["770", "10694"] {
+            route = graph.toggle(&route, id).unwrap();
+        }
+        let proof = HoundGrant::checked(&tree, "Witch", "Infernalist", &route, &c).unwrap();
+        let mut w = Workspace::default();
+        w.level = Some(84);
+        assert!(w.record_hound_count(one_proof, 1, Some(3), &c).is_err());
+        assert!(w.loadout.groups().is_empty());
+        let baseline =
+            evaluate_workspace_groups(&w, &root, "Witch", "Infernalist", Some(&route.to_json()))
+                .unwrap()[0]
+                .parts[0]
+                .dps
+                .unwrap();
+        w.set_hound_support(
+            proof,
+            0,
+            Some("Metadata/Items/Gems/SupportGemMeatShieldTwo"),
+            &c,
+        )
+        .unwrap();
+        w.record_hound_count(proof, 1, Some(3), &c).unwrap();
+        w.record_hound_count(proof, 2, Some(1), &c).unwrap();
+        assert_eq!(w.skill_slots(&c).used, 0);
+        let mut restored = Workspace::from_json(&w.to_json(), &root).unwrap();
+        assert_eq!(w.to_json(), restored.to_json());
+        assert_eq!(restored.loadout.groups().len(), 1);
+        for (set, count) in [(1, 3), (2, 1)] {
+            restored.weapon_view = set;
+            let rs = evaluate_workspace_groups(
+                &restored,
+                &root,
+                "Witch",
+                "Infernalist",
+                Some(&route.to_json()),
+            )
+            .unwrap();
+            let r = &rs[0];
+            assert_eq!(r.group_id, HOUND_GEM);
+            assert_eq!(r.count, Some(count));
+            assert!(r.parts[0].dps.unwrap() < baseline);
+            assert_eq!(r.minion_roster_dps().unwrap().count, count);
+        }
+        restored.weapon_view = 1;
+        let reduced = evaluate_workspace_groups(
+            &restored,
+            &root,
+            "Witch",
+            "Infernalist",
+            Some(&one.to_json()),
+        )
+        .unwrap();
+        assert!(reduced[0].count.is_none());
+        assert!(
+            evaluate_workspace_groups(&restored, &root, "Witch", "Infernalist", None)
+                .unwrap()
+                .is_empty()
+        );
+        assert_eq!(restored.reservation_count(1, HOUND_GEM), Some(3));
+        assert_eq!(restored.loadout.groups()[0].supports().len(), 1);
     }
 
     #[test]

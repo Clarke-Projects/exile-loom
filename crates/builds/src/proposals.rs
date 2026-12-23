@@ -662,6 +662,7 @@ fn prepare(
                     &mut candidate.workspace,
                     &mut candidate.payload,
                     release,
+                    &candidate.route,
                 )
             }
         } else if proposal_route::is_operation(&parsed) {

@@ -866,6 +866,64 @@ fn native_free_hound_grant_is_visible_over_stdio_without_a_gem_slot() {
         );
     }
     assert_eq!(store.export_backup(build.id).unwrap(), before);
+    let id = builds::drafts::hound_grant::HOUND_GEM;
+    let metadata = wire.call(
+        5,
+        "get_build_state",
+        json!({"build_id":build.id,"source":"planned","weapon_set":"I","section":"metadata"}),
+    );
+    let pin = metadata["result"]["structuredContent"]["expected"].clone();
+    let grants=wire.call(6,"get_build_state",json!({"build_id":build.id,"source":"planned","weapon_set":"I","section":"granted_skills","expected":pin}));
+    assert_eq!(
+        grants["result"]["structuredContent"]["output"]["rows"][0]["capacity"], 3,
+        "{grants}"
+    );
+    let choices=wire.call(7,"get_build_state",json!({"build_id":build.id,"source":"planned","weapon_set":"I","section":"granted_support_choices","socket":0,"gem_id":id,"query":"Meat Shield II","expected":pin}));
+    let support = "Metadata/Items/Gems/SupportGemMeatShieldTwo";
+    assert!(
+        choices["result"]["structuredContent"]["output"]["rows"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|r| r["id"] == support),
+        "{choices}"
+    );
+    let read = wire.call(8, "get_build", json!({"build_id":build.id}));
+    let expect = read["result"]["structuredContent"]["expect"].clone();
+    let bad=wire.call(9,"propose_build_edits",json!({"build_id":build.id,"expected":expect,"ops":[{"op":"set_granted_count","source":"planned","gem_id":id,"weapon_set":1,"count":4}]}));
+    assert_eq!(bad["result"]["isError"], true, "{bad}");
+    let ops = json!([{"op":"set_granted_support","source":"planned","gem_id":id,"socket":0,"support_id":support},{"op":"set_granted_count","source":"planned","gem_id":id,"weapon_set":1,"count":3},{"op":"set_granted_count","source":"planned","gem_id":id,"weapon_set":2,"count":1}]);
+    let proposal = wire.call(
+        10,
+        "propose_build_edits",
+        json!({"build_id":build.id,"expected":expect,"ops":ops}),
+    );
+    let doc = &proposal["result"]["structuredContent"]["proposal"];
+    assert_eq!(doc["status"], "pending", "{proposal}");
+    assert_eq!(store.export_backup(build.id).unwrap(), before);
+    let proposal_id = doc["id"].as_str().unwrap();
+    builds::proposals::decide(&builds::proposals::inbox_dir(&db), proposal_id, true, None).unwrap();
+    builds::proposals::apply(&store, &db, &release, proposal_id).unwrap();
+    for (set, count) in [("I", 3), ("II", 1)] {
+        let meta = wire.call(
+            11,
+            "get_build_state",
+            json!({"build_id":build.id,"source":"planned","weapon_set":set,"section":"metadata"}),
+        );
+        let pin = meta["result"]["structuredContent"]["expected"].clone();
+        let data=wire.call(12,"calculate_saved_build",json!({"build_id":build.id,"source":"planned","weapon_set":set,"section":"skill_damage","expected":pin}));
+        let row = &data["result"]["structuredContent"]["output"]["reports"]["rows"][0];
+        assert_eq!(row["roster_dps"]["count"], count, "{data}");
+        assert!(row["roster_dps"]["total"].as_f64().unwrap() > 0.);
+    }
+    let (_, saved) = store.load_workspace(build.id, &release).unwrap().unwrap();
+    assert_eq!(
+        saved
+            .skill_slots(&builds::drafts::Catalog::new(&release))
+            .used,
+        0
+    );
+    assert_eq!(saved.loadout.groups()[0].supports(), &[support.to_owned()]);
     drop(wire);
     drop(store);
     std::fs::remove_dir_all(db.parent().unwrap()).unwrap();

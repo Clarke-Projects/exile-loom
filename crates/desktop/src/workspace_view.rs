@@ -1252,6 +1252,16 @@ fn skill_list(ctrl: Controller) -> gtk::Expander {
                 };
                 let group = g.selected() as usize;
                 let result = c.edit(|w, r| {
+                    if (support.is_active() || replace)
+                        && w.loadout
+                            .groups()
+                            .get(group)
+                            .is_some_and(|g| builds::drafts::hound_grant::is_hound(g.gem()))
+                    {
+                        return Err(
+                            "Use the allocated class-grant card to edit its support links.".into(),
+                        );
+                    }
                     w.loadout = match (support.is_active(), replace) {
                         (true, false) => w.loadout.add_support(group, &id, r)?,
                         (true, true) => {
@@ -1287,7 +1297,17 @@ fn skill_list(ctrl: Controller) -> gtk::Expander {
             repaint.clone(),
         );
         remove_group.connect_clicked(move |_| {
-            let result = c.edit(|w, r| w.remove_skill(g.selected() as usize, r));
+            let result = c.edit(|w, r| {
+                let i = g.selected() as usize;
+                if w.loadout
+                    .groups()
+                    .get(i)
+                    .is_some_and(|g| builds::drafts::hound_grant::is_hound(g.gem()))
+                {
+                    return Err("Use the class-grant card to clear its links and count.".into());
+                }
+                w.remove_skill(i, r)
+            });
             success(&s, result, || rf());
         });
     }
@@ -1302,6 +1322,13 @@ fn skill_list(ctrl: Controller) -> gtk::Expander {
             let ix = g.selected() as usize;
             let link = links.selected() as usize;
             let result = c.edit(|w, r| {
+                if w.loadout
+                    .groups()
+                    .get(ix)
+                    .is_some_and(|g| builds::drafts::hound_grant::is_hound(g.gem()))
+                {
+                    return Err("Use the class-grant card to clear its links.".into());
+                }
                 let id = w
                     .loadout
                     .groups()

@@ -219,20 +219,54 @@ pub fn draft_budget(
         }
     }
     if let Some(count) = grants.hound_roster {
-        // A direct free grant occupies no ordinary gem slot. Never infer a
-        // current live roster, or the cost of unverified legacy support links.
-        if draft
-            .loadout
-            .groups()
+        let id = crate::ascendancy_grants::HOUND_GEM;
+        let found = draft.hound_group_index();
+        let unambiguous = found.is_some()
+            || !draft
+                .loadout
+                .groups()
+                .iter()
+                .any(|g| builds::drafts::hound_grant::is_hound(g.gem()));
+        let verified = unambiguous
+            && found.is_none_or(|i| {
+                diagnostics
+                    .as_ref()
+                    .is_ok_and(|rows| !rows.iter().any(|row| row.group == i))
+            });
+        let ids = found.map_or(&[][..], |i| draft.loadout.groups()[i].supports());
+        let exact = ids
             .iter()
-            .any(|g| g.gem() == crate::ascendancy_grants::HOUND_GEM)
+            .map(|id| {
+                (
+                    id,
+                    catalog.gem_label(id, true).unwrap_or_else(|| id.clone()),
+                    catalog.support_detail(id),
+                )
+            })
+            .collect::<Vec<_>>();
+        let links = exact
+            .iter()
+            .map(|(id, name, detail)| skill_resources::Support {
+                id,
+                name,
+                detail: detail.as_ref(),
+            })
+            .collect::<Vec<_>>();
+        if verified && skill_resources::free_grant_links_are_free(&links) {
+            budget.lines.push(format!("Summon Infernal Hound: granted roster {count} · 0 base Spirit reservation (checked links)."));
+            counted = true;
+        } else {
+            budget
+                .unresolved
+                .push("Infernal Hound: linked Spirit reservation is not verified.".into());
+        }
+        if draft
+            .reservation_count(draft.weapon_view, id)
+            .is_some_and(|n| u64::from(n) > count)
         {
             budget
                 .unresolved
-                .push("Infernal Hound: recorded grant links require verification.".into());
-        } else {
-            budget.lines.push(format!("Summon Infernal Hound: granted roster {count} · 0 base Spirit reservation (no planned links)."));
-            counted = true;
+                .push("Infernal Hound: saved count exceeds current granted capacity.".into());
         }
     }
     if grants.unknown_direct {

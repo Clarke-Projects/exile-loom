@@ -938,7 +938,15 @@ pub fn workspace(
         && let Some(base) = w
             .level
             .and_then(|n| calc::minions::infernal_hound_grant_level(u64::from(n)))
-        && let Some(granted) = group(&c, crate::ascendancy_grants::HOUND_GEM, base, Some(vec![]))
+        && let Some(granted) = group(
+            &c,
+            crate::ascendancy_grants::HOUND_GEM,
+            base,
+            Some(
+                w.hound_group_index()
+                    .map_or_else(Vec::new, |i| w.loadout.groups()[i].supports().to_vec()),
+            ),
+        )
     {
         groups.push(granted);
     }

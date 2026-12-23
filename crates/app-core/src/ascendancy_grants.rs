@@ -119,62 +119,9 @@ pub fn selected_grants(
     Ok(out)
 }
 
-/// Exact ordinary Infernalist grant (not a socketable gem). Derive roster
-/// capacity only from allocated, class-resolved official source nodes.
-pub const HOUND_GEM: &str = "Metadata/Items/Gem/SkillGemAscendancySummonInfernalHound";
-pub const HOUND_NODE: &str = "17754";
-pub const HOUND_GRANT_STAT: &str = "Grants Skill: <underline>{Summon Infernal Hound}";
-const PACK_NODE: &str = "10694";
-
-pub fn infernal_hound_roster(
-    tree: &catalog::Tree,
-    route: &RouteState,
-    catalog: &Catalog<'_>,
-) -> Option<u64> {
-    if !route.ascendancy.contains(HOUND_NODE) {
-        return None;
-    }
-    let grant = tree.nodes.iter().find(|n| n.id == HOUND_NODE)?;
-    let raw: Value = serde_json::from_str(&grant.raw).ok()?;
-    if grant.ascendancy.as_deref() != Some("Witch1")
-        || raw["grantedSkill"]["baseType"] != "Summon Infernal Hound"
-        || !raw["stats"]
-            .as_array()?
-            .iter()
-            .any(|v| v.as_str() == Some(HOUND_GRANT_STAT))
-    {
-        return None;
-    }
-    let detail = catalog.skill_detail(HOUND_GEM)?;
-    let effects = detail["effects"].as_array()?;
-    if detail["state"] != "released"
-        || effects.len() != 2
-        || !effects.iter().any(|e| {
-            e["id"] == "SummonInfernalHoundPlayer"
-                && e["types"]
-                    .as_array()
-                    .is_some_and(|tags| tags.iter().any(|t| t == "HasReservation"))
-        })
-        || !effects
-            .iter()
-            .any(|e| e["id"] == "CommandInfernalHoundPlayer")
-    {
-        return None;
-    }
-    let base = calc::minions::infernal_hound_grant_roster()?;
-    if route.ascendancy.contains(PACK_NODE) {
-        let pack = tree.nodes.iter().find(|n| n.id == PACK_NODE)?;
-        let raw: Value = serde_json::from_str(&pack.raw).ok()?;
-        if pack.ascendancy.as_deref() != Some("Witch1")
-            || raw["stats"].as_array()?.as_slice()
-                != [Value::from("Summon 2 additional Infernal Hounds")]
-        {
-            return None;
-        }
-        return Some(base + 2);
-    }
-    Some(base)
-}
+pub use builds::drafts::hound_grant::{
+    HOUND_GEM, HOUND_GRANT_STAT, HOUND_NODE, infernal_hound_roster,
+};
 
 #[cfg(test)]
 mod tests {

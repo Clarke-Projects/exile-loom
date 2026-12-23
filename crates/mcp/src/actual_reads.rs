@@ -9,7 +9,7 @@ use serde_json::{Map, Value, json};
 use std::path::Path;
 
 pub fn state_schema() -> Value {
-    json!({"build_id":{"type":"integer","minimum":0},"source":{"type":"string","enum":["planned","in_game"]},"weapon_set":{"type":"string","enum":["I","II"]},"section":{"type":"string","enum":["metadata","equipment","skills","passives","campaign","regex","support_choices","socket_choices","spectre_choices","equipment_choices","passive_nodes"]},"expected":{"type":"object"},"offset":{"type":"integer","minimum":0},"limit":{"type":"integer","minimum":1,"maximum":20},"slot":{"type":"string"},"group":{"type":"integer","minimum":0},"socket":{"type":"integer","minimum":0,"maximum":4},"query":{"type":"string","maxLength":128}})
+    json!({"build_id":{"type":"integer","minimum":0},"source":{"type":"string","enum":["planned","in_game"]},"weapon_set":{"type":"string","enum":["I","II"]},"section":{"type":"string","enum":["metadata","equipment","skills","passives","campaign","regex","support_choices","granted_skills","granted_support_choices","socket_choices","spectre_choices","equipment_choices","passive_nodes"]},"expected":{"type":"object"},"offset":{"type":"integer","minimum":0},"limit":{"type":"integer","minimum":1,"maximum":20},"slot":{"type":"string"},"group":{"type":"integer","minimum":0},"gem_id":{"type":"string"},"socket":{"type":"integer","minimum":0,"maximum":4},"query":{"type":"string","maxLength":128}})
 }
 pub fn condition_target_schema() -> Value {
     let threshold = json!({"type":"number","exclusiveMinimum":0,"maximum":1000000000});
@@ -242,13 +242,14 @@ fn stale() -> Value {
 
 pub fn state(store: &Store, release: &Path, args: &Map<String, Value>) -> Result<Value, String> {
     let s = Scope::new(store, release, args, false)?;
-    for key in ["slot", "group", "socket", "query"] {
+    for key in ["slot", "group", "socket", "query", "gem_id"] {
         if args.contains_key(key)
             && !matches!(
                 (s.section.as_str(), key),
                 ("regex", "slot")
                     | ("socket_choices", "slot" | "query")
                     | ("support_choices", "group" | "socket" | "query")
+                    | ("granted_support_choices", "gem_id" | "socket" | "query")
                     | ("spectre_choices" | "passive_nodes", "query")
                     | ("equipment_choices", "slot" | "query")
             )
@@ -330,6 +331,29 @@ pub fn state(store: &Store, release: &Path, args: &Map<String, Value>) -> Result
             let slot=slot(args)?;let w=s.equipment_workspace(release);let mut rows=Vec::new();let q=q.to_lowercase();for module in [catalog::Module::Bases,catalog::Module::Uniques]{for item in catalog::equipment_picker_entries(release,module).map_err(|e|e.to_string())? {if !item.name.to_lowercase().contains(&q)&&!item.id.to_lowercase().contains(&q){continue;}let mut next=w.clone();if next.equip_base(slot,Some(&item.id),&cat).is_ok(){rows.push(json!({"id":item.id,"name":item.name,"category":item.category,"unique":module==catalog::Module::Uniques}));}}}s.page(rows)
         },
         "passive_nodes"=>{let tree=catalog::tree_for(release,&s.actual.build.class,Some(&s.actual.build.ascendancy)).map_err(|e|e.to_string())?;let q=q.to_lowercase();s.page(tree.nodes.into_iter().filter(|n|n.id==q||n.name.to_lowercase().contains(&q)||n.raw.to_lowercase().contains(&q)).map(|n|json!({"id":n.id,"name":n.name,"kind":n.kind,"ascendancy":n.ascendancy,"stats":serde_json::from_str::<Value>(&n.raw).ok().and_then(|v|v.get("stats").cloned())})).collect())},
+        "granted_skills" | "granted_support_choices" => {
+            use builds::drafts::hound_grant::{HOUND_GEM,HoundGrant};
+            if !s.planned || s.actual.build.snapshot || s.actual.build.is_reference(){
+                return Err("Grant choices require an editable native planned draft.".into());
+            }
+            let tree=catalog::tree_for(release,&s.actual.build.class,Some(&s.actual.build.ascendancy)).map_err(|e|e.to_string())?;
+            let proof=HoundGrant::from_saved_route(&tree,&s.actual.build.class,&s.actual.build.ascendancy,s.actual.route.as_ref(),&cat);
+            let draft=&s.actual.workspace;
+            if s.section=="granted_skills" {
+                s.page(proof.into_iter().map(|p|{
+                    let group=draft.hound_group_index().map(|i|&draft.loadout.groups()[i]);
+                    let count=draft.reservation_count(s.set,HOUND_GEM);
+                    json!({"id":HOUND_GEM,"name":"Summon Infernal Hound","capacity":p.capacity(),"base_level":draft.level.and_then(|n|calc::minions::infernal_hound_grant_level(u64::from(n))),"active_count":count.filter(|n|u64::from(*n)<=p.capacity()),"saved_count":count,"supports":group.map_or(&[][..],|g|g.supports()),"ordinary_slot":false})
+                }).collect())
+            }else{
+                if args.get("gem_id").and_then(Value::as_str)!=Some(HOUND_GEM){return Err("Select the exact planned grant ID.".into())}
+                let p=proof.ok_or("Allocate the exact class grant first.")?;
+                let socket=lookup_pin(args,"socket")?;
+                if socket>=loadout::MAX_LINKS_PER_GROUP{return Err("Invalid support position.".into())}
+                let list=catalog::search_gems(release,catalog::Module::Supports,&q).map_err(|e|e.to_string())?;
+                s.page(list.into_iter().filter(|x|draft.clone().set_hound_support(p,socket,Some(&x.id),&cat).is_ok()).map(|x|json!({"id":x.id,"name":x.name})).collect())
+            }
+        }
         "support_choices" => {
             if !s.planned {
                 return Err(

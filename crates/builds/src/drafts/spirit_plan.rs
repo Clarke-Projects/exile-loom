@@ -192,7 +192,15 @@ pub(super) fn decode(value: &Value, w: &Workspace, catalog: &Catalog<'_>) -> cra
             .as_u64()
             .and_then(|n| u16::try_from(n).ok())
             .ok_or("Invalid saved active copy count.")?;
-        validate_count(catalog.reservation_mode(id), count)?;
+        if id == super::hound_grant::HOUND_GEM {
+            // Route validity is checked at edit and scoring time. Keep a
+            // dormant saved roster (e.g. after refund) without rewriting it.
+            if count > 3 {
+                return Err("Invalid saved Hound count.".into());
+            }
+        } else {
+            validate_count(catalog.reservation_mode(id), count)?;
+        }
         if id == BIND_SPECTRE && count > 0 && w.bound_spectre().is_none() {
             return Err("A saved active Spectre roster has no bound monster.".into());
         }
