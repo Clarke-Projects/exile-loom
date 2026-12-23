@@ -162,6 +162,22 @@ pub(super) fn special(out: &mut Effects, name: &str, line: &str, source: &str) -
         }
         _ => {}
     }
+    if let Some(n) = l
+        .strip_prefix("inflicts corrupted blood on hit equal to ")
+        .or_else(|| l.strip_prefix("supported skills inflict corrupted blood on hit equal to "))
+        .and_then(|v| v.strip_suffix("% of damage dealt"))
+        .and_then(|v| v.parse::<f64>().ok())
+        .filter(|v| (0. ..=10000.).contains(v))
+    {
+        out.add(
+            CorruptedBlood,
+            CorruptedBloodDamageDealt,
+            Added,
+            n,
+            source.into(),
+        );
+        return true;
+    }
     let flag = match l.as_str() {
         "cannot impale" => {
             if !out.disabled.contains(&Impale) {

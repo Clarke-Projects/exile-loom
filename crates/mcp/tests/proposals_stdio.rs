@@ -1895,3 +1895,68 @@ fn native_backup_exchange_is_bounded_and_import_is_owner_reviewed() {
     drop(wire);
     std::fs::remove_dir_all(db.parent().unwrap()).unwrap();
 }
+
+#[test]
+#[ignore = "requires pinned release data"]
+fn native_corrupted_blood_storage_is_not_dps_over_stdio() {
+    let release = catalog::default_release();
+    let db = Wire::temp_db("corrupted-blood-events");
+    let store = builds::Store::open(&db).unwrap();
+    let build = store
+        .create("Corrupted Blood fixture", "Witch", "Infernalist", false)
+        .unwrap();
+    let c = builds::drafts::Catalog::new(&release);
+    let mut w = builds::drafts::Workspace::default();
+    w.place_skill(0, "Metadata/Items/Gems/SkillGemExsanguinate", &c)
+        .unwrap();
+    w.set_planned_gem_level(0, Some(20), &c).unwrap();
+    store.save_workspace(build.id, 0, &w, &release).unwrap();
+    let before = store.export_backup(build.id).unwrap();
+    let mut wire = Wire::launch(&[
+        "--builds-db",
+        db.to_str().unwrap(),
+        "--with-saved-calculations",
+    ]);
+    wire.session("native-corrupted-blood");
+    for set in ["I", "II"] {
+        let meta = wire.call(
+            2,
+            "get_build_state",
+            json!({"build_id":build.id,"source":"planned","weapon_set":set,"section":"metadata"}),
+        );
+        let expected = meta["result"]["structuredContent"]["expected"].clone();
+        let mut args = json!({"build_id":build.id,"source":"planned","weapon_set":set,"section":"conditions","expected":expected,"condition_target":{"defences":{"armour":0,"fire":0,"cold":0,"lightning":0,"chaos":0},"corrupted_blood":{"max_life":1000,"stored":200,"non_inflicting_life_loss":350}}});
+        let r = wire.call(3, "calculate_saved_build", args.clone());
+        let rows = r["result"]["structuredContent"]["output"]["groups"]["rows"]
+            .as_array()
+            .unwrap_or_else(|| panic!("{r}"));
+        let hit = rows
+            .iter()
+            .filter(|g| g["name"] == "Exsanguinate")
+            .flat_map(|g| g["hits"].as_array().unwrap())
+            .find(|h| h["condition_scenario"]["corrupted_blood_normal"]["requested"].is_array())
+            .unwrap_or_else(|| panic!("{r}"));
+        let v = &hit["condition_scenario"];
+        let a = &v["corrupted_blood_normal"];
+        assert_eq!(
+            a["requested"][0].as_f64().unwrap(),
+            v["effective_normal_hit"][0].as_f64().unwrap() * 2.
+        );
+        assert!(a["resulting_pool"][1].as_f64().unwrap() <= 500.);
+        assert_eq!(a["cannot_remove_on_this_hit"], true);
+        assert_eq!(
+            v["corrupted_blood_independent_removal"]["total_life_loss"],
+            550.
+        );
+        args["condition_target"]["corrupted_blood"]["stored"] = json!(501);
+        let bad = wire.call(4, "calculate_saved_build", args);
+        assert!(
+            bad["result"]["isError"] == true || bad["error"].is_object(),
+            "{bad}"
+        );
+    }
+    assert_eq!(store.export_backup(build.id).unwrap(), before);
+    drop(wire);
+    drop(store);
+    std::fs::remove_dir_all(db.parent().unwrap()).unwrap();
+}

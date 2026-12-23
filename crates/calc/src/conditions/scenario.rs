@@ -40,6 +40,7 @@ pub struct Target {
     pub enemy_rarity: Option<super::lifecycle::EnemyRarity>,
     /// Preview a single explicitly legal consumption, not automatic triggers.
     pub consumption: Option<super::lifecycle::Consumption>,
+    pub corrupted_blood: Option<super::corrupted_blood::State>,
 }
 impl Target {
     pub fn validate(self) -> Result<Self, &'static str> {
@@ -70,6 +71,9 @@ impl Target {
         }
         if self.critical_weakness_stacks.is_some_and(|n| n > 10) {
             return Err("Critical Weakness stack count must be between zero and ten.");
+        }
+        if let Some(state) = self.corrupted_blood {
+            state.validate()?;
         }
         Ok(self)
     }
@@ -321,6 +325,23 @@ impl HitInput {
             None if target.defences.is_none() => crit_parts.as_deref(),
             None => None,
         };
+        let blood = target.corrupted_blood.unwrap_or_default();
+        let blood_normal = blood.apply(
+            &normal,
+            (!hit_changes(&normal) && !impale_normal.unresolved)
+                .then_some(())
+                .and(target.defences)
+                .and(effective_normal)
+                .map(crate::damage::total_typed),
+        );
+        let blood_critical = blood.apply(
+            &critical,
+            (!hit_changes(&critical) && impale_critical.as_ref().is_some_and(|v| !v.unresolved))
+                .then_some(())
+                .and(target.defences)
+                .and(effective_critical)
+                .map(crate::damage::total_typed),
+        );
         let effective_nrefs =
             effective_normal.map(|p| hit_references(&normal, p, self.minion, self.melee));
         let effective_crefs =
@@ -638,7 +659,7 @@ impl HitInput {
             }
         }
         Ok(
-            json!({"scope":"Hypothetical reference from verified baseline damage; explicit effective target defences apply to poise/shock/chill and hit-based armour break only. Damaging ailments use pre-mitigation source damage and are unmitigated application references. Verified gain-as-extra damage and counted personal-Pin critical bonus are recomputed; other conditional hit changes remain unresolved. No monster defaults, proc uptime or automatic enemy debuffs.","target":target,"consumption_reference":consumption,"exposure_for_rarity":exposure_reference,"impale_normal":impale_normal,"impale_critical":impale_critical,"critical_weakness_adjusted_chance":adjusted_chance,"critical_weakness_unresolved":weakness_unresolved,"standard_physical_taken_multiplier":physical_taken,"active_breaking_pin":pin,"conditional_gain_hit":gained.as_ref().map(|p| crate::damage::total_typed(p)),"personally_pinned_crit_bonus":pin_bonus,"personally_pinned_count_unresolved":count_unresolved,"effective_normal_hit":target.defences.and(effective_normal).map(crate::damage::total_typed),"effective_critical_hit":target.defences.and(effective_critical).map(crate::damage::total_typed),"mitigation_unavailable":defended_normal.as_ref().and_then(|v|v.as_ref().err()).or_else(||defended_critical.as_ref().and_then(|v|v.as_ref().err())),"armour_break_per_hit":armour_break,"facts":user,"action_facts":self.action_facts,"normal_modifiers":normal.json(),"critical_modifiers":critical.json(),"normal_hit_references":nrefs,"critical_hit_references":crefs,"poise_by_outcome":poise,"damaging_applications":damaging,"chance_references":chance_refs,"crit_chance":crit.map(|(p,_)|p),"conditional_hit_damage_requires_recalculation":weakness_unresolved||count_unresolved||hit_changes(&normal)||hit_changes(&critical)}),
+            json!({"scope":"Hypothetical reference from verified baseline damage; explicit effective target defences apply to poise/shock/chill and hit-based armour break only. Damaging ailments use pre-mitigation source damage and are unmitigated application references. Verified gain-as-extra damage and counted personal-Pin critical bonus are recomputed; other conditional hit changes remain unresolved. No monster defaults, proc uptime or automatic enemy debuffs.","target":target,"consumption_reference":consumption,"exposure_for_rarity":exposure_reference,"corrupted_blood_normal":blood_normal,"corrupted_blood_critical":blood_critical,"corrupted_blood_independent_removal":blood.removal(),"impale_normal":impale_normal,"impale_critical":impale_critical,"critical_weakness_adjusted_chance":adjusted_chance,"critical_weakness_unresolved":weakness_unresolved,"standard_physical_taken_multiplier":physical_taken,"active_breaking_pin":pin,"conditional_gain_hit":gained.as_ref().map(|p| crate::damage::total_typed(p)),"personally_pinned_crit_bonus":pin_bonus,"personally_pinned_count_unresolved":count_unresolved,"effective_normal_hit":target.defences.and(effective_normal).map(crate::damage::total_typed),"effective_critical_hit":target.defences.and(effective_critical).map(crate::damage::total_typed),"mitigation_unavailable":defended_normal.as_ref().and_then(|v|v.as_ref().err()).or_else(||defended_critical.as_ref().and_then(|v|v.as_ref().err())),"armour_break_per_hit":armour_break,"facts":user,"action_facts":self.action_facts,"normal_modifiers":normal.json(),"critical_modifiers":critical.json(),"normal_hit_references":nrefs,"critical_hit_references":crefs,"poise_by_outcome":poise,"damaging_applications":damaging,"chance_references":chance_refs,"crit_chance":crit.map(|(p,_)|p),"conditional_hit_damage_requires_recalculation":weakness_unresolved||count_unresolved||hit_changes(&normal)||hit_changes(&critical)}),
         )
     }
 }

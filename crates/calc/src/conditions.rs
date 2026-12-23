@@ -6,6 +6,7 @@ use serde_json::Value;
 use std::collections::BTreeMap;
 pub mod application;
 pub mod conditional;
+pub mod corrupted_blood;
 pub mod eligibility;
 pub mod impale;
 pub mod lifecycle;
@@ -104,6 +105,7 @@ pub enum Metric {
     CriticalDamageBonus,
     DamageGainAsPhysical,
     CriticalDamageBonusPerPersonallyPinned,
+    CorruptedBloodDamageDealt,
     ImpalesPerHit,
     ImpaleAdditionalExtraction,
     ImpaleCannotExtract,
@@ -143,6 +145,7 @@ impl Metric {
             Self::Damage => "Conditional damage",
             Self::CriticalChance => "Conditional critical chance",
             Self::CriticalDamageBonus => "Conditional critical damage bonus",
+            Self::CorruptedBloodDamageDealt => "Corrupted Blood from damage dealt",
             Self::ImpalesPerHit => "Impales per inflicting hit",
             Self::ImpaleAdditionalExtraction => "Additional Impales extracted per hit",
             Self::ImpaleCannotExtract => "Cannot extract Impale",
@@ -186,7 +189,8 @@ impl Modifier {
                 self.added,
                 self.multiplier()
             ),
-            Metric::PhysicalDamageAsArmourBreak
+            Metric::CorruptedBloodDamageDealt
+            | Metric::PhysicalDamageAsArmourBreak
             | Metric::FireDamageAsArmourBreak
             | Metric::PoisonDamageAsArmourBreak
             | Metric::ChaosDamageAsArmourBreak => {

@@ -290,6 +290,21 @@ fn preview_text(
             row["amount"]
         ));
     }
+    for (outcome, key) in [
+        ("Normal", "corrupted_blood_normal"),
+        ("Critical", "corrupted_blood_critical"),
+    ] {
+        let blood = &v[key];
+        if blood.is_object() {
+            lines.push(format!("Corrupted Blood · {outcome} hit storage: {} (requested {}) · resulting pool {}. Inflicting hit cannot remove stored Blood.",
+                range(&blood["deposited"]), range(&blood["requested"]), range(&blood["resulting_pool"])));
+        }
+    }
+    let removal = &v["corrupted_blood_independent_removal"];
+    if removal.is_object() {
+        lines.push(format!("Independent Corrupted Blood event · removed {} · remaining {} · additional Life lost {} (not a skill DPS event)",
+            removal["removed"], removal["remaining"], removal["additional_life_loss"]));
+    }
     let consumption = &v["consumption_reference"];
     if consumption.is_object() {
         lines.push(format!(
@@ -454,6 +469,48 @@ pub fn panel(result: Result<Report, Box<dyn std::error::Error>>) -> gtk::Box {
     weakness_row.append(&weakness);
     details.append(&weakness_row);
     target_controls.push(weakness);
+    type BloodSetter = fn(&mut calc::conditions::corrupted_blood::State, Option<f64>);
+    let blood_inputs: [(&str, &str, BloodSetter); 4] = [
+        ("Target maximum Life", "max-life", |s, v| s.max_life = v),
+        ("Existing Corrupted Blood", "stored", |s, v| s.stored = v),
+        (
+            "Independent non-inflicting Life loss",
+            "life-loss",
+            |s, v| s.non_inflicting_life_loss = v,
+        ),
+        ("Independent excess Life recovery", "recovery", |s, v| {
+            s.excess_life_recovery = v
+        }),
+    ];
+    let blood_details = crate::vertical(3);
+    blood_details.append(&crate::label("Corrupted Blood: storage uses effective hit damage. Preview a separate non-inflicting Life loss OR excess recovery, not both. −1 means unknown."));
+    for (name, id, set) in blood_inputs {
+        let row = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+        row.append(&crate::label(name));
+        let spin = gtk::SpinButton::with_range(-1., 1e12, 1.);
+        spin.set_value(-1.);
+        spin.set_widget_name(&format!("condition-blood-{id}"));
+        let values = target_values.clone();
+        spin.connect_value_changed(move |spin| {
+            let v = spin.value();
+            let mut t = values.borrow_mut();
+            let b = t.corrupted_blood.get_or_insert_with(Default::default);
+            set(b, (v >= 0.).then_some(v));
+            if b.max_life.is_none()
+                && b.stored.is_none()
+                && b.non_inflicting_life_loss.is_none()
+                && b.excess_life_recovery.is_none()
+            {
+                t.corrupted_blood = None;
+            }
+        });
+        row.append(&spin);
+        blood_details.append(&row);
+        target_controls.push(spin);
+    }
+    let blood_expander = gtk::Expander::new(Some("Corrupted Blood target state"));
+    blood_expander.set_child(Some(&blood_details));
+    details.append(&blood_expander);
     let impale_entry = gtk::Entry::new();
     impale_entry.set_widget_name("condition-prior-impales");
     impale_entry.set_placeholder_text(Some("physical:1000, spectral:800"));
@@ -993,6 +1050,79 @@ mod tests {
         consume.set_selected(0);
         rarity.set_selected(0);
         pin.set_active(false);
+        assert_eq!(result(), before);
+    }
+
+    #[test]
+    #[ignore = "requires isolated Wayland/GTK display"]
+    fn native_corrupted_blood_event_controls_restore_baseline() {
+        gtk::init().unwrap();
+        let release = catalog::default_release();
+        let c = builds::drafts::Catalog::new(&release);
+        let mut w = builds::drafts::Workspace::default();
+        w.place_skill(0, "Metadata/Items/Gems/SkillGemExsanguinate", &c)
+            .unwrap();
+        w.set_planned_gem_level(0, Some(20), &c).unwrap();
+        let report =
+            app_core::condition_report::workspace(&w, &release, "Witch", "Infernalist", None)
+                .unwrap();
+        let b = panel(Ok(report));
+        fn descend(w: &gtk::Widget, rows: &mut Vec<gtk::Widget>) {
+            if rows.contains(w) {
+                return;
+            }
+            rows.push(w.clone());
+            let mut child = w.first_child();
+            while let Some(c) = child {
+                child = c.next_sibling();
+                descend(&c, rows);
+            }
+            if let Some(exp) = w.downcast_ref::<gtk::Expander>()
+                && let Some(c) = exp.child()
+            {
+                descend(&c, rows);
+            }
+        }
+        let mut rows = vec![];
+        descend(b.upcast_ref(), &mut rows);
+        let spin = |id: &str| {
+            rows.iter()
+                .find(|w| w.widget_name() == id)
+                .unwrap()
+                .downcast_ref::<gtk::SpinButton>()
+                .unwrap()
+        };
+        let result = || {
+            rows.iter()
+                .filter(|w| w.widget_name() == "condition-target-result")
+                .filter_map(|w| w.downcast_ref::<gtk::Label>())
+                .map(|l| l.text().to_string())
+                .collect::<Vec<_>>()
+        };
+        let before = result();
+        assert!(
+            before.iter().any(|r| r.contains("Corrupted Blood")),
+            "{before:?}"
+        );
+        spin("condition-blood-max-life").set_value(1000.);
+        spin("condition-blood-stored").set_value(200.);
+        spin("condition-blood-life-loss").set_value(350.);
+        assert!(
+            result()
+                .iter()
+                .any(|r| r.contains("additional Life lost 200")),
+            "{:?}",
+            result()
+        );
+        spin("condition-blood-recovery").set_value(20.);
+        assert!(
+            result().iter().any(|r| r.contains("one independent")),
+            "{:?}",
+            result()
+        );
+        for id in ["max-life", "stored", "life-loss", "recovery"] {
+            spin(&format!("condition-blood-{id}")).set_value(-1.);
+        }
         assert_eq!(result(), before);
     }
 
