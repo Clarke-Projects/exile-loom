@@ -1842,6 +1842,10 @@ fn page_inner(
         let attr_apply = attr.downgrade();
         let present_variants = variants.presenter();
         let persistent_selection = presentation.selected.clone();
+        let effective = build["_effective_passive_views"].clone();
+        let effective_error = build["_effective_passive_error"]
+            .as_str()
+            .map(str::to_owned);
         Rc::new(move |i, focus| {
             let ids = ids.borrow();
             let n = &data.nodes[i];
@@ -1872,7 +1876,40 @@ fn page_inner(
             if d.special_unlock {
                 tags.push("Special unlock present in the official export".into());
             }
-            if !d.text.is_empty() {
+            if on && effective[&n.id].is_object() {
+                let row = &effective[&n.id];
+                let percent = row["effect_percent"].as_u64().unwrap_or(100);
+                if !d.text.is_empty() {
+                    tags.push(format!("Base passive:\n{}", d.text));
+                }
+                tags.push(format!("Effective passive · {percent}% effect"));
+                for line in row["stats"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(Value::as_str)
+                {
+                    tags.push(line.to_owned());
+                }
+                for jewel in row["jewel_effects"].as_array().into_iter().flatten() {
+                    if let Some(source) = jewel["source"].as_str() {
+                        tags.push(source.to_owned());
+                    }
+                    for line in jewel["stats"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .filter_map(Value::as_str)
+                    {
+                        tags.push(line.to_owned());
+                    }
+                }
+            } else if on && let Some(error) = &effective_error {
+                if !d.text.is_empty() {
+                    tags.push(format!("Base passive:\n{}", d.text));
+                }
+                tags.push(format!("Effective passive projection unavailable: {error}"));
+            } else if !d.text.is_empty() {
                 tags.push(d.text.clone());
             }
             if on

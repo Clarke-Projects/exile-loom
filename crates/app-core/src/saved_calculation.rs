@@ -147,12 +147,27 @@ fn jewel_projection(
 pub struct EffectivePassives {
     pub nodes: Vec<PassiveInput>,
     pub jewels: Vec<RadiusPassiveInput>,
+    pub scales: BTreeMap<String, u16>,
 }
 impl EffectivePassives {
     pub fn lines(&self) -> impl Iterator<Item = &PassiveInput> {
         self.nodes
             .iter()
             .chain(self.jewels.iter().map(|j| &j.source))
+    }
+    /// Bounded by allocated points; only changed nodes are returned. The
+    /// catalog's base definitions remain separate from this live projection.
+    pub fn changed_node_views(&self) -> BTreeMap<String, Value> {
+        self.nodes.iter().filter_map(|node| {
+            let factor = self.scales.get(&node.id).copied();
+            let contributions = self.jewels.iter().filter(|j| j.node == node.id)
+                .map(|j| serde_json::json!({"source":j.source.name,"stats":j.source.stats}))
+                .collect::<Vec<_>>();
+            if factor.is_none() && contributions.is_empty() { return None; }
+            Some((node.id.clone(), serde_json::json!({
+                "effect_percent":factor.unwrap_or(100),"stats":node.stats,"jewel_effects":contributions
+            })))
+        }).collect()
     }
 }
 
@@ -191,7 +206,11 @@ pub fn effective_passives(
             })
         })
         .collect::<Result<Vec<_>>>()?;
-    Ok(EffectivePassives { nodes, jewels })
+    Ok(EffectivePassives {
+        nodes,
+        jewels,
+        scales,
+    })
 }
 
 /// Only the provided canonical input is used; there is no profile fallback.
@@ -258,6 +277,7 @@ pub fn evaluate_workspace(
     let EffectivePassives {
         nodes,
         jewels: radius,
+        ..
     } = effective_passives(w, release, data, weapon_graph, &active, jewel_context)?;
     let mut ordinary = nodes
         .into_iter()
