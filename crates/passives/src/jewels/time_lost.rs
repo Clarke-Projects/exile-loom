@@ -83,16 +83,500 @@ const AFFIXES: [Affix; 6] = [
     ),
 ];
 
+// Each additional node kind was independently checked against the current
+// PoE2DB Time-Lost_Jewels table (2026-12-23); exact text, modifier identity,
+// pool membership and numeric range come from our pinned native catalog.
+// Mask bits correspond to Ruby, Emerald, Sapphire, Diamond (403–406).
+struct Extra {
+    affix: Affix,
+    mask: u8,
+    kind: NodeKind,
+    title: &'static str,
+    template: &'static str,
+}
+const fn extra(
+    affix: Affix,
+    mask: u8,
+    kind: NodeKind,
+    title: &'static str,
+    template: &'static str,
+) -> Extra {
+    Extra {
+        affix,
+        mask,
+        kind,
+        title,
+        template,
+    }
+}
+const EXTRA: &[Extra] = &[
+    extra(
+        rule(
+            "JewelRadiusImpaleSurpassingExtract",
+            Side::Suffix,
+            "ImpaleSurpassingChanceExtraction",
+            3,
+            4,
+            "surpassing_chance_%_to_extract_up_to_an_additional_impale_stack",
+        ),
+        0b1010,
+        NodeKind::Notable,
+        "Notables: Surpassing chance to extract an additional Impale",
+        "{n}% Surpassing chance to extract an additional Impale",
+    ),
+    extra(
+        rule(
+            "JewelRadiusImpaleMagnitude",
+            Side::Prefix,
+            "ImpaleEffect",
+            2,
+            3,
+            "impale_magnitude_+%",
+        ),
+        0b1010,
+        NodeKind::Small,
+        "Small passives: increased Impale Magnitude",
+        "{n}% increased Impale Magnitude",
+    ),
+    extra(
+        rule(
+            "JewelRadiusBleedingEffect",
+            Side::Prefix,
+            "BleedingDamage",
+            4,
+            6,
+            "base_bleeding_effect_+%",
+        ),
+        0b1001,
+        NodeKind::Notable,
+        "Notables: increased Magnitude of Bleeding you inflict",
+        "{n}% increased Magnitude of Bleeding you inflict",
+    ),
+    extra(
+        rule(
+            "JewelRadiusIgniteEffect",
+            Side::Prefix,
+            "IgniteEffect",
+            4,
+            6,
+            "base_ignite_effect_+%",
+        ),
+        0b1101,
+        NodeKind::Notable,
+        "Notables: increased Ignite Magnitude",
+        "{n}% increased Ignite Magnitude",
+    ),
+    extra(
+        rule(
+            "JewelRadiusCurseEffect",
+            Side::Prefix,
+            "CurseEffectiveness",
+            1,
+            1,
+            "curse_effect_+%",
+        ),
+        0b1100,
+        NodeKind::Notable,
+        "Notables: increased Curse Magnitudes",
+        "{n}% increased Curse Magnitudes",
+    ),
+    extra(
+        rule(
+            "JewelRadiusPoisonDamage",
+            Side::Prefix,
+            "PoisonEffect",
+            4,
+            6,
+            "base_poison_effect_+%",
+        ),
+        0b1010,
+        NodeKind::Notable,
+        "Notables: increased Magnitude of Poison you inflict",
+        "{n}% increased Magnitude of Poison you inflict",
+    ),
+    extra(
+        rule(
+            "JewelRadiusShockEffect",
+            Side::Prefix,
+            "ShockEffect",
+            5,
+            7,
+            "shock_effect_+%",
+        ),
+        0b1110,
+        NodeKind::Notable,
+        "Notables: increased Magnitude of Shock you inflict",
+        "{n}% increased Magnitude of Shock you inflict",
+    ),
+    extra(
+        rule(
+            "JewelRadiusAilmentChance",
+            Side::Suffix,
+            "AilmentChance",
+            4,
+            6,
+            "ailment_chance_+%",
+        ),
+        0b1110,
+        NodeKind::Notable,
+        "Notables: increased chance to inflict Ailments",
+        "{n}% increased chance to inflict Ailments",
+    ),
+    extra(
+        rule(
+            "JewelRadiusArmourBreakDuration",
+            Side::Suffix,
+            "ArmourBreakDuration",
+            6,
+            9,
+            "armour_break_and_sundered_armour_duration_+%",
+        ),
+        0b1001,
+        NodeKind::Notable,
+        "Notables: increased Armour Break Duration",
+        "{n}% increased Armour Break Duration",
+    ),
+    extra(
+        rule(
+            "JewelRadiusBleedingDuration",
+            Side::Suffix,
+            "BleedDuration",
+            4,
+            6,
+            "base_bleed_duration_+%",
+        ),
+        0b1001,
+        NodeKind::Notable,
+        "Notables: increased Bleeding Duration",
+        "{n}% increased Bleeding Duration",
+    ),
+    extra(
+        rule(
+            "JewelRadiusChillDuration",
+            Side::Suffix,
+            "IncreasedChillDuration",
+            8,
+            12,
+            "chill_duration_+%",
+        ),
+        0b1100,
+        NodeKind::Notable,
+        "Notables: increased Chill Duration on Enemies",
+        "{n}% increased Chill Duration on Enemies",
+    ),
+    extra(
+        rule(
+            "JewelRadiusCurseDuration",
+            Side::Suffix,
+            "BaseCurseDuration",
+            2,
+            4,
+            "base_curse_duration_+%",
+        ),
+        0b1100,
+        NodeKind::Small,
+        "Small passives: increased Curse Duration",
+        "{n}% increased Curse Duration",
+    ),
+    extra(
+        rule(
+            "JewelRadiusDamagingAilmentDuration",
+            Side::Suffix,
+            "DamagingAilmentDuration",
+            4,
+            5,
+            "damaging_ailment_duration_+%",
+        ),
+        0b1110,
+        NodeKind::Notable,
+        "Notables: increased Duration of Damaging Ailments on Enemies",
+        "{n}% increased Duration of Damaging Ailments on Enemies",
+    ),
+    extra(
+        rule(
+            "JewelRadiusElementalAilmentDuration",
+            Side::Suffix,
+            "ElementalAilmentDuration",
+            3,
+            5,
+            "ignite_shock_chill_duration_+%",
+        ),
+        0b1010,
+        NodeKind::Notable,
+        "Notables: increased Duration of Ignite, Shock and Chill on Enemies",
+        "{n}% increased Duration of Ignite, Shock and Chill on Enemies",
+    ),
+    extra(
+        rule(
+            "JewelRadiusFasterAilments",
+            Side::Suffix,
+            "FasterAilmentDamage",
+            2,
+            3,
+            "damaging_ailments_deal_damage_+%_faster",
+        ),
+        0b1110,
+        NodeKind::Notable,
+        "Notables: Damaging Ailments deal damage faster",
+        "Damaging Ailments deal damage {n}% faster",
+    ),
+    extra(
+        rule(
+            "JewelRadiusFreezeAmount",
+            Side::Suffix,
+            "FreezeDamageIncrease",
+            6,
+            9,
+            "hit_damage_freeze_multiplier_+%",
+        ),
+        0b1100,
+        NodeKind::Notable,
+        "Notables: increased Freeze Buildup",
+        "{n}% increased Freeze Buildup",
+    ),
+    extra(
+        rule(
+            "JewelRadiusIgniteChance",
+            Side::Suffix,
+            "IgniteChanceIncrease",
+            2,
+            3,
+            "ignite_chance_+%",
+        ),
+        0b1101,
+        NodeKind::Small,
+        "Small passives: increased Flammability Magnitude",
+        "{n}% increased Flammability Magnitude",
+    ),
+    extra(
+        rule(
+            "JewelRadiusIncreasedDuration",
+            Side::Suffix,
+            "SkillEffectDuration",
+            3,
+            5,
+            "skill_effect_duration_+%",
+        ),
+        0b1101,
+        NodeKind::Notable,
+        "Notables: increased Skill Effect Duration",
+        "{n}% increased Skill Effect Duration",
+    ),
+    extra(
+        rule(
+            "JewelRadiusMinionAttackandCastSpeed",
+            Side::Suffix,
+            "MinionAttackSpeedAndCastSpeed",
+            1,
+            2,
+            "minion_attack_and_cast_speed_+%",
+        ),
+        0b1100,
+        NodeKind::Notable,
+        "Notables: Minions have increased Attack and Cast Speed",
+        "Minions have {n}% increased Attack and Cast Speed",
+    ),
+    extra(
+        rule(
+            "JewelRadiusMinionCriticalChance",
+            Side::Suffix,
+            "MinionCriticalStrikeChance",
+            6,
+            9,
+            "minion_critical_strike_chance_+%",
+        ),
+        0b1100,
+        NodeKind::Notable,
+        "Notables: Minions have increased Critical Hit Chance",
+        "Minions have {n}% increased Critical Hit Chance",
+    ),
+    extra(
+        rule(
+            "JewelRadiusMinionCriticalMultiplier",
+            Side::Suffix,
+            "MinionCriticalStrikeMultiplier",
+            8,
+            12,
+            "minion_critical_strike_multiplier_+",
+        ),
+        0b1100,
+        NodeKind::Notable,
+        "Notables: Minions have increased Critical Damage Bonus",
+        "Minions have {n}% increased Critical Damage Bonus",
+    ),
+    extra(
+        rule(
+            "JewelRadiusPinBuildup",
+            Side::Suffix,
+            "PinBuildup",
+            6,
+            9,
+            "hit_damage_pin_multiplier_+%",
+        ),
+        0b1010,
+        NodeKind::Notable,
+        "Notables: increased Pin Buildup",
+        "{n}% increased Pin Buildup",
+    ),
+    extra(
+        rule(
+            "JewelRadiusPoisonDuration",
+            Side::Suffix,
+            "PoisonDuration",
+            4,
+            6,
+            "base_poison_duration_+%",
+        ),
+        0b1010,
+        NodeKind::Notable,
+        "Notables: increased Poison Duration",
+        "{n}% increased Poison Duration",
+    ),
+    extra(
+        rule(
+            "JewelRadiusShockChance",
+            Side::Suffix,
+            "ShockChanceIncrease",
+            2,
+            3,
+            "shock_chance_+%",
+        ),
+        0b1110,
+        NodeKind::Small,
+        "Small passives: increased chance to Shock",
+        "{n}% increased chance to Shock",
+    ),
+    extra(
+        rule(
+            "JewelRadiusShockDuration",
+            Side::Suffix,
+            "ShockDuration",
+            2,
+            3,
+            "shock_duration_+%",
+        ),
+        0b1110,
+        NodeKind::Small,
+        "Small passives: increased Shock Duration",
+        "{n}% increased Shock Duration",
+    ),
+    extra(
+        rule(
+            "JewelRadiusStunBuildup",
+            Side::Suffix,
+            "StunDamageIncrease",
+            6,
+            9,
+            "hit_damage_stun_multiplier_+%",
+        ),
+        0b1001,
+        NodeKind::Notable,
+        "Notables: increased Stun Buildup",
+        "{n}% increased Stun Buildup",
+    ),
+    extra(
+        rule(
+            "JewelRadiusManaRegeneration",
+            Side::Suffix,
+            "ManaRegeneration",
+            1,
+            2,
+            "mana_regeneration_rate_+%",
+        ),
+        0b1100,
+        NodeKind::Small,
+        "Small passives: increased Mana Regeneration Rate",
+        "{n}% increased Mana Regeneration Rate",
+    ),
+    extra(
+        rule(
+            "JewelRadiusWitheredEffect",
+            Side::Prefix,
+            "WitheredEffect",
+            3,
+            5,
+            "withered_magnitude_+%",
+        ),
+        0b1100,
+        NodeKind::Notable,
+        "Notables: increased Withered Magnitude",
+        "{n}% increased Withered Magnitude",
+    ),
+    extra(
+        rule(
+            "JewelRadiusMarkEffect",
+            Side::Prefix,
+            "CurseEffectiveness",
+            2,
+            3,
+            "mark_effect_+%",
+        ),
+        0b1010,
+        NodeKind::Notable,
+        "Notables: increased Effect of your Mark Skills",
+        "{n}% increased Effect of your Mark Skills",
+    ),
+    extra(
+        rule(
+            "JewelRadiusMarkDuration",
+            Side::Suffix,
+            "MarkDuration",
+            3,
+            4,
+            "mark_skill_duration_+%",
+        ),
+        0b1010,
+        NodeKind::Small,
+        "Small passives: Mark Skills have increased Skill Effect Duration",
+        "Mark Skills have {n}% increased Skill Effect Duration",
+    ),
+    extra(
+        rule(
+            "JewelRadiusFreezeThreshold",
+            Side::Suffix,
+            "FreezeThreshold",
+            2,
+            4,
+            "freeze_threshold_+%",
+        ),
+        0b1100,
+        NodeKind::Small,
+        "Small passives: increased Freeze Threshold",
+        "{n}% increased Freeze Threshold",
+    ),
+    extra(
+        rule(
+            "JewelRadiusStunThreshold",
+            Side::Suffix,
+            "IncreasedStunThreshold",
+            1,
+            2,
+            "stun_threshold_+%",
+        ),
+        0b1001,
+        NodeKind::Small,
+        "Small passives: increased Stun Threshold",
+        "{n}% increased Stun Threshold",
+    ),
+];
+
 pub(super) fn affixes(id: &str) -> Option<impl Iterator<Item = &'static Affix>> {
     let f = family(id)?;
-    let allowed: &[usize] = match f.name {
-        "Time-Lost Ruby" => &[0, 5],
-        "Time-Lost Emerald" => &[1, 5],
-        "Time-Lost Sapphire" => &[2, 3, 4, 5],
-        "Time-Lost Diamond" => &[0, 1, 2, 3, 4, 5],
+    let (allowed, bit): (&[usize], u8) = match f.name {
+        "Time-Lost Ruby" => (&[0, 5], 1),
+        "Time-Lost Emerald" => (&[1, 5], 2),
+        "Time-Lost Sapphire" => (&[2, 3, 4, 5], 4),
+        "Time-Lost Diamond" => (&[0, 1, 2, 3, 4, 5], 8),
         _ => return None,
     };
-    Some(allowed.iter().map(|&index| &AFFIXES[index]))
+    Some(
+        allowed.iter().map(|&index| &AFFIXES[index]).chain(
+            EXTRA
+                .iter()
+                .filter(move |r| r.mask & bit != 0)
+                .map(|r| &r.affix),
+        ),
+    )
 }
 
 pub fn title(id: &str) -> Option<&'static str> {
@@ -103,7 +587,7 @@ pub fn title(id: &str) -> Option<&'static str> {
         "JewelRadiusEnergyShield" => "Small passives also grant increased Maximum Energy Shield",
         "JewelRadiusCastSpeed" => "Notables also grant increased Cast Speed",
         "JewelRadiusMediumSize" => "Upgrades radius to Medium",
-        _ => return None,
+        _ => return EXTRA.iter().find(|r| r.affix.id == id).map(|r| r.title),
     })
 }
 
@@ -127,7 +611,12 @@ pub(super) fn line(roll: &Roll, kind: NodeKind) -> Option<String> {
             format!("{n}% increased maximum Energy Shield")
         }
         ("JewelRadiusCastSpeed", NodeKind::Notable) => format!("{n}% increased Cast Speed"),
-        _ => return None,
+        _ => {
+            return EXTRA
+                .iter()
+                .find(|r| r.affix.id == roll.id && r.kind == kind)
+                .map(|r| r.template.replace("{n}", &n.to_string()));
+        }
     })
 }
 

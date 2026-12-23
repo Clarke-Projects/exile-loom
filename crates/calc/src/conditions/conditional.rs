@@ -233,10 +233,12 @@ fn terms(term: &str) -> Vec<(Condition, Metric)> {
             .iter()
             .map(|c| (*c, Duration))
             .collect(),
-        "duration of damaging ailments" => [Poison, Bleeding, Ignite]
-            .iter()
-            .map(|c| (*c, Duration))
-            .collect(),
+        "duration of damaging ailments" | "duration of damaging ailments on enemies" => {
+            [Poison, Bleeding, Ignite]
+                .iter()
+                .map(|c| (*c, Duration))
+                .collect()
+        }
         "magnitude of damaging ailments" | "magnitude of damaging ailments you inflict" => {
             [Poison, Bleeding, Ignite]
                 .iter()

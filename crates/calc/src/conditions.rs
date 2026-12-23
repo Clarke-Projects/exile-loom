@@ -614,6 +614,21 @@ pub fn passive(out: &mut ActorEffects, name: &str, line: &str) {
             return;
         }
     }
+    if let Some((n, "faster")) = l
+        .strip_prefix("damaging ailments deal damage ")
+        .and_then(numeric)
+    {
+        for c in [Condition::Poison, Condition::Bleeding, Condition::Ignite] {
+            effects.add(
+                c,
+                Metric::FasterDamage,
+                Operation::Increased,
+                n,
+                src.clone(),
+            );
+        }
+        return;
+    }
     for (prefix, c) in [
         ("poisons you inflict deal damage ", Condition::Poison),
         ("bleeding you inflict deals damage ", Condition::Bleeding),
