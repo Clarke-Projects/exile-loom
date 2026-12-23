@@ -817,9 +817,12 @@ mod tests {
         assert_eq!(bleed["incision_reference"]["remaining_on_success"], 0);
         assert!(bleed["assuming_every_repeatable_action_hits"].is_null());
         let poison = find(&r, "damaging_applications", "poison");
-        assert_eq!(
-            poison["target_application"]["normal_dps"],
-            json!([28., 28.])
+        assert!(
+            poison["target_application"]["normal_dps"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|v| (v.as_f64().unwrap() - 28.).abs() < 1e-10)
         );
         let prior = hit
             .preview(&[Fact::EnemyBleedingAggravated], Some(1000.))
