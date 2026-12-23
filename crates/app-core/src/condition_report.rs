@@ -443,16 +443,31 @@ fn assemble(
                 } else if !linked.is_empty() {
                     notes.push("Action-specific support inheritance not verified; parent support totals not copied.".into());
                 }
-                let mut actions = if r.actor == Actor::DemonMagus {
+                let magus_child = (r.actor == Actor::DemonMagus)
+                    .then(|| {
+                        g.links
+                            .as_deref()
+                            .and_then(|ids| calc::minions::magus_child_id(ids, r))
+                            .and_then(|id| c.skill_detail(id))
+                    })
+                    .flatten();
+                let actor_detail = magus_child.as_ref().unwrap_or(&g.detail);
+                let owned_magus = magus_child.is_some() && linked.is_empty();
+                let owned_hit = matches!(r.actor, Actor::Player | Actor::Minion) || owned_magus;
+                let minion_hit = matches!(r.actor, Actor::Minion | Actor::DemonMagus);
+                let mut actions = if r.actor == Actor::DemonMagus && magus_child.is_none() {
                     vec![]
                 } else {
                     skill_actions(
-                        &g.detail,
+                        actor_detail,
                         r.effective_level,
                         &effects,
-                        r.actor == Actor::Player,
+                        r.actor == Actor::Player || owned_magus,
                     )
                 };
+                if magus_child.is_some() {
+                    notes.push("Exact socketed child action identified from the saved Demon Magus links; unverified parent condition-support inheritance is withheld.".into());
+                }
                 effects.finish();
                 let hits = r
                     .parts
@@ -464,40 +479,9 @@ fn assemble(
                     })
                     .map(|p| {
                         use calc::conditions::{Condition, Metric};
-                        // A group-level comparison only: when an intrinsic
-                        // stat-set has its own condition modifiers, do not
-                        // pretend an action label identifies that exact set.
-                        let cold = p
-                            .typed_damage
-                            .iter()
-                            .find(|t| t.kind == calc::skill_modifiers::DamageType::Cold)
-                            .map(|t| t.bounds);
-                        let freeze_cold_input = (actions.iter().all(|a| !a.changes_hit_conditions)
-                            && matches!(r.actor, Actor::Player | Actor::Minion)
-                            && !effects.disabled.contains(&Condition::Freeze))
-                        .then(|| {
-                            cold.map(|range| {
-                                range.map(|x| {
-                                    x * effects
-                                        .modifier(Condition::Freeze, Metric::Buildup)
-                                        .map_or(1., |m| m.multiplier())
-                                })
-                            })
-                        })
-                        .flatten();
-                        let roster_freeze_cold_input_per_second = if r.actor == Actor::Minion
-                            && p.dps_kind == Some(calc::damage::DpsKind::PerMinionAction)
-                        {
-                            freeze_cold_input
-                                .zip(p.rate)
-                                .zip(r.count)
-                                .map(|((v, rate), count)| v.map(|x| x * rate * count as f64))
-                        } else {
-                            None
-                        };
                         use conditions::conditional::Fact;
                         let exact =
-                            calc::catalog_skill::evaluate(&g.detail, r.effective_level).ok();
+                            calc::catalog_skill::evaluate(actor_detail, r.effective_level).ok();
                         let action = exact.as_ref().and_then(|data| {
                             let mut hit_actions = data.actions.iter().filter(|a| a.has_type("Hit"));
                             let first = hit_actions.next()?;
@@ -508,16 +492,17 @@ fn assemble(
                             || r.actor == Actor::Player
                                 && action.is_some_and(|a| a.has_type("Melee"));
                         let mut facts = Vec::new();
-                        if r.actor == Actor::Minion {
+                        if minion_hit {
                             facts.push(Fact::MinionAction);
-                            if basic.is_some_and(|(_, action, _, _)| {
-                                action == "FrostBoltSkeletonMageMinion"
-                            }) {
+                            if basic
+                                .is_some_and(|(_, id, _, _)| id == "FrostBoltSkeletonMageMinion")
+                            {
                                 facts.extend([Fact::Spell, Fact::Projectile]);
                             } else if melee {
                                 facts.push(Fact::Attack);
                             }
-                        } else if r.actor == Actor::Player
+                        }
+                        if (r.actor == Actor::Player || owned_magus)
                             && let Some(a) = action
                         {
                             if a.activity == calc::catalog_skill::Activity::Attack {
@@ -536,13 +521,59 @@ fn assemble(
                         if melee {
                             facts.push(Fact::Melee);
                         }
-                        let scenario = (actions.iter().all(|a| !a.changes_hit_conditions)
-                            && matches!(r.actor, Actor::Player | Actor::Minion))
-                        .then(|| conditions::scenario::HitInput {
+                        // Exact component identity only: never apply an alternate
+                        // command, ground effect or stat-set to every hit.
+                        let hit_effects = if !owned_hit {
+                            None
+                        } else if actions.iter().all(|a| !a.changes_hit_conditions) {
+                            Some(&effects)
+                        } else {
+                            let mut candidates = actions.iter().filter(|a| {
+                                a.merged
+                                    && (a.component == p.name
+                                        || (a.component == "Always" && a.name == p.name))
+                                    && action.is_some_and(|x| x.id == a.id)
+                            });
+                            let first = candidates.next();
+                            if candidates.next().is_none() {
+                                first.map(|a| &a.effects)
+                            } else {
+                                None
+                            }
+                        };
+                        let normal = hit_effects.and_then(|e| e.scenario(&facts).ok());
+                        let cold = p
+                            .typed_damage
+                            .iter()
+                            .find(|t| t.kind == calc::skill_modifiers::DamageType::Cold)
+                            .map(|t| t.bounds);
+                        let freeze_cold_input = normal
+                            .as_ref()
+                            .filter(|e| !e.disabled.contains(&Condition::Freeze))
+                            .and_then(|e| {
+                                cold.map(|bounds| {
+                                    bounds.map(|x| {
+                                        x * e
+                                            .modifier(Condition::Freeze, Metric::Buildup)
+                                            .map_or(1., |m| m.multiplier())
+                                    })
+                                })
+                            });
+                        let roster_freeze_cold_input_per_second = if minion_hit
+                            && p.dps_kind == Some(calc::damage::DpsKind::PerMinionAction)
+                        {
+                            freeze_cold_input
+                                .zip(p.rate)
+                                .zip(r.count)
+                                .map(|((v, rate), count)| v.map(|x| x * rate * count as f64))
+                        } else {
+                            None
+                        };
+                        let scenario = hit_effects.map(|e| conditions::scenario::HitInput {
                             parts: p.typed_damage.clone(),
-                            effects: effects.clone(),
+                            effects: e.clone(),
                             action_facts: facts,
-                            minion: r.actor == Actor::Minion,
+                            minion: minion_hit,
                             melee,
                             crit_chance: p.crit_chance,
                             crit_bonus: p.crit_bonus,
@@ -559,20 +590,17 @@ fn assemble(
                             count: r.count,
                             freeze_cold_input,
                             roster_freeze_cold_input_per_second,
-                            condition_references: if actions
-                                .iter()
-                                .all(|a| !a.changes_hit_conditions)
-                                && matches!(r.actor, Actor::Player | Actor::Minion)
-                            {
-                                conditions::hit_references(
-                                    &effects,
-                                    &p.typed_damage,
-                                    r.actor == Actor::Minion,
-                                    melee,
-                                )
-                            } else {
-                                vec![]
-                            },
+                            condition_references: normal
+                                .as_ref()
+                                .map(|e| {
+                                    conditions::hit_references(
+                                        e,
+                                        &p.typed_damage,
+                                        minion_hit,
+                                        melee,
+                                    )
+                                })
+                                .unwrap_or_default(),
                         }
                     })
                     .collect();
