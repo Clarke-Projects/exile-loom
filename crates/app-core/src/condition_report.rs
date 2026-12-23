@@ -764,6 +764,31 @@ fn snapshot_with_equipment(
                 .collect::<Option<Vec<_>>>()
         });
         let verified = links.filter(|ids| {
+            // Magus sockets contain active spell gems as well as supports.
+            // The ordinary support-only validator correctly refuses these;
+            // require instead the checked child damage reports to attest every
+            // saved child and every identity to be present in the catalog.
+            if id == "Metadata/Items/Gems/SkillGemDemonMagus" {
+                let modeled = reports
+                    .iter()
+                    .filter(|r| r.group_id == id && r.actor == Actor::DemonMagus)
+                    .collect::<Vec<_>>();
+                let children = ids
+                    .iter()
+                    .filter(|id| c.skill_detail(id).is_some())
+                    .collect::<Vec<_>>();
+                if !modeled.is_empty()
+                    && modeled.len() == children.len()
+                    && ids
+                        .iter()
+                        .all(|id| c.skill_detail(id).is_some() || c.support_detail(id).is_some())
+                    && modeled
+                        .iter()
+                        .all(|r| calc::minions::magus_child_id(ids, r).is_some())
+                {
+                    return true;
+                }
+            }
             loadout::Draft::from_json(
                 &json!({"schema":1,"gear":{},"skills":[{"gem":id,"supports":ids}]}),
                 &c,
@@ -884,6 +909,22 @@ mod tests {
             .find(|m| m.condition == Condition::Freeze && m.metric == Metric::Buildup)
             .unwrap();
         assert_eq!(freeze.multiplier(), 2.625);
+        let children = r
+            .groups
+            .iter()
+            .filter(|g| g.actor == "demon magus")
+            .collect::<Vec<_>>();
+        assert_eq!(children.len(), 3);
+        assert!(children.iter().all(|g| {
+            g.notes
+                .iter()
+                .any(|n| n.contains("Exact socketed child action"))
+        }));
+        assert!(
+            children
+                .iter()
+                .any(|g| g.hits.iter().any(|h| h.scenario.is_some()))
+        );
         let mut w = builds::drafts::Workspace::default();
         let c = builds::drafts::Catalog::new(&root);
         let id = "Metadata/Items/Gem/SkillGemEntangle";
