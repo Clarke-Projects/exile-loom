@@ -204,7 +204,68 @@ pub fn evaluate_workspace_groups(
     {
         reports.push(damage);
     }
+    for grant in workspace.item_grant_views(workspace.weapon_view, &catalog) {
+        if let Some(report) = workspace_item_grant_damage(&grant, &catalog, items.context(), &mods)
+        {
+            reports.push(report);
+        }
+    }
     Ok(reports)
+}
+
+/// A recorded effective item-granted rank uses the same shared hit engine.
+/// The exact owner proof and validated links come from Workspace; ambiguous
+/// instances with the same skill ID remain visible but not combined.
+pub fn workspace_item_grant_damage(
+    grant: &builds::drafts::item_grants::View,
+    catalog: &builds::drafts::Catalog<'_>,
+    gear: calc::skill_system::GearContext<'_>,
+    passives: &calc::skill_modifiers::HitModifiers,
+) -> Option<SkillReport> {
+    if !grant.unique_action {
+        return None;
+    }
+    let rank = u64::from(grant.rank?);
+    let id = &grant.owner.skill_id;
+    let detail = catalog.skill_detail(id)?;
+    let exact = grant
+        .supports
+        .iter()
+        .map(|id| {
+            (
+                id,
+                catalog.gem_label(id, true).unwrap_or_else(|| id.clone()),
+                catalog.support_detail(id),
+            )
+        })
+        .collect::<Vec<_>>();
+    let links = exact
+        .iter()
+        .map(|(id, name, detail)| calc::skill_resources::Support {
+            id,
+            name,
+            detail: detail.as_ref(),
+        })
+        .collect::<Vec<_>>();
+    let mut r = calc::skill_system::evaluate_group_with_options(
+        id,
+        calc::skill_system::Input {
+            detail: &detail,
+            base: rank,
+            equipment: gear.with_recorded_item_rank(),
+            links: Some(&links),
+            passives,
+        },
+        Default::default(),
+    )
+    .damage
+    .ok()?;
+    r.sources.push(format!(
+        "Exact item grant: {} · {} · recorded effective rank {rank}.",
+        grant.item_name,
+        grant.owner.slot.key()
+    ));
+    Some(r)
 }
 
 /// An independently granted skill is not a main skill slot. Capacity is

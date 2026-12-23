@@ -1834,6 +1834,102 @@ fn native_condition_target_is_pinned_and_shared_over_stdio() {
 
 #[test]
 #[ignore = "requires pinned dataset"]
+fn native_workspace_item_grant_rank_support_and_scope_over_stdio() {
+    let release = catalog::default_release();
+    let db = Wire::temp_db("item-grant-editor");
+    let store = builds::Store::open(&db).unwrap();
+    let build = store
+        .create("Item grant fixture", "Witch", "Infernalist", false)
+        .unwrap();
+    let c = builds::drafts::Catalog::new(&release);
+    let mut w = builds::drafts::Workspace::default();
+    let item = "Metadata/Items/Weapons/OneHandWeapons/Wands/FourWand8";
+    let skill = "Metadata/Items/Gems/SkillGemExsanguinate";
+    let support = "Metadata/Items/Gems/SupportGemLacerate";
+    w.level = Some(90);
+    for set in [1, 2] {
+        w.weapon_view = set;
+        w.equip_base(loadout::Slot::MainHand, Some(item), &c)
+            .unwrap();
+    }
+    w.weapon_view = 1;
+    store.save_workspace(build.id, 0, &w, &release).unwrap();
+    let before = store.export_backup(build.id).unwrap();
+    let mut wire = Wire::launch(&[
+        "--builds-db",
+        db.to_str().unwrap(),
+        "--with-saved-calculations",
+    ]);
+    wire.session("native-item-grant-editor");
+    let p = wire.call(
+        2,
+        "get_build_state",
+        json!({"build_id":build.id,"source":"planned","weapon_set":"I","section":"metadata"}),
+    );
+    let pin = p["result"]["structuredContent"]["expected"].clone();
+    let grants=wire.call(3,"get_build_state",json!({"build_id":build.id,"source":"planned","weapon_set":"I","section":"granted_skills","expected":pin}));
+    let row = &grants["result"]["structuredContent"]["output"]["rows"][0];
+    assert_eq!(row["id"], skill, "{grants}");
+    assert!(row["recorded_rank"].is_null());
+    assert_eq!(row["ordinary_slot"], false);
+    let choices=wire.call(4,"get_build_state",json!({"build_id":build.id,"source":"planned","weapon_set":"I","section":"granted_support_choices","slot":"mainHand","item_id":item,"gem_id":skill,"socket":0,"query":"Bleed I","expected":pin}));
+    assert!(
+        choices["result"]["structuredContent"]["output"]["rows"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|r| r["id"] == support),
+        "{choices}"
+    );
+    let read = wire.call(5, "get_build", json!({"build_id":build.id}));
+    let expect = read["result"]["structuredContent"]["expect"].clone();
+    let ops = json!([{"op":"set_item_grant_rank","source":"planned","weapon_set":1,"slot":"mainHand","item_id":item,"gem_id":skill,"rank":20},{"op":"set_item_grant_support","source":"planned","weapon_set":1,"slot":"mainHand","item_id":item,"gem_id":skill,"socket":0,"support_id":support},{"op":"set_item_grant_rank","source":"planned","weapon_set":2,"slot":"mainHand","item_id":item,"gem_id":skill,"rank":17}]);
+    let proposal = wire.call(
+        6,
+        "propose_build_edits",
+        json!({"build_id":build.id,"expected":expect,"ops":ops}),
+    );
+    let doc = &proposal["result"]["structuredContent"]["proposal"];
+    assert_eq!(doc["status"], "pending", "{proposal}");
+    assert_eq!(store.export_backup(build.id).unwrap(), before);
+    let id = doc["id"].as_str().unwrap();
+    builds::proposals::decide(&builds::proposals::inbox_dir(&db), id, true, None).unwrap();
+    builds::proposals::apply(&store, &db, &release, id).unwrap();
+    for (set, rank) in [("I", 20), ("II", 17)] {
+        let p = wire.call(
+            7,
+            "get_build_state",
+            json!({"build_id":build.id,"source":"planned","weapon_set":set,"section":"metadata"}),
+        );
+        let pin = p["result"]["structuredContent"]["expected"].clone();
+        let g=wire.call(8,"get_build_state",json!({"build_id":build.id,"source":"planned","weapon_set":set,"section":"granted_skills","expected":pin}));
+        let row = &g["result"]["structuredContent"]["output"]["rows"][0];
+        assert_eq!(row["recorded_rank"], rank, "{g}");
+        assert_eq!(
+            row["supports"].as_array().unwrap().len(),
+            usize::from(set == "I")
+        );
+        let r=wire.call(9,"calculate_saved_build",json!({"build_id":build.id,"source":"planned","weapon_set":set,"section":"conditions","expected":pin}));
+        assert!(
+            r["result"]["structuredContent"]["output"]["groups"]["rows"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|r| r["skill_id"] == skill),
+            "{r}"
+        );
+    }
+    let (_, saved) = store.load_workspace(build.id, &release).unwrap().unwrap();
+    assert_eq!(saved.skill_slots(&c).used, 0);
+    assert_eq!(saved.item_grant_views(1, &c)[0].rank, Some(20));
+    assert_eq!(saved.item_grant_views(2, &c)[0].rank, Some(17));
+    drop(wire);
+    drop(store);
+    std::fs::remove_dir_all(db.parent().unwrap()).unwrap();
+}
+
+#[test]
+#[ignore = "requires pinned dataset"]
 fn native_snapshot_item_grant_is_not_reused_on_empty_alternate_set() {
     let db = Wire::temp_db("snapshot-grant-ownership");
     let store = builds::Store::open(&db).unwrap();

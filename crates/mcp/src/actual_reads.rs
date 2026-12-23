@@ -9,7 +9,7 @@ use serde_json::{Map, Value, json};
 use std::path::Path;
 
 pub fn state_schema() -> Value {
-    json!({"build_id":{"type":"integer","minimum":0},"source":{"type":"string","enum":["planned","in_game"]},"weapon_set":{"type":"string","enum":["I","II"]},"section":{"type":"string","enum":["metadata","equipment","skills","passives","campaign","regex","support_choices","granted_skills","granted_support_choices","socket_choices","spectre_choices","equipment_choices","passive_nodes"]},"expected":{"type":"object"},"offset":{"type":"integer","minimum":0},"limit":{"type":"integer","minimum":1,"maximum":20},"slot":{"type":"string"},"group":{"type":"integer","minimum":0},"gem_id":{"type":"string"},"socket":{"type":"integer","minimum":0,"maximum":4},"query":{"type":"string","maxLength":128}})
+    json!({"build_id":{"type":"integer","minimum":0},"source":{"type":"string","enum":["planned","in_game"]},"weapon_set":{"type":"string","enum":["I","II"]},"section":{"type":"string","enum":["metadata","equipment","skills","passives","campaign","regex","support_choices","granted_skills","granted_support_choices","socket_choices","spectre_choices","equipment_choices","passive_nodes"]},"expected":{"type":"object"},"offset":{"type":"integer","minimum":0},"limit":{"type":"integer","minimum":1,"maximum":20},"slot":{"type":"string"},"group":{"type":"integer","minimum":0},"gem_id":{"type":"string"},"item_id":{"type":"string"},"socket":{"type":"integer","minimum":0,"maximum":4},"query":{"type":"string","maxLength":128}})
 }
 pub fn condition_target_schema() -> Value {
     let poisons = json!({"type":"array","maxItems":64,"description":"Explicit active Poison applications before target effects; omit unknown, [] known empty. One gas-cloud Necrotic only.","items":{"type":"object","additionalProperties":false,"required":["kind","source_dps","remaining_seconds"],"properties":{"kind":{"enum":["regular","necrotic","gas"]},"source_dps":{"type":"number","minimum":0,"maximum":1000000000000_u64},"remaining_seconds":{"type":"number","exclusiveMinimum":0,"maximum":1000000}}}});
@@ -257,14 +257,17 @@ fn stale() -> Value {
 
 pub fn state(store: &Store, release: &Path, args: &Map<String, Value>) -> Result<Value, String> {
     let s = Scope::new(store, release, args, false)?;
-    for key in ["slot", "group", "socket", "query", "gem_id"] {
+    for key in ["slot", "group", "socket", "query", "gem_id", "item_id"] {
         if args.contains_key(key)
             && !matches!(
                 (s.section.as_str(), key),
                 ("regex", "slot")
                     | ("socket_choices", "slot" | "query")
                     | ("support_choices", "group" | "socket" | "query")
-                    | ("granted_support_choices", "gem_id" | "socket" | "query")
+                    | (
+                        "granted_support_choices",
+                        "gem_id" | "socket" | "query" | "slot" | "item_id"
+                    )
                     | ("spectre_choices" | "passive_nodes", "query")
                     | ("equipment_choices", "slot" | "query")
             )
@@ -359,9 +362,22 @@ pub fn state(store: &Store, release: &Path, args: &Map<String, Value>) -> Result
                     let group=draft.hound_group_index().map(|i|&draft.loadout.groups()[i]);
                     let count=draft.reservation_count(s.set,HOUND_GEM);
                     json!({"id":HOUND_GEM,"name":"Summon Infernal Hound","capacity":p.capacity(),"base_level":draft.level.and_then(|n|calc::minions::infernal_hound_grant_level(u64::from(n))),"active_count":count.filter(|n|u64::from(*n)<=p.capacity()),"saved_count":count,"supports":group.map_or(&[][..],|g|g.supports()),"ordinary_slot":false})
-                }).collect())
+                }).chain(draft.item_grant_views(s.set,&cat).into_iter().map(|r|json!({"origin":"item_granted","id":r.owner.skill_id,"name":r.skill_name,"slot":r.owner.slot.key(),"item_id":r.owner.item_id,"item_name":r.item_name,"scope":r.owner.set,"recorded_rank":r.rank,"supports":r.supports,"unique_action":r.unique_action,"ordinary_slot":false}))).collect())
             }else{
-                if args.get("gem_id").and_then(Value::as_str)!=Some(HOUND_GEM){return Err("Select the exact planned grant ID.".into())}
+                if args.get("gem_id").and_then(Value::as_str)!=Some(HOUND_GEM){
+                    let selected_slot=slot(args)?;
+                    let item_id=args.get("item_id").and_then(Value::as_str).ok_or("Exact granting item ID required.")?;
+                    let gem_id=args.get("gem_id").and_then(Value::as_str).ok_or("Exact granted skill ID required.")?;
+                    let mut w=draft.clone();w.weapon_view=s.set;
+                    let owner=w.item_grant_views(s.set,&cat).into_iter().find(|r|r.owner.slot==selected_slot&&r.owner.item_id==item_id&&r.owner.skill_id==gem_id).ok_or("Exact item grant not present.")?.owner;
+                    let socket=lookup_pin(args,"socket")?;
+                    if socket>=loadout::MAX_LINKS_PER_GROUP{return Err("Invalid support position.".into())}
+                    let list=catalog::search_gems(release,catalog::Module::Supports,q).map_err(|e|e.to_string())?;
+                    return Ok(s.response(s.page(list.into_iter().filter(|x|w.clone().set_item_grant_support(&owner,socket,Some(&x.id),&cat).is_ok()).map(|x|json!({"id":x.id,"name":x.name})).collect())));
+                }
+                if args.contains_key("slot") || args.contains_key("item_id") {
+                    return Err("Class grants cannot have an equipment owner.".into());
+                }
                 let p=proof.ok_or("Allocate the exact class grant first.")?;
                 let socket=lookup_pin(args,"socket")?;
                 if socket>=loadout::MAX_LINKS_PER_GROUP{return Err("Invalid support position.".into())}

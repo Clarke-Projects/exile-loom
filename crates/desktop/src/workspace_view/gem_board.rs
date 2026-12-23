@@ -8,6 +8,7 @@ enum Socket {
     Main(usize),
     Support(usize, usize),
     HoundSupport(usize),
+    ItemGrantSupport(usize),
 }
 
 #[derive(Default)]
@@ -153,8 +154,9 @@ fn summary(
             .ascendancy
             .contains(app_core::ascendancy_grants::HOUND_NODE)
     });
-    let items =
-        (!groups.is_empty() || hound_route.is_some()).then(|| ctrl.calculation_equipment(&draft));
+    let item_grants = draft.item_grant_views(draft.weapon_view, &catalog);
+    let items = (!groups.is_empty() || hound_route.is_some() || !item_grants.is_empty())
+        .then(|| ctrl.calculation_equipment(&draft));
     if let Some(result) = &items {
         match result {
             Ok(equipment) => {
@@ -171,7 +173,7 @@ fn summary(
             }
         }
     }
-    let active_modifiers = if slots.used == 0 && hound_route.is_none() {
+    let active_modifiers = if slots.used == 0 && hound_route.is_none() && item_grants.is_empty() {
         Ok(Default::default())
     } else {
         ctrl.skill_modifiers(&draft)
@@ -792,6 +794,92 @@ fn summary(
         ));
         card_deck.append(&card);
     }
+    for grant in item_grants {
+        let card = ui::card("skill-browser-calc");
+        card.set_widget_name("draft-item-grant");
+        let header = gtk::Box::new(gtk::Orientation::Horizontal, 9);
+        header.append(&badge(Some(&grant.owner.skill_id), &grant.skill_name, 38));
+        header.append(&ui::title(&format!(
+            "{} · Item-granted skill",
+            grant.skill_name
+        )));
+        card.append(&header);
+        card.append(&note(&format!(
+            "{} · {} · no ordinary gem slot",
+            grant.item_name,
+            grant.owner.slot.key()
+        )));
+        let rank_row = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+        rank_row.append(&label("Recorded effective skill rank (0 = unknown)"));
+        let rank = gtk::SpinButton::with_range(0., 40., 1.);
+        rank.set_numeric(true);
+        rank.set_value(f64::from(grant.rank.unwrap_or(0)));
+        rank.set_widget_name("draft-item-grant-rank");
+        rank_row.append(&rank);
+        let save = gtk::Button::with_label("Save rank");
+        save.set_widget_name("draft-item-grant-rank-save");
+        rank_row.append(&save);
+        card.append(&rank_row);
+        let status = note("");
+        card.append(&status);
+        let (c, owner, field, msg) = (
+            ctrl.clone(),
+            grant.owner.clone(),
+            rank.clone(),
+            status.clone(),
+        );
+        save.connect_clicked(move |_| {
+            field.update();
+            let value = field.value_as_int();
+            if let Err(e) = c.edit(|w, r| {
+                w.record_item_grant_rank(&owner, (value > 0).then_some(value as u8), r)
+            }) {
+                msg.set_text(&e.to_string());
+            }
+        });
+        let sockets = crate::skill_layout::Rows::wrap(false);
+        for slot in 0..loadout::MAX_LINKS_PER_GROUP {
+            let gem = grant
+                .supports
+                .get(slot)
+                .and_then(|id| catalog.gem_label(id, true).map(|name| (id, name)));
+            let button = socket_button_owned(
+                ctrl,
+                Socket::ItemGrantSupport(slot),
+                gem.as_ref().map(|(id, name)| (id.as_str(), name.as_str())),
+                None,
+                false,
+                Some(grant.owner.clone()),
+            );
+            button.set_sensitive(slot <= grant.supports.len());
+            sockets.add(&button);
+        }
+        card.append(&sockets);
+        if !grant.unique_action {
+            card.append(&note("Identical active skill instances have ambiguous ownership; combined damage is not inferred."));
+        } else if let Some(Ok(items)) = &items
+            && let Ok(passives) = &active_modifiers
+            && let Some(report) = app_core::skills::workspace_item_grant_damage(
+                &grant,
+                &catalog,
+                items.context(),
+                passives,
+            )
+        {
+            card.append(&note(&format!(
+                "Recorded effective rank {}",
+                report.effective_level
+            )));
+            for part in &report.parts {
+                ui::render_part(&card, part);
+            }
+            ui::target_reports(&card, &report.parts);
+            ui::sources(&card, &report.sources, "Calculation sources");
+        } else {
+            card.append(&note("Record the effective skill rank for this exact equipped item. No rank or damage is assumed."));
+        }
+        card_deck.append(&card);
+    }
     card_deck
 }
 
@@ -1289,14 +1377,28 @@ fn socket_button(
     why: Option<&str>,
     compact: bool,
 ) -> gtk::Button {
+    socket_button_owned(ctrl, socket, gem, why, compact, None)
+}
+fn socket_button_owned(
+    ctrl: &Controller,
+    socket: Socket,
+    gem: Option<(&str, &str)>,
+    why: Option<&str>,
+    compact: bool,
+    item_owner: Option<builds::drafts::item_grants::Owner>,
+) -> gtk::Button {
     let b = gtk::Button::new();
     let is_main = matches!(socket, Socket::Main(_));
     let name = gem.map(|(_, n)| n).unwrap_or(match socket {
         Socket::Main(_) => "Empty skill slot",
-        Socket::Support(_, slot) | Socket::HoundSupport(slot) if slot >= 2 => {
+        Socket::Support(_, slot) | Socket::HoundSupport(slot) | Socket::ItemGrantSupport(slot)
+            if slot >= 2 =>
+        {
             "Plan a support socket"
         }
-        Socket::Support(_, _) | Socket::HoundSupport(_) => "Empty support socket",
+        Socket::Support(_, _) | Socket::HoundSupport(_) | Socket::ItemGrantSupport(_) => {
+            "Empty support socket"
+        }
     });
     if is_main {
         b.add_css_class("skill-browser-gem-button");
@@ -1305,6 +1407,7 @@ fn socket_button(
         Socket::Main(i) => b.set_widget_name(&format!("draft-main-gem-{i}")),
         Socket::Support(i, j) => b.set_widget_name(&format!("draft-gem-socket-{i}-{j}")),
         Socket::HoundSupport(j) => b.set_widget_name(&format!("draft-hound-socket-{j}")),
+        Socket::ItemGrantSupport(j) => b.set_widget_name(&format!("draft-item-grant-socket-{j}")),
     }
     b.update_property(&[gtk::accessible::Property::Label(name)]);
     let edge = if is_main {
@@ -1329,7 +1432,7 @@ fn socket_button(
     let ctrl = ctrl.clone();
     b.connect_clicked(move |b| {
         if let Some(host) = b.root().and_downcast::<gtk::Window>() {
-            picker(&host, ctrl.clone(), socket);
+            picker_with_owner(&host, ctrl.clone(), socket, item_owner.clone());
         }
     });
     b
@@ -2021,12 +2124,22 @@ fn spectre_picker(host: &gtk::Window, ctrl: Controller) {
     search.grab_focus();
 }
 
+#[cfg(test)]
 fn picker(host: &gtk::Window, ctrl: Controller, socket: Socket) {
+    picker_with_owner(host, ctrl, socket, None);
+}
+fn picker_with_owner(
+    host: &gtk::Window,
+    ctrl: Controller,
+    socket: Socket,
+    item_owner: Option<builds::drafts::item_grants::Owner>,
+) {
     let draft = ctrl.snapshot();
     let hound = matches!(socket, Socket::HoundSupport(_));
     let (main, group, link) = match socket {
         Socket::Main(group) => (true, group, None),
         Socket::Support(group, link) => (false, group, Some(link)),
+        Socket::ItemGrantSupport(link) => (false, usize::MAX, Some(link)),
         Socket::HoundSupport(link) => (
             false,
             draft
@@ -2036,9 +2149,24 @@ fn picker(host: &gtk::Window, ctrl: Controller, socket: Socket) {
         ),
     };
     let old = draft.loadout.groups().get(group);
-    let current_id = old
-        .and_then(|g| link.map_or(Some(g.gem()), |l| g.supports().get(l).map(String::as_str)))
-        .map(str::to_owned);
+    let item_view = item_owner.as_ref().and_then(|owner| {
+        draft
+            .item_grant_views(draft.weapon_view, &Catalog::new(ctrl.release()))
+            .into_iter()
+            .find(|r| &r.owner == owner)
+    });
+    if item_owner.is_some() && item_view.is_none() {
+        return;
+    }
+    let current_id = item_view
+        .as_ref()
+        .and_then(|r| link.and_then(|i| r.supports.get(i).cloned()))
+        .or_else(|| {
+            old.and_then(|g| {
+                link.map_or(Some(g.gem()), |l| g.supports().get(l).map(String::as_str))
+            })
+            .map(str::to_owned)
+        });
     let dlg = gtk::Window::builder()
         .transient_for(host)
         .modal(true)
@@ -2070,6 +2198,14 @@ fn picker(host: &gtk::Window, ctrl: Controller, socket: Socket) {
                 "Planned extra support. The in-game unlock is not recorded.",
             ));
         }
+    }
+    if let Some(item) = &item_view {
+        b.append(&note(&format!(
+            "{} · {} · item-grant support socket {}",
+            item.skill_name,
+            item.item_name,
+            link.unwrap() + 1
+        )));
     }
     if hound && old.is_none() {
         b.append(&note("Summon Infernal Hound · allocated class grant"));
@@ -2192,6 +2328,7 @@ fn picker(host: &gtk::Window, ctrl: Controller, socket: Socket) {
             current_id.clone(),
         );
         let refresh_pick = refresh_pick.clone();
+        let item_owner = item_owner.clone();
         Rc::new(move || {
             let (Some(s), Some(r), Some(a), Some(msg)) =
                 (s.upgrade(), r.upgrade(), a.upgrade(), msg.upgrade())
@@ -2238,7 +2375,11 @@ fn picker(host: &gtk::Window, ctrl: Controller, socket: Socket) {
                 }
             };
             rows.retain(|entry| {
-                if main {
+                if let Some(owner) = &item_owner {
+                    w.clone()
+                        .set_item_grant_support(owner, link.unwrap(), Some(&entry.id), &catalog)
+                        .is_ok()
+                } else if main {
                     catalog.socketable_skill(&entry.id).is_some()
                         && !w
                             .loadout
@@ -2344,6 +2485,7 @@ fn picker(host: &gtk::Window, ctrl: Controller, socket: Socket) {
             status.clone(),
             level.clone(),
         );
+        let item_owner = item_owner.clone();
         button.connect_clicked(move |_| {
             let picked = ids
                 .borrow()
@@ -2355,6 +2497,14 @@ fn picker(host: &gtk::Window, ctrl: Controller, socket: Socket) {
             level.update();
             let n = level.value_as_int() as u8;
             let changed = ctrl.edit(|w, r| {
+                if let Some(owner) = &item_owner {
+                    return w.set_item_grant_support(
+                        owner,
+                        link.unwrap(),
+                        if removing { None } else { picked.as_deref() },
+                        r,
+                    );
+                }
                 if hound {
                     let proof =
                         checked_hound(&ctrl, r).ok_or("Allocate the exact class grant first.")?;
@@ -3774,6 +3924,70 @@ mod tests {
         }
         let stored = ctrl.snapshot();
         assert_eq!(stored.loadout.groups().len(), 1);
+    }
+
+    #[test]
+    #[ignore = "requires a local GTK display"]
+    fn native_item_grant_rank_shared_without_ordinary_slot() {
+        gtk::init().unwrap();
+        let db = Rc::new(Store::memory().unwrap());
+        let release = catalog::default_release();
+        let build = db
+            .create("Item grant", "Witch", "Infernalist", false)
+            .unwrap();
+        let ctrl = Controller::open(&build, &release, db.clone(), Rc::new(|_| {})).unwrap();
+        ctrl.edit(|w, c| {
+            w.level = Some(90);
+            w.equip_base(
+                loadout::Slot::MainHand,
+                Some("Metadata/Items/Weapons/OneHandWeapons/Wands/FourWand8"),
+                c,
+            )?;
+            Ok(())
+        })
+        .unwrap();
+        let a = gem_board(ctrl.clone());
+        let b = gem_board(ctrl.clone());
+        let rank = find(a.upcast_ref(), "draft-item-grant-rank")
+            .unwrap()
+            .downcast::<gtk::SpinButton>()
+            .unwrap();
+        assert_eq!(rank.value_as_int(), 0);
+        rank.set_value(20.);
+        find(a.upcast_ref(), "draft-item-grant-rank-save")
+            .unwrap()
+            .downcast::<gtk::Button>()
+            .unwrap()
+            .emit_clicked();
+        let context = gtk::glib::MainContext::default();
+        for _ in 0..50 {
+            while context.pending() {
+                context.iteration(false);
+            }
+            if find(b.upcast_ref(), "draft-item-grant-rank")
+                .and_then(|w| w.downcast::<gtk::SpinButton>().ok())
+                .is_some_and(|s| s.value_as_int() == 20)
+            {
+                break;
+            }
+        }
+        assert_eq!(
+            find(b.upcast_ref(), "draft-item-grant-rank")
+                .unwrap()
+                .downcast::<gtk::SpinButton>()
+                .unwrap()
+                .value_as_int(),
+            20
+        );
+        let c = Catalog::new(&release);
+        assert_eq!(ctrl.snapshot().skill_slots(&c).used, 0);
+        assert_eq!(ctrl.snapshot().item_grant_views(1, &c)[0].rank, Some(20));
+        let owner = ctrl.snapshot().item_grant_views(1, &c)[0].owner.clone();
+        ctrl.edit(|w, c| {
+            w.set_item_grant_support(&owner, 0, Some("Metadata/Items/Gems/SupportGemLacerate"), c)
+        })
+        .unwrap();
+        assert_eq!(ctrl.snapshot().item_grant_views(1, &c)[0].supports.len(), 1);
     }
 
     #[test]

@@ -1041,6 +1041,23 @@ pub fn workspace(
             groups.push(g);
         }
     }
+    for grant in w.item_grant_views(w.weapon_view, &c) {
+        if let Some(rank) = grant.rank.filter(|_| grant.unique_action) {
+            if let Some(g) = group(
+                &c,
+                &grant.owner.skill_id,
+                u64::from(rank),
+                Some(grant.supports.clone()),
+            ) {
+                groups.push(g);
+            }
+        } else {
+            report.notes.push(format!(
+                "{} / {}: no unique recorded item-grant rank in the selected weapon set.",
+                grant.item_name, grant.skill_name
+            ));
+        }
+    }
     let reports = crate::skills::evaluate_workspace_groups(w, release, class, ascendancy, route)?;
     if reports
         .iter()
