@@ -1094,7 +1094,9 @@ pub fn page(
                         let dir = source
                             .archive
                             .parent()
-                            .ok_or("Missing staged game-data directory.")?;
+                            .ok_or("Missing staged game-data directory.")?
+                            .join(catalog::source_snapshot::ADAPTER_DIRECTORY);
+                        std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
                         source.normalized_gems = Some(catalog::source_skills::stage_projection(
                             &dir.join("normalized-skill-rows.json"),
                             &source.release.version,

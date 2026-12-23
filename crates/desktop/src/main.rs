@@ -2383,6 +2383,7 @@ mod session_tests {
         let dir = data
             .join("demon-magus/patch-source-data")
             .join(&version)
+            .join(catalog::source_snapshot::ADAPTER_DIRECTORY)
             .join("normalized-modules");
         let receipt: serde_json::Value =
             serde_json::from_slice(&std::fs::read(dir.join("source-candidate.json")).unwrap())

@@ -8,6 +8,152 @@ use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::path::Path;
 
+/// Change this when the on-disk projection contract changes; raw source
+/// archives remain immutable across normalizer upgrades.
+pub const ADAPTER_DIRECTORY: &str = "native-catalog-projection-v2";
+
+fn item_kind(module: Module) -> Result<&'static str, Box<dyn std::error::Error>> {
+    Ok(match module {
+        Module::Bases => "Base items",
+        Module::Uniques => "Uniques",
+        Module::Prefixes | Module::Suffixes | Module::Specials => "Modifiers",
+        Module::Augments => "Augments",
+        Module::Other => "Reference data",
+        _ => return Err("Item appeared in skill module.".into()),
+    })
+}
+
+/// Authenticate the candidate contents against projections recomputed from
+/// the verified versioned source, not a candidate's own receipt. Every row,
+/// identity, kind, category, detail and pool membership must agree exactly.
+fn verify_content(
+    target: &Path,
+    gems: &BTreeMap<String, SourceGem>,
+    items: &SourceItems,
+) -> crate::Result<BTreeMap<&'static str, i64>> {
+    let mut counts = BTreeMap::new();
+    for module in Module::ALL {
+        let path = target.join(module.file());
+        if !std::fs::symlink_metadata(&path)?.is_file() {
+            return Err("Candidate module must be a regular file.".into());
+        }
+        let db = crate::read_only(&path)?;
+        if db.query_row("PRAGMA quick_check", [], |r| r.get::<_, String>(0))? != "ok" {
+            return Err("Candidate SQLite integrity failure.".into());
+        }
+        let mut expected = BTreeMap::new();
+        for r in gems.values().filter(|r| r.module == module) {
+            if expected
+                .insert(
+                    r.id.as_str(),
+                    (r.name.as_str(), r.kind, r.category.as_str(), &r.detail),
+                )
+                .is_some()
+            {
+                return Err("Duplicate source gem identity.".into());
+            }
+        }
+        for r in items.rows.values().filter(|r| r.module == module) {
+            if expected
+                .insert(
+                    r.id.as_str(),
+                    (
+                        r.name.as_str(),
+                        item_kind(module)?,
+                        r.category.as_str(),
+                        &r.detail,
+                    ),
+                )
+                .is_some()
+            {
+                return Err("Duplicate source item identity.".into());
+            }
+        }
+        let count = i64::try_from(expected.len())?;
+        let mut q =
+            db.prepare("SELECT id,name,kind,category,detail_json,links_json FROM entries")?;
+        let mut rows = q.query([])?;
+        while let Some(row) = rows.next()? {
+            let id: String = row.get(0)?;
+            let (name, kind, category, detail) = expected
+                .remove(id.as_str())
+                .ok_or("Unknown or duplicate candidate row.")?;
+            let actual: Value = serde_json::from_str(&row.get::<_, String>(4)?)?;
+            let links: Value = serde_json::from_str(&row.get::<_, String>(5)?)?;
+            if row.get::<_, String>(1)? != name
+                || row.get::<_, String>(2)? != kind
+                || row.get::<_, String>(3)? != category
+                || actual != *detail
+                || links != json!([])
+            {
+                return Err(format!(
+                    "Candidate content differs from verified source: {} {id}.",
+                    module.file()
+                )
+                .into());
+            }
+        }
+        if !expected.is_empty() {
+            return Err("Candidate omitted source rows.".into());
+        }
+        counts.insert(module.file(), count);
+    }
+    let path = target.join("item-pools.sqlite");
+    if !std::fs::symlink_metadata(&path)?.is_file() {
+        return Err("Candidate pools must be a regular file.".into());
+    }
+    let db = crate::read_only(&path)?;
+    if db.query_row("PRAGMA quick_check", [], |r| r.get::<_, String>(0))? != "ok" {
+        return Err("Candidate pool SQLite integrity failure.".into());
+    }
+    let mut expected_links = items.base_pool.clone();
+    {
+        let mut q = db.prepare("SELECT base_id,pool_id FROM base_pool")?;
+        let mut rows = q.query([])?;
+        while let Some(row) = rows.next()? {
+            let base: String = row.get(0)?;
+            let pool: String = row.get(1)?;
+            if expected_links.remove(&base).as_deref() != Some(pool.as_str()) {
+                return Err("Candidate base pool link differs from source.".into());
+            }
+        }
+    }
+    if !expected_links.is_empty() {
+        return Err("Candidate omitted base pool links.".into());
+    }
+    let mut expected_members = BTreeMap::new();
+    for m in &items.pool_members {
+        if expected_members
+            .insert(
+                (m.pool_id.clone(), m.mod_id.clone(), m.generation.clone()),
+                (m.family.as_str(), m.required_level),
+            )
+            .is_some()
+        {
+            return Err("Duplicate source pool membership.".into());
+        }
+    }
+    {
+        let mut q =
+            db.prepare("SELECT pool_id,mod_id,generation,family,required_level FROM pool_mods")?;
+        let mut rows = q.query([])?;
+        while let Some(row) = rows.next()? {
+            let pool: String = row.get(0)?;
+            let id: String = row.get(1)?;
+            let generation: String = row.get(2)?;
+            let family: String = row.get(3)?;
+            let level = u64::try_from(row.get::<_, i64>(4)?)?;
+            if expected_members.remove(&(pool, id, generation)) != Some((family.as_str(), level)) {
+                return Err("Candidate pool membership differs from source.".into());
+            }
+        }
+    }
+    if !expected_members.is_empty() {
+        return Err("Candidate omitted pool members.".into());
+    }
+    Ok(counts)
+}
+
 pub fn stage_modules(
     target: &Path,
     version: &str,
@@ -43,6 +189,10 @@ pub fn stage_modules(
         if r["module_hashes"].as_object().map_or(0, |v| v.len()) != 10 {
             return Err("Candidate module set incomplete.".into());
         }
+        let counts = verify_content(target, gems, items)?;
+        if r["module_rows"] != serde_json::to_value(counts)? {
+            return Err("Candidate row count receipt differs from source.".into());
+        }
         return Ok(r);
     }
     let parent = target
@@ -70,14 +220,7 @@ pub fn stage_modules(
                     ])?;
                 }
                 for r in items.rows.values().filter(|r| r.module == module) {
-                    let kind = match module {
-                        Module::Bases => "Base items",
-                        Module::Uniques => "Uniques",
-                        Module::Prefixes | Module::Suffixes | Module::Specials => "Modifiers",
-                        Module::Augments => "Augments",
-                        Module::Other => "Reference data",
-                        _ => return Err("Item appeared in skill module.".into()),
-                    };
+                    let kind = item_kind(module)?;
                     insert.execute(params![
                         r.id,
                         r.name,
@@ -136,6 +279,9 @@ pub fn stage_modules(
         }
         drop(db);
         hashes.insert("item-pools.sqlite", crate::digest(&path)?);
+        if verify_content(&temp, gems, items)? != counts {
+            return Err("Staged candidate row counts differ from source.".into());
+        }
         let report = json!({"identity":identity,"module_rows":counts,"module_hashes":hashes});
         std::fs::write(
             temp.join("source-candidate.json"),
@@ -148,4 +294,75 @@ pub fn stage_modules(
         let _ = std::fs::remove_dir_all(&temp);
     }
     result
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::source_items::{ItemRow, PoolMember};
+    #[test]
+    fn self_consistent_forged_receipt_does_not_authorize_changed_rows() {
+        let target =
+            std::env::temp_dir().join(format!("eloom-source-row-auth-{}", std::process::id()));
+        std::fs::create_dir(&target).unwrap();
+        let dir = target.join("modules");
+        let gems = BTreeMap::from([(
+            "gem".into(),
+            SourceGem {
+                id: "gem".into(),
+                name: "Example".into(),
+                category: "Active".into(),
+                module: Module::Skills,
+                kind: "Skills",
+                detail: json!({"state":"released"}),
+                icon_dds_file: None,
+            },
+        )]);
+        let items = SourceItems {
+            rows: BTreeMap::from([(
+                "base".into(),
+                ItemRow {
+                    id: "base".into(),
+                    name: "Base".into(),
+                    category: "Wands".into(),
+                    module: Module::Bases,
+                    detail: json!({"state":"released"}),
+                    icon_dds_file: None,
+                },
+            )]),
+            base_pool: BTreeMap::from([("base".into(), "pool".into())]),
+            pool_members: vec![PoolMember {
+                pool_id: "pool".into(),
+                mod_id: "mod".into(),
+                generation: "prefix".into(),
+                family: "grp".into(),
+                required_level: 1,
+            }],
+            unique_identities: 0,
+        };
+        let hash = "a".repeat(64);
+        let receipt = stage_modules(&dir, "test", &hash, &gems, &items).unwrap();
+        assert_eq!(
+            stage_modules(&dir, "test", &hash, &gems, &items).unwrap(),
+            receipt
+        );
+        let path = dir.join(Module::Skills.file());
+        let db = Connection::open(&path).unwrap();
+        db.execute("UPDATE entries SET name='Forged'", []).unwrap();
+        drop(db);
+        let mut forged = receipt;
+        forged["module_hashes"][Module::Skills.file()] = json!(crate::digest(&path).unwrap());
+        std::fs::write(
+            dir.join("source-candidate.json"),
+            serde_json::to_vec(&forged).unwrap(),
+        )
+        .unwrap();
+        assert!(
+            stage_modules(&dir, "test", &hash, &gems, &items)
+                .unwrap_err()
+                .to_string()
+                .contains("differs from verified source")
+        );
+        std::fs::remove_dir_all(target).unwrap();
+    }
 }
