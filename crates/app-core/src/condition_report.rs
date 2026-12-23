@@ -26,10 +26,11 @@ pub struct Action {
     pub component: String,
     pub effects: Effects,
     pub merged: bool,
+    pub changes_hit_conditions: bool,
 }
 impl Action {
     pub fn json(&self) -> Value {
-        json!({"action_id":self.id,"name":self.name,"component":self.component,"effects":self.effects.json(),"includes_group_modifiers":self.merged})
+        json!({"action_id":self.id,"name":self.name,"component":self.component,"effects":self.effects.json(),"includes_group_modifiers":self.merged,"changes_hit_conditions":self.changes_hit_conditions})
     }
 }
 #[derive(Clone, Debug)]
@@ -50,7 +51,7 @@ impl Group {
     }
     pub fn json_at(&self, threshold: Option<f64>) -> Value {
         json!({"skill_id":self.id,"name":self.name,"actor":self.actor,"effects":self.effects.json(),
-            "hits":self.hits.iter().map(|h|json!({"action":h.action,"damage_types":h.types.iter().map(|(kind,bounds)|json!({"type":kind,"hit_range":bounds})).collect::<Vec<_>>(),"action_rate":h.rate,"minion_count":h.count,"freeze_cold_input":h.freeze_cold_input,"roster_freeze_cold_input_per_second":h.roster_freeze_cold_input_per_second,"condition_references":h.condition_references.iter().map(|r|{let mut v=serde_json::to_value(r).expect("serializable finite hit reference");v["reference_buildup_percent"]=json!(threshold.and_then(|t|r.reference_buildup_percent(t)));v}).collect::<Vec<_>>()})).collect::<Vec<_>>(),"notes":self.notes,"action_conditions":self.actions.iter().map(Action::json).collect::<Vec<_>>()})
+            "hits":self.hits.iter().map(|h|json!({"action":h.action,"damage_types":h.types.iter().map(|(kind,bounds)|json!({"type":kind,"hit_range":bounds})).collect::<Vec<_>>(),"action_rate":h.rate,"minion_count":h.count,"freeze_cold_input":h.freeze_cold_input,"roster_freeze_cold_input_per_second":h.roster_freeze_cold_input_per_second,"condition_references":h.condition_references.iter().map(|r|{let mut v=serde_json::to_value(r).expect("serializable finite hit reference");v["reference_buildup_percent"]=json!(threshold.and_then(|t|r.reference_buildup_percent(t)));v["drenched_reference_buildup_percent"]=json!(threshold.and_then(|t|r.drenched_reference_percent(t)));v}).collect::<Vec<_>>()})).collect::<Vec<_>>(),"notes":self.notes,"action_conditions":self.actions.iter().map(Action::json).collect::<Vec<_>>()})
     }
 }
 #[derive(Default, Debug)]
@@ -168,6 +169,15 @@ fn skill_actions(detail: &Value, rank: u64, group: &Effects, player: bool) -> Ve
             if intrinsic.is_empty() {
                 continue;
             }
+            let changes_hit_conditions = intrinsic.modifiers().next().is_some()
+                || !intrinsic.disabled.is_empty()
+                || intrinsic.rules.iter().any(|r| {
+                    let r = r.to_ascii_lowercase();
+                    r.contains("contributes")
+                        || r.contains("cannot")
+                        || r.contains("more freeze buildup")
+                        || r.contains("more stun buildup")
+                });
             if direct {
                 intrinsic.merge(group);
             }
@@ -178,6 +188,7 @@ fn skill_actions(detail: &Value, rank: u64, group: &Effects, player: bool) -> Ve
                 component: component.into(),
                 effects: intrinsic,
                 merged: direct,
+                changes_hit_conditions,
             });
         }
     }
@@ -275,7 +286,7 @@ fn assemble(
                             .iter()
                             .find(|t| t.kind == calc::skill_modifiers::DamageType::Cold)
                             .map(|t| t.bounds);
-                        let freeze_cold_input = (actions.is_empty()
+                        let freeze_cold_input = (actions.iter().all(|a| !a.changes_hit_conditions)
                             && matches!(r.actor, Actor::Player | Actor::Minion)
                             && !effects.disabled.contains(&Condition::Freeze))
                         .then(|| {
@@ -309,7 +320,9 @@ fn assemble(
                             count: r.count,
                             freeze_cold_input,
                             roster_freeze_cold_input_per_second,
-                            condition_references: if actions.is_empty()
+                            condition_references: if actions
+                                .iter()
+                                .all(|a| !a.changes_hit_conditions)
                                 && matches!(r.actor, Actor::Player | Actor::Minion)
                             {
                                 let melee = r.actor == Actor::Player

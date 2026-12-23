@@ -25,7 +25,7 @@ fn effect_rows(parent: &gtk::Box, e: &Effects) {
             | Metric::FireDamageAsArmourBreak
             | Metric::PoisonDamageAsArmourBreak => format!("{:.1}%", m.added),
             Metric::FasterDamage => format!("{:+.1}%", m.increased),
-            Metric::MaxStacks => format!("{:+.0}", m.added),
+            Metric::MaxStacks | Metric::FlatArmourReduction => format!("{:+.0}", m.added),
             _ => format!("×{:.3}", m.multiplier()),
         };
         let mut lines = vec![m.description()];
@@ -129,7 +129,8 @@ pub fn panel(result: Result<Report, Box<dyn std::error::Error>>) -> gtk::Box {
                             threshold.connect_value_changed(move|spin|{
                                 if let Some(l)=weak.upgrade() {
                                     if let Some([a,z])=r.reference_buildup_percent(spin.value()) {
-                                        l.set_text(&format!("Unmitigated non-critical reference buildup: {a:.2}–{z:.2}%"));
+                                        let drenched=r.drenched_reference_percent(spin.value()).map_or(String::new(),|[x,y]| format!(" · if Drenched: {x:.2}–{y:.2}%"));
+                                        l.set_text(&format!("Unmitigated non-critical reference buildup: {a:.2}–{z:.2}%{drenched}"));
                                     } else {l.set_text("Enter a reference threshold for buildup %.");}
                                 }
                             });
@@ -183,6 +184,22 @@ pub fn panel(result: Result<Report, Box<dyn std::error::Error>>) -> gtk::Box {
                     for h in &g.hits {
                         if let Some([a, z]) = h.freeze_cold_input {
                             summary.push(format!("{} · Freeze input {a:.0}–{z:.0}", h.action));
+                        }
+                    }
+                    for action in &g.actions {
+                        for m in action.effects.modifiers().filter(|m| {
+                            matches!(
+                                m.metric,
+                                calc::conditions::Metric::EnemyThreshold
+                                    | calc::conditions::Metric::FlatArmourReduction
+                            )
+                        }) {
+                            summary.push(format!(
+                                "{} · {}: {}",
+                                action.name,
+                                m.metric.label(),
+                                m.description()
+                            ));
                         }
                     }
                     for c in &g.effects.disabled {

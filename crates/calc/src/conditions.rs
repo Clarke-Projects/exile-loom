@@ -19,6 +19,7 @@ pub enum Condition {
     Ignite,
     Daze,
     ArmourBreak,
+    ArmourReduction,
     Flammability,
 }
 impl Condition {
@@ -35,6 +36,7 @@ impl Condition {
             Self::Ignite => "Ignite",
             Self::Daze => "Daze",
             Self::ArmourBreak => "Armour Break",
+            Self::ArmourReduction => "Curse Armour Reduction",
             Self::Flammability => "Flammability",
         }
     }
@@ -51,6 +53,8 @@ pub enum Metric {
     FireDamageAsArmourBreak,
     PoisonDamageAsArmourBreak,
     MaxStacks,
+    EnemyThreshold,
+    FlatArmourReduction,
 }
 impl Metric {
     pub fn label(self) -> &'static str {
@@ -64,6 +68,8 @@ impl Metric {
             Self::FireDamageAsArmourBreak => "Fire damage as armour break",
             Self::PoisonDamageAsArmourBreak => "Poison damage as armour break",
             Self::MaxStacks => "Additional stacks",
+            Self::EnemyThreshold => "Enemy threshold while in presence",
+            Self::FlatArmourReduction => "Armour while cursed",
         }
     }
 }
@@ -92,7 +98,7 @@ impl Modifier {
             | Metric::PoisonDamageAsArmourBreak => {
                 format!("{:.1}% of qualifying damage dealt", self.added)
             }
-            Metric::MaxStacks => format!("{:+.0}", self.added),
+            Metric::MaxStacks | Metric::FlatArmourReduction => format!("{:+.0}", self.added),
             Metric::FasterDamage => format!("{:+.1}%", self.increased),
             _ => format!(
                 "{:.3}× ({:+.1}% increased, {:+.1}% more)",
@@ -601,6 +607,37 @@ pub fn intrinsic(out: &mut Effects, source: &str, line: &str) {
         .join(" ")
         .to_ascii_lowercase();
     let src = format!("{source}: {line}");
+    if let Some((n, "less freeze threshold")) = l
+        .strip_prefix("enemies in your presence have ")
+        .and_then(numeric)
+    {
+        out.add(
+            Condition::Freeze,
+            Metric::EnemyThreshold,
+            Operation::More,
+            -n,
+            src.clone(),
+        );
+        out.rules.push("Conditional on the enemy remaining in the aura's presence. Not applied to the other skills' baseline.".into());
+        return;
+    }
+    if let Some(n) = l
+        .strip_prefix("curse inflicts ")
+        .and_then(|v| v.strip_suffix(" to total armour"))
+        .and_then(|n| n.parse::<f64>().ok())
+        .filter(|n| *n <= 0.)
+    {
+        out.add(
+            Condition::ArmourReduction,
+            Metric::FlatArmourReduction,
+            Operation::Added,
+            n,
+            src.clone(),
+        );
+        out.rules
+            .push("Conditional curse; separate from armour break. No uptime assumed.".into());
+        return;
+    }
     if parse_numeric(out, &l, &src) {
         return;
     }
@@ -757,6 +794,13 @@ impl HitCondition {
     pub fn reference_buildup_percent(&self, threshold: f64) -> Option<[f64; 2]> {
         (self.quantity == "poise_numerator" && threshold.is_finite() && threshold > 0.)
             .then(|| self.range.map(|v| v * 100. / threshold))
+    }
+    pub fn drenched_reference_percent(&self, threshold: f64) -> Option<[f64; 2]> {
+        if self.condition != Condition::Freeze {
+            return None;
+        }
+        self.reference_buildup_percent(threshold)
+            .map(|p| p.map(|v| v * 1.25))
     }
 }
 pub fn hit_references(
