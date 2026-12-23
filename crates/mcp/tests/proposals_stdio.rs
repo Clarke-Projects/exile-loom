@@ -2945,3 +2945,72 @@ fn native_corrupted_blood_storage_is_not_dps_over_stdio() {
     drop(store);
     std::fs::remove_dir_all(db.parent().unwrap()).unwrap();
 }
+
+#[test]
+#[ignore = "requires pinned release data"]
+fn native_linked_curse_sources_stay_group_scoped_over_stdio() {
+    use calc::curse_triggers::{DOEDRES_UNDOING, IMMINENT_DOOM};
+    let release = catalog::default_release();
+    let db = Wire::temp_db("linked-curse-sources");
+    let store = builds::Store::open(&db).unwrap();
+    let build = store
+        .create("Linked curse fixture", "Witch", "Infernalist", false)
+        .unwrap();
+    let c = builds::drafts::Catalog::new(&release);
+    let mut w = builds::drafts::Workspace::default();
+    for (i, id) in [
+        "Metadata/Items/Gems/SkillGemVulnerability",
+        "Metadata/Items/Gems/SkillGemEnfeeble",
+        "Metadata/Items/Gems/SkillGemTemporalChains",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        w.place_skill(i, id, &c).unwrap();
+        w.set_planned_gem_level(i, Some(20), &c).unwrap();
+    }
+    w.loadout = w.loadout.add_support(0, IMMINENT_DOOM, &c).unwrap();
+    w.loadout = w.loadout.add_support(1, DOEDRES_UNDOING, &c).unwrap();
+    store.save_workspace(build.id, 0, &w, &release).unwrap();
+    let before = store.export_backup(build.id).unwrap();
+    let mut wire = Wire::launch(&[
+        "--builds-db",
+        db.to_str().unwrap(),
+        "--with-saved-calculations",
+    ]);
+    wire.session("native-linked-curse-sources");
+    for set in ["I", "II"] {
+        let meta = wire.call(
+            2,
+            "get_build_state",
+            json!({"build_id":build.id,"source":"planned","weapon_set":set,"section":"metadata"}),
+        );
+        let expected = meta["result"]["structuredContent"]["expected"].clone();
+        let r = wire.call(3,"calculate_saved_build",json!({"build_id":build.id,"source":"planned","weapon_set":set,"section":"conditions","expected":expected}));
+        let rows = r["result"]["structuredContent"]["output"]["groups"]["rows"]
+            .as_array()
+            .unwrap_or_else(|| panic!("{r}"));
+        let find = |name| {
+            rows.iter()
+                .find(|g| g["name"] == name)
+                .unwrap_or_else(|| panic!("{r}"))
+        };
+        let doom = &find("Vulnerability")["curse_trigger_sources"];
+        assert_eq!(doom["parent_rank"], 20);
+        assert_eq!(doom["base_duration_seconds"], 9.);
+        assert_eq!(doom["effects"][0]["less_curse_duration_pct"], 60);
+        assert_eq!(doom["effects"][0]["max_trigger_delay_ms"], 400);
+        let frogs = &find("Enfeeble")["curse_trigger_sources"];
+        assert_eq!(frogs["effects"][0]["spawn_interval_ms"], 250);
+        assert_eq!(frogs["effects"][0]["base_ground_area_limit"], 2);
+        assert!(find("Temporal Chains")["curse_trigger_sources"].is_null());
+        for v in [doom, frogs] {
+            assert_eq!(v["effects"].as_array().unwrap().len(), 1);
+            assert!(v.get("dps").is_none());
+        }
+    }
+    assert_eq!(store.export_backup(build.id).unwrap(), before);
+    drop(wire);
+    drop(store);
+    std::fs::remove_dir_all(db.parent().unwrap()).unwrap();
+}

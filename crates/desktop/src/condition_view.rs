@@ -842,6 +842,37 @@ pub fn panel(result: Result<Report, Box<dyn std::error::Error>>) -> gtk::Box {
             for g in r.groups {
                 let body = crate::vertical(4);
                 effect_rows(&body, &g.effects);
+                if let Some(source) = &g.curse_trigger_sources {
+                    use calc::curse_triggers::LinkedEffect;
+                    let heading = crate::label("Linked curse trigger sources");
+                    heading.add_css_class("kicker");
+                    body.append(&heading);
+                    body.append(&crate::label(&format!(
+                        "Parent effective level {} · base cast {:.0}ms · base curse duration {:.2}s · base application delay {:.2}s",
+                        source.parent_rank, source.base_cast_ms, source.base_duration_seconds, source.base_application_delay_seconds
+                    )));
+                    for effect in &source.effects {
+                        let description = match effect {
+                            LinkedEffect::CurseRemoval {
+                                less_curse_duration_pct,
+                                max_trigger_delay_ms,
+                                ..
+                            } => format!(
+                                "Imminent Doom · {less_curse_duration_pct}% less curse duration · Doom Blast on removal · up to {max_trigger_delay_ms}ms trigger delay"
+                            ),
+                            LinkedEffect::GroundSpawn {
+                                base_ground_area_limit,
+                                displayed_toads_per_area_limit,
+                                spawn_interval_ms,
+                                ..
+                            } => format!(
+                                "Doedre's Undoing · one Witchtoad spawn per {spawn_interval_ms}ms per ground area · base ground limit {base_ground_area_limit} · displayed toad limit {displayed_toads_per_area_limit} per area"
+                            ),
+                        };
+                        body.append(&crate::label(&description));
+                    }
+                    body.append(&crate::label("Source evidence only. Final child level, hit damage and actual trigger rate are not yet verified; spawn rate is not enemy hit rate."));
+                }
                 for h in &g.hits {
                     let types = h
                         .types
@@ -1018,7 +1049,7 @@ pub fn panel(result: Result<Report, Box<dyn std::error::Error>>) -> gtk::Box {
                 for n in g.notes {
                     body.append(&crate::label(&n));
                 }
-                if g.effects.is_empty() && g.hits.is_empty() {
+                if g.effects.is_empty() && g.hits.is_empty() && g.curse_trigger_sources.is_none() {
                     body.append(&crate::label(
                         "No verified condition effects for this action.",
                     ));
@@ -1323,6 +1354,106 @@ mod tests {
         entry.set_text("");
         cap.set_value(-1.);
         assert_eq!(result(), before);
+    }
+
+    #[test]
+    #[ignore = "requires isolated Wayland/GTK display"]
+    fn native_linked_curse_sources_stay_group_scoped() {
+        use calc::curse_triggers::{DOEDRES_UNDOING, IMMINENT_DOOM};
+        gtk::init().unwrap();
+        let release = catalog::default_release();
+        let c = builds::drafts::Catalog::new(&release);
+        let mut w = builds::drafts::Workspace::default();
+        for (i, id) in [
+            "Metadata/Items/Gems/SkillGemVulnerability",
+            "Metadata/Items/Gems/SkillGemEnfeeble",
+            "Metadata/Items/Gems/SkillGemTemporalChains",
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            w.place_skill(i, id, &c).unwrap();
+            w.set_planned_gem_level(i, Some(20), &c).unwrap();
+        }
+        w.loadout = w.loadout.add_support(0, IMMINENT_DOOM, &c).unwrap();
+        w.loadout = w.loadout.add_support(1, DOEDRES_UNDOING, &c).unwrap();
+        let report =
+            app_core::condition_report::workspace(&w, &release, "Witch", "Infernalist", None)
+                .unwrap();
+        let b = panel(Ok(report));
+        fn descend(w: &gtk::Widget, rows: &mut Vec<gtk::Widget>) {
+            if rows.contains(w) {
+                return;
+            }
+            rows.push(w.clone());
+            let mut child = w.first_child();
+            while let Some(c) = child {
+                child = c.next_sibling();
+                descend(&c, rows);
+            }
+            if let Some(exp) = w.downcast_ref::<gtk::Expander>()
+                && let Some(c) = exp.child()
+            {
+                descend(&c, rows);
+            }
+        }
+        let scroller = gtk::ScrolledWindow::builder()
+            .child(&b)
+            .hscrollbar_policy(gtk::PolicyType::Never)
+            .build();
+        let win = gtk::Window::builder()
+            .default_width(850)
+            .default_height(700)
+            .child(&scroller)
+            .build();
+        crate::build_view::install_theme(&win);
+        win.present();
+        let mut rows = vec![];
+        descend(b.upcast_ref(), &mut rows);
+        let labels = |name: &str| {
+            let group = rows
+                .iter()
+                .filter_map(|r| r.downcast_ref::<gtk::Expander>())
+                .find(|e| {
+                    e.label()
+                        .is_some_and(|l| l.starts_with(&format!("{name} · ")))
+                })
+                .unwrap();
+            group.set_expanded(true);
+            let mut inner = vec![];
+            descend(&group.child().unwrap(), &mut inner);
+            inner
+                .iter()
+                .filter_map(|w| w.downcast_ref::<gtk::Label>())
+                .map(|l| l.text().to_string())
+                .collect::<Vec<_>>()
+                .join("\n")
+        };
+        let doom = labels("Vulnerability");
+        assert!(
+            doom.contains("Linked curse trigger sources")
+                && doom.contains("60% less curse duration")
+                && doom.contains("400ms trigger delay"),
+            "{doom}"
+        );
+        assert!(
+            doom.contains("Parent effective level 20")
+                && doom.contains("base curse duration 9.00s"),
+            "{doom}"
+        );
+        assert!(!doom.contains("Witchtoad spawn"));
+        let frogs = labels("Enfeeble");
+        assert!(
+            frogs.contains("250ms per ground area") && frogs.contains("base ground limit 2"),
+            "{frogs}"
+        );
+        assert!(!frogs.contains("Doom Blast on removal"));
+        assert!(!labels("Temporal Chains").contains("Linked curse trigger sources"));
+        assert!(
+            doom.contains("actual trigger rate are not yet verified")
+                && frogs.contains("spawn rate is not enemy hit rate")
+        );
+        win.close();
     }
 
     #[test]

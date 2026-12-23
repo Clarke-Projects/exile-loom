@@ -112,19 +112,32 @@ fn exact_support<'a>(
 pub fn linked_curse_evidence(
     input: &crate::skill_system::Input<'_>,
 ) -> Option<LinkedCurseEvidence> {
+    linked_curse_evidence_at_rank(
+        input.detail,
+        crate::skill_system::rank(input).effective,
+        input.links,
+    )
+}
+
+/// A caller with the already evaluated parent rank must not apply gear or
+/// mastery bonuses again. This is the same checked group evidence path.
+pub fn linked_curse_evidence_at_rank(
+    detail: &serde_json::Value,
+    rank: u64,
+    links: Option<&[crate::skill_resources::Support<'_>]>,
+) -> Option<LinkedCurseEvidence> {
     use crate::catalog_skill;
-    let links = input.links?;
+    let links = links?;
     if !links
         .iter()
         .any(|l| matches!(l.id, IMMINENT_DOOM | DOEDRES_UNDOING))
     {
         return None;
     }
-    if input.detail["state"] != "released" {
+    if detail["state"] != "released" {
         return None;
     }
-    let rank = crate::skill_system::rank(input).effective;
-    let catalog = catalog_skill::evaluate(input.detail, rank).ok()?;
+    let catalog = catalog_skill::evaluate(detail, rank).ok()?;
     let [parent] = catalog.actions.as_slice() else {
         return None;
     };

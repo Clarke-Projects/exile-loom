@@ -18,6 +18,7 @@ pub struct Group {
     pub hits: Vec<Hit>,
     pub notes: Vec<String>,
     pub actions: Vec<Action>,
+    pub curse_trigger_sources: Option<calc::curse_triggers::LinkedCurseEvidence>,
 }
 #[derive(Clone, Debug)]
 pub struct Action {
@@ -77,7 +78,7 @@ impl Group {
         pin: Option<conditions::scenario::ActiveBreakingPin>,
     ) -> Value {
         json!({"skill_id":self.id,"name":self.name,"actor":self.actor,"effects":self.effects.json(),
-            "hits":self.hits.iter().map(|h|json!({"action":h.action,"damage_types":h.types.iter().map(|(kind,bounds)|json!({"type":kind,"hit_range":bounds})).collect::<Vec<_>>(),"action_rate":h.rate,"minion_count":h.count,"freeze_cold_input":h.freeze_cold_input,"roster_freeze_cold_input_per_second":h.roster_freeze_cold_input_per_second,"condition_scenario":h.scenario.as_ref().and_then(|input|input.preview_target_with_pin(facts,threshold,target,pin).ok()),"condition_references":h.condition_references.iter().map(|r|{let mut v=serde_json::to_value(r).expect("serializable finite hit reference");v["reference_buildup_percent"]=json!(threshold.and_then(|t|r.reference_buildup_percent(t)));v["drenched_reference_buildup_percent"]=json!(threshold.and_then(|t|r.drenched_reference_percent(t)));v}).collect::<Vec<_>>()})).collect::<Vec<_>>(),"notes":self.notes,"action_conditions":self.actions.iter().map(Action::json).collect::<Vec<_>>()})
+            "hits":self.hits.iter().map(|h|json!({"action":h.action,"damage_types":h.types.iter().map(|(kind,bounds)|json!({"type":kind,"hit_range":bounds})).collect::<Vec<_>>(),"action_rate":h.rate,"minion_count":h.count,"freeze_cold_input":h.freeze_cold_input,"roster_freeze_cold_input_per_second":h.roster_freeze_cold_input_per_second,"condition_scenario":h.scenario.as_ref().and_then(|input|input.preview_target_with_pin(facts,threshold,target,pin).ok()),"condition_references":h.condition_references.iter().map(|r|{let mut v=serde_json::to_value(r).expect("serializable finite hit reference");v["reference_buildup_percent"]=json!(threshold.and_then(|t|r.reference_buildup_percent(t)));v["drenched_reference_buildup_percent"]=json!(threshold.and_then(|t|r.drenched_reference_percent(t)));v}).collect::<Vec<_>>()})).collect::<Vec<_>>(),"notes":self.notes,"curse_trigger_sources":self.curse_trigger_sources,"action_conditions":self.actions.iter().map(Action::json).collect::<Vec<_>>()})
     }
 }
 #[derive(Clone, Debug)]
@@ -242,6 +243,31 @@ fn player_rank(
         passives: &Default::default(),
     })
     .effective;
+}
+fn linked_curse_sources(
+    c: &builds::drafts::Catalog<'_>,
+    g: &GroupInput,
+) -> Option<calc::curse_triggers::LinkedCurseEvidence> {
+    let ids = g.links.as_ref()?;
+    let exact = ids
+        .iter()
+        .map(|id| {
+            (
+                id,
+                c.gem_label(id, true).unwrap_or_else(|| id.clone()),
+                c.support_detail(id),
+            )
+        })
+        .collect::<Vec<_>>();
+    let links = exact
+        .iter()
+        .map(|(id, name, detail)| calc::skill_resources::Support {
+            id,
+            name,
+            detail: detail.as_ref(),
+        })
+        .collect::<Vec<_>>();
+    calc::curse_triggers::linked_curse_evidence_at_rank(&g.detail, g.rank, Some(&links))
 }
 fn effects(c: &builds::drafts::Catalog<'_>, g: &GroupInput, checked_rank: Option<u64>) -> Effects {
     let mut effects = Effects::default();
@@ -527,6 +553,7 @@ fn assemble(
                 effects,
                 hits: vec![],
                 actions,
+                curse_trigger_sources: None,
                 notes: vec![
                     "No independently verified per-action hit damage for this group.".into(),
                 ],
@@ -781,8 +808,19 @@ fn assemble(
                     hits,
                     notes,
                     actions,
+                    curse_trigger_sources: None,
                 });
             }
+        }
+        // This is source evidence for one direct parent, never a proxy's
+        // or a trigger child's hit. Refuse ambiguous multiple parent rows.
+        let mut parents = group_rows
+            .iter_mut()
+            .filter(|row| matches!(row.actor, "player" | "player / skill" | "catalog effect"));
+        if let Some(parent) = parents.next()
+            && parents.next().is_none()
+        {
+            parent.curse_trigger_sources = linked_curse_sources(c, &g);
         }
         report.groups.extend(group_rows);
     }
