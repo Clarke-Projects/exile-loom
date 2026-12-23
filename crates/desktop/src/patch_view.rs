@@ -465,7 +465,11 @@ fn connect_snapshot_selection(
         let targets = targets.clone();
         list.connect_selected_notify(move |list| {
             if let Some(switch) = switch.upgrade() {
-                switch.set_sensitive(targets.borrow().get(list.selected() as usize).is_some());
+                switch.set_sensitive(
+                    list.selected()
+                        .checked_sub(1)
+                        .is_some_and(|index| targets.borrow().get(index as usize).is_some()),
+                );
             }
         });
     }
@@ -540,7 +544,10 @@ fn connect_snapshot_selection(
                         );
                         return;
                     };
-                    let mut labels = Vec::new();
+                    // GTK may select the first row automatically when a model
+                    // is installed. A real placeholder requires an explicit
+                    // choice even for the first verified catalog.
+                    let mut labels = vec!["Choose verified version…"];
                     let mut notes = Vec::new();
                     for (target, result) in choices {
                         match result {
@@ -552,8 +559,8 @@ fn connect_snapshot_selection(
                         }
                     }
                     l.set_model(Some(&gtk::StringList::new(&labels)));
-                    l.set_selected(gtk::INVALID_LIST_POSITION);
-                    l.set_sensitive(!labels.is_empty());
+                    l.set_selected(0);
+                    l.set_sensitive(labels.len() > 1);
                     s.set_sensitive(false);
                     let mut message = format!(
                         "Loaded version: {}.",
@@ -598,7 +605,11 @@ fn connect_snapshot_selection(
             ) else {
                 return;
             };
-            let Some(target) = targets.borrow().get(list.selected() as usize).copied() else {
+            let Some(target) = list
+                .selected()
+                .checked_sub(1)
+                .and_then(|index| targets.borrow().get(index as usize).copied())
+            else {
                 return;
             };
             let was_ready = apply.is_sensitive();

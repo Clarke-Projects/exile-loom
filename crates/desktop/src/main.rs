@@ -2715,8 +2715,15 @@ mod session_tests {
             let pos = (0..model.n_items())
                 .find(|i| model.string(*i).as_deref() == Some(target.label()))
                 .expect("exact verified snapshot choice");
-            list.set_selected(pos);
+            assert_eq!(
+                list.selected(),
+                0,
+                "selection should be explicitly unchosen"
+            );
+            assert!(pos > 0, "first row is a non-actionable placeholder");
             let switch = buttons("Switch game-data version");
+            assert!(!switch.is_sensitive());
+            list.set_selected(pos);
             await_until("select verified target", &|| switch.is_sensitive());
             let before_root = win.child().unwrap();
             switch.emit_clicked();
