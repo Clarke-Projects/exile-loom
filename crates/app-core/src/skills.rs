@@ -812,6 +812,63 @@ pub fn snapshot_group_ranks(
 
 /// Player groups consume the same level/link/gear/passive calculator as
 /// the draft editor. Non-player actors retain separate reports.
+/// An item-granted skill belongs to exactly one verified selected owner and
+/// a recorded rank. A Set I weapon-grant rank cannot attest a different Set II
+/// weapon, even if it happens to share a base. No unique implicit override is
+/// inferred from its base; unknown item-grant origins fail closed.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum GrantOwnership {
+    NotItemGrant,
+    Recorded,
+    Unresolved,
+}
+pub(crate) fn snapshot_grant_ownership(
+    group: &Value,
+    root: &std::path::Path,
+    equipment: calc::skill_system::GearContext<'_>,
+) -> GrantOwnership {
+    let Some(id) = group["id"].as_str() else {
+        return GrantOwnership::Unresolved;
+    };
+    let explicit = group["origin"] == "item_granted";
+    if !explicit {
+        // A normal socketable gem remains itself even if an item can also
+        // grant that skill. Legacy unlabelled tier-zero records require proof.
+        let Some(detail) = builds::drafts::Catalog::new(root).skill_detail(id) else {
+            return GrantOwnership::NotItemGrant;
+        };
+        if detail["tier"].as_u64().is_some_and(|tier| tier > 0) || group["origin"] == "ascendancy" {
+            return GrantOwnership::NotItemGrant;
+        }
+    }
+
+    let Ok(bases) = catalog::skill_grant_bases(root, id) else {
+        return GrantOwnership::Unresolved;
+    };
+    if bases.is_empty() {
+        return if explicit {
+            GrantOwnership::Unresolved
+        } else {
+            GrantOwnership::NotItemGrant
+        };
+    }
+    // An explicitly recorded grant cannot be reclassified as an ordinary gem.
+    let mut owners = equipment
+        .item_identities()
+        .filter(|(_, item)| bases.iter().any(|base| base == item));
+    let Some((slot, _)) = owners.next() else {
+        return GrantOwnership::Unresolved;
+    };
+    if owners.next().is_some()
+        || !group["lv"].as_u64().is_some_and(|n| (1..=20).contains(&n))
+        || (matches!(slot, "main" | "off")
+            && equipment.scope() == calc::skill_system::GearScope::SetII)
+    {
+        return GrantOwnership::Unresolved;
+    }
+    GrantOwnership::Recorded
+}
+
 fn catalog_groups(
     data: &Value,
     reports: Vec<SkillReport>,
@@ -819,7 +876,21 @@ fn catalog_groups(
     options: calc::minions::MinionOptions,
 ) -> Vec<SkillReport> {
     let Ok(items) = calc::checked_snapshot_equipment(data) else {
-        return reports;
+        return reports
+            .into_iter()
+            .filter(|r| {
+                array(&data["gems"])
+                    .iter()
+                    .filter(|g| g["id"] == r.group_id)
+                    .all(|g| {
+                        snapshot_grant_ownership(
+                            g,
+                            root,
+                            calc::skill_system::GearContext::from_recorded(&[]),
+                        ) == GrantOwnership::NotItemGrant
+                    })
+            })
+            .collect();
     };
     let equipment = snapshot_skill_equipment(items);
     catalog_groups_projected(
@@ -845,7 +916,24 @@ pub(crate) fn catalog_groups_projected(
     let catalog = builds::drafts::Catalog::new(root);
     let passives = snapshot_passive_modifiers(data);
     let groups = array(&data["gems"]);
+    // Legacy actor reports were made before selecting an alternate equipment
+    // set. Re-evaluate recorded grants through the same selected-source proof.
+    reports.retain(|r| {
+        groups
+            .iter()
+            .filter(|g| g["id"] == r.group_id)
+            .all(|g| snapshot_grant_ownership(g, root, equipment) == GrantOwnership::NotItemGrant)
+    });
     for group in groups {
+        let ownership = snapshot_grant_ownership(group, root, equipment);
+        if ownership == GrantOwnership::Unresolved {
+            continue;
+        }
+        let equipment = if ownership == GrantOwnership::Recorded {
+            equipment.with_recorded_item_rank()
+        } else {
+            equipment
+        };
         let Some(id) = group["id"].as_str() else {
             continue;
         };
@@ -2548,6 +2636,84 @@ pub fn checked_item_skill_reference(
         .filter(|level| (1..=20).contains(level))?;
     let detail = builds::drafts::Catalog::new(root).skill_detail(exact_gem)?;
     heart_of_ice(&detail, rank)
+}
+
+#[cfg(test)]
+#[test]
+fn recorded_item_grant_is_owned_by_selected_base_without_reapplying_rank() {
+    use calc::skill_system::{ActiveWeaponSet, GearContext};
+    use serde_json::json;
+    let root = catalog::default_release();
+    let catalog = builds::drafts::Catalog::new(&root);
+    let skill = "Metadata/Items/Gems/SkillGemExsanguinate";
+    let base = "Metadata/Items/Weapons/OneHandWeapons/Wands/FourWand8";
+    assert_eq!(
+        catalog::skill_grant_bases(&root, skill).unwrap(),
+        vec![base.to_owned()]
+    );
+    let row = catalog.gear_record(loadout::Slot::MainHand, base).unwrap();
+    let group =
+        json!({"id":skill,"name":"Exsanguinate","origin":"item_granted","lv":20,"links":[]});
+    let model = json!({"gems":[group.clone()],"tree":[]});
+    let gear_rows = vec![row.clone()];
+    let gear = GearContext::from_selected_set(ActiveWeaponSet::I, &gear_rows);
+    assert_eq!(
+        snapshot_grant_ownership(&group, &root, gear),
+        GrantOwnership::Recorded
+    );
+    let results = catalog_groups_projected(&model, vec![], &root, Default::default(), gear);
+    let report = results
+        .iter()
+        .find(|r| r.group_id == skill)
+        .unwrap_or_else(|| panic!("{results:?}"));
+    assert_eq!(report.effective_level, 20);
+    assert!(!report.parts.is_empty());
+    let mut modifiers = row.clone();
+    modifiers["craft_exact"] = json!(true);
+    modifiers["craft_stats"] = json!([[
+        "physical_spell_skill_gem_level_+",
+        4,
+        "fixture exact level stat"
+    ]]);
+    let changed = [modifiers];
+    let input = calc::skill_system::Input {
+        detail: &catalog.skill_detail(skill).unwrap(),
+        base: 20,
+        equipment: GearContext::from_selected_set(ActiveWeaponSet::I, &changed)
+            .with_recorded_item_rank(),
+        links: Some(&[]),
+        passives: &Default::default(),
+    };
+    assert_eq!(calc::skill_system::rank(&input).effective, 20);
+    let none = GearContext::from_selected_set(ActiveWeaponSet::I, &[]);
+    let set_two = GearContext::from_selected_set(ActiveWeaponSet::II, &gear_rows);
+    for unavailable in [none, set_two] {
+        assert_eq!(
+            snapshot_grant_ownership(&group, &root, unavailable),
+            GrantOwnership::Unresolved
+        );
+        assert!(
+            catalog_groups_projected(&model, vec![], &root, Default::default(), unavailable)
+                .is_empty()
+        );
+    }
+    let mut ambiguous = row.clone();
+    ambiguous["slot"] = json!("off");
+    let both = [row, ambiguous];
+    assert_eq!(
+        snapshot_grant_ownership(&group, &root, GearContext::from_recorded(&both)),
+        GrantOwnership::Unresolved
+    );
+    let legacy = json!({"id":skill,"lv":20,"links":[]});
+    assert_eq!(
+        snapshot_grant_ownership(&legacy, &root, none),
+        GrantOwnership::Unresolved
+    );
+    let regular = json!({"id":"Metadata/Items/Gem/SkillGemEntangle","lv":20,"links":[]});
+    assert_eq!(
+        snapshot_grant_ownership(&regular, &root, none),
+        GrantOwnership::NotItemGrant
+    );
 }
 
 #[cfg(test)]
