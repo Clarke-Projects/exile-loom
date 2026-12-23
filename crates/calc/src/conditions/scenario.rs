@@ -98,22 +98,53 @@ impl HitInput {
             math::ChanceInput {
                 base_percent: m.map_or(0., |m| m.added),
                 multiplier: m.map_or(1., |m| m.multiplier()),
-                override_percent: None,
+                override_percent: e
+                    .applications
+                    .iter()
+                    .find(|a| {
+                        a.condition == c
+                            && a.event == super::application::Event::Hit
+                            && a.chance_percent == Some(100.)
+                            && a.requires.iter().all(|f| facts.contains(f))
+                    })
+                    .map(|_| 100.),
             }
         };
         if let (Some((p, _)), Some(cp)) = (crit, &crit_parts) {
-            for (c, types) in [
-                (
-                    Condition::Poison,
-                    &[DamageType::Physical, DamageType::Chaos][..],
-                ),
-                (Condition::Bleeding, &[DamageType::Physical][..]),
-            ] {
+            for c in [Condition::Poison, Condition::Bleeding, Condition::Ignite] {
                 if normal.disabled.contains(&c) || critical.disabled.contains(&c) {
                     continue;
                 }
-                let Some(chances) = math::flat_chance(chance(&normal, c), chance(&critical, c))
-                else {
+                let ntypes = super::eligibility::types(&normal, c);
+                let ctypes = super::eligibility::types(&critical, c);
+                let outcomes = math::HitOutcomes {
+                    normal: sum(&self.parts, &ntypes),
+                    critical: sum(cp, &ctypes),
+                    crit_chance_percent: p,
+                };
+                let flammability = |e: &Effects| {
+                    let mut ch = chance(e, Condition::Ignite);
+                    ch.multiplier *= e
+                        .modifier(Condition::Flammability, Metric::Magnitude)
+                        .map_or(1., |m| m.multiplier());
+                    ch
+                };
+                let chances = if c == Condition::Ignite {
+                    threshold
+                        .and_then(|t| {
+                            math::flammability(
+                                outcomes,
+                                t,
+                                flammability(&normal),
+                                flammability(&critical),
+                                0.,
+                            )
+                        })
+                        .map(|v| v.ignite_chance)
+                } else {
+                    math::flat_chance(chance(&normal, c), chance(&critical, c))
+                };
+                let Some(chances) = chances else {
                     continue;
                 };
                 if chances.normal_percent == 0. && chances.critical_percent == 0. {
@@ -129,8 +160,12 @@ impl HitInput {
                 {
                     continue;
                 }
-                let n = sum(&self.parts, types).map(|v| v * mult(&normal, Metric::Magnitude));
-                let z = sum(cp, types).map(|v| v * mult(&critical, Metric::Magnitude));
+                let n = outcomes
+                    .normal
+                    .map(|v| v * mult(&normal, Metric::Magnitude));
+                let z = outcomes
+                    .critical
+                    .map(|v| v * mult(&critical, Metric::Magnitude));
                 if let Some(v) = math::damaging_application(
                     c,
                     math::HitOutcomes {
@@ -150,15 +185,15 @@ impl HitInput {
                 }
             }
             if let Some(t) = threshold {
-                let outcomes = |kind| math::HitOutcomes {
-                    normal: sum(&self.parts, &[kind]),
-                    critical: sum(cp, &[kind]),
+                let outcomes = |c| math::HitOutcomes {
+                    normal: sum(&self.parts, &super::eligibility::types(&normal, c)),
+                    critical: sum(cp, &super::eligibility::types(&critical, c)),
                     crit_chance_percent: p,
                 };
                 if !normal.disabled.contains(&Condition::Shock)
                     && !critical.disabled.contains(&Condition::Shock)
                     && let Some(v) = math::shock_chance(
-                        outcomes(DamageType::Lightning),
+                        outcomes(Condition::Shock),
                         t,
                         chance(&normal, Condition::Shock),
                         chance(&critical, Condition::Shock),
@@ -167,18 +202,35 @@ impl HitInput {
                 {
                     chance_refs.push(json!({"condition":"shock","reference_no_mitigation":v}));
                 }
+                if !normal.disabled.contains(&Condition::Chill)
+                    && !critical.disabled.contains(&Condition::Chill)
+                    && t > 0.
+                {
+                    let d = outcomes(Condition::Chill);
+                    let magnitude = |e: &Effects, b: [f64; 2]| {
+                        b.map(|x| {
+                            (100. * x / t
+                                * e.modifier(Condition::Chill, Metric::Magnitude)
+                                    .map_or(1., |m| m.multiplier()))
+                            .min(50.)
+                        })
+                    };
+                    if d.normal[1] > 0. || d.critical[1] > 0. {
+                        chance_refs.push(json!({"condition":"chill","normal_magnitude_percent_if_applied":magnitude(&normal,d.normal),"critical_magnitude_percent_if_applied":magnitude(&critical,d.critical),"minimum_eligible_source_damage_reference":t/100.}));
+                    }
+                }
                 if !normal.disabled.contains(&Condition::Ignite)
                     && !critical.disabled.contains(&Condition::Ignite)
                 {
-                    let flammability = |e: &Effects| math::ChanceInput {
-                        base_percent: 0.,
-                        multiplier: e
+                    let flammability = |e: &Effects| {
+                        let mut ch = chance(e, Condition::Ignite);
+                        ch.multiplier *= e
                             .modifier(Condition::Flammability, Metric::Magnitude)
-                            .map_or(1., |m| m.multiplier()),
-                        override_percent: None,
+                            .map_or(1., |m| m.multiplier());
+                        ch
                     };
                     if let Some(v) = math::flammability(
-                        outcomes(DamageType::Fire),
+                        outcomes(Condition::Flammability),
                         t,
                         flammability(&normal),
                         flammability(&critical),

@@ -92,6 +92,24 @@ fn effect_rows(parent: &gtk::Box, e: &Effects) {
             row.stacking
         )));
     }
+    let eligibility = e
+        .eligibility
+        .iter()
+        .map(|r| {
+            format!(
+                "{} · {} {} · {}",
+                r.condition.label(),
+                if r.eligible { "includes" } else { "excludes" },
+                r.damage_types
+                    .iter()
+                    .map(|t| t.label())
+                    .collect::<Vec<_>>()
+                    .join(", "),
+                r.source
+            )
+        })
+        .collect::<Vec<_>>();
+    sources(parent, "Condition damage eligibility", &eligibility);
     sources(parent, "Skill / condition rules", &e.rules);
     sources(parent, "Conditional or not yet evaluated", &e.unresolved);
 }
@@ -148,6 +166,13 @@ fn preview_text(
                     "Shock chance (unmitigated reference): {n:.2}% normal / {z:.2}% critical"
                 ));
             }
+        }
+        if r["condition"] == "chill" {
+            lines.push(format!(
+                "Chill magnitude if applied · normal {}% · critical {}%",
+                range(&r["normal_magnitude_percent_if_applied"]),
+                range(&r["critical_magnitude_percent_if_applied"])
+            ));
         }
         let f = &r["reference_zero_prior_flammability"];
         if let (Some(n), Some(z)) = (f["normal_added"].as_f64(), f["critical_added"].as_f64()) {

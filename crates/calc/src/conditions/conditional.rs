@@ -33,6 +33,7 @@ pub enum Fact {
     CriticalHit,
     Attack,
     Spell,
+    FireSkill,
     Melee,
     Projectile,
     Fragment,
@@ -88,6 +89,7 @@ impl Fact {
             Self::CriticalHit => "Critical hit",
             Self::Attack => "Attack",
             Self::Spell => "Spell",
+            Self::FireSkill => "Fire skill",
             Self::Melee => "Melee damage",
             Self::Projectile => "Projectile",
             Self::Fragment => "Fragment skill",
@@ -203,7 +205,6 @@ const AILMENTS: &[Condition] = &[
     Condition::Freeze,
     Condition::Chill,
     Condition::Shock,
-    Condition::Electrocute,
     Condition::Poison,
     Condition::Bleeding,
     Condition::Ignite,
@@ -222,12 +223,42 @@ fn terms(term: &str) -> Vec<(Condition, Metric)> {
     use Metric::*;
     match term {
         "immobilisation buildup" => IMMOBILISATION.iter().map(|c| (*c, Buildup)).collect(),
-        "duration of ailments" => AILMENTS.iter().map(|c| (*c, Duration)).collect(),
-        "chance to inflict ailments" | "ailment application" => vec![
+        "duration of ailments" | "duration of ailments you inflict" => {
+            AILMENTS.iter().map(|c| (*c, Duration)).collect()
+        }
+        "duration of elemental ailments" => [Freeze, Chill, Shock, Ignite]
+            .iter()
+            .map(|c| (*c, Duration))
+            .collect(),
+        "duration of damaging ailments" => [Poison, Bleeding, Ignite]
+            .iter()
+            .map(|c| (*c, Duration))
+            .collect(),
+        "magnitude of damaging ailments" | "magnitude of damaging ailments you inflict" => {
+            [Poison, Bleeding, Ignite]
+                .iter()
+                .map(|c| (*c, Magnitude))
+                .collect()
+        }
+        "magnitude of elemental ailments you inflict" => [Ignite, Shock, Chill]
+            .iter()
+            .map(|c| (*c, Magnitude))
+            .collect(),
+        "magnitude of non-damaging ailments you inflict"
+        | "effect of non-damaging ailments you inflict" => {
+            vec![(Shock, Magnitude), (Chill, Magnitude), (Freeze, Buildup)]
+        }
+        "chance to inflict ailments" => vec![
             (Bleeding, Chance),
             (Poison, Chance),
             (Shock, Chance),
-            (Flammability, Magnitude),
+            (Ignite, Chance),
+        ],
+        "ailment application" => vec![
+            (Bleeding, Chance),
+            (Poison, Chance),
+            (Shock, Chance),
+            (Ignite, Chance),
             (Freeze, Buildup),
             (Electrocute, Buildup),
         ],

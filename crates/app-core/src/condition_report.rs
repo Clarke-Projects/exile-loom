@@ -223,6 +223,8 @@ fn skill_actions(detail: &Value, rank: u64, group: &Effects, player: bool) -> Ve
             }
             let changes_hit_conditions = intrinsic.modifiers().next().is_some()
                 || !intrinsic.disabled.is_empty()
+                || !intrinsic.eligibility.is_empty()
+                || !intrinsic.conditional.is_empty()
                 || intrinsic.rules.iter().any(|r| {
                     let r = r.to_ascii_lowercase();
                     r.contains("contributes")
@@ -523,6 +525,9 @@ fn assemble(
                             }
                             if a.is_direct_player_spell() {
                                 facts.push(Fact::Spell);
+                            }
+                            if a.has_type("Fire") {
+                                facts.push(Fact::FireSkill);
                             }
                             if a.has_type("Projectile") {
                                 facts.push(Fact::Projectile);

@@ -6,6 +6,7 @@ use serde_json::Value;
 use std::collections::BTreeMap;
 pub mod application;
 pub mod conditional;
+pub mod eligibility;
 pub mod scenario;
 pub mod target;
 
@@ -203,6 +204,7 @@ pub struct Effects {
     pub unresolved: Vec<String>,
     pub conditional: Vec<conditional::Rule>,
     pub applications: Vec<application::Application>,
+    pub eligibility: Vec<eligibility::Rule>,
     #[serde(skip)]
     redirect_stun: bool,
 }
@@ -220,6 +222,7 @@ impl Effects {
             && self.unresolved.is_empty()
             && self.conditional.is_empty()
             && self.applications.is_empty()
+            && self.eligibility.is_empty()
     }
     fn add(&mut self, c: Condition, m: Metric, op: Operation, n: f64, source: String) {
         let bound = if m == Metric::FlatArmourReduction {
@@ -269,6 +272,7 @@ impl Effects {
         self.unresolved.extend(other.unresolved.clone());
         self.conditional.extend(other.conditional.clone());
         self.applications.extend(other.applications.clone());
+        self.eligibility.extend(other.eligibility.clone());
         self.redirect_stun |= other.redirect_stun;
     }
     pub fn finish(&mut self) {
@@ -292,6 +296,14 @@ impl Effects {
         conditional::validate_facts(facts)?;
         let mut r = self.clone();
         r.conditional.clear();
+        r.eligibility.retain_mut(|rule| {
+            if rule.requires.iter().all(|f| facts.contains(f)) {
+                rule.requires.clear();
+                true
+            } else {
+                false
+            }
+        });
         for rule in &self.conditional {
             if rule.requires.iter().all(|f| facts.contains(f)) {
                 r.add(
@@ -310,7 +322,7 @@ impl Effects {
         serde_json::json!({"modifiers":self.modifiers().map(|m|serde_json::json!({
             "condition":m.condition,"metric":m.metric,"increased":m.increased,"more_multiplier":m.more,
             "added":m.added,"multiplier":m.multiplier(),"sources":m.sources
-        })).collect::<Vec<_>>(),"disabled":self.disabled,"rules":self.rules,"unresolved":self.unresolved,"conditional":self.conditional,"applications":self.applications,"target_effect_references":target::standard(self)})
+        })).collect::<Vec<_>>(),"disabled":self.disabled,"rules":self.rules,"unresolved":self.unresolved,"conditional":self.conditional,"applications":self.applications,"damage_eligibility":self.eligibility,"target_effect_references":target::standard(self)})
     }
 }
 #[derive(Default, Clone, Debug)]
@@ -502,7 +514,7 @@ pub fn passive(out: &mut ActorEffects, name: &str, line: &str) {
     } else {
         (&mut out.player, l.as_str())
     };
-    if application::special(effects, name, line, &src) {
+    if eligibility::parse(effects, line, &src) || application::special(effects, name, line, &src) {
         return;
     }
     if parse_numeric(effects, term, &src) {
@@ -735,7 +747,10 @@ pub fn support(out: &mut Effects, name: &str, line: &str) {
         .join(" ")
         .to_ascii_lowercase();
     let src = format!("{name}: {line}");
-    if application::defense(out, line, &src) || application::special(out, name, line, &src) {
+    if eligibility::parse(out, line, &src)
+        || application::defense(out, line, &src)
+        || application::special(out, name, line, &src)
+    {
         return;
     }
     if !relevant(&normalized) {
@@ -842,7 +857,7 @@ pub fn intrinsic(out: &mut Effects, source: &str, line: &str) {
         .join(" ")
         .to_ascii_lowercase();
     let src = format!("{source}: {line}");
-    if application::special(out, source, line, &src) {
+    if eligibility::parse(out, line, &src) || application::special(out, source, line, &src) {
         return;
     }
     if let Some((n, "less freeze threshold")) = l
@@ -1078,40 +1093,14 @@ pub fn hit_references(
             });
         }
     };
-    let mut freeze_types = vec![Cold];
-    for (kind, suffix) in [
-        (
-            Physical,
-            "physical damage from hits also contributes to freeze buildup",
-        ),
-        (
-            Chaos,
-            "chaos damage from hits with supported skills also contributes to freeze buildup",
-        ),
-    ] {
-        if e.rules
-            .iter()
-            .any(|r| r.to_ascii_lowercase().ends_with(suffix))
-        {
-            freeze_types.push(kind);
-        }
-    }
-    poise(Freeze, &freeze_types, 2.1, Some(4.));
-    // Pin and Electrocution do not have default eligible damage types.
-    // Only explicit checked enabling rules count, never a generic modifier.
-    if e.rules.iter().any(|r| {
-        r.to_ascii_lowercase()
-            .ends_with("physical damage from supported skill is pinning")
-    }) {
-        poise(Pin, &[Physical], 4.2, Some(3.));
-    }
-    if e.rules.iter().any(|r| {
-        r.to_ascii_lowercase().ends_with(
-            "lightning damage from supported skills contributes to electrocution buildup",
-        )
-    }) {
-        poise(Electrocute, &[Lightning], 1.7, Some(5.));
-    }
+    poise(Freeze, &eligibility::types(e, Freeze), 2.1, Some(4.));
+    poise(Pin, &eligibility::types(e, Pin), 4.2, Some(3.));
+    poise(
+        Electrocute,
+        &eligibility::types(e, Electrocute),
+        1.7,
+        Some(5.),
+    );
     // PoB's setup adds a ColdCannotHeavyStun flag and distinct physical/
     // melee multipliers from character and monster constants. Never count
     // cold damage as stun; unknown melee classification uses only the known
@@ -1137,10 +1126,7 @@ pub fn hit_references(
             });
         }
     }
-    for (c, types, ratio, duration) in [
-        (Poison, &[Physical, Chaos][..], 0.2, 4.),
-        (Bleeding, &[Physical][..], 0.3, 8.),
-    ] {
+    for (c, ratio, duration) in [(Poison, 0.2, 4.), (Bleeding, 0.3, 8.)] {
         if e.disabled.contains(&c) {
             continue;
         }
@@ -1153,7 +1139,8 @@ pub fn hit_references(
         if faster <= 0. {
             continue;
         }
-        let range = sum(types).map(|v| v * ratio * mult(c, Metric::Magnitude) * faster);
+        let range =
+            sum(&eligibility::types(e, c)).map(|v| v * ratio * mult(c, Metric::Magnitude) * faster);
         if range[1] > 0. && range.iter().all(|v| v.is_finite()) {
             out.push(HitCondition {
                 condition: c,

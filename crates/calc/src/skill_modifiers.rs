@@ -28,7 +28,8 @@ pub struct HitModifiers {
     minion_lines: Vec<(String, String)>,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
 pub enum DamageType {
     Physical,
     Fire,
