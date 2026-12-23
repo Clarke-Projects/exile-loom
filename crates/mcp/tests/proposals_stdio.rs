@@ -1780,14 +1780,26 @@ fn native_snapshot_item_grant_is_not_reused_on_empty_alternate_set() {
     for set in ["I", "II"] {
         let p=wire.call(2,"get_build_state",json!({"build_id":snapshot.id,"weapon_set":set,"source":"planned","section":"metadata"}));
         let expected = p["result"]["structuredContent"]["expected"].clone();
-        let r=wire.call(3,"calculate_saved_build",json!({"build_id":snapshot.id,"source":"planned","weapon_set":set,"section":"conditions","expected":expected,"limit":20}));
-        let rows = r["result"]["structuredContent"]["output"]["groups"]["rows"]
-            .as_array()
-            .unwrap_or_else(|| panic!("{r}"));
-        let aura = rows
-            .iter()
-            .any(|g| g["id"] == calc::item_grant::HEART_OF_ICE);
-        assert_eq!(aura, set == "I", "{r}");
+        assert!(expected.is_object(), "{p}");
+        let mut offset = 0u64;
+        let mut aura = false;
+        // Rich condition rows may reach the byte bound before the requested
+        // limit. Follow every server-supplied page instead of treating absent
+        // first-page records as absent skills.
+        loop {
+            let r=wire.call(3+offset,"calculate_saved_build",json!({"build_id":snapshot.id,"source":"planned","weapon_set":set,"section":"conditions","expected":expected,"limit":20,"offset":offset}));
+            let page = &r["result"]["structuredContent"]["output"]["groups"];
+            let rows = page["rows"].as_array().unwrap_or_else(|| panic!("{r}"));
+            aura |= rows
+                .iter()
+                .any(|g| g["skill_id"] == calc::item_grant::HEART_OF_ICE);
+            let Some(next) = page["next_offset"].as_u64() else {
+                break;
+            };
+            assert!(next > offset && next <= 100, "{page}");
+            offset = next;
+        }
+        assert_eq!(aura, set == "I", "Heart of Ice ownership in set {set}");
     }
     assert_eq!(store.export_backup(snapshot.id).unwrap(), before);
     drop(wire);
