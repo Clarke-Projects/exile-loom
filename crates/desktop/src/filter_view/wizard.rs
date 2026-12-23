@@ -4,8 +4,8 @@ use crate::{heading, label, scrolled, vertical};
 use filters::{
     controls::{AlertSound, Color, Shape},
     generator::{
-        self, AudioTheme, Category, GeneratorConfig, Policy, ProgressionStage, Rgb, Strictness,
-        TierStyle, VisualTheme,
+        self, AudioTheme, Category, GeneratorConfig, Policy, ProgressionStage, Rgb, SoundTier,
+        Strictness, TierAlert, TierStyle, VisualTheme,
     },
 };
 use gtk::prelude::*;
@@ -158,6 +158,7 @@ struct Controls {
     highlight_alert: gtk::SpinButton,
     target_alert: gtk::SpinButton,
     identified_target_alert: gtk::SpinButton,
+    sound_modes: Vec<(SoundTier, gtk::DropDown, gtk::Entry)>,
     volume: gtk::SpinButton,
     silence: gtk::CheckButton,
     categories: Vec<CategoryControls>,
@@ -284,25 +285,50 @@ impl Controls {
             f64::from(defaults.audio.volume),
         );
         volume.set_widget_name("wizard-alert-volume");
-        grid_field(&sounds, 0, "Protected alert sound (1–16)", &protected_alert);
-        grid_field(&sounds, 1, "Unique alert sound (1–16)", &unique_alert);
-        grid_field(
-            &sounds,
-            2,
-            "Highlighted alert sound (1–16)",
-            &highlight_alert,
-        );
-        grid_field(&sounds, 3, "Planned equipment sound (1–16)", &target_alert);
-        grid_field(
-            &sounds,
-            4,
-            "Identified affix candidate alert",
-            &identified_target_alert,
-        );
+        let mut sound_modes = Vec::new();
+        for (row, (tier, title, id)) in [
+            (SoundTier::Protected, "Protected drops", &protected_alert),
+            (SoundTier::Unique, "Unique drops", &unique_alert),
+            (SoundTier::Highlight, "Highlighted drops", &highlight_alert),
+            (SoundTier::BuildTarget, "Planned equipment", &target_alert),
+            (
+                SoundTier::IdentifiedTarget,
+                "Identified affix candidate",
+                &identified_target_alert,
+            ),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let mode = choose(&TierAlert::LABELS, "Numbered");
+            mode.set_widget_name(&format!("wizard-{}-sound-mode", tier.key()));
+            let names = gtk::Entry::builder()
+                .placeholder_text("Filename(s), ; separated")
+                .max_length(512)
+                .build();
+            names.set_widget_name(&format!("wizard-{}-sound-names", tier.key()));
+            names.set_sensitive(false);
+            let name_field = names.clone();
+            let id_field = id.clone();
+            mode.connect_selected_notify(move |m| {
+                name_field.set_sensitive(matches!(m.selected(), 2 | 3));
+                id_field.set_sensitive(matches!(m.selected(), 0 | 1 | 3));
+            });
+            sounds.attach(&label(title), 0, row as i32, 1, 1);
+            sounds.attach(&mode, 1, row as i32, 1, 1);
+            sounds.attach(id, 2, row as i32, 1, 1);
+            sounds.attach(&names, 3, row as i32, 1, 1);
+            sound_modes.push((tier, mode, names));
+        }
         grid_field(&sounds, 5, "Alert volume (0–300)", &volume);
         let silence = gtk::CheckButton::with_label("Silence hidden junk drops");
         silence.set_active(defaults.audio.silence_junk);
         sounds.attach(&silence, 0, 6, 2, 1);
+        let explanation = label(
+            "Custom sounds refer to files beside your filter. Optional custom retains the numbered alert when the game cannot find the file. The preview does not read or play files.",
+        );
+        explanation.set_wrap(true);
+        sounds.attach(&explanation, 0, 7, 4, 1);
         let audio = gtk::Expander::new(Some("Loot sound settings"));
         audio.set_child(Some(&sounds));
         page.append(&audio);
@@ -322,6 +348,7 @@ impl Controls {
             highlight_alert,
             target_alert,
             identified_target_alert,
+            sound_modes,
             volume,
             silence,
             categories,
@@ -356,6 +383,20 @@ impl Controls {
             identified_target_alert: self.identified_target_alert.value_as_int() as u8,
             volume: self.volume.value_as_int() as u16,
             silence_junk: self.silence.is_active(),
+            tier_modes: self
+                .sound_modes
+                .iter()
+                .map(|(tier, mode, names)| {
+                    let index = mode.selected() as usize;
+                    let label = TierAlert::LABELS.get(index).ok_or("Choose a sound mode")?;
+                    let names = names.text();
+                    let custom = matches!(index, 2 | 3).then_some(names.as_str());
+                    Ok((
+                        *tier,
+                        TierAlert::from_label(label, custom).map_err(|e| e.to_string())?,
+                    ))
+                })
+                .collect::<Result<_, String>>()?,
         };
         for c in &self.categories {
             match c.policy.selected() {

@@ -153,10 +153,26 @@ fn parse_ops(value: Option<&Value>) -> Result<Vec<Value>, String> {
             "set_action" => out.push(json!({"op": kind,
                 "rule_line": u64_field(o, "rule_line", i)?,
                 "action": str_field(o, "action", i)?})),
-            "set_directive" => out.push(json!({"op": kind,
-                "rule_line": u64_field(o, "rule_line", i)?,
-                "name": str_field(o, "name", i)?,
-                "value": str_field(o, "value", i)?})),
+            "set_directive" => {
+                let name = str_field(o, "name", i)?;
+                // These game directives take no arguments. An explicitly empty
+                // string applies the directive; omission or null still fails.
+                let value = if matches!(
+                    name.as_str(),
+                    "EnableDropSound"
+                        | "DisableDropSound"
+                        | "EnableDropSoundIfAlertSound"
+                        | "DisableDropSoundIfAlertSound"
+                ) && o.get("value").and_then(Value::as_str) == Some("")
+                {
+                    String::new()
+                } else {
+                    str_field(o, "value", i)?
+                };
+                out.push(json!({"op": kind,
+                    "rule_line": u64_field(o, "rule_line", i)?,
+                    "name": name, "value": value}));
+            }
             "remove_directive" => out.push(json!({"op": kind,
                 "rule_line": u64_field(o, "rule_line", i)?,
                 "name": str_field(o, "name", i)?})),
