@@ -1568,8 +1568,14 @@ fn native_scaled_radius_effects_shared_over_stdio() {
         );
         let pin = meta["result"]["structuredContent"]["expected"].clone();
         let data=wire.call(6,"get_build_state",json!({"build_id":build.id,"source":"planned","weapon_set":set,"section":"passive_nodes","query":node,"expected":pin}));
-        let row = &data["result"]["structuredContent"]["output"]["rows"][0];
-        assert_eq!(row["id"], node, "{data}");
+        // Raw node text includes adjacent IDs, so a textual search may
+        // also return neighbors. Select the canonical ID, not the first hit.
+        let row = data["result"]["structuredContent"]["output"]["rows"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["id"] == node)
+            .unwrap_or_else(|| panic!("Missing exact node {node}: {data}"));
         assert_eq!(row["effective"]["effect_percent"], 120, "{data}");
         assert_eq!(
             row["effective"]["stats"],
