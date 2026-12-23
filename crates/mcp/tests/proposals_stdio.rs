@@ -1318,6 +1318,76 @@ fn native_surpassing_impale_passive_branches_over_stdio() {
 
 #[test]
 #[ignore = "requires pinned release data"]
+fn native_ordinary_jewel_surpassing_branches_over_stdio() {
+    let release = catalog::default_release();
+    let db = Wire::temp_db("ordinary-jewel-surpassing");
+    let store = builds::Store::open(&db).unwrap();
+    let build = store
+        .create("Ordinary jewel fixture", "Witch", "Infernalist", false)
+        .unwrap();
+    let c = builds::drafts::Catalog::new(&release);
+    let mut w = builds::drafts::Workspace::default();
+    w.level = Some(90);
+    w.weapon_scope = Some(
+        json!({"schema":1,"class":"Witch","sharedPool":15,"perSetCap":1,
+        "shared":["44871","56216","9485","60685","1826","39037","57710","40783","15358","10320","14548","3443","55180","28544"],
+        "set1":["63545"],"set2":["41905"]}),
+    );
+    w.jewels = Some(
+        json!({"schema":1,"catalog":catalog::DATASET,"socketed":{"28544":{
+            "id":"Metadata/Items/Jewels/JewelDex","rarity":"Magic","mods":[{"id":"JewelImpaleSurpassingExtract","roll":10}]
+        }}}),
+    );
+    w.place_skill(0, "Metadata/Items/Gems/SkillGemArmourBreaker", &c)
+        .unwrap();
+    w.set_planned_gem_level(0, Some(20), &c).unwrap();
+    for set in [1, 2] {
+        w.weapon_view = set;
+        w.equip_base(
+            loadout::Slot::MainHand,
+            Some("Metadata/Items/Weapons/TwoHandWeapons/TwoHandMaces/FourTwoHandMace2"),
+            &c,
+        )
+        .unwrap();
+    }
+    w.weapon_view = 1;
+    store.save_workspace(build.id, 0, &w, &release).unwrap();
+    let before = store.export_backup(build.id).unwrap();
+    let mut wire = Wire::launch(&[
+        "--builds-db",
+        db.to_str().unwrap(),
+        "--with-saved-calculations",
+    ]);
+    wire.session("native-ordinary-jewel");
+    for set in ["I", "II"] {
+        let meta = wire.call(
+            2,
+            "get_build_state",
+            json!({"build_id":build.id,"source":"planned","weapon_set":set,"section":"metadata"}),
+        );
+        let expected = meta["result"]["structuredContent"]["expected"].clone();
+        let args = json!({"build_id":build.id,"source":"planned","weapon_set":set,"section":"conditions","expected":expected,"condition_target":{"defences":{"armour":1000,"chaos":0},"prior_impales":[{"kind":"physical","magnitude":300},{"kind":"spectral","magnitude":100}]}});
+        let r = wire.call(3, "calculate_saved_build", args);
+        let hit = &r["result"]["structuredContent"]["output"]["groups"]["rows"][0]["hits"][0]["condition_scenario"];
+        let branches = hit["impale_normal_branches"]
+            .as_array()
+            .unwrap_or_else(|| panic!("{r}"));
+        assert_eq!(branches.len(), 2, "{r}");
+        assert_eq!(branches[0]["probability_percent"], 90.);
+        assert_eq!(branches[1]["probability_percent"], 10.);
+        assert_eq!(branches[0]["extraction"]["physical_added"], 300.);
+        assert_eq!(branches[1]["extraction"]["chaos_added"], 100.);
+        assert!(branches[0]["effective_hit"].is_array());
+        assert!(hit["effective_normal_hit"].is_null());
+    }
+    assert_eq!(store.export_backup(build.id).unwrap(), before);
+    drop(wire);
+    drop(store);
+    std::fs::remove_dir_all(db.parent().unwrap()).unwrap();
+}
+
+#[test]
+#[ignore = "requires pinned release data"]
 fn native_necrotic_poison_pool_shared_over_stdio() {
     let release = catalog::default_release();
     let db = Wire::temp_db("necrotic-pool");

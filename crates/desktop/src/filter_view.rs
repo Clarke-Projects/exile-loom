@@ -1338,6 +1338,12 @@ mod tests {
             .downcast::<gtk::Entry>()
             .unwrap();
         base.set_text("Clasped Sceptre");
+        // Area level is optional now: enable it explicitly so the supplied
+        // value — not an unknown field — decides the verdict.
+        named(&all, "filter-preview-arealevel-set")
+            .downcast::<gtk::CheckButton>()
+            .unwrap()
+            .set_active(true);
         let area = named(&all, "filter-preview-arealevel")
             .downcast::<gtk::SpinButton>()
             .unwrap();
@@ -1541,6 +1547,256 @@ mod tests {
         assert!(
             text.contains("BaseArmour >= 1200"),
             "unexpected source: {text:?}"
+        );
+        win.close();
+    }
+
+    #[test]
+    #[ignore = "requires a local GTK display"]
+    fn native_loot_filter_preview_optional_fields_fail_closed_until_set() {
+        gtk::init().unwrap();
+        fn widgets(w: &gtk::Widget) -> Vec<gtk::Widget> {
+            let mut out = vec![w.clone()];
+            let mut child = w.first_child();
+            while let Some(c) = child {
+                out.extend(widgets(&c));
+                child = c.next_sibling();
+            }
+            // GtkExpander keeps its content in a bin child that the container
+            // first_child() walk does not enumerate, so follow it explicitly to
+            // reach the optional preview conditions inside the expander.
+            if let Some(exp) = w.downcast_ref::<gtk::Expander>()
+                && let Some(c) = exp.child()
+            {
+                out.extend(widgets(&c));
+            }
+            out
+        }
+        fn named(all: &[gtk::Widget], name: &str) -> gtk::Widget {
+            all.iter()
+                .find(|w| w.widget_name() == name)
+                .unwrap_or_else(|| panic!("missing widget {name}"))
+                .clone()
+        }
+        fn button(all: &[gtk::Widget], label: &str) -> gtk::Button {
+            all.iter()
+                .filter_map(|w| w.downcast_ref::<gtk::Button>())
+                .find(|b| b.label().as_deref() == Some(label))
+                .unwrap_or_else(|| panic!("missing button {label}"))
+                .clone()
+        }
+        let win = gtk::ApplicationWindow::builder()
+            .default_width(1076)
+            .default_height(766)
+            .build();
+        let view = page(
+            &win,
+            &catalog::default_release(),
+            Rc::new(RefCell::new(Value::Null)),
+        );
+        win.set_child(Some(&view));
+        win.present();
+        let all = widgets(view.upcast_ref());
+        let source = all
+            .iter()
+            .filter_map(|w| w.downcast_ref::<gtk::TextView>())
+            .next()
+            .unwrap()
+            .clone();
+        // One rule that needs both a boolean and a retention numeric.
+        source.buffer().set_text(
+            "Show\n    BaseType == \"Clasped Sceptre\"\n    Corrupted True\n    BaseArmour >= 100\n",
+        );
+        let base = named(&all, "filter-preview-base")
+            .downcast::<gtk::Entry>()
+            .unwrap();
+        base.set_text("Clasped Sceptre");
+        let status = named(&all, "filter-panel-status")
+            .downcast::<gtk::Label>()
+            .unwrap();
+        let preview = button(&all, "Preview this item");
+        // Booleans now default to Unknown and the numeric is unset, so the rule
+        // cannot be resolved: the preview fails closed instead of guessing the
+        // item is "not corrupted" (the old fail-open default).
+        preview.emit_clicked();
+        assert!(
+            status.text().contains("Undetermined"),
+            "unknown fields must be indeterminate, got {:?}",
+            status.text()
+        );
+        // Supplying the boolean still leaves the unset armour unknown.
+        let corrupted = named(&all, "filter-preview-corrupted")
+            .downcast::<gtk::DropDown>()
+            .unwrap();
+        corrupted.set_selected(1); // True
+        preview.emit_clicked();
+        assert!(
+            status.text().contains("Undetermined"),
+            "unset BaseArmour must stay indeterminate, got {:?}",
+            status.text()
+        );
+        // Setting the armour to a matching value resolves the rule to Show.
+        let ba_set = named(&all, "filter-preview-base_armour-set")
+            .downcast::<gtk::CheckButton>()
+            .unwrap();
+        ba_set.set_active(true);
+        let ba_spin = named(&all, "filter-preview-base_armour")
+            .downcast::<gtk::SpinButton>()
+            .unwrap();
+        ba_spin.set_value(150.);
+        preview.emit_clicked();
+        assert!(
+            status.text().contains("Show from rule at line 1"),
+            "corrupted + armour>=100 should Show, got {:?}",
+            status.text()
+        );
+        // Below the threshold the rule no longer matches.
+        ba_spin.set_value(50.);
+        preview.emit_clicked();
+        assert!(
+            status.text().contains("No modeled rule matched"),
+            "armour 50 < 100 should not match, got {:?}",
+            status.text()
+        );
+        win.close();
+    }
+
+    #[test]
+    #[ignore = "requires a local GTK display"]
+    fn native_loot_filter_preview_unknown_distinct_from_false_and_unset_conditions() {
+        gtk::init().unwrap();
+        fn widgets(w: &gtk::Widget) -> Vec<gtk::Widget> {
+            let mut out = vec![w.clone()];
+            let mut child = w.first_child();
+            while let Some(c) = child {
+                out.extend(widgets(&c));
+                child = c.next_sibling();
+            }
+            // Follow the expander's bin child so the optional conditions inside
+            // it are reachable, matching the fail-closed preview test.
+            if let Some(exp) = w.downcast_ref::<gtk::Expander>()
+                && let Some(c) = exp.child()
+            {
+                out.extend(widgets(&c));
+            }
+            out
+        }
+        fn named(all: &[gtk::Widget], name: &str) -> gtk::Widget {
+            all.iter()
+                .find(|w| w.widget_name() == name)
+                .unwrap_or_else(|| panic!("missing widget {name}"))
+                .clone()
+        }
+        fn button(all: &[gtk::Widget], label: &str) -> gtk::Button {
+            all.iter()
+                .filter_map(|w| w.downcast_ref::<gtk::Button>())
+                .find(|b| b.label().as_deref() == Some(label))
+                .unwrap_or_else(|| panic!("missing button {label}"))
+                .clone()
+        }
+        let win = gtk::ApplicationWindow::builder()
+            .default_width(1076)
+            .default_height(766)
+            .build();
+        let view = page(
+            &win,
+            &catalog::default_release(),
+            Rc::new(RefCell::new(Value::Null)),
+        );
+        win.set_child(Some(&view));
+        win.present();
+        let all = widgets(view.upcast_ref());
+        let source = all
+            .iter()
+            .filter_map(|w| w.downcast_ref::<gtk::TextView>())
+            .next()
+            .unwrap()
+            .clone();
+        named(&all, "filter-preview-base")
+            .downcast::<gtk::Entry>()
+            .unwrap()
+            .set_text("Clasped Sceptre");
+        let status = named(&all, "filter-panel-status")
+            .downcast::<gtk::Label>()
+            .unwrap();
+        let preview = button(&all, "Preview this item");
+        let corrupted = named(&all, "filter-preview-corrupted")
+            .downcast::<gtk::DropDown>()
+            .unwrap();
+        let rarity = named(&all, "filter-preview-rarity")
+            .downcast::<gtk::DropDown>()
+            .unwrap();
+        let ilv_set = named(&all, "filter-preview-itemlevel-set")
+            .downcast::<gtk::CheckButton>()
+            .unwrap();
+        let ilv = named(&all, "filter-preview-itemlevel")
+            .downcast::<gtk::SpinButton>()
+            .unwrap();
+
+        // A boolean left Unknown is indeterminate; an explicit False is a
+        // decisive non-match; True matches. Unknown is never silently False.
+        source
+            .buffer()
+            .set_text("Show\n    BaseType == \"Clasped Sceptre\"\n    Corrupted True\n");
+        preview.emit_clicked();
+        assert!(
+            status.text().contains("Undetermined"),
+            "unknown corrupted must be indeterminate, got {:?}",
+            status.text()
+        );
+        corrupted.set_selected(2); // False
+        preview.emit_clicked();
+        assert!(
+            status.text().contains("No modeled rule matched"),
+            "explicit False must be a decisive non-match, got {:?}",
+            status.text()
+        );
+        corrupted.set_selected(1); // True
+        preview.emit_clicked();
+        assert!(
+            status.text().contains("Show from rule at line 1"),
+            "True must match, got {:?}",
+            status.text()
+        );
+
+        // A rule that depends on rarity stays indeterminate while rarity is
+        // Unknown and resolves once a rarity is stated. Each rule only reads the
+        // fields it names, so an earlier scenario's state cannot leak in.
+        source
+            .buffer()
+            .set_text("Show\n    BaseType == \"Clasped Sceptre\"\n    Rarity Magic\n");
+        rarity.set_selected(0); // Unknown
+        preview.emit_clicked();
+        assert!(
+            status.text().contains("Undetermined"),
+            "unknown rarity must be indeterminate, got {:?}",
+            status.text()
+        );
+        rarity.set_selected(2); // Magic
+        preview.emit_clicked();
+        assert!(
+            status.text().contains("Show from rule at line 1"),
+            "stated Magic rarity must match, got {:?}",
+            status.text()
+        );
+
+        // The same fail-closed behaviour for an unset item level.
+        source
+            .buffer()
+            .set_text("Show\n    BaseType == \"Clasped Sceptre\"\n    ItemLevel >= 50\n");
+        preview.emit_clicked();
+        assert!(
+            status.text().contains("Undetermined"),
+            "unset item level must be indeterminate, got {:?}",
+            status.text()
+        );
+        ilv_set.set_active(true);
+        ilv.set_value(60.);
+        preview.emit_clicked();
+        assert!(
+            status.text().contains("Show from rule at line 1"),
+            "item level 60 >= 50 must match, got {:?}",
+            status.text()
         );
         win.close();
     }

@@ -84,6 +84,8 @@ env GDK_DISABLE=vulkan cargo test --locked --offline -p desktop native_hound_gra
 grep -q "1 passed" "$1/hound-grant.log" || exit 17
 env GDK_DISABLE=vulkan cargo test --locked --offline -p desktop native_item_grant_rank_shared_without_ordinary_slot -- --ignored > "$1/item-grant-editor.log" 2>&1 || exit 30
 grep -q "1 passed" "$1/item-grant-editor.log" || exit 30
+env GDK_DISABLE=vulkan cargo test --locked --offline -p desktop native_tree_jewel_editor_saves_exact_unique_rolls_and_removes_them -- --ignored > "$1/ordinary-jewel-editor.log" 2>&1 || exit 33
+grep -q "1 passed" "$1/ordinary-jewel-editor.log" || exit 33
 env GDK_DISABLE=vulkan cargo test --locked --offline -p desktop native_pinned_gain_node_shows_chaos_on_both_shared_skill_boards -- --ignored > "$1/gain-matrix.log" 2>&1 || exit 18
 grep -q "1 passed" "$1/gain-matrix.log" || exit 18
 env GDK_DISABLE=vulkan cargo test --locked --offline -p desktop native_pinned_gain_condition_toggle_recomputes_and_restores -- --ignored > "$1/pinned-gain.log" 2>&1 || exit 19
@@ -122,6 +124,8 @@ for t in \
   native_loot_filter_rule_droplevel_and_sockets_are_typed_and_reflected \
   native_loot_filter_preview_evaluates_area_level_visibility \
   native_loot_filter_retention_tier_conditions_apply_and_reflect \
+  native_loot_filter_preview_optional_fields_fail_closed_until_set \
+  native_loot_filter_preview_unknown_distinct_from_false_and_unset_conditions \
   native_managed_filter_requires_explicit_grant_and_can_revoke \
   native_review_build_overlay_applies_only_after_review_and_can_remove_it; do
     env GDK_DISABLE=vulkan cargo test --locked --offline -p desktop "$t" -- --ignored > "$1/$t.log" 2>&1 || exit 22
