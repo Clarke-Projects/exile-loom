@@ -93,9 +93,7 @@ pub fn radius_passive_inputs(
         &owned
     };
     let mut grouped = BTreeMap::<_, Vec<_>>::new();
-    let lines = context.radius_lines(Some(jewels), &routes, active)?;
-    let ordinary = context.ordinary_lines(Some(jewels), &routes, active)?;
-    for line in lines.into_iter().chain(ordinary) {
+    for line in context.allocated_lines(Some(jewels), &routes, active)? {
         grouped
             .entry((line.node, line.socket))
             .or_default()
@@ -771,6 +769,111 @@ mod tests {
             explain_stat(&after, Stat::AvailableSpirit).value,
             Ok((Value::Number(0.0), Basis::AvailableAfterVerifiedReservation))
         );
+    }
+
+    #[test]
+    fn ordinary_jewel_applies_to_both_sets_once_in_shared_character_skill_and_conditions() {
+        use calc::conditions::{Condition, Metric};
+        let release = catalog::default_release();
+        let tree = catalog::tree_for(&release, "Witch", None).unwrap();
+        let graph = RouteGraph::new(&tree, "Witch").unwrap();
+        let weapon_graph = WeaponGraph::new(&tree, "Witch").unwrap();
+        let mut w = Workspace::default();
+        let route = RouteState::default();
+        w.weapon_scope = Some(serde_json::json!({
+            "schema":1,"class":"Witch","sharedPool":15,"perSetCap":1,
+            "shared":["44871","56216","9485","60685","1826","39037","57710","40783","15358","10320","14548","3443","55180","28544"],
+            "set1":["63545"],"set2":["41905"],
+        }));
+        let record = serde_json::json!({"schema":1,"catalog":catalog::DATASET,
+        "socketed":{"28544":{"id":"Metadata/Items/Jewels/JewelDiamond","rarity":"Rare","mods":[
+          {"id":"JewelImpaleSurpassingExtract","roll":10},{"id":"JewelMinionDamage","roll":12},
+          {"id":"JewelFreezeAmount","roll":18},{"id":"JewelCastSpeed","roll":4}
+        ]}}});
+        let evaluate = |w: &Workspace| {
+            evaluate_workspace(WorkspaceInput {
+                workspace: w,
+                release: &release,
+                tree: &tree,
+                route_graph: &graph,
+                weapon_graph: Some(&weapon_graph),
+                jewel_context: None,
+                saved_route: &route,
+                base_attributes: [7, 7, 15],
+                campaign: Totals::default(),
+            })
+            .unwrap()
+            .0
+        };
+        for set in [1, 2] {
+            w.weapon_view = set;
+            w.jewels = None;
+            let baseline = evaluate(&w);
+            let before =
+                crate::condition_report::workspace(&w, &release, "Witch", "", None).unwrap();
+            w.jewels = Some(record.clone());
+            let sheet = evaluate(&w);
+            let after =
+                crate::condition_report::workspace(&w, &release, "Witch", "", None).unwrap();
+            assert_eq!(
+                sheet.minion_damage_increased - baseline.minion_damage_increased,
+                12
+            );
+            assert_eq!(
+                sheet.cast_speed_increased - baseline.cast_speed_increased,
+                4
+            );
+            let active = active_passives(&w, &route, Some(&weapon_graph)).unwrap();
+            let hit = crate::skills::workspace_hit_modifiers(
+                &w,
+                &release,
+                &tree,
+                &active,
+                Some(&weapon_graph),
+                None,
+            )
+            .unwrap();
+            assert_eq!(
+                hit.sources()
+                    .iter()
+                    .filter(|s| s.contains("Ordinary jewel in socket #28544")
+                        && s.contains("4% increased Cast Speed"))
+                    .count(),
+                1
+            );
+            let effect = |r: &crate::condition_report::Report, c, m| {
+                r.global
+                    .player
+                    .modifier(c, m)
+                    .map_or((0., 0.), |a| (a.added, a.increased))
+            };
+            assert_eq!(
+                effect(&after, Condition::Freeze, Metric::Buildup).1
+                    - effect(&before, Condition::Freeze, Metric::Buildup).1,
+                18.
+            );
+            assert_eq!(
+                effect(
+                    &after,
+                    Condition::Impale,
+                    Metric::ImpaleSurpassingExtractionChance
+                )
+                .0 - effect(
+                    &before,
+                    Condition::Impale,
+                    Metric::ImpaleSurpassingExtractionChance
+                )
+                .0,
+                10.
+            );
+            assert!(
+                after
+                    .global
+                    .minion
+                    .modifier(Condition::Impale, Metric::ImpaleSurpassingExtractionChance)
+                    .is_none()
+            );
+        }
     }
 
     #[test]

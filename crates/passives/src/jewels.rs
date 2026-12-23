@@ -406,7 +406,7 @@ impl JewelContext {
     /// Ordinary jewels affect the wearer once per allocated shared socket,
     /// regardless of adjacent radius nodes. Keep combined minion speed as one
     /// exact line instead of expanding it twice through the display trace.
-    pub fn ordinary_lines(
+    pub fn allocated_lines(
         &self,
         raw: Option<&Value>,
         route: &WeaponRoutes,
@@ -416,6 +416,14 @@ impl JewelContext {
             return Ok(vec![]);
         };
         let jewels = Jewels::from_json(raw, self, route)?;
+        let mut lines = self.radius_lines_checked(&jewels, active)?;
+        lines.extend(Self::ordinary_lines_checked(&jewels, active)?);
+        Ok(lines)
+    }
+    fn ordinary_lines_checked(
+        jewels: &Jewels,
+        active: &BTreeSet<String>,
+    ) -> Result<Vec<RadiusLine>, Error> {
         let mut lines = vec![];
         for (socket, jewel) in jewels.socketed() {
             if ordinary_affixes(jewel.id()).is_none() {
@@ -449,6 +457,13 @@ impl JewelContext {
             return Ok(Vec::new());
         };
         let jewels = Jewels::from_json(raw, self, route)?;
+        self.radius_lines_checked(&jewels, active)
+    }
+    fn radius_lines_checked(
+        &self,
+        jewels: &Jewels,
+        active: &BTreeSet<String>,
+    ) -> Result<Vec<RadiusLine>, Error> {
         let mut lines = Vec::new();
         let mut checked_nodes = BTreeSet::new();
         for (socket, jewel) in jewels.socketed() {
@@ -852,6 +867,52 @@ mod tests {
         }
         let ruby = radius::FAMILIES[0].id;
         assert!(Jewel::new(ruby, Rarity::Rare, vec![roll("JewelRadiusCastSpeed", 2)]).is_err());
+    }
+
+    #[test]
+    fn ordinary_jewel_pool_and_single_shared_owner_are_exact() {
+        let ctx = JewelContext::open(&catalog::default_release(), "Witch").unwrap();
+        let routes = path(&ctx);
+        let impale = roll("JewelImpaleSurpassingExtract", 10);
+        let emerald = ORDINARY_BASES[2].0;
+        let ruby = ORDINARY_BASES[1].0;
+        let diamond = ORDINARY_BASES[3].0;
+        for forbidden in [SAPPHIRE_ID, ruby] {
+            assert!(Jewel::new(forbidden, Rarity::Magic, vec![impale.clone()]).is_err());
+        }
+        let speed = roll("JewelMinionAttackandCastSpeed", 4);
+        assert!(Jewel::new(emerald, Rarity::Magic, vec![speed.clone()]).is_err());
+        let x = Jewel::new(diamond, Rarity::Rare, vec![impale, speed]).unwrap();
+        let saved = Jewels::default()
+            .equip("28544", Some(x), &ctx, &routes)
+            .unwrap();
+        for set in [Set::I, Set::II] {
+            let active = routes.active(set).into_iter().map(str::to_owned).collect();
+            let lines = ctx
+                .allocated_lines(Some(&saved.to_json()), &routes, &active)
+                .unwrap();
+            assert_eq!(lines.len(), 2);
+            assert!(
+                lines
+                    .iter()
+                    .all(|l| l.node == "28544" && l.socket == "28544")
+            );
+            assert!(
+                lines
+                    .iter()
+                    .any(|l| l.description
+                        == "10% Surpassing chance to extract an additional Impale")
+            );
+            assert!(
+                lines
+                    .iter()
+                    .any(|l| l.description == "Minions have 4% increased Attack and Cast Speed")
+            );
+        }
+        assert!(
+            ctx.allocated_lines(Some(&saved.to_json()), &routes, &BTreeSet::new())
+                .is_err()
+        );
     }
 
     #[test]
