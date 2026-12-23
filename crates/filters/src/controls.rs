@@ -441,15 +441,18 @@ pub fn edit_style(d: &Document, rule_line: usize, changes: Style) -> Result<Stri
                 let lead = entry.len() - entry.trim_start_matches([' ', '\t']).len();
                 let content = entry.trim_end_matches(['\r', '\n']);
                 let newline = &entry[content.len()..];
-                // All controlled native style values are unquoted. If an opaque
-                // legacy suffix contains a quote, refuse to guess at its comment.
+                // Only custom sound arguments may contain quotes. A human
+                // inline comment may contain arbitrary quotation marks;
+                // separate its syntax before checking the directive itself.
                 let tail = content.get(lead..).ok_or(Error::Malformed)?;
-                if tail.contains('"')
+                let position = comment_start(tail);
+                let arguments = &tail[..position.unwrap_or(tail.len())];
+                if arguments.contains('"')
                     && !matches!(name, "CustomAlertSound" | "CustomAlertSoundOptional")
                 {
                     return Err(Error::Malformed);
                 }
-                let comment = comment_start(tail).map(|i| &tail[i..]);
+                let comment = position.map(|i| &tail[i..]);
                 let new = match e {
                     Edit::Apply(value) => format!(
                         "{}{}{}{newline}",
@@ -1499,6 +1502,32 @@ mod tests {
             );
         }
         assert!(set_directive("Show\n", 1, "CustomAlertSoundOptional", "\"None\"").is_err());
+    }
+
+    #[test]
+    fn style_edit_preserves_quoted_inline_comments() {
+        let source = "Show\r\n    PlayAlertSound 2 100 # user note \"Rare Drops\"\r\n    SetFontSize 35 # unmatched quote \"\r\n";
+        let changed = set_directive(source, 1, "PlayAlertSound", "16 222").unwrap();
+        assert_eq!(changed, source.replace("2 100", "16 222"));
+        assert_eq!(
+            set_directive(&changed, 1, "SetFontSize", "40").unwrap(),
+            changed.replace("35 #", "40 #")
+        );
+        assert_eq!(
+            remove_directive(&changed, 1, "PlayAlertSound").unwrap(),
+            changed.replace("PlayAlertSound 16 222 ", "")
+        );
+        // Unquoted style arguments containing a quoted value still cannot be
+        // edited by guessing where the original syntax ends.
+        assert!(
+            set_directive(
+                "Show\n    PlayAlertSound \"2\" 100\n",
+                1,
+                "PlayAlertSound",
+                "1 50"
+            )
+            .is_err()
+        );
     }
 
     #[test]

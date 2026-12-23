@@ -2927,6 +2927,19 @@ fn native_backup_exchange_is_bounded_and_import_is_owner_reviewed() {
     let read = wire.call(2, "get_build", json!({"build_id":b.id}));
     let pin = read["result"]["structuredContent"]["lifecycle_sha"].clone();
     assert!(pin.is_string(), "{read}");
+    for (number, invalid) in [
+        (3, json!(-1)),
+        (4, json!("0")),
+        (5, Value::Null),
+        (6, json!(1.5)),
+    ] {
+        let refused = wire.call(
+            number,
+            "get_native_backup",
+            json!({"build_id":b.id,"lifecycle_sha":pin,"offset":invalid}),
+        );
+        assert_eq!(refused["result"]["isError"], true, "{refused}");
+    }
     let mut offset = 0;
     let mut uploaded = String::new();
     let mut upload_id = Value::Null;
@@ -2944,6 +2957,12 @@ fn native_backup_exchange_is_bounded_and_import_is_owner_reviewed() {
         if !upload_id.is_null() {
             arg["upload_id"] = upload_id.clone();
         }
+        if done && !upload_id.is_null() {
+            let mut malformed = arg.clone();
+            malformed["chunk"] = json!("invalid JSON suffix");
+            let refused = wire.call(2998, "stage_native_backup", malformed);
+            assert_eq!(refused["result"]["isError"], true, "{refused}");
+        }
         let stage = wire.call(101 + i * 2, "stage_native_backup", arg);
         let result = &stage["result"]["structuredContent"];
         upload_id = result["upload_id"].clone();
@@ -2954,6 +2973,12 @@ fn native_backup_exchange_is_bounded_and_import_is_owner_reviewed() {
         }
     }
     assert_eq!(uploaded.as_bytes(), expected);
+    let malformed = wire.call(
+        2999,
+        "stage_native_backup",
+        json!({"offset":0,"chunk":"[","complete":true}),
+    );
+    assert_eq!(malformed["result"]["isError"], true, "{malformed}");
     let spec = json!({"ops":[{"op":"import_native_backup","backup_id":upload_id}]});
     let p = wire.call(3000, "propose_build", spec);
     let doc = &p["result"]["structuredContent"]["proposal"];

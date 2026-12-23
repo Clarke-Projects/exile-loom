@@ -148,6 +148,13 @@ impl Server {
             {
                 return Err("Invalid, stale, completed, or out-of-order filter upload.".into());
             }
+            // Reject an oversized append before taking the previous
+            // session upload. The last accepted prefix remains retryable.
+            if self.filter_upload.text.len().saturating_add(chunk.len())
+                > builds::filter_proposals::MAX_BYTES
+            {
+                return Err("Filter upload exceeds 2 MB.".into());
+            }
             std::mem::take(&mut self.filter_upload)
         } else {
             if offset != 0 {
@@ -378,5 +385,59 @@ impl Server {
         Ok(
             json!({"expected":pin,"decision":outcome,"scope":"Native conservative local visibility simulation; unmatched or indeterminate is not an in-game result."}),
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn oversized_filter_append_keeps_accepted_prefix_retryable() {
+        let stamp = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!(
+            "exile-loom-filter-upload-{}-{stamp}",
+            std::process::id()
+        ));
+        std::fs::create_dir(&dir).unwrap();
+        let db = dir.join("builds.sqlite");
+        let store = builds::Store::open(&db).unwrap();
+        builds::managed_filter::grant_copy(&store, "Show\n").unwrap();
+        let target = builds::managed_filter::HANDLE;
+        let expected = builds::filter_proposals::current_pin(&store, target).unwrap();
+        let len = builds::filter_proposals::MAX_BYTES - 1;
+        let mut server = Server {
+            builds_db: Some(db),
+            filter_upload: Upload {
+                id: "test-upload".into(),
+                expected: expected.clone(),
+                text: "x".repeat(len),
+                complete: false,
+            },
+            ..Default::default()
+        };
+        let request = |chunk: &str| json!({"target":target,"expected":expected,"upload_id":"test-upload","offset":len,"chunk":chunk,"complete":true});
+        assert!(
+            server
+                .stage_filter(request("xx").as_object().unwrap())
+                .is_err()
+        );
+        assert_eq!(server.filter_upload.text.len(), len);
+        let result = server
+            .stage_filter(request("x").as_object().unwrap())
+            .unwrap();
+        assert_eq!(result["next_offset"], builds::filter_proposals::MAX_BYTES);
+        assert_eq!(result["complete"], true);
+        assert_eq!(server.filter_upload.id, "test-upload");
+        assert_eq!(
+            builds::managed_filter::editor_copy(&store)
+                .unwrap()
+                .as_deref(),
+            Some("Show\n")
+        );
+        drop(store);
+        std::fs::remove_dir_all(dir).unwrap();
     }
 }

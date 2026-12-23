@@ -55,6 +55,17 @@ impl Drop for Client {
 }
 
 #[test]
+fn duplicate_json_rpc_fields_are_refused_without_mutating_session() {
+    let mut c = Client::launch(false);
+    c.raw(b"{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"not-initialize\",\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2025-11-25\",\"capabilities\":{},\"clientInfo\":{\"name\":\"ambiguous\",\"version\":\"1\"}}}\n");
+    assert_eq!(c.read()["error"]["code"], -32700);
+    assert!(c.initialize("2025-11-25")["result"].is_object());
+    c.ready();
+    c.raw(b"{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"tools/call\",\"params\":{\"name\":\"planned_calculations\",\"arguments\":{\"section\":\"entangle\",\"section\":\"requirements\"}}}\n");
+    assert_eq!(c.read()["error"]["code"], -32700);
+    assert!(c.rpc(4, "tools/list", json!({}))["result"].is_object());
+}
+#[test]
 fn handshake_and_native_outputs() {
     let mut c = Client::launch(false);
     assert_eq!(c.rpc(0, "tools/list", json!({}))["error"]["code"], -32002);

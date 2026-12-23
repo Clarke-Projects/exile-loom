@@ -106,6 +106,10 @@ deletion remains in the native UI.
 to `lifecycle_sha`; `stage_native_backup` stages ordered chunks with `offset`,
 `chunk`, `complete` and returned `upload_id`. On completion use the ID in an
 exclusive `import_native_backup` operation. The original source is unchanged.
+Rejected chunks (including a malformed final JSON object) preserve the last
+accepted upload and byte offset; retry the corrected chunk. Native backups
+and both MCP transports refuse duplicate JSON object keys at every depth.
+Malformed read offsets are errors, never interpreted as zero.
 The server accepts no arbitrary paths, and large text stays in bounded memory
 until the user reviews a proposal. See [crafting tools](MCP_CRAFTING.md) for
 verified deterministic crafting and native portable recipes.
@@ -192,8 +196,9 @@ the same grant pin, `offset:0`, a UTF-8 chunk of at most 2048 bytes and
 `complete:false`. Its returned `upload_id` and `next_offset` identify each
 subsequent chunk. End with `complete:true`, then use `upload_id` instead of
 `text` in validate/propose. Only one bounded upload (2 MB maximum) lives in
-server memory; a new upload replaces it. Revocation or changed revision
-invalidates it. No chunks touch the copy or filesystem. `simulate_filter`
+server memory; a newly accepted upload replaces it. An oversized rejected
+append preserves the last accepted upload and offset. Revocation or changed
+revision invalidates it. No chunks touch the copy or filesystem. `simulate_filter`
 checks one exact catalog base and explicit item properties using the shared
 native conservative order matcher; missing facts can yield indeterminate.
 
