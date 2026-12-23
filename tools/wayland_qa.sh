@@ -90,6 +90,8 @@ env GDK_DISABLE=vulkan cargo test --locked --offline -p desktop native_personal_
 grep -q "1 passed" "$1/personal-pin-count.log" || exit 20
 env GDK_DISABLE=vulkan cargo test --locked --offline -p desktop native_active_breaking_pin_source_selects_and_restores -- --ignored > "$1/active-breaking-pin.log" 2>&1 || exit 21
 grep -q "1 passed" "$1/active-breaking-pin.log" || exit 21
+env GDK_DISABLE=vulkan cargo test --locked --offline -p desktop native_release_one_target_debuffs_toggle_and_restore -- --ignored > "$1/release-one-target.log" 2>&1 || exit 23
+grep -q "1 passed" "$1/release-one-target.log" || exit 23
 env GDK_DISABLE=vulkan cargo test --locked --offline -p desktop native_action_timing_evidence_never_claims_hit_frequency -- --ignored > "$1/action-timing.log" 2>&1 || exit 14
 grep -q "1 passed" "$1/action-timing.log" || exit 14
 env GDK_DISABLE=vulkan cargo test --locked --offline -p desktop native_meta_skill_editor_validates_persists_and_removes_child -- --ignored > "$1/meta-sockets.log" 2>&1 || exit 15

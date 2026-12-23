@@ -146,6 +146,20 @@ fn preview_text(
             .zip(v[1].as_f64())
             .map_or_else(|| "unknown".into(), |(a, b)| format!("{a:.2}–{b:.2}"))
     };
+    if let Some(chance) = v["critical_weakness_adjusted_chance"].as_f64() {
+        lines.push(format!(
+            "Total crit chance including explicit Critical Weakness stacks: {chance:.1}%"
+        ));
+    } else if v["critical_weakness_unresolved"] == true {
+        lines
+            .push("Critical Weakness: exact critical eligibility or chance is unavailable.".into());
+    }
+    if let Some(m) = v["standard_physical_taken_multiplier"]
+        .as_f64()
+        .filter(|v| *v > 1.)
+    {
+        lines.push(format!("Explicit fully broken / sundered Armour: +{:.0}% Physical taken (effective target only)",(m-1.)*100.));
+    }
     if let Some(b) = v["personally_pinned_crit_bonus"].as_f64() {
         lines.push(format!(
             "Critical damage bonus with explicit recent personal Pins: {b:.1}%"
@@ -258,6 +272,11 @@ fn preview_text(
             range(&armour["normal"]),
             range(&armour["critical"])
         ));
+        if let Some(d) = armour["standard_armour_break_base_duration_seconds"].as_u64() {
+            lines.push(format!(
+                "Standard armour break base duration: {d} seconds (no uptime assumed)"
+            ));
+        }
         if armour["normal_reduction_to_zero"].is_array() {
             lines.push(format!("Reduction down to zero armour · normal {} · critical {} (below-zero break not assumed)",range(&armour["normal_reduction_to_zero"]),range(&armour["critical_reduction_to_zero"])));
         }
@@ -370,6 +389,18 @@ pub fn panel(result: Result<Report, Box<dyn std::error::Error>>) -> gtk::Box {
     pin_row.append(&pin_count);
     details.append(&pin_row);
     target_controls.push(pin_count);
+    let weakness_row = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+    weakness_row.append(&crate::label("Critical Weakness stacks (-1 = unknown)"));
+    let weakness = gtk::SpinButton::with_range(-1., 10., 1.);
+    weakness.set_value(-1.);
+    weakness.set_widget_name("condition-critical-weakness-stacks");
+    let values = target_values.clone();
+    weakness.connect_value_changed(move |s| {
+        values.borrow_mut().critical_weakness_stacks = u32::try_from(s.value_as_int()).ok();
+    });
+    weakness_row.append(&weakness);
+    details.append(&weakness_row);
+    target_controls.push(weakness);
     let use_defences =
         gtk::CheckButton::with_label("Use explicit effective armour and resistances below");
     use_defences.set_widget_name("condition-use-defences");
@@ -723,6 +754,71 @@ mod tests {
         path::PathBuf,
         time::{Duration, Instant},
     };
+    #[test]
+    #[ignore = "requires isolated Wayland/GTK display"]
+    fn native_release_one_target_debuffs_toggle_and_restore() {
+        gtk::init().unwrap();
+        let release = catalog::default_release();
+        let c = builds::drafts::Catalog::new(&release);
+        let mut w = builds::drafts::Workspace::default();
+        w.place_skill(0, "Metadata/Items/Gem/SkillGemEntangle", &c)
+            .unwrap();
+        w.set_planned_gem_level(0, Some(20), &c).unwrap();
+        let report =
+            app_core::condition_report::workspace(&w, &release, "Witch", "Infernalist", None)
+                .unwrap();
+        let b = panel(Ok(report));
+        fn descend(w: &gtk::Widget, rows: &mut Vec<gtk::Widget>) {
+            if rows.contains(w) {
+                return;
+            }
+            rows.push(w.clone());
+            let mut child = w.first_child();
+            while let Some(c) = child {
+                child = c.next_sibling();
+                descend(&c, rows);
+            }
+            if let Some(exp) = w.downcast_ref::<gtk::Expander>()
+                && let Some(c) = exp.child()
+            {
+                descend(&c, rows);
+            }
+        }
+        let mut rows = vec![];
+        descend(b.upcast_ref(), &mut rows);
+        let weakness = rows
+            .iter()
+            .find(|w| w.widget_name() == "condition-critical-weakness-stacks")
+            .unwrap()
+            .downcast_ref::<gtk::SpinButton>()
+            .unwrap();
+        let broken = rows
+            .iter()
+            .filter_map(|w| w.downcast_ref::<gtk::CheckButton>())
+            .find(|b| b.label().as_deref() == Some("Enemy fully armour broken"))
+            .unwrap();
+        let result = || {
+            rows.iter()
+                .filter(|w| w.widget_name() == "condition-target-result")
+                .filter_map(|w| w.downcast_ref::<gtk::Label>())
+                .map(|l| l.text().to_string())
+                .collect::<Vec<_>>()
+        };
+        let before = result();
+        weakness.set_value(3.);
+        broken.set_active(true);
+        assert!(
+            result().iter().any(|v| v
+                .contains("Total crit chance including explicit Critical Weakness")
+                && v.contains("+25% Physical taken")),
+            "{:?}",
+            result()
+        );
+        weakness.set_value(-1.);
+        broken.set_active(false);
+        assert_eq!(result(), before);
+    }
+
     #[test]
     #[ignore = "requires isolated Wayland/GTK display"]
     fn native_active_breaking_pin_source_selects_and_restores() {

@@ -23,6 +23,7 @@ pub enum Fact {
     EnemySlowed,
     EnemyFullLife,
     EnemyFullyArmourBroken,
+    EnemySunderedArmour,
     EnemyOnChilledGround,
     EnemyOnShockedGround,
     EnemyOnIgnitedGround,
@@ -79,6 +80,7 @@ impl Fact {
             Self::EnemySlowed => "Enemy slowed",
             Self::EnemyFullLife => "Enemy at full life",
             Self::EnemyFullyArmourBroken => "Enemy fully armour broken",
+            Self::EnemySunderedArmour => "Enemy sundered armour (fully broken)",
             Self::EnemyOnChilledGround => "Enemy on chilled ground",
             Self::EnemyOnShockedGround => "Enemy on shocked ground",
             Self::EnemyOnIgnitedGround => "Enemy on ignited ground",
@@ -134,6 +136,7 @@ impl Fact {
         Self::EnemySlowed,
         Self::EnemyFullLife,
         Self::EnemyFullyArmourBroken,
+        Self::EnemySunderedArmour,
         Self::EnemyOnChilledGround,
         Self::EnemyOnShockedGround,
         Self::EnemyOnIgnitedGround,
@@ -507,6 +510,10 @@ pub(super) fn parse(out: &mut Effects, line: &str, source: &str) -> bool {
 pub fn validate_facts(facts: &[Fact]) -> Result<(), &'static str> {
     if facts.contains(&Fact::EnemyPoisoned) && facts.contains(&Fact::EnemyNotPoisoned) {
         return Err("Enemy cannot be both poisoned and not poisoned.");
+    }
+    if facts.contains(&Fact::EnemySunderedArmour) && !facts.contains(&Fact::EnemyFullyArmourBroken)
+    {
+        return Err("Sundered Armour requires explicit Fully Broken Armour.");
     }
     Ok(())
 }

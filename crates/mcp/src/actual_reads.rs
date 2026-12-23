@@ -18,7 +18,8 @@ pub fn condition_target_schema() -> Value {
         "ailment_threshold":threshold,"freeze_threshold":threshold,"stun_threshold":threshold,"pin_threshold":threshold,"electrocute_threshold":threshold,
         "prior_flammability":{"type":"number","minimum":0,"maximum":1000000000},
         "player_recently_pinned_count":{"type":"integer","minimum":0,"maximum":1000,"description":"Enemies personally pinned by the player in the past 8 seconds; omit when unknown. No minion or enemy-state inference."},
-        "breaking_pin_source":{"type":"integer","minimum":0,"description":"Select the source index from breaking_pin_sources in the same revision-pinned calculation report. Explicitly assumes that exact Pin is currently active."}
+        "breaking_pin_source":{"type":"integer","minimum":0,"description":"Select the source index from breaking_pin_sources in the same revision-pinned calculation report. Explicitly assumes that exact Pin is currently active."},
+        "critical_weakness_stacks":{"type":"integer","minimum":0,"maximum":10,"description":"Explicit surviving standard Critical Weakness stacks on the target. Each adds one point to total critical chance."}
     }})
 }
 pub fn calc_schema() -> Value {
