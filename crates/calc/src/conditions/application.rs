@@ -185,6 +185,18 @@ pub(super) fn special(out: &mut Effects, name: &str, line: &str, source: &str) -
         );
         return true;
     }
+    if let Some((n, "surpassing chance to extract an additional impale")) = numeric(&l)
+        && (0. ..=10000.).contains(&n)
+    {
+        out.add(
+            Impale,
+            ImpaleSurpassingExtractionChance,
+            Added,
+            n,
+            source.into(),
+        );
+        return true;
+    }
     let flag = match l.as_str() {
         "cannot impale" => {
             if !out.disabled.contains(&Impale) {

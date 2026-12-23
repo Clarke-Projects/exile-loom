@@ -103,7 +103,13 @@ pub struct Extraction {
 pub struct EventPreview {
     pub deposit: Option<Deposit>,
     pub extraction: Option<Extraction>,
+    pub extraction_outcomes: Vec<ExtractionOutcome>,
     pub unresolved: bool,
+}
+#[derive(Clone, Debug, Serialize)]
+pub struct ExtractionOutcome {
+    pub probability_percent: f64,
+    pub extraction: Extraction,
 }
 fn modifier(e: &Effects, m: Metric) -> Option<&super::Modifier> {
     e.modifier(Condition::Impale, m)
@@ -201,7 +207,42 @@ pub fn preview(
     };
     let mut remaining: Vec<Stored> = pool.into();
     remaining.sort_by(|a, b| b.magnitude.total_cmp(&a.magnitude));
-    let take = (1 + extra as usize).min(remaining.len());
+    // Exact 1.0 Surpassing: one guaranteed additional event per 100%,
+    // then a single fractional chance, capped by the actual surviving pool.
+    let surpass = modifier(e, Metric::ImpaleSurpassingExtractionChance).map_or(0., |m| m.added);
+    if !surpass.is_finite() || !(0. ..=10000.).contains(&surpass) {
+        out.unresolved = true;
+        return out;
+    }
+    let take = (1 + extra as usize + (surpass / 100.).floor() as usize).min(remaining.len());
+    let fraction = surpass % 100.;
+    if fraction > 0. && take < remaining.len() {
+        let Some(base) = extract(remaining.clone(), take, facts) else {
+            out.unresolved = true;
+            return out;
+        };
+        let Some(additional) = extract(remaining, take + 1, facts) else {
+            out.unresolved = true;
+            return out;
+        };
+        out.extraction_outcomes = vec![
+            ExtractionOutcome {
+                probability_percent: 100. - fraction,
+                extraction: base,
+            },
+            ExtractionOutcome {
+                probability_percent: fraction,
+                extraction: additional,
+            },
+        ];
+    } else if let Some(result) = extract(remaining, take, facts) {
+        out.extraction = Some(result);
+    } else {
+        out.unresolved = true;
+    }
+    out
+}
+fn extract(mut remaining: Vec<Stored>, take: usize, facts: &[Fact]) -> Option<Extraction> {
     // If equal-strength different types straddle the extraction boundary,
     // the game ordering is not established by the keyword text.
     if take > 0
@@ -216,8 +257,7 @@ pub fn preview(
         if let Some(first) = types.next()
             && types.any(|k| k != first)
         {
-            out.unresolved = true;
-            return out;
+            return None;
         }
     }
     let consumed = remaining.drain(..take).collect::<Vec<_>>();
@@ -235,7 +275,7 @@ pub fn preview(
     let overlap = poisoned && consumed.iter().any(|s| s.kind == Kind::Spectral);
     // Spectral explosion is explicit; whether it also creates the ordinary
     // poison eruption and Festering Wounds is not inferred.
-    out.extraction = Some(Extraction {
+    Some(Extraction {
         festering_wounds_applications: if poisoned {
             consumed.iter().filter(|s| s.kind == Kind::Physical).count() as u32
         } else {
@@ -248,12 +288,14 @@ pub fn preview(
         poisoned_secondary_physical: if poisoned { 0.2 * physical } else { 0. },
         spectral_secondary_chaos: 0.6 * chaos,
         spectral_poison_overlap_unresolved: overlap,
-    });
-    out
+    })
 }
 pub fn with_extracted(parts: &[TypedDamage], event: &EventPreview) -> Vec<TypedDamage> {
+    with_extraction(parts, event.extraction.as_ref())
+}
+pub fn with_extraction(parts: &[TypedDamage], extraction: Option<&Extraction>) -> Vec<TypedDamage> {
     let mut p = parts.to_vec();
-    if let Some(x) = &event.extraction {
+    if let Some(x) = extraction {
         for (kind, amount) in [
             (DamageType::Physical, x.physical_added),
             (DamageType::Chaos, x.chaos_added),

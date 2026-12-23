@@ -258,16 +258,35 @@ impl HitInput {
             impale_normal.deposit = None;
             impale_normal.unresolved = true;
         }
+        // A distribution is not an averaged hit. Expose each premitigation
+        // and independently mitigated outcome; do not use an expected hit as
+        // input to nonlinear threshold/ailment formulas.
+        let branch_damage = |parts: &[TypedDamage],
+                             event: &super::impale::EventPreview,
+                             source_known: bool| {
+            event.extraction_outcomes.iter().map(|branch| {
+                let p=super::impale::with_extraction(parts,Some(&branch.extraction));
+                let pre=source_known.then(||crate::damage::total_typed(&p));
+                let effective=source_known.then_some(()).and(target.defences).and_then(|d|defended(&p,d,physical_taken).ok()).map(|r|crate::damage::total_typed(&r));
+                json!({"probability_percent":branch.probability_percent,"extraction":branch.extraction,"premitigation_hit":pre,"effective_hit":effective})
+            }).collect::<Vec<_>>()
+        };
+        let normal_branches = branch_damage(ordinary_parts, &impale_normal, !hit_changes(&normal));
+        let normal_variable = !normal_branches.is_empty();
         let normal_with_extracted = super::impale::with_extracted(ordinary_parts, &impale_normal);
         let normal_parts = normal_with_extracted.as_slice();
         let nrefs = hit_references(&normal, normal_parts, self.minion, self.melee);
         let defended_normal = target
             .defences
             .map(|d| defended(normal_parts, d, physical_taken));
-        let effective_normal = match &defended_normal {
-            Some(Ok(parts)) => Some(parts.as_slice()),
-            Some(Err(_)) => None,
-            None => Some(normal_parts),
+        let effective_normal = if normal_variable {
+            None
+        } else {
+            match &defended_normal {
+                Some(Ok(parts)) => Some(parts.as_slice()),
+                Some(Err(_)) => None,
+                None => Some(normal_parts),
+            }
         };
         let per_pin = normal
             .modifier(
@@ -327,6 +346,12 @@ impl HitInput {
         let impale_critical = ordinary_crit
             .as_ref()
             .map(|parts| super::impale::preview(&critical, &facts, parts, target.prior_impales));
+        let critical_branches = ordinary_crit
+            .as_ref()
+            .zip(impale_critical.as_ref())
+            .map(|(parts, event)| branch_damage(parts, event, !hit_changes(&critical)))
+            .unwrap_or_default();
+        let critical_variable = !critical_branches.is_empty();
         let crit_parts = ordinary_crit
             .as_ref()
             .zip(impale_critical.as_ref())
@@ -338,11 +363,15 @@ impl HitInput {
             .defences
             .zip(crit_parts.as_ref())
             .map(|(d, p)| defended(p, d, physical_taken));
-        let effective_critical = match &defended_critical {
-            Some(Ok(parts)) => Some(parts.as_slice()),
-            Some(Err(_)) => None,
-            None if target.defences.is_none() => crit_parts.as_deref(),
-            None => None,
+        let effective_critical = if critical_variable {
+            None
+        } else {
+            match &defended_critical {
+                Some(Ok(parts)) => Some(parts.as_slice()),
+                Some(Err(_)) => None,
+                None if target.defences.is_none() => crit_parts.as_deref(),
+                None => None,
+            }
         };
         let blood = target.corrupted_blood.unwrap_or_default();
         // An extraction-capable hit with an unknown existing Impale pool
@@ -515,7 +544,10 @@ impl HitInput {
                     .map(|_| 100.),
             }
         };
-        if let (Some((p, _)), Some(cp)) = (crit, &crit_parts) {
+        if !normal_variable
+            && !critical_variable
+            && let (Some((p, _)), Some(cp)) = (crit, &crit_parts)
+        {
             for c in [Condition::Poison, Condition::Bleeding, Condition::Ignite] {
                 if normal.disabled.contains(&c) || critical.disabled.contains(&c) {
                     continue;
@@ -752,7 +784,7 @@ impl HitInput {
             }
         }
         Ok(
-            json!({"scope":"Hypothetical reference from verified baseline damage; explicit effective target defences apply to poise/shock/chill, hit-based armour break and verified Corrupted Blood application. Damaging ailments use pre-mitigation source damage and are unmitigated application references. Verified gain-as-extra damage and counted personal-Pin critical bonus are recomputed; other conditional hit changes remain unresolved. No monster defaults, proc uptime or automatic enemy debuffs.","target":target,"active_poison_pool":target.active_poisons.map(|p|p.preview(target.regular_poison_capacity,target.festering_wounds)).transpose()?,"consumption_reference":consumption,"exposure_for_rarity":exposure_reference,"corrupted_blood_normal":blood_normal,"corrupted_blood_critical":blood_critical,"corrupted_blood_independent_removal":blood.removal(),"impale_normal":impale_normal,"impale_critical":impale_critical,"critical_weakness_adjusted_chance":adjusted_chance,"critical_weakness_unresolved":weakness_unresolved,"standard_physical_taken_multiplier":physical_taken,"active_breaking_pin":pin,"conditional_gain_hit":gained.as_ref().map(|p| crate::damage::total_typed(p)),"personally_pinned_crit_bonus":pin_bonus,"personally_pinned_count_unresolved":count_unresolved,"effective_normal_hit":target.defences.and(effective_normal).map(crate::damage::total_typed),"effective_critical_hit":target.defences.and(effective_critical).map(crate::damage::total_typed),"mitigation_unavailable":defended_normal.as_ref().and_then(|v|v.as_ref().err()).or_else(||defended_critical.as_ref().and_then(|v|v.as_ref().err())),"armour_break_per_hit":armour_break,"facts":user,"action_facts":self.action_facts,"normal_modifiers":normal.json(),"critical_modifiers":critical.json(),"normal_hit_references":nrefs,"critical_hit_references":crefs,"poise_by_outcome":poise,"damaging_applications":damaging,"chance_references":chance_refs,"crit_chance":crit.map(|(p,_)|p),"conditional_hit_damage_requires_recalculation":weakness_unresolved||count_unresolved||hit_changes(&normal)||hit_changes(&critical)}),
+            json!({"scope":"Hypothetical reference from verified baseline damage; explicit effective target defences apply to poise/shock/chill, hit-based armour break and verified Corrupted Blood application. Damaging ailments use pre-mitigation source damage and are unmitigated application references. Verified gain-as-extra damage and counted personal-Pin critical bonus are recomputed; other conditional hit changes remain unresolved. No monster defaults, proc uptime or automatic enemy debuffs.","target":target,"active_poison_pool":target.active_poisons.map(|p|p.preview(target.regular_poison_capacity,target.festering_wounds)).transpose()?,"consumption_reference":consumption,"exposure_for_rarity":exposure_reference,"corrupted_blood_normal":blood_normal,"corrupted_blood_critical":blood_critical,"corrupted_blood_independent_removal":blood.removal(),"impale_normal":impale_normal,"impale_critical":impale_critical,"impale_normal_branches":normal_branches,"impale_critical_branches":critical_branches,"impale_branch_dependent_conditions_unresolved":normal_variable||critical_variable,"critical_weakness_adjusted_chance":adjusted_chance,"critical_weakness_unresolved":weakness_unresolved,"standard_physical_taken_multiplier":physical_taken,"active_breaking_pin":pin,"conditional_gain_hit":gained.as_ref().map(|p| crate::damage::total_typed(p)),"personally_pinned_crit_bonus":pin_bonus,"personally_pinned_count_unresolved":count_unresolved,"effective_normal_hit":target.defences.and(effective_normal).map(crate::damage::total_typed),"effective_critical_hit":target.defences.and(effective_critical).map(crate::damage::total_typed),"mitigation_unavailable":defended_normal.as_ref().and_then(|v|v.as_ref().err()).or_else(||defended_critical.as_ref().and_then(|v|v.as_ref().err())),"armour_break_per_hit":armour_break,"facts":user,"action_facts":self.action_facts,"normal_modifiers":normal.json(),"critical_modifiers":critical.json(),"normal_hit_references":nrefs,"critical_hit_references":crefs,"poise_by_outcome":poise,"damaging_applications":damaging,"chance_references":chance_refs,"crit_chance":crit.map(|(p,_)|p),"conditional_hit_damage_requires_recalculation":weakness_unresolved||count_unresolved||hit_changes(&normal)||hit_changes(&critical)}),
         )
     }
 }
@@ -919,6 +951,79 @@ mod tests {
             .unwrap();
         assert_eq!(v["armour_break_per_hit"]["normal"], json!([20., 20.]));
     }
+    #[test]
+    fn surpassing_impale_branches_resolve_separate_mitigation_and_crit() {
+        let mut a = super::super::ActorEffects::default();
+        super::super::passive(
+            &mut a,
+            "verified Surpassing source",
+            "215% Surpassing chance to extract an additional Impale",
+        );
+        let hit = HitInput {
+            parts: vec![TypedDamage {
+                kind: DamageType::Physical,
+                bounds: [100., 100.],
+                share_bps: None,
+            }],
+            hit_basis: None,
+            effects: a.player,
+            action_facts: vec![Fact::Attack],
+            minion: false,
+            melee: false,
+            crit_chance: Some(10.),
+            crit_bonus: Some(100.),
+            repeatable: None,
+        };
+        let target = Target {
+            defences: Some(crate::target_hit::Defences {
+                armour: Some(1000),
+                chaos: Some(0),
+                ..Default::default()
+            }),
+            prior_impales: super::super::impale::Pool::parse_user(
+                "physical:300,spectral:200,physical:100,physical:50",
+            )
+            .unwrap(),
+            ..Default::default()
+        };
+        let r = hit.preview_target(&[], Some(1000.), target).unwrap();
+        let n = r["impale_normal_branches"].as_array().unwrap();
+        let c = r["impale_critical_branches"].as_array().unwrap();
+        assert_eq!(n[0]["probability_percent"], 85.);
+        assert_eq!(n[1]["probability_percent"], 15.);
+        assert_eq!(n[0]["extraction"]["consumed"].as_array().unwrap().len(), 3);
+        assert_eq!(n[1]["extraction"]["consumed"].as_array().unwrap().len(), 4);
+        assert_eq!(n[0]["premitigation_hit"], json!([700., 700.]));
+        assert_eq!(n[1]["premitigation_hit"], json!([750., 750.]));
+        assert_eq!(c[0]["premitigation_hit"], json!([800., 800.]));
+        assert_eq!(c[1]["premitigation_hit"], json!([850., 850.]));
+        assert!(
+            (n[0]["effective_hit"][0].as_f64().unwrap() - (500. * 5000. / 6000. + 200.)).abs()
+                < 1e-10
+        );
+        assert!(
+            (n[1]["effective_hit"][0].as_f64().unwrap() - (550. * 5500. / 6500. + 200.)).abs()
+                < 1e-10
+        );
+        assert!(r["effective_normal_hit"].is_null());
+        assert!(r["effective_critical_hit"].is_null());
+        assert!(r["impale_branch_dependent_conditions_unresolved"] == true);
+        assert!(r["poise_by_outcome"].as_array().unwrap().is_empty());
+        let cap = Target {
+            prior_impales: super::super::impale::Pool::parse_user("physical:300").unwrap(),
+            ..target
+        };
+        let v = hit.preview_target(&[], None, cap).unwrap();
+        assert_eq!(
+            v["impale_normal"]["extraction"]["consumed"]
+                .as_array()
+                .unwrap()
+                .len(),
+            1
+        );
+        assert!(v["impale_normal_branches"].as_array().unwrap().is_empty());
+    }
+
     #[test]
     fn impale_extraction_is_unscalable_and_not_multiplied_by_extracting_crit() {
         let h = HitInput {

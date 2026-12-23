@@ -32,6 +32,7 @@ fn effect_rows(parent: &gtk::Box, e: &Effects) {
             Metric::CriticalDamageBonusPerPersonallyPinned => m.description(),
             Metric::ImpalesPerHit
             | Metric::ImpaleAdditionalExtraction
+            | Metric::ImpaleSurpassingExtractionChance
             | Metric::ImpaleCannotExtract
             | Metric::ImpaleCanExtract
             | Metric::SpectralImpale
@@ -182,6 +183,19 @@ fn preview_text(
     } else if v["critical_weakness_unresolved"] == true {
         lines
             .push("Critical Weakness: exact critical eligibility or chance is unavailable.".into());
+    }
+    for (outcome, key) in [
+        ("Normal", "impale_normal_branches"),
+        ("Critical", "impale_critical_branches"),
+    ] {
+        for branch in v[key].as_array().into_iter().flatten() {
+            let e = &branch["extraction"];
+            lines.push(format!("{outcome} Impale outcome · {}% · extracts {} · +{} Physical / +{} Chaos · hit {} premitigation / {} effective",
+                branch["probability_percent"],e["consumed"].as_array().map_or(0,Vec::len),e["physical_added"],e["chaos_added"],range(&branch["premitigation_hit"]),range(&branch["effective_hit"])));
+        }
+    }
+    if v["impale_branch_dependent_conditions_unresolved"] == true {
+        lines.push("Impale outcomes vary; downstream condition amounts are not inferred from an average hit.".into());
     }
     if let Some(m) = v["standard_physical_taken_multiplier"]
         .as_f64()
@@ -1161,6 +1175,83 @@ mod tests {
         consume.set_selected(0);
         rarity.set_selected(0);
         pin.set_active(false);
+        assert_eq!(result(), before);
+    }
+
+    #[test]
+    #[ignore = "requires isolated Wayland/GTK display"]
+    fn native_surpassing_impale_branches_restore_baseline() {
+        gtk::init().unwrap();
+        let release = catalog::default_release();
+        let c = builds::drafts::Catalog::new(&release);
+        let tree = catalog::tree_for(&release, "Witch", Some("Infernalist")).unwrap();
+        let graph = passives::RouteGraph::with_ascendancy(&tree, "Witch", "Infernalist").unwrap();
+        let initial = graph
+            .set_budget(&passives::RouteState::default(), 120)
+            .unwrap();
+        let path = graph.shortest_route(&initial, "8246").unwrap().unwrap();
+        let route = graph.apply_route(&initial, &path).unwrap();
+        let mut w = builds::drafts::Workspace::default();
+        w.level = Some(90);
+        w.place_skill(0, "Metadata/Items/Gems/SkillGemArmourBreaker", &c)
+            .unwrap();
+        w.set_planned_gem_level(0, Some(20), &c).unwrap();
+        w.equip_base(
+            loadout::Slot::MainHand,
+            Some("Metadata/Items/Weapons/TwoHandWeapons/TwoHandMaces/FourTwoHandMace2"),
+            &c,
+        )
+        .unwrap();
+        let report = app_core::condition_report::workspace(
+            &w,
+            &release,
+            "Witch",
+            "Infernalist",
+            Some(&route.to_json()),
+        )
+        .unwrap();
+        let b = panel(Ok(report));
+        fn descend(w: &gtk::Widget, rows: &mut Vec<gtk::Widget>) {
+            if rows.contains(w) {
+                return;
+            }
+            rows.push(w.clone());
+            let mut child = w.first_child();
+            while let Some(c) = child {
+                child = c.next_sibling();
+                descend(&c, rows);
+            }
+            if let Some(exp) = w.downcast_ref::<gtk::Expander>()
+                && let Some(c) = exp.child()
+            {
+                descend(&c, rows);
+            }
+        }
+        let mut rows = vec![];
+        descend(b.upcast_ref(), &mut rows);
+        let entry = rows
+            .iter()
+            .find(|w| w.widget_name() == "condition-prior-impales")
+            .unwrap()
+            .downcast_ref::<gtk::Entry>()
+            .unwrap();
+        let result = || {
+            rows.iter()
+                .filter(|w| w.widget_name() == "condition-target-result")
+                .filter_map(|w| w.downcast_ref::<gtk::Label>())
+                .map(|l| l.text().to_string())
+                .collect::<Vec<_>>()
+        };
+        let before = result();
+        entry.set_text("physical:300,spectral:100");
+        assert!(
+            result().iter().any(|r| r.contains("Impale outcome")
+                && r.contains("85.0%")
+                && r.contains("15.0%")),
+            "{:?}",
+            result()
+        );
+        entry.set_text("");
         assert_eq!(result(), before);
     }
 

@@ -111,6 +111,7 @@ pub enum Metric {
     CorruptedBloodDamageDealt,
     ImpalesPerHit,
     ImpaleAdditionalExtraction,
+    ImpaleSurpassingExtractionChance,
     ImpaleCannotExtract,
     ImpaleCanExtract,
     SpectralImpale,
@@ -150,6 +151,9 @@ impl Metric {
             Self::CriticalDamageBonus => "Conditional critical damage bonus",
             Self::CorruptedBloodDamageDealt => "Corrupted Blood from damage dealt",
             Self::ImpalesPerHit => "Impales per inflicting hit",
+            Self::ImpaleSurpassingExtractionChance => {
+                "Surpassing chance to extract an additional Impale"
+            }
             Self::ImpaleAdditionalExtraction => "Additional Impales extracted per hit",
             Self::ImpaleCannotExtract => "Cannot extract Impale",
             Self::ImpaleCanExtract => "Can extract Impale",
@@ -187,11 +191,13 @@ impl Modifier {
     }
     pub fn description(&self) -> String {
         match self.metric {
-            Metric::Chance | Metric::AvoidChance => format!(
-                "{:+.1} percentage points added · {:.3}× chance modifier",
-                self.added,
-                self.multiplier()
-            ),
+            Metric::Chance | Metric::AvoidChance | Metric::ImpaleSurpassingExtractionChance => {
+                format!(
+                    "{:+.1} percentage points added · {:.3}× chance modifier",
+                    self.added,
+                    self.multiplier()
+                )
+            }
             Metric::CorruptedBloodDamageDealt
             | Metric::PhysicalDamageAsArmourBreak
             | Metric::FireDamageAsArmourBreak
