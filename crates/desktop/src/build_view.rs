@@ -363,7 +363,7 @@ pub(super) fn ward_tiles(
             sources.extend(r.sources.iter().chain(&r.notes).cloned());
             (
                 r.maximum.map(pair),
-                r.regeneration.map(|v| format!("{}/s", interval(v, 1))),
+                r.regeneration.map(|v| format!("{}/s", interval(v, 2))),
             )
         }
         Some(Err(e)) => {
