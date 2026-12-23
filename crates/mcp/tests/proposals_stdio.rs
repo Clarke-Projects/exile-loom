@@ -1787,7 +1787,7 @@ fn native_snapshot_item_grant_is_not_reused_on_empty_alternate_set() {
         // limit. Follow every server-supplied page instead of treating absent
         // first-page records as absent skills.
         loop {
-            let r=wire.call(3+offset,"calculate_saved_build",json!({"build_id":snapshot.id,"source":"planned","weapon_set":set,"section":"conditions","expected":expected,"limit":20,"offset":offset}));
+            let r=wire.call(3+i64::try_from(offset).unwrap(),"calculate_saved_build",json!({"build_id":snapshot.id,"source":"planned","weapon_set":set,"section":"conditions","expected":expected,"limit":20,"offset":offset}));
             let page = &r["result"]["structuredContent"]["output"]["groups"];
             let rows = page["rows"].as_array().unwrap_or_else(|| panic!("{r}"));
             aura |= rows
