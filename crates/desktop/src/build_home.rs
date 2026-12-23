@@ -598,6 +598,7 @@ fn confirm_delete(
     cancel.grab_focus();
 }
 
+#[cfg(test)]
 pub fn page(
     win: &gtk::ApplicationWindow,
     release: &Path,
@@ -606,6 +607,16 @@ pub fn page(
     warning: &str,
     on: Change,
 ) -> gtk::ScrolledWindow {
+    page_with_refresh(win, release, store, persistent, warning, on).0
+}
+pub(super) fn page_with_refresh(
+    win: &gtk::ApplicationWindow,
+    release: &Path,
+    store: Rc<Store>,
+    persistent: bool,
+    warning: &str,
+    on: Change,
+) -> (gtk::ScrolledWindow, Refresh) {
     let b = content();
     let hero = vertical(7);
     hero.add_css_class("plan-hero");
@@ -905,7 +916,8 @@ pub fn page(
         })
     };
     *hook.borrow_mut() = Some(Rc::downgrade(&refresh));
-    let proposals_section = proposals_section(release, &store, &status, &refresh);
+    let (proposals_section, refresh_proposals) =
+        proposals_section_with_refresh(release, &store, &status, &refresh);
     b.append(&proposals_section);
     let pbox = proposals_section.clone();
     proposals_btn.connect_clicked(move |btn| {
@@ -992,20 +1004,42 @@ pub fn page(
     }
     refresh();
     let result = scrolled(&b);
-    result.connect_map(move |_| refresh());
-    result
+    let refresh_live: Refresh = {
+        let refresh = refresh.clone();
+        let proposals = proposals_section.downgrade();
+        Rc::new(move || {
+            refresh();
+            if proposals.upgrade().is_some_and(|p| p.is_mapped()) {
+                refresh_proposals();
+            }
+        })
+    };
+    {
+        let refresh = refresh_live.clone();
+        result.connect_map(move |_| refresh());
+    }
+    (result, refresh_live)
 }
 
 /// The owner-approval queue for agent proposals (INTEGRATIONS.md §D).
 /// Pending proposals render inline — no popup; Approve applies a proposal
 /// through the owned, revision-checked store paths, Reject records the
 /// decision. Nothing here mutates a build without this explicit owner act.
+#[cfg(test)]
 fn proposals_section(
     release: &Path,
     store: &Rc<Store>,
     status: &gtk::Label,
     refresh: &Refresh,
 ) -> gtk::Box {
+    proposals_section_with_refresh(release, store, status, refresh).0
+}
+fn proposals_section_with_refresh(
+    release: &Path,
+    store: &Rc<Store>,
+    status: &gtk::Label,
+    refresh: &Refresh,
+) -> (gtk::Box, Refresh) {
     let section = vertical(8);
     section.set_widget_name("proposals-section");
     section.set_visible(false);
@@ -1110,7 +1144,31 @@ fn proposals_section(
         move |_| r()
     });
     rebuild();
-    section
+    // Pending proposals are written to the inbox (not the SQLite store).
+    // Poll its directory timestamp only while the queue is visible. Atomic
+    // rename of a submitted/decided proposal updates this timestamp.
+    let weak = section.downgrade();
+    let guarded = Rc::downgrade(&rebuild);
+    let mut previous = None;
+    if let Some(db) = builds::path() {
+        let dir = builds::proposals::inbox_dir(&db);
+        gtk::glib::timeout_add_local(std::time::Duration::from_millis(250), move || {
+            let (Some(section), Some(rebuild)) = (weak.upgrade(), guarded.upgrade()) else {
+                return gtk::glib::ControlFlow::Break;
+            };
+            if !section.is_mapped() {
+                previous = None;
+                return gtk::glib::ControlFlow::Continue;
+            }
+            let current = std::fs::metadata(&dir).and_then(|m| m.modified()).ok();
+            if previous != Some(current) {
+                previous = Some(current);
+                rebuild();
+            }
+            gtk::glib::ControlFlow::Continue
+        });
+    }
+    (section, rebuild)
 }
 
 /// The queue's rebuild hook, shared with the page-level refresh pattern.

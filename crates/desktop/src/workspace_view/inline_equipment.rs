@@ -85,14 +85,31 @@ fn omitted_stat_scan_affixes(count: usize) -> String {
     }
 }
 
+pub(crate) struct ViewState {
+    source: Rc<Cell<Source>>,
+    slot: Rc<Cell<&'static str>>,
+    editing: Rc<Cell<bool>>,
+    sets: [Cell<Option<u8>>; 2],
+}
+impl Default for ViewState {
+    fn default() -> Self {
+        Self {
+            source: Rc::new(Cell::new(Source::Planned)),
+            slot: Rc::new(Cell::new("main")),
+            editing: Rc::new(Cell::new(false)),
+            sets: Default::default(),
+        }
+    }
+}
 struct Screen {
     ctrl: Controller,
     build: Build,
     references: Option<References>,
     planned: Option<GearView>,
     capture: GearView,
-    source: Cell<Source>,
-    slot: Cell<&'static str>,
+    source: Rc<Cell<Source>>,
+    slot: Rc<Cell<&'static str>>,
+    view_state: Rc<ViewState>,
     board: gtk::Box,
     editor: gtk::Box,
     preview: gtk::Box,
@@ -110,7 +127,7 @@ struct Screen {
     search_hint: RefCell<Option<String>>,
     action_status: gtk::Label,
     request: Cell<u64>,
-    editing: Cell<bool>,
+    editing: Rc<Cell<bool>>,
     edit_item: gtk::Button,
 }
 fn pick_catalog(release: &std::path::Path) -> Result<Vec<OptionRow>, String> {
@@ -243,11 +260,21 @@ pub(crate) fn reference_model(
     (model, capture)
 }
 
+#[cfg(test)]
 pub fn page(
     build: Build,
     ctrl: Controller,
     references: Option<References>,
     legacy: Option<gtk::Box>,
+) -> gtk::Widget {
+    page_with_state(build, ctrl, references, legacy, Default::default())
+}
+pub(crate) fn page_with_state(
+    build: Build,
+    ctrl: Controller,
+    references: Option<References>,
+    legacy: Option<gtk::Box>,
+    view_state: Rc<ViewState>,
 ) -> gtk::Widget {
     let doc = vertical(13);
     doc.set_margin_start(20);
@@ -275,7 +302,10 @@ pub fn page(
     capture.set_widget_name("inline-source-capture");
     planned.set_widget_name("inline-source-plan");
     capture.set_group(Some(&planned));
-    planned.set_active(true);
+    match view_state.source.get() {
+        Source::Planned => planned.set_active(true),
+        Source::Capture => capture.set_active(true),
+    }
     let copy_loadout = gtk::Button::with_label("Copy loadout search");
     copy_loadout.set_widget_name("inline-copy-loadout-search");
     copy_loadout.set_tooltip_text(Some("Copy one English PoE2 vendor or stash search for the displayed source and weapon set. Finds similar gear by stat, exact uniques, and base-only targets."));
@@ -345,14 +375,25 @@ pub fn page(
     doc.append(&columns);
 
     let (planned_view, capture_view) = gear_views(&ctrl, references.as_ref());
+    for (source, gear) in [
+        (Source::Planned, planned_view.as_ref()),
+        (Source::Capture, Some(&capture_view)),
+    ] {
+        if let (Some(gear), Some(set)) = (gear, view_state.sets[source.index()].get()) {
+            // A reference gear selector is presentation state only. Restore it
+            // on refresh without writing a new workspace revision.
+            gear.ctrl.workspace.borrow_mut().weapon_view = set;
+        }
+    }
     let s = Rc::new(Screen {
         ctrl,
         build,
         references,
         planned: planned_view,
         capture: capture_view,
-        source: Cell::new(Source::Planned),
-        slot: Cell::new("main"),
+        source: view_state.source.clone(),
+        slot: view_state.slot.clone(),
+        view_state: view_state.clone(),
         board,
         editor,
         preview,
@@ -370,7 +411,7 @@ pub fn page(
         search_hint: RefCell::default(),
         action_status,
         request: Cell::new(0),
-        editing: Cell::new(false),
+        editing: view_state.editing.clone(),
         edit_item,
     });
     {
@@ -556,6 +597,7 @@ impl Screen {
         }
         if ctrl.equipment_parent.is_some() {
             ctrl.workspace.borrow_mut().weapon_view = set;
+            self.view_state.sets[self.source.get().index()].set(Some(set));
         } else if let Err(e) = ctrl.edit(|w, _| {
             w.weapon_view = set;
             Ok(())

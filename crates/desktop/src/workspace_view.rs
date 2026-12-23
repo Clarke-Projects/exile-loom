@@ -17,6 +17,7 @@ use std::{
 mod default_weapon_view;
 mod gem_board;
 pub mod socket_editor;
+pub(crate) use gem_board::ViewState as SkillViewState;
 pub use gem_board::gem_board;
 type Changed = Rc<dyn Fn(&Workspace)>;
 type WorkspaceListeners = Rc<RefCell<Vec<Weak<dyn Fn()>>>>;
@@ -71,6 +72,15 @@ pub struct Controller {
 }
 impl Controller {
     pub fn open(build: &Build, release: &Path, store: Rc<Store>, changed: Changed) -> Result<Self> {
+        Self::open_with_view(build, release, store, changed, Default::default())
+    }
+    pub(crate) fn open_with_view(
+        build: &Build,
+        release: &Path,
+        store: Rc<Store>,
+        changed: Changed,
+        gem_view: Rc<SkillViewState>,
+    ) -> Result<Self> {
         let (revision, workspace) = store.load_workspace(build.id, release)?.unwrap_or_default();
         Ok(Self {
             workspace: Rc::new(RefCell::new(workspace)),
@@ -83,7 +93,7 @@ impl Controller {
             id: build.id,
             changed,
             workspace_listeners: Default::default(),
-            gem_view: Default::default(),
+            gem_view,
             equipment_parent: None,
         })
     }

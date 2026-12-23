@@ -113,6 +113,128 @@ fn pinned_payload(text: &str) -> Result<Value> {
 pub struct Store {
     db: Connection,
 }
+/// A read-only view of committed MCP build receipts. The receipt is inserted
+/// in the same SQLite transaction as the build mutation. A separate connection
+/// sees both agent and locally approved commits, never previews or half writes.
+/// The GTK poll performs only PRAGMA data_version while idle and never waits on
+/// a writer's lock. A busy read leaves the cursor unchanged for the next tick.
+pub struct BuildUpdateWatch {
+    db: Connection,
+    version: i64,
+    cursor: i64,
+}
+impl BuildUpdateWatch {
+    fn version(db: &Connection) -> Result<i64> {
+        Ok(db.query_row("PRAGMA data_version", [], |row| row.get(0))?)
+    }
+    fn exists(db: &Connection) -> Result<bool> {
+        Ok(db.query_row("SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE name='applied_build_proposals' AND type='table')", [], |row| row.get(0))?)
+    }
+    fn open(path: &Path) -> Result<Self> {
+        let db = Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+        db.busy_timeout(std::time::Duration::ZERO)?;
+        let version = Self::version(&db)?;
+        let cursor = if Self::exists(&db)? {
+            db.query_row(
+                "SELECT coalesce(max(rowid),0) FROM applied_build_proposals",
+                [],
+                |r| r.get(0),
+            )?
+        } else {
+            0
+        };
+        Ok(Self {
+            db,
+            version,
+            cursor,
+        })
+    }
+    pub fn poll(&mut self) -> Result<Vec<i64>> {
+        let version = Self::version(&self.db)?;
+        if version == self.version {
+            return Ok(Vec::new());
+        }
+        let mut cursor = self.cursor;
+        let mut ids = std::collections::BTreeSet::new();
+        if Self::exists(&self.db)? {
+            let mut query = self.db.prepare("SELECT rowid, summary FROM applied_build_proposals WHERE rowid > ?1 ORDER BY rowid")?;
+            let rows = query.query_map([self.cursor], |r| {
+                Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?))
+            })?;
+            for row in rows {
+                let (receipt, summary) = row?;
+                let summary: Value = serde_json::from_str(&summary)?;
+                ids.insert(
+                    summary["build_id"]
+                        .as_i64()
+                        .ok_or("Missing committed proposal build ID")?,
+                );
+                cursor = receipt;
+            }
+        }
+        self.cursor = cursor;
+        self.version = version;
+        Ok(ids.into_iter().collect())
+    }
+}
+impl Store {
+    pub fn watch_build_updates(&self) -> Result<Option<BuildUpdateWatch>> {
+        self.db
+            .path()
+            .filter(|p| !p.is_empty() && *p != ":memory:")
+            .map(|p| BuildUpdateWatch::open(Path::new(p)))
+            .transpose()
+    }
+}
+#[cfg(test)]
+mod build_update_tests {
+    use super::*;
+    #[test]
+    fn committed_receipts_only_refresh_once_even_for_local_approval() {
+        let dir = std::env::temp_dir().join(format!("exile-build-update-{}", std::process::id()));
+        std::fs::create_dir(&dir).unwrap();
+        let path = dir.join("builds.sqlite");
+        let ui = Store::open(&path).unwrap();
+        let agent = Store::open(&path).unwrap();
+        let mut watch = ui.watch_build_updates().unwrap().unwrap();
+        assert!(watch.poll().unwrap().is_empty());
+        agent.db.execute_batch("CREATE TABLE applied_build_proposals(proposal_id TEXT PRIMARY KEY NOT NULL, summary TEXT NOT NULL)").unwrap();
+        assert!(watch.poll().unwrap().is_empty());
+        let insert = |db: &Connection, key: &str, id: i64| {
+            db.execute(
+                "INSERT INTO applied_build_proposals(proposal_id,summary) VALUES(?1,?2)",
+                params![key, json!({"build_id":id}).to_string()],
+            )
+            .unwrap()
+        };
+        {
+            let tx = agent.db.unchecked_transaction().unwrap();
+            insert(&tx, "rolled-back", 4);
+            assert!(watch.poll().unwrap().is_empty());
+            tx.rollback().unwrap();
+        }
+        assert!(watch.poll().unwrap().is_empty());
+        {
+            let tx = agent.db.unchecked_transaction().unwrap();
+            insert(&tx, "agent-1", 4);
+            insert(&tx, "agent-2", 4);
+            insert(&tx, "agent-3", 8);
+            tx.commit().unwrap();
+        }
+        assert_eq!(watch.poll().unwrap(), vec![4, 8]);
+        assert!(watch.poll().unwrap().is_empty());
+        // Manual approval writes using the UI's own Store connection.
+        insert(&ui.db, "local-approval", 4);
+        assert_eq!(watch.poll().unwrap(), vec![4]);
+        let mut reopened = ui.watch_build_updates().unwrap().unwrap();
+        assert!(reopened.poll().unwrap().is_empty());
+        drop(reopened);
+        drop(watch);
+        drop(agent);
+        drop(ui);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+}
 pub fn path() -> Option<PathBuf> {
     let xdg = std::env::var_os("XDG_DATA_HOME")
         .map(PathBuf::from)

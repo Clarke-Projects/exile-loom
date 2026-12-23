@@ -10,7 +10,7 @@ enum Socket {
 }
 
 #[derive(Default)]
-pub(super) struct ViewState {
+pub(crate) struct ViewState {
     selected: RefCell<Option<String>>,
     compact: Cell<bool>,
 }

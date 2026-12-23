@@ -98,9 +98,16 @@ fn passive(
     chosen: Option<&builds::Build>,
     changed: PassiveSaved,
     access: Option<passive_view::HubAccess>,
+    graph_view: Rc<passive_view::ViewState>,
 ) -> gtk::Box {
     let Some(chosen) = chosen.filter(|b| b.allows_passive_edit()) else {
-        return passive_view::with_hub(release, build, None, access.clone());
+        return passive_view::with_hub_state(
+            release,
+            build,
+            None,
+            access.clone(),
+            graph_view.clone(),
+        );
     };
     let id = chosen.id;
     let (version, state) = match store.passive_plan(chosen, release, build) {
@@ -114,11 +121,12 @@ fn passive(
             banner.append(&label(&format!("This guide’s route could not be seeded on the pinned tree. Its original stays in the guide. {e}")));
             banner.append(&start);
             container.append(&banner);
-            container.append(&passive_view::with_hub(
+            container.append(&passive_view::with_hub_state(
                 release,
                 build,
                 None,
                 access.clone(),
+                graph_view.clone(),
             ));
             let (container_ref, store, build, chosen, release) = (
                 container.downgrade(),
@@ -145,6 +153,7 @@ fn passive(
                                     Some(&chosen),
                                     changed.clone(),
                                     access.clone(),
+                                    graph_view.clone(),
                                 ),
                             );
                         }
@@ -160,7 +169,13 @@ fn passive(
             return container;
         }
         Err(e) => {
-            let b = passive_view::with_hub(release, build, None, access.clone());
+            let b = passive_view::with_hub_state(
+                release,
+                build,
+                None,
+                access.clone(),
+                graph_view.clone(),
+            );
             b.prepend(&label(&format!(
                 "Saved tree could not be opened safely. Nothing was changed. {e}"
             )));
@@ -177,11 +192,12 @@ fn passive(
         changed(id);
         Ok(())
     });
-    passive_view::with_hub(
+    passive_view::with_hub_state(
         release,
         build,
         Some(passive_view::PassiveEdit { state, save }),
         access,
+        graph_view,
     )
 }
 
@@ -274,6 +290,7 @@ fn find_overview_widget(widget: &gtk::Widget, name: &str) -> Option<gtk::Widget>
 struct TreeEvents {
     campaign_saved: campaign_view::Changed,
     route_saved: PassiveSaved,
+    graph_view: Rc<passive_view::ViewState>,
 }
 fn tree_and_campaign(
     p: &Path,
@@ -287,6 +304,7 @@ fn tree_and_campaign(
     let TreeEvents {
         campaign_saved: on,
         route_saved: changed,
+        graph_view,
     } = events;
     let tabs = gtk::Notebook::new();
     tabs.set_vexpand(true);
@@ -333,6 +351,7 @@ fn tree_and_campaign(
                                 &routes,
                                 set,
                                 access.clone(),
+                                graph_view.clone(),
                             ),
                         );
                     } else {
@@ -353,6 +372,7 @@ fn tree_and_campaign(
                     edit_build.as_ref(),
                     changed.clone(),
                     access.clone(),
+                    graph_view.clone(),
                 ));
             }
         });
@@ -552,6 +572,156 @@ fn replace_page(page: &gtk::Box, new: &impl IsA<gtk::Widget>) {
     }
     page.append(new);
 }
+fn mapped_scroll(widget: &gtk::Widget) -> Option<gtk::ScrolledWindow> {
+    if !widget.is_mapped() {
+        return None;
+    }
+    if let Some(scroll) = widget.downcast_ref::<gtk::ScrolledWindow>() {
+        return Some(scroll.clone());
+    }
+    let mut child = widget.first_child();
+    while let Some(w) = child {
+        if let Some(found) = mapped_scroll(&w) {
+            return Some(found);
+        }
+        child = w.next_sibling();
+    }
+    None
+}
+fn mapped_selection(widget: &gtk::Widget) -> Option<String> {
+    if !widget.is_mapped() {
+        return None;
+    }
+    if widget.widget_name().starts_with("overview-slot-")
+        && widget
+            .downcast_ref::<gtk::ToggleButton>()
+            .is_some_and(|b| b.is_active())
+    {
+        return Some(widget.widget_name().to_string());
+    }
+    let mut child = widget.first_child();
+    while let Some(w) = child {
+        if let Some(found) = mapped_selection(&w) {
+            return Some(found);
+        }
+        child = w.next_sibling();
+    }
+    None
+}
+fn mapped_named(widget: &gtk::Widget, name: &str) -> Option<gtk::Widget> {
+    if !widget.is_mapped() {
+        return None;
+    }
+    if widget.widget_name() == name {
+        return Some(widget.clone());
+    }
+    let mut child = widget.first_child();
+    while let Some(w) = child {
+        if let Some(found) = mapped_named(&w, name) {
+            return Some(found);
+        }
+        child = w.next_sibling();
+    }
+    None
+}
+struct PageResume {
+    name: String,
+    notebook: Option<u32>,
+    scroll: Option<f64>,
+    gear_modes: Vec<(&'static str, String)>,
+    selected_slot: Option<String>,
+}
+impl PageResume {
+    fn capture(stack: &gtk::Stack) -> Option<Self> {
+        let name = stack.visible_child_name()?.to_string();
+        let host = stack.child_by_name(&name)?;
+        let notebook = host
+            .first_child()
+            .and_downcast::<gtk::Notebook>()
+            .and_then(|n| n.current_page());
+        let scroll = mapped_scroll(&host).map(|w| w.vadjustment().value());
+        let gear_modes = if name == "overview" {
+            [
+                "overview-gear-source",
+                "overview-capture-sets",
+                "overview-planned-sets",
+            ]
+            .into_iter()
+            .filter_map(|key| {
+                let view = find_overview_widget(&host, key).and_downcast::<gtk::Stack>()?;
+                Some((key, view.visible_child_name()?.to_string()))
+            })
+            .collect()
+        } else {
+            Vec::new()
+        };
+        let selected_slot = (name == "overview")
+            .then(|| mapped_selection(&host))
+            .flatten();
+        Some(Self {
+            name,
+            notebook,
+            scroll,
+            gear_modes,
+            selected_slot,
+        })
+    }
+    fn restore(self, stack: &gtk::Stack) {
+        if stack.visible_child_name().as_deref() != Some(self.name.as_str()) {
+            return;
+        }
+        let Some(host) = stack.child_by_name(&self.name) else {
+            return;
+        };
+        if let (Some(n), Some(page)) = (
+            host.first_child().and_downcast::<gtk::Notebook>(),
+            self.notebook,
+        ) && page < n.n_pages()
+        {
+            n.set_current_page(Some(page));
+        }
+        for (key, selected) in self.gear_modes {
+            if let Some(view) = find_overview_widget(&host, key).and_downcast::<gtk::Stack>()
+                && view.child_by_name(&selected).is_some()
+            {
+                view.set_visible_child_name(&selected);
+            }
+        }
+        if let Some(name) = self.selected_slot.as_deref()
+            && let Some(button) = mapped_named(&host, name).and_downcast::<gtk::ToggleButton>()
+            && !button.is_active()
+        {
+            button.emit_clicked();
+        }
+        if let Some(value) = self.scroll.filter(|v| *v > 0.) {
+            let stack = stack.downgrade();
+            let ticks = Cell::new(0);
+            host.add_tick_callback(move |host, _| {
+                let frames = ticks.get() + 1;
+                ticks.set(frames);
+                if stack
+                    .upgrade()
+                    .is_none_or(|s| s.visible_child_name().as_deref() != Some(self.name.as_str()))
+                {
+                    return gtk::glib::ControlFlow::Break;
+                }
+                if let Some(scroll) = mapped_scroll(host) {
+                    let a = scroll.vadjustment();
+                    if a.upper() > a.page_size() || frames >= 8 {
+                        a.set_value(value.min((a.upper() - a.page_size()).max(a.lower())));
+                        return gtk::glib::ControlFlow::Break;
+                    }
+                }
+                if frames >= 8 {
+                    gtk::glib::ControlFlow::Break
+                } else {
+                    gtk::glib::ControlFlow::Continue
+                }
+            });
+        }
+    }
+}
+
 fn planner_window(app: &gtk::Application) -> gtk::ApplicationWindow {
     let win = gtk::ApplicationWindow::builder()
         .application(app)
@@ -688,6 +858,19 @@ fn render_window(
                     ),
                 }
             };
+            // Establish the committed receipt cursor before loading the view;
+            // a commit racing initial rendering remains visible on the next tick.
+            let (mut watcher, mut reconnect) = match persistent.then(|| store.watch_build_updates())
+            {
+                Some(Ok(watcher)) => (watcher, false),
+                Some(Err(error)) => {
+                    eprintln!(
+                        "Agent synchronization will retry opening the build store observer: {error}"
+                    );
+                    (None, true)
+                }
+                None => (None, false),
+            };
             let current = store
                 .active_build()
                 .unwrap_or_else(|_| builds::Build::no_active());
@@ -724,10 +907,24 @@ fn render_window(
             // Retained hub and checklist callbacks must target the new Overview.
             let campaign_target = Rc::new(RefCell::new(None::<(i64, campaign_view::Changed)>));
             let keep_tree = Rc::new(Cell::new(false));
+            let rendered_id = Rc::new(Cell::new(current.id));
             type ChangeBuild = dyn Fn(builds::Build, bool);
             let dispatch = Rc::new(RefCell::new(None::<std::rc::Weak<ChangeBuild>>));
             let change: Rc<ChangeBuild> = {
                 let dispatch = dispatch.clone();
+                let rendered_id = rendered_id.clone();
+                let equipment_views = RefCell::new(std::collections::BTreeMap::<
+                    i64,
+                    Rc<workspace_view::inline_equipment::ViewState>,
+                >::new());
+                let draft_skill_views = RefCell::new(std::collections::BTreeMap::<
+                    i64,
+                    Rc<workspace_view::SkillViewState>,
+                >::new());
+                let graph_views = RefCell::new(std::collections::BTreeMap::<
+                    i64,
+                    Rc<passive_view::ViewState>,
+                >::new());
                 let campaign_target = campaign_target.clone();
                 let keep_tree = keep_tree.clone();
                 let deferred_tree_refresh = deferred_tree_refresh.clone();
@@ -773,6 +970,22 @@ fn render_window(
                     else {
                         return;
                     };
+                    rendered_id.set(chosen.id);
+                    let equipment_view = equipment_views
+                        .borrow_mut()
+                        .entry(chosen.id)
+                        .or_default()
+                        .clone();
+                    let draft_skill_view = draft_skill_views
+                        .borrow_mut()
+                        .entry(chosen.id)
+                        .or_default()
+                        .clone();
+                    let graph_view = graph_views
+                        .borrow_mut()
+                        .entry(chosen.id)
+                        .or_default()
+                        .clone();
                     if chosen.id < 0 {
                         campaign_target.replace(None);
                         *filter_active.borrow_mut() = serde_json::Value::Null;
@@ -865,6 +1078,7 @@ fn render_window(
                                     persistent.then_some(&chosen),
                                     after_route,
                                     None,
+                                    graph_view.clone(),
                                 ),
                             );
                         }
@@ -896,7 +1110,13 @@ fn render_window(
                         let change = Rc::new(move |w: &builds::drafts::Workspace| {
                             *active.borrow_mut() = workspace_view::target_items(w, &release);
                         });
-                        match workspace_view::Controller::open(&chosen, &p, store.clone(), change) {
+                        match workspace_view::Controller::open_with_view(
+                            &chosen,
+                            &p,
+                            store.clone(),
+                            change,
+                            draft_skill_view.clone(),
+                        ) {
                             Ok(controller) => {
                                 *filter_active.borrow_mut() =
                                     workspace_view::target_items(&controller.snapshot(), &p);
@@ -951,11 +1171,12 @@ fn render_window(
                                 );
                                 replace_page(
                                     &eq,
-                                    &workspace_view::inline_equipment::page(
+                                    &workspace_view::inline_equipment::page_with_state(
                                         chosen.clone(),
                                         controller.clone(),
                                         None,
                                         None,
+                                        equipment_view.clone(),
                                     ),
                                 );
                                 let skills = gtk::Notebook::new();
@@ -985,6 +1206,7 @@ fn render_window(
                                         TreeEvents {
                                             campaign_saved: on_campaign,
                                             route_saved: Rc::new(|_| {}),
+                                            graph_view: graph_view.clone(),
                                         },
                                     ),
                                 );
@@ -1207,11 +1429,12 @@ fn render_window(
                         if let Some((controller, references)) = equipment_refs {
                             replace_page(
                                 &eq,
-                                &workspace_view::inline_equipment::page(
+                                &workspace_view::inline_equipment::page_with_state(
                                     chosen.clone(),
                                     controller,
                                     Some(references),
                                     Some(reference_tools),
+                                    equipment_view.clone(),
                                 ),
                             );
                         } else {
@@ -1274,6 +1497,7 @@ fn render_window(
                                 TreeEvents {
                                     campaign_saved: on_campaign,
                                     route_saved: after_route,
+                                    graph_view: graph_view.clone(),
                                 },
                             ),
                         );
@@ -1312,11 +1536,85 @@ fn render_window(
                 });
             }
 
-            stack.add_titled(
-                &build_home::page(win, p, store.clone(), persistent, &warning, change.clone()),
-                Some("builds"),
-                "Builds",
+            let (library, refresh_library) = build_home::page_with_refresh(
+                win,
+                p,
+                store.clone(),
+                persistent,
+                &warning,
+                change.clone(),
             );
+            stack.add_titled(&library, Some("builds"), "Builds");
+            if watcher.is_some() || reconnect {
+                let (window, root, navigation, context) = (
+                    win.downgrade(),
+                    outer.downgrade(),
+                    stack.downgrade(),
+                    context.downgrade(),
+                );
+                let change = Rc::downgrade(&change);
+                let store = store.clone();
+                let mut pending = std::collections::BTreeSet::new();
+                gtk::glib::timeout_add_local(std::time::Duration::from_millis(150), move || {
+                    let (Some(window), Some(root), Some(stack), Some(change), Some(context)) = (
+                        window.upgrade(),
+                        root.upgrade(),
+                        navigation.upgrade(),
+                        change.upgrade(),
+                        context.upgrade(),
+                    ) else {
+                        return gtk::glib::ControlFlow::Break;
+                    };
+                    if window.child().as_ref() != Some(root.upcast_ref()) {
+                        return gtk::glib::ControlFlow::Break;
+                    }
+                    if reconnect {
+                        match store.watch_build_updates() {
+                            Ok(Some(observer)) => {
+                                watcher = Some(observer);
+                                reconnect = false;
+                                // Recover any commit that occurred while the observer was unavailable.
+                                pending.insert(rendered_id.get());
+                            }
+                            Ok(None) => return gtk::glib::ControlFlow::Break,
+                            Err(_) => {
+                                context.set_tooltip_text(Some("Agent synchronization is waiting for the saved-build database. Retrying automatically."));
+                                return gtk::glib::ControlFlow::Continue;
+                            }
+                        }
+                    }
+                    if let Some(observer) = watcher.as_mut()
+                        && let Ok(ids) = observer.poll()
+                    {
+                        pending.extend(ids);
+                    }
+                    if pending.is_empty() {
+                        return gtk::glib::ControlFlow::Continue;
+                    }
+                    // Read the active build only after a committed transaction.
+                    // A concurrent writer lock defers the update, not the receipt.
+                    let Ok(active) = store.active_build() else {
+                        return gtk::glib::ControlFlow::Continue;
+                    };
+                    if pending.contains(&active.id) || active.id != rendered_id.get() {
+                        let same = active.id == rendered_id.get();
+                        let resume = same.then(|| PageResume::capture(&stack)).flatten();
+                        change(active, false);
+                        if let Some(resume) = resume {
+                            resume.restore(&stack);
+                        }
+                        context.set_text(&format!(
+                            "{}  ·  Agent changes synchronized",
+                            context.text()
+                        ));
+                    }
+                    if stack.visible_child_name().as_deref() == Some("builds") {
+                        refresh_library();
+                    }
+                    pending.clear();
+                    gtk::glib::ControlFlow::Continue
+                });
+            }
             stack.add_titled(&overview_slot, Some("overview"), "Overview");
             stack.add_titled(&equipment_slot, Some("equipment"), "Equipment");
             stack.add_titled(&diff_slot, Some("gear-diff"), "Gear Diff");
@@ -1547,6 +1845,306 @@ mod session_tests {
             }
             std::thread::sleep(std::time::Duration::from_millis(6));
         }
+    }
+    #[test]
+    #[ignore = "requires isolated native GTK Wayland and compiled MCP sibling"]
+    fn native_live_mcp_commits_refresh_open_build_without_navigation() {
+        use serde_json::{Value, json};
+        use std::{
+            io::{BufRead, BufReader, Write},
+            process::{Child, Command, Stdio},
+            time::{Duration, Instant},
+        };
+        struct Agent {
+            child: Child,
+            read: BufReader<std::process::ChildStdout>,
+            write: std::process::ChildStdin,
+            seq: u64,
+        }
+        impl Agent {
+            fn rpc(&mut self, method: &str, params: Value) -> Value {
+                self.seq += 1;
+                writeln!(
+                    self.write,
+                    "{}",
+                    json!({"jsonrpc":"2.0","id":self.seq,"method":method,"params":params})
+                )
+                .unwrap();
+                self.write.flush().unwrap();
+                let mut line = String::new();
+                self.read.read_line(&mut line).unwrap();
+                serde_json::from_str(&line).unwrap()
+            }
+            fn call(&mut self, name: &str, args: Value) -> Value {
+                let v = self.rpc("tools/call", json!({"name":name,"arguments":args}));
+                assert!(
+                    !v["result"]["isError"].as_bool().unwrap_or(false) && v.get("error").is_none(),
+                    "{v}"
+                );
+                v["result"]["structuredContent"].clone()
+            }
+            fn edit(&mut self, id: i64, ops: Value) {
+                let b = self.call("get_build", json!({"build_id":id}));
+                let v = self.call(
+                    "propose_build_edits",
+                    json!({"build_id":id,"expected":b["expect"],"ops":ops}),
+                );
+                assert_eq!(v["proposal"]["status"], "applied", "{v}");
+            }
+        }
+        impl Drop for Agent {
+            fn drop(&mut self) {
+                let _ = self.child.kill();
+                let _ = self.child.wait();
+            }
+        }
+        gtk::init().unwrap();
+        let dir = std::env::temp_dir().join(format!("exile-ui-live-mcp-{}", std::process::id()));
+        std::fs::create_dir(&dir).unwrap();
+        let dbpath = dir.join("builds-v1.sqlite");
+        let release = catalog::default_release();
+        let db = Rc::new(builds::Store::open(&dbpath).unwrap());
+        let active = db
+            .create("Live MCP Magus QA", "Witch", "Infernalist", true)
+            .unwrap();
+        let inactive = db
+            .create("Inactive MCP QA", "Witch", "Lich", false)
+            .unwrap();
+        db.select(active.id).unwrap();
+        let app = gtk::Application::builder()
+            .application_id("io.exileloom.live.sync.qa")
+            .flags(gtk::gio::ApplicationFlags::NON_UNIQUE)
+            .build();
+        app.register(None::<&gtk::gio::Cancellable>).unwrap();
+        window_session(
+            &app,
+            &release,
+            false,
+            Some("skills"),
+            false,
+            Some(db.clone()),
+        );
+        let win = app.active_window().unwrap();
+        let root = win.child().unwrap();
+        let stack = find(&root, |w| {
+            w.downcast_ref::<gtk::Stack>()
+                .is_some_and(|s| s.child_by_name("builds").is_some())
+        })
+        .and_downcast::<gtk::Stack>()
+        .unwrap();
+        let wait = |name: &str| {
+            let deadline = Instant::now() + Duration::from_secs(8);
+            loop {
+                settle();
+                if let Some(w) = mapped_named(&root, name) {
+                    break w;
+                }
+                assert!(Instant::now() < deadline, "missing visible widget {name}");
+            }
+        };
+        let contains = |w: &gtk::Widget, s: &str| {
+            find(w, |w| {
+                w.downcast_ref::<gtk::Label>()
+                    .is_some_and(|l| l.text().contains(s))
+            })
+            .is_some()
+        };
+        let selected = wait("skill-group-2")
+            .downcast::<gtk::ToggleButton>()
+            .unwrap();
+        selected.set_active(true);
+        assert!(!contains(&wait("skill-support-2-3"), "Shock Conduction II"));
+        let binary = std::env::current_exe()
+            .unwrap()
+            .parent()
+            .unwrap()
+            .parent()
+            .unwrap()
+            .join("demon-planner-mcp");
+        let mut child = Command::new(binary)
+            .arg("--release")
+            .arg(&release)
+            .arg("--builds-db")
+            .arg(&dbpath)
+            .arg("--auto-approve")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut agent = Agent {
+            read: BufReader::new(child.stdout.take().unwrap()),
+            write: child.stdin.take().unwrap(),
+            child,
+            seq: 0,
+        };
+        agent.rpc("initialize",json!({"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"native live refresh QA","version":"1"}}));
+        writeln!(
+            agent.write,
+            "{}",
+            json!({"jsonrpc":"2.0","method":"notifications/initialized","params":{}})
+        )
+        .unwrap();
+        agent.write.flush().unwrap();
+        // A commit on an inactive build must not destroy the live editor.
+        agent.edit(inactive.id, json!([{"op":"set_level","level":10}]));
+        let deadline = Instant::now() + Duration::from_millis(650);
+        while Instant::now() < deadline {
+            settle();
+        }
+        assert_eq!(
+            wait("skill-group-2"),
+            selected.clone().upcast::<gtk::Widget>()
+        );
+        let support = builds::gem_picker::candidates(
+            &active.model(calc::planned()),
+            builds::gem_picker::Target {
+                group: 2,
+                socket: Some(3),
+            },
+            "Shock Conduction II",
+        )
+        .into_iter()
+        .find(|r| r.name == "Shock Conduction II")
+        .unwrap();
+        agent.edit(active.id,json!([{"op":"set_support","group":2,"socket":3,"support_id":support.id,"source":"planned"},{"op":"set_item_sockets","slot":"mainHand","source":"planned","weapon_set":1,"sockets":[{"state":"filled","id":"Metadata/Items/SoulCores/RuneEnhanceGreater"}]}]));
+        let start = Instant::now();
+        while !contains(&wait("skill-support-2-3"), "Shock Conduction II") {
+            settle();
+            assert!(
+                start.elapsed() < Duration::from_secs(8),
+                "MCP support not painted"
+            );
+        }
+        assert!(
+            contains(&wait("skill-group-0"), "27,844.20"),
+            "calculated player DPS did not refresh with the socket"
+        );
+        println!("Live skill refresh: {} ms", start.elapsed().as_millis());
+        assert_eq!(stack.visible_child_name().as_deref(), Some("skills"));
+        assert!(
+            wait("skill-group-2")
+                .downcast::<gtk::ToggleButton>()
+                .unwrap()
+                .is_active()
+        );
+        stack.set_visible_child_name("equipment");
+        let slot = wait("overview-slot-head")
+            .downcast::<gtk::ToggleButton>()
+            .unwrap();
+        slot.emit_clicked();
+        assert!(slot.is_active());
+        assert!(mapped_named(&root, "overview-sockets-head").is_none());
+        agent.edit(active.id,json!([{"op":"set_item_sockets","slot":"helmet","source":"planned","weapon_set":1,"sockets":[{"state":"filled","id":"Metadata/Items/SoulCores/RuneEnhanceGreater"}]}]));
+        let start = Instant::now();
+        let sockets = wait("overview-sockets-head");
+        assert!(find(&sockets, |w| w.widget_name() == "item-socket-1").is_some());
+        println!("Live equipment refresh: {} ms", start.elapsed().as_millis());
+        assert_eq!(stack.visible_child_name().as_deref(), Some("equipment"));
+        assert!(
+            wait("overview-slot-head")
+                .downcast::<gtk::ToggleButton>()
+                .unwrap()
+                .is_active()
+        );
+        // A manually approved proposal committed on the UI's own store must
+        // use the same observer, without relying on navigating to Builds.
+        let b = agent.call("get_build", json!({"build_id":active.id}));
+        let spec=builds::proposals::parse_spec("propose_build_edits",&json!({"build_id":active.id,"expected":b["expect"],"ops":[{"op":"set_item_sockets","slot":"gloves","source":"planned","weapon_set":1,"sockets":[{"state":"filled","id":"Metadata/Items/SoulCores/RuneEnhanceGreater"}]}]})).unwrap();
+        let doc = builds::proposals::submit(
+            &db,
+            &dbpath,
+            &release,
+            &spec,
+            "native sync owner approval test",
+        )
+        .unwrap();
+        let proposal = doc["id"].as_str().unwrap();
+        builds::proposals::decide(&builds::proposals::inbox_dir(&dbpath), proposal, true, None)
+            .unwrap();
+        builds::proposals::apply(&db, &dbpath, &release, proposal).unwrap();
+        assert!(
+            find(&wait("overview-sockets-gloves"), |w| w.widget_name()
+                == "item-socket-1")
+            .is_some()
+        );
+        assert_eq!(stack.visible_child_name().as_deref(), Some("equipment"));
+        assert!(
+            wait("overview-slot-head")
+                .downcast::<gtk::ToggleButton>()
+                .unwrap()
+                .is_active()
+        );
+        // Refresh the actual visible passive graph, retaining its camera.
+        stack.set_visible_child_name("tree");
+        let canvas = wait("passive-tree-canvas");
+        let zoom_in = find(&root, |w| {
+            w.is_mapped()
+                && w.downcast_ref::<gtk::Button>()
+                    .is_some_and(|b| b.label().as_deref() == Some("Zoom in"))
+        })
+        .and_downcast::<gtk::Button>()
+        .unwrap();
+        zoom_in.emit_clicked();
+        settle();
+        let zoom = wait("passive-tree-zoom")
+            .downcast::<gtk::Label>()
+            .unwrap()
+            .text();
+        agent.edit(active.id, json!([{"op":"set_budget","points":122}]));
+        let start = Instant::now();
+        while wait("passive-tree-canvas") == canvas {
+            settle();
+            assert!(
+                start.elapsed() < Duration::from_secs(8),
+                "MCP route did not refresh"
+            );
+        }
+        assert_eq!(stack.visible_child_name().as_deref(), Some("tree"));
+        let until = Instant::now() + Duration::from_secs(3);
+        while wait("passive-tree-zoom")
+            .downcast::<gtk::Label>()
+            .unwrap()
+            .text()
+            != zoom
+        {
+            settle();
+            assert!(
+                Instant::now() < until,
+                "passive camera reverted instead of retaining zoom"
+            );
+        }
+        assert_eq!(db.load_route(active.id).unwrap().unwrap().1["budget"], 122);
+        println!("Live route refresh: {} ms", start.elapsed().as_millis());
+        assert_eq!(db.active().unwrap(), active.id);
+        // The same observer and dispatch also update an ordinary editable draft,
+        // including an agent-selected active build, not only Magus snapshots.
+        agent.edit(inactive.id, json!([{"op":"select_build"}]));
+        let until = Instant::now() + Duration::from_secs(8);
+        while !wait("active-build-context")
+            .downcast::<gtk::Label>()
+            .unwrap()
+            .text()
+            .contains("Inactive MCP QA")
+        {
+            settle();
+            assert!(Instant::now() < until);
+        }
+        assert_eq!(db.active().unwrap(), inactive.id);
+        stack.set_visible_child_name("skills");
+        wait("draft-empty-main-0");
+        agent.edit(inactive.id,json!([{"op":"set_gem","group":0,"gem_id":"Metadata/Items/Gem/SkillGemEntangle","level":1,"source":"planned"}]));
+        let start = Instant::now();
+        assert!(contains(&wait("draft-main-gem-0"), "Entangle"));
+        assert_eq!(stack.visible_child_name().as_deref(), Some("skills"));
+        println!(
+            "Live ordinary-draft refresh: {} ms",
+            start.elapsed().as_millis()
+        );
+
+        drop(agent);
+        win.close();
+        drop(db);
+        std::fs::remove_dir_all(&dir).unwrap();
     }
     #[test]
     #[ignore = "requires an isolated native GTK display"]

@@ -148,6 +148,13 @@ fn mode_buttons(view: &gtk::Stack, choices: &[(&str, &str)], active: &str) -> gt
                 view.set_visible_child_name(&k);
             }
         });
+        let weak = b.downgrade();
+        let key = key.to_owned();
+        view.connect_visible_child_name_notify(move |stack| {
+            if let Some(b) = weak.upgrade() {
+                b.set_active(stack.visible_child_name().as_deref() == Some(key.as_str()));
+            }
+        });
         flow.insert(&b, -1);
     }
     flow

@@ -46,6 +46,25 @@ struct View {
     y: f64,
     zoom: f64,
 }
+/// Presentation state survives a replacement of the saved graph model.
+pub(crate) struct ViewState {
+    camera: Rc<Cell<View>>,
+    initialized: Rc<Cell<bool>>,
+    selected: Rc<RefCell<Option<String>>>,
+}
+impl Default for ViewState {
+    fn default() -> Self {
+        Self {
+            camera: Rc::new(Cell::new(View {
+                x: 0.,
+                y: 0.,
+                zoom: 1.,
+            })),
+            initialized: Default::default(),
+            selected: Default::default(),
+        }
+    }
+}
 #[derive(Clone, Copy, Debug)]
 struct Projection {
     x: f64,
@@ -559,7 +578,7 @@ fn project_layout(data: Tree, active: Option<&str>, centers: &mut BTreeMap<u64, 
 }
 #[cfg(test)]
 pub fn page_editable(release: &Path, build: &Value, edit: Option<PassiveEdit>) -> gtk::Box {
-    page_inner(release, build, edit, false, None, None)
+    page_inner(release, build, edit, false, None, None, Default::default())
 }
 
 pub(super) fn overview_preview(
@@ -567,16 +586,26 @@ pub(super) fn overview_preview(
     build: &Value,
     access: Option<HubAccess>,
 ) -> gtk::Box {
-    page_inner(release, build, None, true, access, None)
+    page_inner(release, build, None, true, access, None, Default::default())
 }
 
+#[cfg(test)]
 pub(super) fn with_hub(
     release: &Path,
     build: &Value,
     edit: Option<PassiveEdit>,
     access: Option<HubAccess>,
 ) -> gtk::Box {
-    page_inner(release, build, edit, false, access, None)
+    with_hub_state(release, build, edit, access, Default::default())
+}
+pub(super) fn with_hub_state(
+    release: &Path,
+    build: &Value,
+    edit: Option<PassiveEdit>,
+    access: Option<HubAccess>,
+    view: Rc<ViewState>,
+) -> gtk::Box {
+    page_inner(release, build, edit, false, access, None, view)
 }
 
 pub(super) fn with_scoped_points(
@@ -585,6 +614,7 @@ pub(super) fn with_scoped_points(
     routes: &passives::weapon_sets::WeaponRoutes,
     active: passives::weapon_sets::Set,
     access: Option<HubAccess>,
+    view: Rc<ViewState>,
 ) -> gtk::Box {
     page_inner(
         release,
@@ -593,6 +623,7 @@ pub(super) fn with_scoped_points(
         false,
         access,
         Some(Points::scoped(routes, active)),
+        view,
     )
 }
 
@@ -603,6 +634,7 @@ fn page_inner(
     inline: bool,
     access: Option<HubAccess>,
     scoped_points: Option<Points>,
+    presentation: Rc<ViewState>,
 ) -> gtk::Box {
     let shell = if inline { vertical(8) } else { content() };
     if !inline {
@@ -1176,11 +1208,7 @@ fn page_inner(
         .fold(1., f64::max);
     let map_bounds =
         bounds(&data, |n| n.ascendancy.is_none()).unwrap_or((-extent, -extent, extent, extent));
-    let view = Rc::new(Cell::new(View {
-        x: 0.,
-        y: 0.,
-        zoom: 1.,
-    }));
+    let view = presentation.camera.clone();
     let filter = Rc::new(Cell::new(Filter::Whole));
     let picked = Rc::new(Cell::new(None::<usize>));
     let drag_moved = Rc::new(Cell::new(false));
@@ -1323,58 +1351,62 @@ fn page_inner(
             .then(|| art.images.get("Witch").map(gtk::gdk::Texture::for_pixbuf))
             .flatten();
 
-        let initial = Cell::new(true);
+        let first_paint = Cell::new(true);
+        let initialized = presentation.initialized.clone();
         area.set_draw_func(move |widget, target, w, h| {
-            if w > 0
-                && h > 0
-                && initial.replace(false)
-                && std::env::var_os("PASSIVE_PERF").is_none()
-            {
-                if inline {
-                    let allocated = bounds(&data, |n| ids.borrow().contains(&n.id));
-                    let camera = match (allocated, hub.as_ref()) {
-                        (None, Some(hub)) => hub_camera(hub.width(), w, h, extent),
-                        (Some(b), Some(hub)) => {
-                            let r = hub.width() / 2. * passive_hub::RIM_RATIO;
-                            fit(
-                                (b.0.min(-r), b.1.min(-r), b.2.max(r), b.3.max(r)),
-                                w,
-                                h,
-                                extent,
-                            )
-                        }
-                        (None, None) => fit(map_bounds, w, h, extent),
-                        (Some(b), None) => fit(b, w, h, extent),
-                    };
-                    view.set(camera);
-                } else {
-                    let base = Projection::new(
-                        View {
-                            x: 0.,
-                            y: 0.,
-                            zoom: 1.,
-                        },
-                        w,
-                        h,
-                        extent,
-                    )
-                    .z;
-                    let scale = (f64::from(w) / 5750.)
-                        .min(f64::from(h) / 4250.)
-                        .clamp(0.05, 0.46);
-                    if let Some(hub) = &hub {
-                        view.set(hub_camera(hub.width(), w, h, extent));
-                    } else {
-                        let mut camera = view.get();
-                        if let Some(i) = class_root {
-                            camera.x = data.nodes[i].x;
-                            camera.y = data.nodes[i].y;
-                        }
-                        camera.zoom = scale / base;
+            if w > 0 && h > 0 && first_paint.replace(false) {
+                // The initial fit belongs to the build's presentation, not
+                // each replacement canvas. A live route refresh retains it.
+                if !initialized.replace(true) && std::env::var_os("PASSIVE_PERF").is_none() {
+                    if inline {
+                        let allocated = bounds(&data, |n| ids.borrow().contains(&n.id));
+                        let camera = match (allocated, hub.as_ref()) {
+                            (None, Some(hub)) => hub_camera(hub.width(), w, h, extent),
+                            (Some(b), Some(hub)) => {
+                                let r = hub.width() / 2. * passive_hub::RIM_RATIO;
+                                fit(
+                                    (b.0.min(-r), b.1.min(-r), b.2.max(r), b.3.max(r)),
+                                    w,
+                                    h,
+                                    extent,
+                                )
+                            }
+                            (None, None) => fit(map_bounds, w, h, extent),
+                            (Some(b), None) => fit(b, w, h, extent),
+                        };
                         view.set(camera);
+                    } else {
+                        let base = Projection::new(
+                            View {
+                                x: 0.,
+                                y: 0.,
+                                zoom: 1.,
+                            },
+                            w,
+                            h,
+                            extent,
+                        )
+                        .z;
+                        let scale = (f64::from(w) / 5750.)
+                            .min(f64::from(h) / 4250.)
+                            .clamp(0.05, 0.46);
+                        if let Some(hub) = &hub {
+                            view.set(hub_camera(hub.width(), w, h, extent));
+                        } else {
+                            let mut camera = view.get();
+                            if let Some(i) = class_root {
+                                camera.x = data.nodes[i].x;
+                                camera.y = data.nodes[i].y;
+                            }
+                            camera.zoom = scale / base;
+                            view.set(camera);
+                        }
                     }
-                    // A snapshot must not invalidate allocation of a sibling
-                    // in the same frame. Update the HUD once GTK has painted.
+                }
+                // A snapshot must not invalidate allocation of a sibling
+                // in the same frame. Update the HUD once GTK has painted,
+                // including a restored camera on a newly mounted canvas.
+                if !inline {
                     let zl = zl.clone();
                     let view = view.clone();
                     gtk::glib::idle_add_local_once(move || {
@@ -1797,6 +1829,7 @@ fn page_inner(
         let attr_picker = attrs.downgrade();
         let attr_apply = attr.downgrade();
         let present_variants = variants.presenter();
+        let persistent_selection = presentation.selected.clone();
         Rc::new(move |i, focus| {
             let ids = ids.borrow();
             let n = &data.nodes[i];
@@ -1808,6 +1841,7 @@ fn page_inner(
             }
             let on = ids.contains(&n.id);
             picked.set(Some(i));
+            persistent_selection.replace(Some(n.id.clone()));
             title.set_text(&n.name);
             let texture = art.picture(d, on);
             inspect_texture.replace(texture);
@@ -3088,6 +3122,15 @@ fn page_inner(
             }
         });
     }
+    // Re-resolve by physical node identity; index order is not a view contract.
+    let selected = presentation.selected.borrow().clone();
+    if let Some(i) = selected
+        .as_deref()
+        .and_then(|id| data.nodes.iter().position(|node| node.id == id))
+    {
+        inspect(i, false);
+    }
+
     shell
 }
 
