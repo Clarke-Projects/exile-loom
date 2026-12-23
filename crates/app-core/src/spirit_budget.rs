@@ -84,15 +84,20 @@ fn variant_reservation_note(catalog: &Catalog<'_>, grant: &VariantGrant) -> Opti
     ))
 }
 
+#[derive(Default)]
+pub struct GrantBudget<'a> {
+    pub unknown_direct: bool,
+    pub hound_roster: Option<u64>,
+    pub variants: &'a [VariantGrant],
+}
+
 pub fn draft_budget(
     draft: &Workspace,
     root: &Path,
     items: &[Value],
     passive_hits: &HitModifiers,
     sheet: &Sheet,
-    unknown_passive_grant: bool,
-    hound_roster: Option<u64>,
-    variant_grants: &[VariantGrant],
+    grants: GrantBudget<'_>,
 ) -> Budget {
     let catalog = Catalog::new(root);
     let diagnostics = draft.loadout.validate(&catalog);
@@ -213,7 +218,7 @@ pub fn draft_budget(
             ));
         }
     }
-    if let Some(count) = hound_roster {
+    if let Some(count) = grants.hound_roster {
         // A direct free grant occupies no ordinary gem slot. Never infer a
         // current live roster, or the cost of unverified legacy support links.
         if draft
@@ -230,13 +235,14 @@ pub fn draft_budget(
             counted = true;
         }
     }
-    if unknown_passive_grant {
+    if grants.unknown_direct {
         budget.unresolved.push(
             "An allocated passive grants a skill that is not modeled in this Spirit plan.".into(),
         );
     }
     budget.unresolved.extend(
-        variant_grants
+        grants
+            .variants
             .iter()
             .filter_map(|grant| variant_reservation_note(&catalog, grant)),
     );
@@ -413,9 +419,7 @@ mod tests {
             &gear,
             &HitModifiers::default(),
             &sheet,
-            false,
-            None,
-            &[],
+            GrantBudget::default(),
         )
     }
 

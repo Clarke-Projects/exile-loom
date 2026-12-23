@@ -283,9 +283,11 @@ pub fn evaluate_workspace(
         items.wearer_rows(),
         &passives,
         &result,
-        unknown_grant,
-        hound_roster,
-        &variant_grants,
+        crate::spirit_budget::GrantBudget {
+            unknown_direct: unknown_grant,
+            hound_roster,
+            variants: &variant_grants,
+        },
     );
     Ok((result, budget))
 }
