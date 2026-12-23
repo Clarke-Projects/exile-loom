@@ -244,10 +244,9 @@ pub fn evaluate_workspace(
                     matches!(&entry.source, calc::life_recoup::Source::Passive {
                         node, name, text,
                     } if node == &owner.id && name == &owner.name && text == &stat)
-                }) {
-                    if let calc::life_recoup::Source::Passive { name, .. } = &mut entry.source {
-                        *name = source.name.clone();
-                    }
+                }) && let calc::life_recoup::Source::Passive { name, .. } = &mut entry.source
+                {
+                    *name = source.name.clone();
                 }
             }
             let passive_source = format!("{} #{}: {stat}", owner.name, owner.id);
