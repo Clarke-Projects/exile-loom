@@ -1332,6 +1332,30 @@ pub fn pool_candidates(
     .collect::<rusqlite::Result<_>>()?)
 }
 
+/// Ordinary item-pool entries with exact affix names, typed stat rows and required level.
+pub fn pool_filter_affixes(release: &Path, base_id: &str) -> Result<Vec<(Entry, u16)>> {
+    let c = read_only(&release.join("item-pools.sqlite"))?;
+    for (schema, module) in [("p", Module::Prefixes), ("s", Module::Suffixes)] {
+        c.execute(
+            &format!("ATTACH DATABASE ? AS {schema}"),
+            [ro_uri(&release.join(module.file()))?],
+        )?;
+    }
+    let mut q=c.prepare("SELECT DISTINCT m.mod_id,coalesce(p.entries.name,s.entries.name),m.generation,coalesce(p.entries.detail_json,s.entries.detail_json),m.required_level FROM base_pool b JOIN pool_mods m USING(pool_id) LEFT JOIN p.entries ON p.entries.id=m.mod_id AND m.generation='prefix' LEFT JOIN s.entries ON s.entries.id=m.mod_id AND m.generation='suffix' WHERE b.base_id=?1 AND coalesce(p.entries.detail_json,s.entries.detail_json) IS NOT NULL ORDER BY m.mod_id")?;
+    Ok(q.query_map([base_id], |r| {
+        Ok((
+            Entry {
+                id: r.get(0)?,
+                name: r.get(1)?,
+                category: r.get(2)?,
+                detail: r.get(3)?,
+            },
+            r.get(4)?,
+        ))
+    })?
+    .collect::<rusqlite::Result<_>>()?)
+}
+
 pub mod candidate;
 pub mod layouts;
 pub mod semantic;

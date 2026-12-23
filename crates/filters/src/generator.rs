@@ -11,8 +11,8 @@
 //!   `My build/Demon Magus - Campaign and Early Maps.filter`): `Class == "A" "B"`,
 //!   `PlayAlertSound <1-16> <vol>`, `DisableDropSound True`,
 //!   `MinimapIcon <0|1|2> <Color> <Shape>`, `PlayEffect <Color>`.
-//!   `HasExplicitMod` appears in real exports but is NOT modeled by the engine,
-//!   so the generator never emits it (see `CoverageReport::notes`).
+//!   `HasExplicitMod >=N` uses the identified-only conservative name-count
+//!   contract; it never claims exact rolls (see `CoverageReport::notes`).
 //! - Early campaign drops stay useful: junk-hide thresholds are only emitted for
 //!   the selected endgame progression; other progressions downgrade them to Show
 //!   and say so in the coverage report.
@@ -356,6 +356,7 @@ pub struct VisualTheme {
     pub unique: TierStyle,
     pub highlight: TierStyle,
     pub build_target: TierStyle,
+    pub identified_target: TierStyle,
 }
 
 impl Default for VisualTheme {
@@ -413,6 +414,22 @@ impl Default for VisualTheme {
                 minimap: "0 Purple Star".into(),
                 effect: "Purple".into(),
             },
+            identified_target: TierStyle {
+                text: Rgb {
+                    r: 255,
+                    g: 255,
+                    b: 255,
+                },
+                border: Rgb {
+                    r: 255,
+                    g: 215,
+                    b: 0,
+                },
+                background: Rgb { r: 68, g: 31, b: 0 },
+                font_size: 45,
+                minimap: "0 Yellow Star".into(),
+                effect: "Yellow".into(),
+            },
             highlight: TierStyle {
                 text: Rgb {
                     r: 220,
@@ -446,6 +463,7 @@ pub struct AudioTheme {
     pub highlight_alert: u8,
     pub unique_alert: u8,
     pub build_target_alert: u8,
+    pub identified_target_alert: u8,
     pub volume: u16,
     pub silence_junk: bool,
 }
@@ -457,12 +475,19 @@ impl Default for AudioTheme {
             highlight_alert: 2,
             unique_alert: 3,
             build_target_alert: 4,
+            identified_target_alert: 6,
             volume: 300,
             silence_junk: true,
         }
     }
 }
 
+/// An identified-only name-count candidate from verified planned modifiers.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub struct IdentifiedTarget {
+    pub base: String,
+    pub names: Vec<String>,
+}
 /// Protection settings on top of the structural protections. Exact base names
 /// follow the build overlay's validation rules (non-empty, ≤256 bytes, no
 /// quotes or control characters) and must exist in the supplied catalog view.
@@ -474,6 +499,7 @@ pub struct ProtectionConfig {
     /// unidentified item has the planned affixes or exact unique identity.
     pub planned_base_types: Vec<String>,
     pub planned_unique_base_types: Vec<String>,
+    pub identified_targets: Vec<IdentifiedTarget>,
 }
 
 /// The single typed generator configuration.
@@ -656,6 +682,7 @@ fn validate_audio(audio: &AudioTheme) -> Result<(), GeneratorError> {
         audio.highlight_alert,
         audio.unique_alert,
         audio.build_target_alert,
+        audio.identified_target_alert,
     ] {
         if !(AlertSound::MIN_ID..=AlertSound::MAX_ID).contains(&id) {
             return Err(GeneratorError::AlertOutOfRange(id));
@@ -694,6 +721,25 @@ pub fn validate(config: &GeneratorConfig) -> Result<(), GeneratorError> {
     {
         validate_base_name(name)?;
     }
+    for target in &config.protection.identified_targets {
+        validate_base_name(&target.base)?;
+        if target.names.is_empty()
+            || target.names.len() > 6
+            || target
+                .names
+                .iter()
+                .collect::<std::collections::BTreeSet<_>>()
+                .len()
+                != target.names.len()
+        {
+            return Err(GeneratorError::InvalidStyle(
+                "Invalid or duplicated identified affix name count".into(),
+            ));
+        }
+        for name in &target.names {
+            validate_base_name(name)?;
+        }
+    }
     // Same typed vocabulary as the manual rule editor, no arbitrary raw
     // style directives, newline injection, invalid tokens or font sizes.
     for style in [
@@ -701,6 +747,7 @@ pub fn validate(config: &GeneratorConfig) -> Result<(), GeneratorError> {
         &config.theme.unique,
         &config.theme.highlight,
         &config.theme.build_target,
+        &config.theme.identified_target,
     ] {
         for (directive, value) in [
             ("SetFontSize", style.font_size.to_string()),
@@ -783,6 +830,11 @@ pub fn emit(config: &GeneratorConfig, view: &CatalogView) -> Result<String, Gene
         }
     }
 
+    for target in &config.protection.identified_targets {
+        if !view.base_types.contains(&target.base) {
+            return Err(GeneratorError::UnknownBaseType(target.base.clone()));
+        }
+    }
     for class in view.category_classes.values().flatten() {
         validate_base_name(class)?;
     }
@@ -810,6 +862,33 @@ pub fn emit(config: &GeneratorConfig, view: &CatalogView) -> Result<String, Gene
     // Planned base candidates use their own style/sound before the generic
     // unique and gear rules. They only Show and match exact bases.
     // Unknown affixes and unidentified unique identities are not inferred.
+    // Identified candidates precede broad base rules, never Hide.
+    let mut identified = config.protection.identified_targets.clone();
+    identified.sort();
+    identified.dedup();
+    for target in identified {
+        let mut lines = vec![
+            format!("    BaseType == \"{}\"", target.base),
+            "    Identified True".into(),
+            "    Rarity Magic Rare".into(),
+            format!(
+                "    HasExplicitMod >={} {}",
+                target.names.len(),
+                quoted(&target.names)
+            ),
+        ];
+        lines.extend(style_lines(&config.theme.identified_target));
+        lines.push(sound_line(
+            config.audio.identified_target_alert,
+            config.audio.volume,
+        ));
+        out.push_str(&format!(
+            "# Identified planned affix-name candidate: {} ({} names; rolls not checked)\n",
+            target.base,
+            target.names.len()
+        ));
+        out.push_str(&block("Show", &lines));
+    }
     for (names, rarity, caption) in [
         (
             &config.protection.planned_base_types,
@@ -1046,8 +1125,7 @@ pub fn coverage(config: &GeneratorConfig, view: &CatalogView) -> CoverageReport 
         );
     }
     notes.push(
-        "HasExplicitMod appears in real PoE2 filter exports but is not modeled by the engine; \
-         the generator never emits it."
+        "HasExplicitMod is emitted only for verified identified named-mod count candidates; rolls and unverified modifiers are not inferred."
             .into(),
     );
     notes.push(

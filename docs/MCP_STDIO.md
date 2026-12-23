@@ -170,7 +170,11 @@ is explicit, not a live build binding, and the owner reviews the exact names.
 The supported condition fields and typed font, text/background/border color,
 beam, minimap icons, numbered `PlayAlertSound` (1–16, volume 0–300), and
 `DisableDropSound True` use the native filter editor. Custom/positional sounds and
-unknown conditions are preserved, not interpreted; conflicting edits are refused. Exact BaseType checks use the
+unknown conditions are preserved, not interpreted; conflicting edits are refused.
+`HasExplicitMod >=N "name" ...` is a typed condition for named-mod counts.
+`simulate_filter.item.explicit_mod_names` is a complete, explicitly supplied list
+(up to 16 names) only with `identified:true`; unknown or partial matching remains
+indeterminate. No hidden rolls are inferred. Exact BaseType checks use the
 same pinned catalog as GTK. Local lint is conservative, not game validation;
 syntax errors refuse submissions.
 
@@ -187,13 +191,15 @@ native conservative order matcher; missing facts can yield indeterminate.
 With saved calculations enabled, `preview_generated_filter` generates a complete
 read-only draft using the native GTK wizard's typed generator and verified catalog.
 Supply `profile` with `name`, optional `strictness` and `progression` (choose the
-exact tool-schema labels), category policy/level/protection overrides, the four
-style tiers (`protected`, `unique`, `highlight`, `build_target`) and audio
+exact tool-schema labels), category policy/level/protection overrides, the five
+style tiers (`protected`, `unique`, `highlight`, `build_target`, `identified_target`) and audio
 settings (alert sound 1–16, volume 0–300). Optional `planned_build` requires
 `build_id`, `weapon_set` (`I`, `II` or `Both`), and the exact `expected` pin from
 `get_build_state` metadata; stale pins refuse generation. The result contains
-paste-ready `text`, coverage, and explicit source/set scope. An unidentified
-unique-base candidate is not an exact unique or affix match. Unmapped classes
+paste-ready `text`, coverage, and explicit source/set scope. Identified affix-name candidates use only reviewed snapshot or checked ordinary
+craft modifier IDs validated against the base pool. They are separate Show-only
+rules, before the base highlights. Held modifiers are reported; roll values are
+not matched. An unidentified unique-base candidate is not an exact unique or affix match. Unmapped classes
 remain visible. Generation does not grant, stage, write or install a filter,
 and the game reload is not claimed. Review and submit the returned text using
 the existing grant/pin/proposal workflow above.

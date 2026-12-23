@@ -152,10 +152,12 @@ struct Controls {
     unique: StyleControls,
     highlight: StyleControls,
     target: StyleControls,
+    identified_target: StyleControls,
     protected_alert: gtk::SpinButton,
     unique_alert: gtk::SpinButton,
     highlight_alert: gtk::SpinButton,
     target_alert: gtk::SpinButton,
+    identified_target_alert: gtk::SpinButton,
     volume: gtk::SpinButton,
     silence: gtk::CheckButton,
     categories: Vec<CategoryControls>,
@@ -190,7 +192,7 @@ impl Controls {
         let scope_grid = grid();
         grid_field(&scope_grid, 0, "Planned weapon set", &build_scope);
         page.append(&scope_grid);
-        page.append(&label("Unidentified items cannot be assumed to have exact planned affixes or unique identities. Candidate rules use verified base names and rarity; all unmatched items remain visible."));
+        page.append(&label("Unidentified items are base candidates only. Identified candidates also check verified planned affix names when available; neither rule identifies exact rolls or a specific unidentified unique. Unmatched items remain visible."));
         let category_grid = grid();
         for (i, text) in [
             "Category",
@@ -243,6 +245,11 @@ impl Controls {
             "Planned equipment base candidates",
             &defaults.theme.build_target,
         );
+        let identified_target = StyleControls::new(
+            page,
+            "Identified planned affix-name candidates",
+            &defaults.theme.identified_target,
+        );
         let sounds = grid();
         let protected_alert = spin(
             f64::from(AlertSound::MIN_ID),
@@ -265,6 +272,12 @@ impl Controls {
             f64::from(defaults.audio.build_target_alert),
         );
         target_alert.set_widget_name("wizard-target-alert");
+        let identified_target_alert = spin(
+            f64::from(AlertSound::MIN_ID),
+            f64::from(AlertSound::MAX_ID),
+            f64::from(defaults.audio.identified_target_alert),
+        );
+        identified_target_alert.set_widget_name("wizard-identified-target-alert");
         let volume = spin(
             0.,
             f64::from(AlertSound::MAX_VOLUME),
@@ -280,10 +293,16 @@ impl Controls {
             &highlight_alert,
         );
         grid_field(&sounds, 3, "Planned equipment sound (1–16)", &target_alert);
-        grid_field(&sounds, 4, "Alert volume (0–300)", &volume);
+        grid_field(
+            &sounds,
+            4,
+            "Identified affix candidate alert",
+            &identified_target_alert,
+        );
+        grid_field(&sounds, 5, "Alert volume (0–300)", &volume);
         let silence = gtk::CheckButton::with_label("Silence hidden junk drops");
         silence.set_active(defaults.audio.silence_junk);
-        sounds.attach(&silence, 0, 5, 2, 1);
+        sounds.attach(&silence, 0, 6, 2, 1);
         let audio = gtk::Expander::new(Some("Loot sound settings"));
         audio.set_child(Some(&sounds));
         page.append(&audio);
@@ -297,10 +316,12 @@ impl Controls {
             unique,
             highlight,
             target,
+            identified_target,
             protected_alert,
             unique_alert,
             highlight_alert,
             target_alert,
+            identified_target_alert,
             volume,
             silence,
             categories,
@@ -325,12 +346,14 @@ impl Controls {
             unique: self.unique.value()?,
             highlight: self.highlight.value()?,
             build_target: self.target.value()?,
+            identified_target: self.identified_target.value()?,
         };
         config.audio = AudioTheme {
             protected_alert: self.protected_alert.value_as_int() as u8,
             unique_alert: self.unique_alert.value_as_int() as u8,
             highlight_alert: self.highlight_alert.value_as_int() as u8,
             build_target_alert: self.target_alert.value_as_int() as u8,
+            identified_target_alert: self.identified_target_alert.value_as_int() as u8,
             volume: self.volume.value_as_int() as u16,
             silence_junk: self.silence.is_active(),
         };
@@ -439,7 +462,7 @@ pub(super) fn mount(
             let model=controls.include_build.is_active().then(||active.borrow().clone());
             let scope=if model.is_some(){match controls.scope(){Ok(s)=>Some(s),Err(e)=>{status.set_text(&e);return;}}}else{None};
             let target=match (model.as_ref(),scope){
-                (Some(model),Some(scope))=> match model["_filter_planned_sets"].as_array().ok_or_else(||"No exact planned equipment sets available".to_owned()).and_then(|sets|app_core::filter_generator::planned_scope_model(sets,scope).map_err(|e|e.to_string())){Ok(t)=>Some(t),Err(e)=>{status.set_text(&e);return;}},
+                (Some(model),Some(scope))=> match model["_filter_planned_sets"].as_array().ok_or_else(||"No exact planned equipment sets available".to_owned()).and_then(|sets|app_core::filter_generator::planned_scope_model_with_proof(sets,scope,model["_filter_reviewed_snapshot"]==true,model["_filter_checked_crafts"]==true).map_err(|e|e.to_string())){Ok(t)=>Some(t),Err(e)=>{status.set_text(&e);return;}},
                 _=>None,
             };
             let before=source();

@@ -329,7 +329,7 @@ pub fn filter_target_items(w: &Workspace, release: &Path, build_id: i64) -> Valu
     let sets = [1, 2].map(|set| {
         builds::reference_equipment::planned(&json!({"items": w.items_for_set(release,set)}))
     });
-    json!({"items":w.items(release),"_filter_planned_sets":sets,"_filter_build_id":build_id})
+    json!({"items":w.items(release),"_filter_planned_sets":sets,"_filter_build_id":build_id,"_filter_checked_crafts":true})
 }
 
 fn styled(s: &str, css: &str) -> gtk::Label {

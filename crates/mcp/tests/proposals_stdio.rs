@@ -499,6 +499,105 @@ fn native_generated_filter_preview_uses_exact_planned_set_and_is_read_only() {
 }
 
 #[test]
+#[ignore = "requires actual pinned catalog and live MCP exchange"]
+fn identified_builtin_filter_preview_distinguishes_names_from_unidentified_base() {
+    let db = Wire::temp_db("identified-affix-filter");
+    let store = builds::Store::open(&db).unwrap();
+    let mut wire = Wire::launch(&[
+        "--builds-db",
+        db.to_str().unwrap(),
+        "--with-saved-calculations",
+    ]);
+    wire.session("identified-filter");
+    let meta = wire.call(
+        2,
+        "get_build_state",
+        json!({"build_id":0,"source":"planned","weapon_set":"I","section":"metadata"}),
+    );
+    let pin = meta["result"]["structuredContent"]["expected"].clone();
+    assert!(pin.is_object(), "{meta}");
+    let response=wire.call(3,"preview_generated_filter",json!({"profile":{"name":"Identified QA","audio":{"identified_target_alert":16}},"planned_build":{"build_id":0,"weapon_set":"Both","expected":pin}}));
+    let result = &response["result"]["structuredContent"];
+    assert_eq!(result["status"], "preview", "{response}");
+    let text = result["text"].as_str().unwrap();
+    let doc = filters::Document::parse(text);
+    let wanted = doc
+        .blocks()
+        .iter()
+        .find(|b| {
+            b.directives
+                .iter()
+                .any(|d| d.name == "BaseType" && d.args.iter().any(|a| a.text == "Bone Wand"))
+                && b.directives.iter().any(|d| d.name == "HasExplicitMod")
+        })
+        .unwrap();
+    let names = wanted
+        .directives
+        .iter()
+        .find(|d| d.name == "HasExplicitMod")
+        .unwrap()
+        .args
+        .iter()
+        .filter(|a| a.quoted)
+        .map(|a| a.text.clone())
+        .collect::<Vec<_>>();
+    assert!(!names.is_empty());
+    assert!(
+        wanted
+            .directives
+            .iter()
+            .any(|d| d.name == "PlayAlertSound" && d.args[0].text == "16")
+    );
+    let base = doc
+        .blocks()
+        .iter()
+        .find(|b| {
+            b.directives
+                .iter()
+                .any(|d| d.name == "BaseType" && d.args.iter().any(|a| a.text == "Bone Wand"))
+                && !b.directives.iter().any(|d| d.name == "HasExplicitMod")
+        })
+        .unwrap();
+    assert!(wanted.line < base.line);
+    builds::managed_filter::grant_copy(&store, text).unwrap();
+    let h = builds::managed_filter::HANDLE;
+    let read = wire.call(4, "get_filter", json!({"target":h}));
+    let expected = read["result"]["structuredContent"]["expected"].clone();
+    for (number, identified, mods, line) in [
+        (5, true, Some(names.clone()), wanted.line),
+        (6, true, Some(names[..names.len() - 1].to_vec()), base.line),
+        (7, false, None, base.line),
+    ] {
+        let mut item = json!({"name":"Bone Wand","rarity":"Rare","identified":identified});
+        if let Some(mods) = mods {
+            item["explicit_mod_names"] = json!(mods);
+        }
+        let r = wire.call(
+            number,
+            "simulate_filter",
+            json!({"target":h,"expected":expected,"item":item}),
+        );
+        assert_eq!(
+            r["result"]["structuredContent"]["decision"]["rule_line"], line,
+            "{r}"
+        );
+    }
+    let missing=wire.call(8,"simulate_filter",json!({"target":h,"expected":expected,"item":{"name":"Bone Wand","rarity":"Rare","identified":true}}));
+    assert_eq!(
+        missing["result"]["structuredContent"]["decision"]["status"],
+        "indeterminate"
+    );
+    assert_eq!(
+        builds::managed_filter::editor_copy(&store)
+            .unwrap()
+            .as_deref(),
+        Some(text)
+    );
+    drop(wire);
+    std::fs::remove_dir_all(db.parent().unwrap()).unwrap();
+}
+
+#[test]
 fn typed_sound_rule_proposal_is_lossless_and_requires_review() {
     let db = Wire::temp_db("sound-filter");
     let store = builds::Store::open(&db).unwrap();
