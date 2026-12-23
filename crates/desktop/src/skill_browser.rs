@@ -735,6 +735,7 @@ fn report_panel(out: &gtk::Box, reports: &[SkillReport], g: &Value) {
 struct InspectorContext<'a> {
     model: &'a Rc<Value>,
     reports: &'a [SkillReport],
+    ranks: &'a std::collections::BTreeMap<String, calc::skill_system::SkillRank>,
     requirements: Option<&'a calc::requirements::Report>,
     recorded: &'a Value,
 }
@@ -745,17 +746,122 @@ pub(super) fn grid_with_inspector(
     crate::overview_layout::Layout::columns(left, inspector, 785, 64)
 }
 
+/// Shared display only: the rank comes from the same verified group
+/// evaluator as the damage/resource pipeline, never from textual modifiers.
+#[derive(Clone, Debug)]
+pub(super) struct GemLevelBadge {
+    base: u64,
+    effective: u64,
+    sources: Vec<String>,
+}
+impl GemLevelBadge {
+    pub(super) fn from_rank(
+        base: u64,
+        rank: &calc::skill_system::SkillRank,
+        actor_report: Option<&SkillReport>,
+    ) -> Option<Self> {
+        let effective = actor_report.map_or(rank.effective, |r| r.effective_level);
+        if effective <= base {
+            return None;
+        }
+        let mut sources = rank.sources.clone();
+        if effective != rank.effective {
+            // Never attribute a different actor rank to unverified sources.
+            sources.clear();
+            sources.push("Effective rank comes from the actor-specific calculation.".into());
+            if let Some(report) = actor_report {
+                for line in &report.sources {
+                    if !sources.contains(line)
+                        && (line.to_ascii_lowercase().contains("skill level")
+                            || line.to_ascii_lowercase().contains("gem level")
+                            || line.contains("to Level of"))
+                    {
+                        sources.push(line.clone());
+                    }
+                }
+            }
+        }
+        Some(Self {
+            base,
+            effective,
+            sources,
+        })
+    }
+    fn text(&self) -> String {
+        format!(
+            "Effective Lv {} (+{})",
+            self.effective,
+            self.effective - self.base
+        )
+    }
+    fn tooltip(&self) -> String {
+        let title = format!(
+            "Base level {} → effective level {} (+{})",
+            self.base,
+            self.effective,
+            self.effective - self.base
+        );
+        if self.sources.is_empty() {
+            title
+        } else {
+            format!("{title}\n{}", self.sources.join("\n"))
+        }
+    }
+    fn label(&self) -> gtk::Label {
+        let label = style(&self.text(), "skill-browser-result");
+        label.set_widget_name("skill-effective-level");
+        label.set_tooltip_text(Some(&self.tooltip()));
+        label
+    }
+    pub(super) fn inspector(&self, out: &gtk::Box) {
+        out.append(&self.label());
+        sources(out, &self.sources, "Gem level sources");
+    }
+}
+fn planned_badge(
+    group: &Value,
+    ranks: &std::collections::BTreeMap<String, calc::skill_system::SkillRank>,
+    reports: &[SkillReport],
+) -> Option<GemLevelBadge> {
+    let base = group["lv"].as_u64()?;
+    let rank = ranks.get(group["id"].as_str()?)?;
+    let exact = for_group(reports, group)
+        .into_iter()
+        .filter(|r| {
+            matches!(
+                r.actor,
+                Actor::Player | Actor::Minion | Actor::CatalogEffect
+            )
+        })
+        .collect::<Vec<_>>();
+    // Never pick a child or an arbitrary different-rank action.
+    let actor_report = exact.first().copied().filter(|r| {
+        exact
+            .iter()
+            .all(|other| other.effective_level == r.effective_level)
+    });
+    if !exact.is_empty() && actor_report.is_none() {
+        return None;
+    }
+    GemLevelBadge::from_rank(base, rank, actor_report)
+}
+
 pub(super) fn gem_header(
     art: &impl IsA<gtk::Widget>,
     name: &str,
     facts: &str,
     damage: Option<&str>,
+    rank: Option<&GemLevelBadge>,
 ) -> gtk::Box {
     let body = gtk::Box::new(gtk::Orientation::Horizontal, 6);
     body.append(art);
     let meta = vertical(2);
     meta.append(&style(name, "skill-browser-gem-name"));
     meta.append(&minor(facts));
+    if let Some(rank) = rank {
+        meta.append(&rank.label());
+        body.set_tooltip_text(Some(&rank.tooltip()));
+    }
     if let Some(headline) = damage {
         meta.append(&style(headline, "skill-browser-result"));
     }
@@ -773,6 +879,7 @@ fn chosen_inspector(
     let InspectorContext {
         model,
         reports,
+        ranks,
         requirements: req,
         recorded,
     } = context;
@@ -810,6 +917,12 @@ fn chosen_inspector(
         info.push_str(&format!(" · ×{n}"));
     }
     words.append(&minor(&info));
+    let rank = (source.kind == Source::Planned)
+        .then(|| planned_badge(group, ranks, reports))
+        .flatten();
+    if let Some(rank) = &rank {
+        words.append(&rank.label());
+    }
     if let Some(c) = req
         .and_then(|r| {
             r.gems
@@ -822,6 +935,9 @@ fn chosen_inspector(
     }
     row.append(&words);
     panel.append(&row);
+    if let Some(rank) = rank {
+        sources(&panel, &rank.sources, "Gem level sources");
+    }
     if source.kind == Source::Planned
         && let Some(id) = group["id"].as_str()
     {
@@ -1729,6 +1845,10 @@ pub(super) fn page(
         &crate::build_view::overview_release(),
         MinionOptions::default(),
     ));
+    let ranks = Rc::new(app_core::skills::snapshot_group_ranks(
+        data,
+        &crate::build_view::overview_release(),
+    ));
     let req = Rc::new(req);
     let controls = crate::skill_layout::Rows::wrap(true);
     if let Some(nav) = nav {
@@ -1874,6 +1994,7 @@ pub(super) fn page(
         }
     });
     let update_inspector: Rc<dyn Fn()> = {
+        let ranks = ranks.clone();
         let (selection, state, chosen_slot) =
             (selection.downgrade(), state.clone(), chosen_slot.clone());
         let (views, model, reports, fixture, req) = (
@@ -1898,6 +2019,7 @@ pub(super) fn page(
                     InspectorContext {
                         model: &model,
                         reports: &reports,
+                        ranks: &ranks,
                         requirements: req.as_ref().as_ref(),
                         recorded: &fixture,
                     },
@@ -1909,6 +2031,7 @@ pub(super) fn page(
         })
     };
     let reload: Rc<dyn Fn(usize)> = {
+        let ranks = ranks.clone();
         let (list, order, summary, source_note, cap_controls, plan, game, references) = (
             list.downgrade(),
             order.downgrade(),
@@ -2035,7 +2158,10 @@ pub(super) fn page(
                         .then(|| recorded_badge(&recorded, g, v))
                         .flatten()
                 });
-                let body = gem_header(&pict(g, 29), name, &facts, damage.as_deref());
+                let rank = (v.kind == Source::Planned)
+                    .then(|| planned_badge(g, &ranks, &reports))
+                    .flatten();
+                let body = gem_header(&pict(g, 29), name, &facts, damage.as_deref(), rank.as_ref());
                 if g["userEditedCapture"] == true {
                     let marker = minor("User-edited in-game record");
                     marker.set_widget_name(&format!("capture-edited-group-{i}"));
@@ -2367,6 +2493,7 @@ mod socket_geometry_tests {
             "Fragmentation Rounds",
             "Base level 20",
             Some(conditional),
+            None,
         );
         let value_label = conditional_header
             .last_child()
@@ -2530,6 +2657,75 @@ mod shared_calculation_tests {
         assert!(result().contains("75.00–183.33"));
         cold.set_text("");
         assert!(result().contains("Enter effective resistance"));
+    }
+
+    #[test]
+    #[ignore = "requires a local GTK display"]
+    fn native_snapshot_effective_levels_are_planned_only() {
+        gtk::init().unwrap();
+        let mut planned = calc::planned();
+        planned["workspace_id"] = json!(0);
+        let ranks = app_core::skills::snapshot_group_ranks(&planned, &catalog::default_release());
+        let view = page(&planned, None, None, None);
+        fn find(w: &gtk::Widget, name: &str) -> Option<gtk::Widget> {
+            if w.widget_name() == name {
+                return Some(w.clone());
+            }
+            let mut child = w.first_child();
+            while let Some(node) = child {
+                if let Some(found) = find(&node, name) {
+                    return Some(found);
+                }
+                child = node.next_sibling();
+            }
+            None
+        }
+        let brute = "Metadata/Items/Gems/SkillGemSkeletalBrute";
+        for id in [
+            "Metadata/Items/Gem/SkillGemEntangle",
+            brute,
+            "Metadata/Items/Gems/SkillGemVulnerability",
+        ] {
+            let index = array(&planned["gems"])
+                .iter()
+                .position(|g| g["id"] == id)
+                .unwrap();
+            let card = find(view.upcast_ref(), &format!("skill-group-{index}")).unwrap();
+            let label = find(&card, "skill-effective-level")
+                .unwrap()
+                .downcast::<gtk::Label>()
+                .unwrap();
+            let rank = &ranks[id];
+            assert_eq!(
+                label.text(),
+                format!("Effective Lv {} (+{})", rank.effective, rank.effective - 20)
+            );
+            if id == brute {
+                assert!(label.tooltip_text().unwrap().contains("Minion Mastery"));
+            }
+        }
+        find(view.upcast_ref(), "skill-source-captured")
+            .unwrap()
+            .downcast::<gtk::Button>()
+            .unwrap()
+            .emit_clicked();
+        let card = find(view.upcast_ref(), "skill-group-0").unwrap();
+        assert!(
+            find(&card, "skill-effective-level").is_none(),
+            "Captured display must not inherit planned gear levels"
+        );
+        find(view.upcast_ref(), "skill-source-planned")
+            .unwrap()
+            .downcast::<gtk::Button>()
+            .unwrap()
+            .emit_clicked();
+        assert!(
+            find(
+                &find(view.upcast_ref(), "skill-group-0").unwrap(),
+                "skill-effective-level"
+            )
+            .is_some()
+        );
     }
 
     #[test]

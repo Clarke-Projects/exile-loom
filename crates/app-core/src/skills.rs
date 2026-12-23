@@ -440,6 +440,114 @@ pub fn planned_snapshot_skill_equipment(data: &Value) -> Result<Vec<Value>, &'st
     calc::checked_snapshot_equipment(data).map(snapshot_skill_equipment)
 }
 
+/// Exact saved support links. Shared by snapshot calculation and rank display;
+/// captured/unknown links never turn into verified bonuses.
+fn snapshot_support_ids(
+    group: &Value,
+    id: &str,
+    catalog: &builds::drafts::Catalog<'_>,
+) -> Option<Vec<String>> {
+    let ids = array(&group["links"])
+        .iter()
+        .filter(|link| !link.is_null())
+        .map(|link| link["id"].as_str().map(str::to_owned))
+        .collect::<Option<Vec<_>>>()?;
+    let slot = loadout::Draft::from_json(
+        &serde_json::json!({"schema": 1, "gear": {}, "skills": [{"gem": id, "supports": ids}]}),
+        catalog,
+    )
+    .ok()?;
+    slot.validate(catalog).ok()?.is_empty().then_some(ids)
+}
+
+fn snapshot_passive_modifiers(data: &Value) -> calc::skill_modifiers::HitModifiers {
+    let nodes = array(&data["tree"])
+        .iter()
+        .filter_map(|row| {
+            Some((
+                row["id"].as_str()?.to_owned(),
+                row["name"].as_str()?.to_owned(),
+                array(&row["stats"])
+                    .iter()
+                    .filter_map(Value::as_str)
+                    .map(str::to_owned)
+                    .collect::<Vec<_>>(),
+            ))
+        })
+        .collect::<Vec<_>>();
+    calc::skill_modifiers::HitModifiers::from_allocated(
+        nodes
+            .iter()
+            .map(|(id, name, lines)| (id.as_str(), name.as_str(), lines.as_slice())),
+    )
+}
+
+/// Rank projection for each verified ordinary planned gem, even when it has
+/// no damage part (e.g. a curse). Uses the same checked gear, links and rank
+/// engine as skill calculations; never calculates a captured or granted
+/// skill's level by copying a related ordinary gem.
+pub fn snapshot_group_ranks(
+    data: &Value,
+    root: &std::path::Path,
+) -> std::collections::BTreeMap<String, calc::skill_system::SkillRank> {
+    let Ok(items) = planned_snapshot_skill_equipment(data) else {
+        return Default::default();
+    };
+    let equipment = calc::skill_system::GearContext::from_recorded(&items);
+    let catalog = builds::drafts::Catalog::new(root);
+    let passives = snapshot_passive_modifiers(data);
+    let groups = array(&data["gems"]);
+    groups
+        .iter()
+        .filter_map(|group| {
+            let id = group["id"].as_str()?;
+            if groups.iter().filter(|g| g["id"] == id).count() != 1
+                || matches!(
+                    group["origin"].as_str(),
+                    Some("item_granted" | "ascendancy")
+                )
+            {
+                return None;
+            }
+            let base = group["lv"].as_u64().filter(|v| (1..=20).contains(v))?;
+            let detail = catalog.skill_detail(id)?;
+            if detail["state"] != "released"
+                || detail["tier"].as_u64().is_none_or(|t| t == 0)
+                || u64::from(catalog.planned_gem_minimum(id)?) > base
+            {
+                return None;
+            }
+            let ids = snapshot_support_ids(group, id, &catalog)?;
+            let exact = ids
+                .iter()
+                .map(|id| {
+                    (
+                        id,
+                        catalog.gem_label(id, true).unwrap_or_else(|| id.clone()),
+                        catalog.support_detail(id),
+                    )
+                })
+                .collect::<Vec<_>>();
+            let links = exact
+                .iter()
+                .map(|(id, name, detail)| calc::skill_resources::Support {
+                    id,
+                    name,
+                    detail: detail.as_ref(),
+                })
+                .collect::<Vec<_>>();
+            let rank = calc::skill_system::rank(&calc::skill_system::Input {
+                detail: &detail,
+                base,
+                equipment,
+                links: Some(&links),
+                passives: &passives,
+            });
+            Some((id.into(), rank))
+        })
+        .collect()
+}
+
 /// Player groups consume the same level/link/gear/passive calculator as
 /// the draft editor. Non-player actors retain separate reports.
 fn catalog_groups(
@@ -473,25 +581,7 @@ pub(crate) fn catalog_groups_projected(
     use calc::catalog_skill::IntrinsicDamage;
     use calc::damage::DpsKind;
     let catalog = builds::drafts::Catalog::new(root);
-    let nodes = array(&data["tree"])
-        .iter()
-        .filter_map(|row| {
-            Some((
-                row["id"].as_str()?.to_owned(),
-                row["name"].as_str()?.to_owned(),
-                array(&row["stats"])
-                    .iter()
-                    .filter_map(Value::as_str)
-                    .map(str::to_owned)
-                    .collect::<Vec<_>>(),
-            ))
-        })
-        .collect::<Vec<_>>();
-    let passives = calc::skill_modifiers::HitModifiers::from_allocated(
-        nodes
-            .iter()
-            .map(|(id, name, lines)| (id.as_str(), name.as_str(), lines.as_slice())),
-    );
+    let passives = snapshot_passive_modifiers(data);
     let groups = array(&data["gems"]);
     for group in groups {
         let Some(id) = group["id"].as_str() else {
@@ -515,19 +605,9 @@ pub(crate) fn catalog_groups_projected(
         let Some(detail) = catalog.skill_detail(id) else {
             continue;
         };
-        let ids = array(&group["links"])
-            .iter()
-            .filter(|link| !link.is_null())
-            .map(|link| link["id"].as_str().map(str::to_owned))
-            .collect::<Option<Vec<_>>>();
-        let verified_links = ids.as_ref().and_then(|ids| {
-            let slot = loadout::Draft::from_json(
-                &serde_json::json!({"schema": 1, "gear": {}, "skills": [{"gem": id, "supports": ids}]}),
-                &catalog,
-            ).ok()?;
-            slot.validate(&catalog).ok()?.is_empty().then_some(ids)
-        });
+        let verified_links = snapshot_support_ids(group, id, &catalog);
         let exact = verified_links
+            .as_ref()
             .into_iter()
             .flatten()
             .map(|id| {
@@ -2553,4 +2633,40 @@ mod tagged_socket_rank_tests {
         }
         assert_eq!(player(&after, STORM), player(&before, STORM));
     }
+}
+
+#[cfg(test)]
+#[test]
+fn planned_header_ranks_use_the_shared_verified_snapshot_projection() {
+    let root = catalog::default_release();
+    let data = calc::planned();
+    let ranks = snapshot_group_ranks(&data, &root);
+    let reports = evaluate_snapshot_groups(&data, &root, Default::default());
+    for id in [
+        "Metadata/Items/Gem/SkillGemEntangle",
+        "Metadata/Items/Gems/SkillGemSkeletalBrute",
+    ] {
+        let rank = &ranks[id];
+        assert_eq!(
+            rank.effective,
+            reports
+                .iter()
+                .find(|r| r.group_id == id && r.actor != calc::damage::Actor::DemonMagus)
+                .unwrap()
+                .effective_level
+        );
+        assert!(rank.effective > 20 && !rank.sources.is_empty());
+    }
+    let curse = "Metadata/Items/Gems/SkillGemVulnerability";
+    assert!(ranks[curse].effective > 20);
+    assert!(!ranks.contains_key("Metadata/Items/Gem/SkillGemHeartOfIce"));
+    let mut invalid = data.clone();
+    let gem = invalid["gems"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .find(|g| g["id"] == curse)
+        .unwrap();
+    gem["links"] = serde_json::json!([{"id":"unverified"}]);
+    assert!(!snapshot_group_ranks(&invalid, &root).contains_key(curse));
 }

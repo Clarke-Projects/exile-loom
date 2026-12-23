@@ -289,6 +289,7 @@ fn summary(
         }
         let mut remnant_rank = None;
         let mut damage = None;
+        let mut level_badge = None;
         if is_bind {
             panel.append(&spectre_panel(
                 ctrl,
@@ -357,6 +358,16 @@ fn summary(
             if shown_level.is_none() {
                 projected.resources.isolated_ward_addition = None;
             }
+            if shown_level.is_some() && links_verified && detail["state"] == "released" && !is_bind
+            {
+                level_badge = ui::GemLevelBadge::from_rank(
+                    u64::from(level),
+                    &projected.rank,
+                    (!prefers_catalog)
+                        .then(|| result.damage.as_ref().ok())
+                        .flatten(),
+                );
+            }
             if shown_level.is_some() {
                 ui::curse_evidence(&panel, &skill, projected.rank.effective);
                 remnant_rank = links_verified.then_some(projected.rank.effective);
@@ -410,6 +421,13 @@ fn summary(
                 }));
                 match spectral(calc::minions::MinionOptions::default()) {
                     Ok(report) => {
+                        if shown_level.is_some() && links_verified {
+                            level_badge = ui::GemLevelBadge::from_rank(
+                                u64::from(level),
+                                &projected.rank,
+                                Some(&report),
+                            );
+                        }
                         damage = ui::damage_headline(&report);
                         ui::minion_condition_preview(&card, move |out, options| {
                             if let Ok(report) = spectral(options) {
@@ -583,11 +601,15 @@ fn summary(
             (Some(level), _, None) => format!("Base Lv {level} · invalid"),
             _ => "Level not recorded".into(),
         };
+        if let Some(rank) = &level_badge {
+            rank.inspector(&words);
+        }
         main.set_child(Some(&ui::gem_header(
             &badge(Some(group.gem()), &name, 29),
             &name,
             &facts,
             damage.as_deref(),
+            level_badge.as_ref(),
         )));
         selection.add_named(&panel, Some(&i.to_string()));
         on_select(&main, &selection, &selected, &main, &target);
@@ -2204,6 +2226,153 @@ fn picker(host: &gtk::Window, ctrl: Controller, socket: Socket) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    #[ignore = "requires a local GTK display"]
+    fn native_effective_gem_levels_follow_gear_supports_and_weapon_sets() {
+        use crafting::workbench::{self as bench, Item, Pool, Rarity, RecordedAffix};
+        gtk::init().unwrap();
+        let db = Rc::new(Store::memory().unwrap());
+        let release = catalog::default_release();
+        let build = db
+            .create("Level header QA", "Witch", "Infernalist", false)
+            .unwrap();
+        let ctrl = Controller::open(&build, &release, db.clone(), Rc::new(|_| {})).unwrap();
+        let make = |base: &str, mod_id: &str, roll: i64| {
+            let item = Item::ordinary(
+                base,
+                82,
+                Rarity::Magic,
+                vec![RecordedAffix {
+                    id: mod_id.into(),
+                    rolls: vec![roll],
+                }],
+            );
+            bench::portable::encode(&item, &Pool::load(&release, base).unwrap()).unwrap()
+        };
+        let brute = "Metadata/Items/Gems/SkillGemSkeletalBrute";
+        let cage = "Metadata/Items/Gem/SkillGemBoneCage";
+        let curse = "Metadata/Items/Gems/SkillGemVulnerability";
+        ctrl.edit(|w, c| {
+            w.level = Some(100);
+            w.equip_craft(
+                Slot::MainHand,
+                &make(
+                    "Metadata/Items/Weapons/OneHandWeapons/Wands/FourWand2",
+                    "mod:GlobalPhysicalSpellGemsLevelWeaponPrefix4",
+                    4,
+                ),
+                c,
+            )?;
+            w.equip_craft(
+                Slot::OffHand,
+                &make(
+                    "Metadata/Items/Weapons/OneHandWeapons/Sceptres/FourSceptre8",
+                    "mod:GlobalMinionSpellSkillGemLevelWeaponPrefix4",
+                    4,
+                ),
+                c,
+            )?;
+            w.equip_craft(
+                Slot::Helmet,
+                &make(
+                    "Metadata/Items/Armours/Helmets/FourHelmetInt8Endgame",
+                    "mod:GlobalMinionSpellSkillGemLevel2",
+                    2,
+                ),
+                c,
+            )?;
+            w.equip_craft(
+                Slot::Amulet,
+                &make(
+                    "Metadata/Items/Amulets/FourAmulet6",
+                    "mod:GlobalMinionSpellSkillGemLevel3",
+                    3,
+                ),
+                c,
+            )?;
+            for (i, id) in [brute, cage, curse].into_iter().enumerate() {
+                w.place_skill(i, id, c)?;
+                w.set_planned_gem_level(i, Some(20), c)?;
+            }
+            w.loadout =
+                w.loadout
+                    .add_support(0, "Metadata/Items/Gems/SupportGemMinionMastery", c)?;
+            w.loadout =
+                w.loadout
+                    .add_support(1, "Metadata/Items/Gems/SupportGemPhysicalMastery", c)?;
+            Ok(())
+        })
+        .unwrap();
+        let board = gem_board(ctrl.clone());
+        let alternate_board = gem_board(ctrl.clone());
+        let window = gtk::Window::builder()
+            .default_width(1230)
+            .default_height(870)
+            .build();
+        crate::build_view::install_theme(&window);
+        let views = gtk::Stack::new();
+        views.add_named(&board, Some("Overview"));
+        views.add_named(&alternate_board, Some("Skill Gems"));
+        window.set_child(Some(&views));
+        window.present();
+        let drain = || {
+            while gtk::glib::MainContext::default().iteration(false) {}
+        };
+        let check = |w: &gtk::Widget, group, name: &str, source: &str| {
+            let card = find(w, &format!("draft-main-gem-{group}")).unwrap();
+            let label = find(&card, "skill-effective-level")
+                .unwrap()
+                .downcast::<gtk::Label>()
+                .unwrap();
+            assert_eq!(label.text(), name);
+            assert!(label.tooltip_text().unwrap().contains(source));
+        };
+        for (page, w) in [("Overview", &board), ("Skill Gems", &alternate_board)] {
+            views.set_visible_child_name(page);
+            drain();
+            check(w.upcast_ref(), 0, "Effective Lv 30 (+10)", "Minion Mastery");
+            check(
+                w.upcast_ref(),
+                1,
+                "Effective Lv 25 (+5)",
+                "Physical Mastery",
+            );
+            check(w.upcast_ref(), 2, "Effective Lv 24 (+4)", "Bone Wand");
+            let card = find(w.upcast_ref(), "draft-main-gem-0").unwrap();
+            let label = find(&card, "skill-effective-level")
+                .unwrap()
+                .downcast::<gtk::Label>()
+                .unwrap();
+            let tooltip = label.tooltip_text().unwrap();
+            for source in ["Clasped Sceptre", "Ancestral Tiara", "Lunar Amulet"] {
+                assert!(tooltip.contains(source), "{tooltip}");
+            }
+        }
+        let original = db.export_backup(build.id).unwrap();
+        assert_eq!(db.export_backup(build.id).unwrap(), original);
+        ctrl.edit(|w, _| {
+            w.weapon_view = 2;
+            Ok(())
+        })
+        .unwrap();
+        drain();
+        for (page, w) in [("Overview", &board), ("Skill Gems", &alternate_board)] {
+            views.set_visible_child_name(page);
+            drain();
+            check(w.upcast_ref(), 0, "Effective Lv 26 (+6)", "Minion Mastery");
+            check(
+                w.upcast_ref(),
+                1,
+                "Effective Lv 21 (+1)",
+                "Physical Mastery",
+            );
+            let card = find(w.upcast_ref(), "draft-main-gem-2").unwrap();
+            assert!(find(&card, "skill-effective-level").is_none());
+        }
+        window.close();
+        drain();
+    }
 
     #[test]
     #[ignore = "requires a local GTK display"]
