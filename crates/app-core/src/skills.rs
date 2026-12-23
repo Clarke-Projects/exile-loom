@@ -1710,14 +1710,60 @@ mod shared_calculation_tests {
             assert!((baseline.damage_per_second - dps).abs() < 1e-8);
             assert!((baseline.modeled_seconds - secs).abs() < 1e-8);
             assert!((baseline.damage_per_application - dps * secs).abs() < 1e-8);
-            let draft = check(&gear)
+            snapshot["gems"] = json!([{"id":id,"name":name,"lv":20,"links":[]}]);
+            let (draft, reports) = if effect == "SoulrendPlayer" {
+                // Soulrend is exclusively granted by Rending Staff. The old
+                // fixture evaluated it against the unrelated planned wand/sceptre.
+                // Keep the rejection test and prove the same exact action on its
+                // real owner, with recorded rank rather than ordinary gem boosts.
+                assert!(
+                    evaluate_snapshot_groups(&snapshot, &root, Default::default())
+                        .iter()
+                        .all(|r| r.group_id != id)
+                );
+                let base = "Metadata/Items/Weapons/TwoHandWeapons/Staves/FourStaff7";
+                assert_eq!(
+                    catalog::skill_grant_bases(&root, id).unwrap(),
+                    [base.to_owned()]
+                );
+                let staff = [data.gear_record(loadout::Slot::MainHand, base).unwrap()];
+                let selected = calc::skill_system::GearContext::from_recorded(&staff);
+                let direct = calc::skill_system::evaluate_group(
+                    id,
+                    calc::skill_system::Input {
+                        detail: &detail,
+                        base: 20,
+                        equipment: selected.with_recorded_item_rank(),
+                        links: Some(&[]),
+                        passives: &Default::default(),
+                    },
+                )
                 .catalog
                 .parts
                 .into_iter()
                 .find_map(|p| p.timed_dot)
                 .unwrap();
-            snapshot["gems"] = json!([{"id":id,"name":name,"lv":20,"links":[]}]);
-            let reports = evaluate_snapshot_groups(&snapshot, &root, Default::default());
+                (
+                    direct,
+                    catalog_groups_projected(
+                        &snapshot,
+                        vec![],
+                        &root,
+                        Default::default(),
+                        selected,
+                    ),
+                )
+            } else {
+                (
+                    check(&gear)
+                        .catalog
+                        .parts
+                        .into_iter()
+                        .find_map(|p| p.timed_dot)
+                        .unwrap(),
+                    evaluate_snapshot_groups(&snapshot, &root, Default::default()),
+                )
+            };
             let saved = reports
                 .iter()
                 .filter(|r| r.group_id == id)
