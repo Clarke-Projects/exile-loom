@@ -3,8 +3,8 @@
 import argparse
 import hashlib
 import json
-from pathlib import Path
 import tarfile
+from pathlib import Path
 
 from export_minion_basic_hits import OUT, PINS, ROWS, block, names, scalar
 
