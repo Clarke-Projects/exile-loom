@@ -157,6 +157,13 @@ pub(super) fn special(out: &mut Effects, name: &str, line: &str, source: &str) -
         true
     };
     match l.as_str() {
+        "inflicts necrotic poison on targets within the cloud as though hitting them"
+        | "inflicts necrotic poison on targets within the cloud as though dealing chaos damage equal to 10% of corpse's maximum life"
+        | "spreads strongest poison on target to enemies in the cloud as necrotic poison" => {
+            // Exact source evidence; no cloud damage, rate, or conversion from
+            // the ordinary explosion/projectile hit is assumed.
+            return add(NecroticPoison, SkillEffect, None, None, None, vec![]);
+        }
         "supported skills impale on hit" | "impales on hit" => {
             return add(Impale, Hit, None, Some(100.), None, vec![]);
         }

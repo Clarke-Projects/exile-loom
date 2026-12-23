@@ -1250,6 +1250,58 @@ fn native_release_one_target_debuffs_apply_to_exact_saved_hit() {
 
 #[test]
 #[ignore = "requires pinned release data"]
+fn native_necrotic_poison_pool_shared_over_stdio() {
+    let release = catalog::default_release();
+    let db = Wire::temp_db("necrotic-pool");
+    let store = builds::Store::open(&db).unwrap();
+    let build = store
+        .create("Necrotic fixture", "Witch", "Infernalist", false)
+        .unwrap();
+    let c = builds::drafts::Catalog::new(&release);
+    let mut w = builds::drafts::Workspace::default();
+    w.place_skill(0, "Metadata/Items/Gem/SkillGemEntangle", &c)
+        .unwrap();
+    w.set_planned_gem_level(0, Some(20), &c).unwrap();
+    store.save_workspace(build.id, 0, &w, &release).unwrap();
+    let before = store.export_backup(build.id).unwrap();
+    let mut wire = Wire::launch(&[
+        "--builds-db",
+        db.to_str().unwrap(),
+        "--with-saved-calculations",
+    ]);
+    wire.session("native-necrotic-pool");
+    for set in ["I", "II"] {
+        let meta = wire.call(
+            2,
+            "get_build_state",
+            json!({"build_id":build.id,"source":"planned","weapon_set":set,"section":"metadata"}),
+        );
+        let expected = meta["result"]["structuredContent"]["expected"].clone();
+        let mut args = json!({"build_id":build.id,"source":"planned","weapon_set":set,"section":"conditions","expected":expected,"condition_target":{"regular_poison_capacity":1,"festering_wounds":20,"active_poisons":[{"kind":"regular","source_dps":100,"remaining_seconds":4},{"kind":"necrotic","source_dps":20,"remaining_seconds":3},{"kind":"gas","source_dps":15,"remaining_seconds":1}]}});
+        let r = wire.call(3, "calculate_saved_build", args.clone());
+        let pool = &r["result"]["structuredContent"]["output"]["groups"]["rows"][0]["hits"][0]["condition_scenario"]
+            ["active_poison_pool"];
+        assert_eq!(pool["combined_source_dps"], 135., "{r}");
+        assert!((pool["combined_current_effect_dps"].as_f64().unwrap() - 189.).abs() < 1e-10);
+        assert_eq!(pool["regular_count"], 1);
+        assert_eq!(pool["necrotic_count"], 1);
+        assert_eq!(pool["gas_count"], 1);
+        assert_eq!(pool["necrotic_can_spread"], false);
+        args["condition_target"]["active_poisons"][1]["kind"] = json!("gas");
+        let bad = wire.call(4, "calculate_saved_build", args);
+        assert!(
+            bad["result"]["isError"] == true || bad["error"].is_object(),
+            "{bad}"
+        );
+    }
+    assert_eq!(store.export_backup(build.id).unwrap(), before);
+    drop(wire);
+    drop(store);
+    std::fs::remove_dir_all(db.parent().unwrap()).unwrap();
+}
+
+#[test]
+#[ignore = "requires pinned release data"]
 fn native_victim_conditions_are_per_application_over_stdio() {
     let release = catalog::default_release();
     let db = Wire::temp_db("victim-conditions");

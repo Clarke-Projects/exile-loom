@@ -10,6 +10,7 @@ pub mod corrupted_blood;
 pub mod eligibility;
 pub mod impale;
 pub mod lifecycle;
+pub mod poison_pool;
 pub mod scenario;
 pub mod target;
 
@@ -23,6 +24,7 @@ pub enum Condition {
     Shock,
     Electrocute,
     Poison,
+    NecroticPoison,
     Bleeding,
     Ignite,
     Daze,
@@ -57,6 +59,7 @@ impl Condition {
             Self::Shock => "Shock",
             Self::Electrocute => "Electrocution",
             Self::Poison => "Poison",
+            Self::NecroticPoison => "Necrotic Poison",
             Self::Bleeding => "Bleeding",
             Self::Ignite => "Ignite",
             Self::Daze => "Daze",

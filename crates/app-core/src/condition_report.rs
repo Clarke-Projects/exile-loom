@@ -1061,6 +1061,40 @@ mod tests {
     use super::*;
     use calc::conditions::{Condition, Metric};
     #[test]
+    fn exact_catalog_cloud_necrotic_is_not_an_ordinary_hit_application() {
+        let root = catalog::default_release();
+        let c = builds::drafts::Catalog::new(&root);
+        for id in [
+            "Metadata/Items/Gem/SkillGemGasArrow",
+            "Metadata/Items/Gem/SkillGemGasGrenade",
+            "Metadata/Items/Gems/SkillGemCorpseCloud",
+            "Metadata/Items/Gems/SkillGemPestilentVolley",
+        ] {
+            let d = c.skill_detail(id).unwrap();
+            let a = skill_actions(&d, 20, &Effects::default(), true);
+            assert!(
+                a.iter().any(|a| a
+                    .effects
+                    .applications
+                    .iter()
+                    .any(|e| e.condition == Condition::NecroticPoison
+                        && e.event == conditions::application::Event::SkillEffect
+                        && e.chance_percent.is_none())),
+                "{id}"
+            );
+            assert!(
+                a.iter().all(|a| a
+                    .effects
+                    .applications
+                    .iter()
+                    .all(|e| e.condition != Condition::Poison
+                        || e.event != conditions::application::Event::Hit)),
+                "{id}"
+            );
+        }
+    }
+
+    #[test]
     fn exact_offering_wand_corrupted_blood_source_is_not_socketable_or_parent_linked() {
         let root = catalog::default_release();
         let c = builds::drafts::Catalog::new(&root);

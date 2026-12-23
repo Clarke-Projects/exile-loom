@@ -316,6 +316,15 @@ fn preview_text(
                 range(&blood["deposited"]), range(&blood["requested"]), range(&blood["resulting_pool"])));
         }
     }
+    let pool = &v["active_poison_pool"];
+    if pool.is_object() {
+        lines.push(format!("Active Poison pool (explicit target, not skill DPS) · regular {} · Necrotic {} · gas {} · combined source {}/s",
+          pool["regular_count"],pool["necrotic_count"],pool["gas_count"],pool["combined_source_dps"]));
+        if let Some(dps) = pool["combined_current_effect_dps"].as_f64() {
+            lines.push(format!("Current combined effect with explicit Festering Wounds: {dps:.2}/s before other target mitigation; no uptime inferred."));
+        }
+        lines.push("Necrotic Poison is outside regular capacity, cannot Spread, and only one gas-cloud application may affect the target.".into());
+    }
     let removal = &v["corrupted_blood_independent_removal"];
     if removal.is_object() {
         lines.push(format!("Independent Corrupted Blood event · removed {} · remaining {} · additional Life lost {} (not a skill DPS event)",
@@ -566,6 +575,43 @@ pub fn panel(result: Result<Report, Box<dyn std::error::Error>>) -> gtk::Box {
     let blood_expander = gtk::Expander::new(Some("Corrupted Blood target state"));
     blood_expander.set_child(Some(&blood_details));
     details.append(&blood_expander);
+    let poison_entry = gtk::Entry::new();
+    poison_entry.set_widget_name("condition-active-poisons");
+    poison_entry.set_placeholder_text(Some("regular:100:4, necrotic:20:3, gas:15:1"));
+    poison_entry.set_max_length(4096);
+    let pool_details = crate::vertical(3);
+    pool_details.append(&crate::label("Actual active Poison applications before target effects: kind:DPS:remaining seconds. Blank unknown, [] known none."));
+    pool_details.append(&poison_entry);
+    let cap_row = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+    cap_row.append(&crate::label("Known regular Poison capacity (−1 unknown)"));
+    let poison_cap = gtk::SpinButton::with_range(-1., 10000., 1.);
+    poison_cap.set_widget_name("condition-regular-poison-capacity");
+    poison_cap.set_value(-1.);
+    let values = target_values.clone();
+    poison_cap.connect_value_changed(move |spin| {
+        values.borrow_mut().regular_poison_capacity = u32::try_from(spin.value_as_int()).ok()
+    });
+    cap_row.append(&poison_cap);
+    pool_details.append(&cap_row);
+    target_controls.push(poison_cap);
+    let pool_expander = gtk::Expander::new(Some("Active Poison target state"));
+    pool_expander.set_child(Some(&pool_details));
+    details.append(&pool_expander);
+    let poison_error = Rc::new(RefCell::new(None::<&'static str>));
+    let err = poison_error.clone();
+    let values = target_values.clone();
+    poison_entry.connect_changed(
+        move |entry| match calc::conditions::poison_pool::Pool::parse_user(&entry.text()) {
+            Ok(p) => {
+                values.borrow_mut().active_poisons = p;
+                *err.borrow_mut() = None;
+            }
+            Err(e) => {
+                values.borrow_mut().active_poisons = None;
+                *err.borrow_mut() = Some(e);
+            }
+        },
+    );
     let impale_entry = gtk::Entry::new();
     impale_entry.set_widget_name("condition-prior-impales");
     impale_entry.set_placeholder_text(Some("physical:1000, spectral:800"));
@@ -851,9 +897,12 @@ pub fn panel(result: Result<Report, Box<dyn std::error::Error>>) -> gtk::Box {
                             let values = target_values.clone();
                             let source_choices = pin_sources.clone();
                             let impale_error = impale_error.clone();
+                            let poison_error = poison_error.clone();
                             move |t| {
                                 if let Some(l) = weak.upgrade() {
-                                    if let Some(err) = *impale_error.borrow() {
+                                    if let Some(err) =
+                                        (*impale_error.borrow()).or(*poison_error.borrow())
+                                    {
                                         l.set_text(err);
                                         return;
                                     }
@@ -902,6 +951,13 @@ pub fn panel(result: Result<Report, Box<dyn std::error::Error>>) -> gtk::Box {
                         });
                         let callback = update.clone();
                         let weak = threshold.downgrade();
+                        let poison_callback = update.clone();
+                        let poison_weak = threshold.downgrade();
+                        poison_entry.connect_changed(move |_| {
+                            if let Some(t) = poison_weak.upgrade() {
+                                poison_callback(t.value());
+                            }
+                        });
                         impale_entry.connect_changed(move |_| {
                             if let Some(t) = weak.upgrade() {
                                 callback(t.value());
@@ -1105,6 +1161,76 @@ mod tests {
         consume.set_selected(0);
         rarity.set_selected(0);
         pin.set_active(false);
+        assert_eq!(result(), before);
+    }
+
+    #[test]
+    #[ignore = "requires isolated Wayland/GTK display"]
+    fn native_necrotic_pool_controls_restore_baseline() {
+        gtk::init().unwrap();
+        let release = catalog::default_release();
+        let c = builds::drafts::Catalog::new(&release);
+        let mut w = builds::drafts::Workspace::default();
+        w.place_skill(0, "Metadata/Items/Gem/SkillGemEntangle", &c)
+            .unwrap();
+        w.set_planned_gem_level(0, Some(20), &c).unwrap();
+        let report =
+            app_core::condition_report::workspace(&w, &release, "Witch", "Infernalist", None)
+                .unwrap();
+        let b = panel(Ok(report));
+        fn descend(w: &gtk::Widget, rows: &mut Vec<gtk::Widget>) {
+            if rows.contains(w) {
+                return;
+            }
+            rows.push(w.clone());
+            let mut child = w.first_child();
+            while let Some(c) = child {
+                child = c.next_sibling();
+                descend(&c, rows);
+            }
+            if let Some(exp) = w.downcast_ref::<gtk::Expander>()
+                && let Some(c) = exp.child()
+            {
+                descend(&c, rows);
+            }
+        }
+        let mut rows = vec![];
+        descend(b.upcast_ref(), &mut rows);
+        let entry = rows
+            .iter()
+            .find(|w| w.widget_name() == "condition-active-poisons")
+            .unwrap()
+            .downcast_ref::<gtk::Entry>()
+            .unwrap();
+        let cap = rows
+            .iter()
+            .find(|w| w.widget_name() == "condition-regular-poison-capacity")
+            .unwrap()
+            .downcast_ref::<gtk::SpinButton>()
+            .unwrap();
+        let result = || {
+            rows.iter()
+                .filter(|w| w.widget_name() == "condition-target-result")
+                .filter_map(|w| w.downcast_ref::<gtk::Label>())
+                .map(|l| l.text().to_string())
+                .collect::<Vec<_>>()
+        };
+        let before = result();
+        cap.set_value(1.);
+        entry.set_text("regular:100:4,necrotic:20:3,gas:15:1");
+        assert!(
+            result().iter().any(|r| r.contains("combined source 135")),
+            "{:?}",
+            result()
+        );
+        entry.set_text("gas:10:2,gas:15:1");
+        assert!(
+            result().iter().any(|r| r.contains("Only one gas-cloud")),
+            "{:?}",
+            result()
+        );
+        entry.set_text("");
+        cap.set_value(-1.);
         assert_eq!(result(), before);
     }
 

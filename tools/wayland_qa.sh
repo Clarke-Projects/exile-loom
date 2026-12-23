@@ -99,6 +99,8 @@ env GDK_DISABLE=vulkan cargo test --locked --offline -p desktop native_corrupted
 grep -q "1 passed" "$1/corrupted-blood.log" || exit 26
 env GDK_DISABLE=vulkan cargo test --locked --offline -p desktop native_victim_condition_controls_restore_baseline -- --ignored > "$1/victim-conditions.log" 2>&1 || exit 27
 grep -q "1 passed" "$1/victim-conditions.log" || exit 27
+env GDK_DISABLE=vulkan cargo test --locked --offline -p desktop native_necrotic_pool_controls_restore_baseline -- --ignored > "$1/necrotic-pool.log" 2>&1 || exit 28
+grep -q "1 passed" "$1/necrotic-pool.log" || exit 28
 grep -q "1 passed" "$1/condition-lifecycle.log" || exit 25
 env GDK_DISABLE=vulkan cargo test --locked --offline -p desktop native_action_timing_evidence_never_claims_hit_frequency -- --ignored > "$1/action-timing.log" 2>&1 || exit 14
 grep -q "1 passed" "$1/action-timing.log" || exit 14
