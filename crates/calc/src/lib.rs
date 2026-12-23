@@ -5,6 +5,7 @@ pub mod catalog_skill;
 mod character_level;
 mod character_stats;
 pub mod curse_preview;
+pub mod curse_triggers;
 pub mod damage;
 pub mod default_weapon;
 pub mod defences;
