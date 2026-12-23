@@ -52,6 +52,39 @@ fn explicit<T>(m: &gtk::DropDown, t: T) -> Edit<T> {
         _ => Edit::Keep,
     }
 }
+fn numbered_edit(
+    mode: &gtk::DropDown,
+    id: &gtk::SpinButton,
+    volume: &gtk::SpinButton,
+) -> Edit<AlertSetting> {
+    match mode.selected() {
+        3 => Edit::Apply(AlertSetting::Disabled),
+        _ => explicit(
+            mode,
+            AlertSetting::Numbered(AlertSound {
+                id: id.value_as_int() as u8,
+                volume: volume.value_as_int() as u16,
+            }),
+        ),
+    }
+}
+fn custom_edit(
+    mode: &gtk::DropDown,
+    names: &gtk::Entry,
+    volume: &gtk::SpinButton,
+) -> Edit<CustomSound> {
+    match mode.selected() {
+        3 => Edit::Apply(CustomSound::Disabled),
+        _ => explicit(
+            mode,
+            CustomSound::Files {
+                names: names.text().to_string(),
+                volume: volume.value_as_int() as u16,
+            },
+        ),
+    }
+}
+
 fn spin(l: f64, h: f64, value: f64) -> gtk::SpinButton {
     let x = gtk::SpinButton::with_range(l, h, 1.);
     x.set_value(value);
@@ -397,7 +430,13 @@ pub fn panel(
     let audio_status = note("Select a rule to inspect its sound directives.");
     audio_status.set_widget_name("filter-sound-current");
     visual.append(&audio_status);
-    let alert_mode = choices(&modes, "Alert sound edit action");
+    let alert_modes = [
+        "Keep existing",
+        "Replace",
+        "Remove from rule",
+        "Explicitly disable",
+    ];
+    let alert_mode = choices(&alert_modes, "Alert sound edit action");
     alert_mode.set_widget_name("filter-alert-mode");
     let alert_id = spin(
         f64::from(AlertSound::MIN_ID),
@@ -407,6 +446,40 @@ pub fn panel(
     alert_id.set_widget_name("filter-alert-id");
     let alert_volume = spin(0., f64::from(AlertSound::MAX_VOLUME), 300.);
     alert_volume.set_widget_name("filter-alert-volume");
+    let positional_mode = choices(&alert_modes, "Positional alert action");
+    positional_mode.set_widget_name("filter-positional-alert-mode");
+    let positional_id = spin(
+        f64::from(AlertSound::MIN_ID),
+        f64::from(AlertSound::MAX_ID),
+        1.,
+    );
+    positional_id.set_widget_name("filter-positional-alert-id");
+    let positional_volume = spin(0., f64::from(AlertSound::MAX_VOLUME), 50.);
+    positional_volume.set_widget_name("filter-positional-alert-volume");
+    let custom_mode = choices(&alert_modes, "Required custom alert action");
+    custom_mode.set_widget_name("filter-custom-alert-mode");
+    let custom_name = gtk::Entry::builder()
+        .placeholder_text("Sound filename(s), separated by ;")
+        .max_length(512)
+        .build();
+    custom_name.set_widget_name("filter-custom-alert-name");
+    let custom_volume = spin(0., f64::from(AlertSound::MAX_VOLUME), 100.);
+    custom_volume.set_widget_name("filter-custom-alert-volume");
+    let optional_mode = choices(&modes, "Optional custom alert action");
+    optional_mode.set_widget_name("filter-optional-alert-mode");
+    let optional_name = gtk::Entry::builder()
+        .placeholder_text("Optional sound filename(s)")
+        .max_length(512)
+        .build();
+    optional_name.set_widget_name("filter-optional-alert-name");
+    let optional_volume = spin(0., f64::from(AlertSound::MAX_VOLUME), 100.);
+    optional_volume.set_widget_name("filter-optional-alert-volume");
+    let enable_drop = choices(&modes, "Re-enable ordinary drop sound action");
+    enable_drop.set_widget_name("filter-enable-drop-sound");
+    let silence_if = choices(&modes, "Suppress if alert sound action");
+    silence_if.set_widget_name("filter-silence-if-alert");
+    let enable_if = choices(&modes, "Re-enable if alert sound action");
+    enable_if.set_widget_name("filter-enable-if-alert");
     let drop_mode = choices(&modes, "Ordinary drop sound suppression action");
     drop_mode.set_widget_name("filter-drop-sound-mode");
     let audio_grid = gtk::Grid::builder()
@@ -417,10 +490,45 @@ pub fn panel(
     audio_grid.attach(&alert_mode, 1, 0, 1, 1);
     audio_grid.attach(&alert_id, 2, 0, 1, 1);
     audio_grid.attach(&alert_volume, 3, 0, 1, 1);
-    audio_grid.attach(&label("Suppress drop sound"), 0, 1, 1, 1);
-    audio_grid.attach(&drop_mode, 1, 1, 1, 1);
+    for (row, title, mode, value, vol) in [
+        (
+            1,
+            "Positional alert",
+            &positional_mode,
+            positional_id.upcast_ref::<gtk::Widget>(),
+            &positional_volume,
+        ),
+        (
+            2,
+            "Required custom",
+            &custom_mode,
+            custom_name.upcast_ref::<gtk::Widget>(),
+            &custom_volume,
+        ),
+        (
+            3,
+            "Optional custom",
+            &optional_mode,
+            optional_name.upcast_ref::<gtk::Widget>(),
+            &optional_volume,
+        ),
+    ] {
+        audio_grid.attach(&label(title), 0, row, 1, 1);
+        audio_grid.attach(mode, 1, row, 1, 1);
+        audio_grid.attach(value, 2, row, 1, 1);
+        audio_grid.attach(vol, 3, row, 1, 1);
+    }
+    for (row, title, mode) in [
+        (4, "Suppress drop sound", &drop_mode),
+        (5, "Enable drop sound", &enable_drop),
+        (6, "Suppress drop sound if alert", &silence_if),
+        (7, "Enable drop sound if alert", &enable_if),
+    ] {
+        audio_grid.attach(&label(title), 0, row, 1, 1);
+        audio_grid.attach(mode, 1, row, 1, 1);
+    }
     visual.append(&audio_grid);
-    visual.append(&note("Replace uses a verified numbered alert and volume 0–300, or DisableDropSound True. Removing a directive leaves earlier matching rule behavior untouched. Custom and positional sounds stay in source; no local audio playback is claimed."));
+    visual.append(&note("Numbered and positional alerts use 1–16 and volume 0–300. Required custom overrides built-in audio; optional custom leaves it active if the referenced file is absent. Enter only relative sound filenames saved alongside your filter. No file is read, copied or played by the preview. Explicit disable differs from removing a directive; conflicting edits are refused."));
     let reflect_audio: Rc<dyn Fn()> = {
         let (source, rules, list) = (source.clone(), rules.clone(), list.downgrade());
         let (mode, id, volume, drop, status) = (
@@ -430,11 +538,32 @@ pub fn panel(
             drop_mode.clone(),
             audio_status.clone(),
         );
+        let (pm, pi, pv, cm, cn, cv, om, on, ov, ed, si, ei) = (
+            positional_mode.clone(),
+            positional_id.clone(),
+            positional_volume.clone(),
+            custom_mode.clone(),
+            custom_name.clone(),
+            custom_volume.clone(),
+            optional_mode.clone(),
+            optional_name.clone(),
+            optional_volume.clone(),
+            enable_drop.clone(),
+            silence_if.clone(),
+            enable_if.clone(),
+        );
         Rc::new(move || {
-            mode.set_selected(0);
-            drop.set_selected(0);
+            for choice in [&mode, &drop, &pm, &cm, &om, &ed, &si, &ei] {
+                choice.set_selected(0);
+            }
             id.set_value(1.);
             volume.set_value(300.);
+            pi.set_value(1.);
+            pv.set_value(50.);
+            cn.set_text("");
+            cv.set_value(100.);
+            on.set_text("");
+            ov.set_value(100.);
             let Some(list) = list.upgrade() else { return };
             let Some(line) = selected_index(&list).and_then(|i| rules.borrow().get(i).copied())
             else {
@@ -448,32 +577,61 @@ pub fn panel(
             let mut notes = Vec::new();
             for d in &rule.directives {
                 match d.name.as_str() {
-                    "PlayAlertSound" => {
-                        let args = d.args.iter().map(|t| t.text.as_str()).collect::<Vec<_>>();
-                        if d.args.iter().all(|t| !t.quoted)
-                            && let Ok(alert) = filters::controls::AlertSound::parse(&args)
-                        {
-                            id.set_value(f64::from(alert.id));
-                            volume.set_value(f64::from(alert.volume));
-                            notes.push(format!("Alert {} · volume {}", alert.id, alert.volume));
+                    "PlayAlertSound" | "PlayAlertSoundPositional" => {
+                        let (sound_id, sound_volume, title) = if d.name == "PlayAlertSound" {
+                            (&id, &volume, "Alert")
                         } else {
-                            notes.push("Unmodeled numbered alert (preserved)".into());
+                            (&pi, &pv, "Positional alert")
+                        };
+                        let args = d.args.iter().map(|t| t.text.as_str()).collect::<Vec<_>>();
+                        match if d.args.iter().all(|t| !t.quoted) {
+                            AlertSetting::parse(&args)
+                        } else {
+                            Err(filters::controls::Error::Range)
+                        } {
+                            Ok(AlertSetting::Numbered(alert)) => {
+                                sound_id.set_value(f64::from(alert.id));
+                                sound_volume.set_value(f64::from(alert.volume));
+                                notes.push(format!(
+                                    "{title} {} · volume {}",
+                                    alert.id, alert.volume
+                                ));
+                            }
+                            Ok(AlertSetting::Disabled) => {
+                                notes.push(format!("{title} explicitly disabled"))
+                            }
+                            Err(_) => notes.push(format!("Unmodeled {title} (preserved)")),
                         }
                     }
-                    "DisableDropSound" => notes.push(format!(
-                        "DisableDropSound {}",
+                    "CustomAlertSound" | "CustomAlertSoundOptional" => {
+                        let optional = d.name == "CustomAlertSoundOptional";
+                        let (entry, vol) = if optional { (&on, &ov) } else { (&cn, &cv) };
+                        match CustomSound::parse(&d.args, optional) {
+                            Ok(CustomSound::Files { names, volume }) => {
+                                entry.set_text(&names);
+                                vol.set_value(f64::from(volume));
+                                notes.push(format!("{} · {} · volume {}", d.name, names, volume));
+                            }
+                            Ok(CustomSound::Disabled) => {
+                                notes.push(format!("{} explicitly disabled", d.name))
+                            }
+                            Err(_) => {
+                                notes.push(format!("{} (unmodeled source preserved)", d.name))
+                            }
+                        }
+                    }
+                    "DisableDropSound"
+                    | "EnableDropSound"
+                    | "DisableDropSoundIfAlertSound"
+                    | "EnableDropSoundIfAlertSound" => notes.push(format!(
+                        "{} {}",
+                        d.name,
                         d.args
                             .iter()
                             .map(|t| t.text.as_str())
                             .collect::<Vec<_>>()
                             .join(" ")
                     )),
-                    "EnableDropSound"
-                    | "PlayAlertSoundPositional"
-                    | "CustomAlertSound"
-                    | "CustomAlertSoundOptional" => {
-                        notes.push(format!("{} (preserved; manual source only)", d.name))
-                    }
                     _ => {}
                 }
             }
@@ -533,14 +691,22 @@ pub fn panel(
                 border: rgba(&o, &br),
                 text: rgba(&t, &tx),
                 background: rgba(&b, &bg),
-                alert: explicit(
-                    &alert_mode,
-                    filters::controls::AlertSound {
-                        id: alert_id.value_as_int() as u8,
-                        volume: alert_volume.value_as_int() as u16,
-                    },
+                alert: numbered_edit(&alert_mode, &alert_id, &alert_volume),
+                positional_alert: numbered_edit(
+                    &positional_mode,
+                    &positional_id,
+                    &positional_volume,
+                ),
+                custom_alert: custom_edit(&custom_mode, &custom_name, &custom_volume),
+                optional_custom_alert: custom_edit(
+                    &optional_mode,
+                    &optional_name,
+                    &optional_volume,
                 ),
                 silence_drop: explicit(&drop_mode, ()),
+                enable_drop: explicit(&enable_drop, ()),
+                silence_drop_if_alert: explicit(&silence_if, ()),
+                enable_drop_if_alert: explicit(&enable_if, ()),
             };
             match edit_style(&doc, line, styles) {
                 Ok(result) if result != doc.as_text() => {

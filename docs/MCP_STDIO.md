@@ -169,8 +169,17 @@ marked block. These operations share the native exact-base editor; selection
 is explicit, not a live build binding, and the owner reviews the exact names.
 The supported condition fields and typed font, text/background/border color,
 beam, minimap icons, numbered `PlayAlertSound` (1–16, volume 0–300), and
-`DisableDropSound True` use the native filter editor. Custom/positional sounds and
-unknown conditions are preserved, not interpreted; conflicting edits are refused.
+`DisableDropSound True`, `EnableDropSound`, and the two conditional drop sound
+flags (`DisableDropSoundIfAlertSound` / `EnableDropSoundIfAlertSound`) use the
+native filter editor. `PlayAlertSoundPositional` shares numbered alert IDs and
+volume. Explicit `None` disables a numbered/positional alert; removing its
+rule line leaves earlier matching behavior intact. `CustomAlertSound` and
+`CustomAlertSoundOptional` accept quoted owner-supplied relative sound basenames
+(separated by semicolons) and volume up to 300. Required custom overrides built-in
+sound; optional custom leaves it active when the file is absent per GGG. The
+editor does not read, write, copy, check or play files. Absolute/traversal/network
+paths, malformed values and conflicting typed edits are refused. Existing raw
+unsupported source is preserved. Actual sound output still requires game reload.
 `HasExplicitMod >=N "name" ...` is a typed condition for named-mod counts.
 `simulate_filter.item.explicit_mod_names` is a complete, explicitly supplied list
 (up to 16 names) only with `identified:true`; unknown or partial matching remains

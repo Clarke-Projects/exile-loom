@@ -338,7 +338,9 @@ fn directive_kind(s: &str) -> Kind {
         | "CustomAlertSound"
         | "CustomAlertSoundOptional"
         | "DisableDropSound"
-        | "EnableDropSound" => Kind::Style,
+        | "EnableDropSound"
+        | "DisableDropSoundIfAlertSound"
+        | "EnableDropSoundIfAlertSound" => Kind::Style,
         _ => Kind::Unsupported,
     }
 }

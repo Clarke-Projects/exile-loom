@@ -1250,6 +1250,102 @@ mod tests {
 
     #[test]
     #[ignore = "requires a local GTK display"]
+    fn native_loot_filter_positional_custom_sound_edits() {
+        gtk::init().unwrap();
+        fn widgets(w: &gtk::Widget) -> Vec<gtk::Widget> {
+            let mut out = vec![w.clone()];
+            let mut child = w.first_child();
+            while let Some(c) = child {
+                out.extend(widgets(&c));
+                child = c.next_sibling();
+            }
+            out
+        }
+        let win = gtk::ApplicationWindow::builder()
+            .default_width(1200)
+            .default_height(800)
+            .build();
+        crate::build_view::install_theme(&win);
+        let view = page(
+            &win,
+            &catalog::default_release(),
+            Rc::new(RefCell::new(Value::Null)),
+        );
+        win.set_child(Some(&view));
+        win.present();
+        let all = widgets(view.upcast_ref());
+        let named = |name| {
+            all.iter()
+                .find(|w| w.widget_name() == name)
+                .unwrap_or_else(|| panic!("missing widget {name}"))
+        };
+        let press = |name| {
+            all.iter()
+                .filter_map(|w| w.downcast_ref::<gtk::Button>())
+                .find(|b| b.label().as_deref() == Some(name))
+                .unwrap()
+                .emit_clicked()
+        };
+        let mode = |name| named(name).downcast_ref::<gtk::DropDown>().unwrap();
+        let spin = |name| named(name).downcast_ref::<gtk::SpinButton>().unwrap();
+        let entry = |name| named(name).downcast_ref::<gtk::Entry>().unwrap();
+        let source = all
+            .iter()
+            .find_map(|w| w.downcast_ref::<gtk::TextView>())
+            .unwrap();
+        let info = named("filter-sound-current")
+            .downcast_ref::<gtk::Label>()
+            .unwrap();
+        let input = "Show\n    PlayAlertSoundPositional 2 50 # numbered\n    CustomAlertSoundOptional \"Old.wav\" # optional\n    Continue\n";
+        source.buffer().set_text(input);
+        press("Rule tools");
+        assert_eq!(spin("filter-positional-alert-id").value_as_int(), 2);
+        assert_eq!(entry("filter-optional-alert-name").text(), "Old.wav");
+        mode("filter-positional-alert-mode").set_selected(1);
+        spin("filter-positional-alert-id").set_value(16.);
+        spin("filter-positional-alert-volume").set_value(222.);
+        mode("filter-optional-alert-mode").set_selected(1);
+        entry("filter-optional-alert-name").set_text("Local alert.mp3;Two.wav");
+        spin("filter-optional-alert-volume").set_value(222.);
+        mode("filter-silence-if-alert").set_selected(1);
+        press("Apply rule appearance");
+        let expected = input
+            .replace("2 50 # numbered", "16 222 # numbered")
+            .replace(
+                "\"Old.wav\" # optional",
+                "\"Local alert.mp3;Two.wav\" 222 # optional",
+            )
+            .replace(
+                "    Continue",
+                "    DisableDropSoundIfAlertSound\n    Continue",
+            );
+        assert_eq!(buffer_text(source), expected);
+        assert!(info.text().contains("Positional alert 16 · volume 222"));
+        assert!(info.text().contains("Local alert.mp3;Two.wav · volume 222"));
+        mode("filter-optional-alert-mode").set_selected(1);
+        entry("filter-optional-alert-name").set_text("../not-local.wav");
+        press("Apply rule appearance");
+        assert_eq!(buffer_text(source), expected);
+        // After a refused edit, deliberately choose removal to clear the
+        // invalid form entry, and explicitly disable (not remove) positional.
+        mode("filter-optional-alert-mode").set_selected(2);
+        mode("filter-positional-alert-mode").set_selected(3);
+        press("Apply rule appearance");
+        assert_eq!(
+            buffer_text(source),
+            expected
+                .replace("16 222 # numbered", "None # numbered")
+                .replace(
+                    "CustomAlertSoundOptional \"Local alert.mp3;Two.wav\" 222 # optional",
+                    "# optional"
+                )
+        );
+        assert!(info.text().contains("Positional alert explicitly disabled"));
+        win.close();
+    }
+
+    #[test]
+    #[ignore = "requires a local GTK display"]
     fn native_loot_filter_named_affix_condition_edit_preserves_source() {
         gtk::init().unwrap();
         fn widgets(w: &gtk::Widget) -> Vec<gtk::Widget> {

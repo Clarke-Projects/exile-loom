@@ -636,6 +636,82 @@ fn typed_sound_rule_proposal_is_lossless_and_requires_review() {
 }
 
 #[test]
+fn positional_custom_sound_proposal_preserves_source_and_bare_actions() {
+    let db = Wire::temp_db("positional-custom-filter");
+    let store = builds::Store::open(&db).unwrap();
+    let source = "Show\r\n    PlayAlertSoundPositional 2 50 # numbered\r\n    CustomAlertSoundOptional \"Old.wav\" # optional\r\n    Continue\r\n";
+    builds::managed_filter::grant_copy(&store, source).unwrap();
+    let mut wire = Wire::launch(&["--builds-db", db.to_str().unwrap()]);
+    wire.session("positional-custom-filter");
+    let h = builds::managed_filter::HANDLE;
+    let read = wire.call(2, "get_filter", json!({"target":h}));
+    let pin = read["result"]["structuredContent"]["expected"].clone();
+    let ops = json!([
+        {"op":"set_directive","rule_line":1,"name":"PlayAlertSoundPositional","value":"16 222"},
+        {"op":"set_directive","rule_line":1,"name":"CustomAlertSoundOptional","value":"\"Local alert.mp3;Two.wav\" 222"},
+        {"op":"set_directive","rule_line":1,"name":"DisableDropSoundIfAlertSound","value":""}
+    ]);
+    let changed = wire.call(
+        3,
+        "propose_filter",
+        json!({"target":h,"expected":pin,"ops":ops}),
+    );
+    let id = changed["result"]["structuredContent"]["proposal"]["id"]
+        .as_str()
+        .unwrap_or_else(|| panic!("{changed}"));
+    let persisted = builds::filter_proposals::get(&builds::filter_proposals::inbox_dir(&db), id)
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        persisted["text"],
+        source
+            .replace("2 50 # numbered", "16 222 # numbered")
+            .replace(
+                "\"Old.wav\" # optional",
+                "\"Local alert.mp3;Two.wav\" 222 # optional"
+            )
+            .replace(
+                "    Continue",
+                "    DisableDropSoundIfAlertSound\r\n    Continue"
+            )
+    );
+    for (number, name, value) in [
+        (4, "CustomAlertSoundOptional", json!("\"../file.wav\" 100")),
+        (5, "CustomAlertSoundOptional", json!("\"Local.wav\" 301")),
+        (6, "PlayAlertSoundPositional", json!("")),
+        (7, "DisableDropSoundIfAlertSound", Value::Null),
+        (8, "SetFontSize", json!("")),
+    ] {
+        let rejected = wire.call(number, "validate_filter", json!({"target":h,"expected":pin,"ops":[{"op":"set_directive","rule_line":1,"name":name,"value":value}]}));
+        assert_eq!(rejected["result"]["isError"], true, "{rejected}");
+    }
+    let off = wire.call(9, "propose_filter", json!({"target":h,"expected":pin,"ops":[{"op":"set_directive","rule_line":1,"name":"PlayAlertSoundPositional","value":"None"},{"op":"remove_directive","rule_line":1,"name":"CustomAlertSoundOptional"}]}));
+    let off_id = off["result"]["structuredContent"]["proposal"]["id"]
+        .as_str()
+        .unwrap_or_else(|| panic!("{off}"));
+    let off_doc = builds::filter_proposals::get(&builds::filter_proposals::inbox_dir(&db), off_id)
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        off_doc["text"],
+        source
+            .replace("2 50 # numbered", "None # numbered")
+            .replace(
+                "CustomAlertSoundOptional \"Old.wav\" # optional",
+                "# optional"
+            )
+    );
+    assert_eq!(
+        builds::managed_filter::editor_copy(&store)
+            .unwrap()
+            .as_deref(),
+        Some(source)
+    );
+    drop(wire);
+    std::fs::remove_dir_all(db.parent().unwrap()).unwrap();
+}
+
+#[test]
 fn filter_grant_reads_revision_line_edits_styles_and_large_upload() {
     let db = Wire::temp_db("filter-parity");
     let store = builds::Store::open(&db).unwrap();
