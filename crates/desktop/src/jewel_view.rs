@@ -3,7 +3,7 @@ use gtk::prelude::*;
 use gtk4 as gtk;
 use passives::{
     jewels::{
-        AGAINST_DARKNESS_ID, Effect, Jewel, JewelContext, Jewels, Rarity, Roll, SAPPHIRE_ID,
+        AGAINST_DARKNESS_ID, Effect, Jewel, JewelContext, Jewels, ORDINARY_BASES, Rarity, Roll,
         radius_affix_title,
     },
     radius_jewels::{FAMILIES, Kind},
@@ -25,12 +25,13 @@ fn name(e: Effect) -> &'static str {
         Effect::MinionDamage => "Minion damage",
         Effect::MinionAttackSpeed => "Minion attack speed",
         Effect::MinionCastSpeed => "Minion cast speed",
+        Effect::SurpassingImpale => "Surpassing chance to extract an additional Impale",
     }
 }
 pub fn page(ctrl: Controller, class: &str) -> gtk::ScrolledWindow {
     let b = content();
     b.append(&heading("Passive-tree jewels"));
-    b.append(&label("Use an allocated shared jewel socket. Record exact rolls from the supported ordinary Sapphire, Time-Lost, and Against the Darkness modifiers. The preview also shows other unique jewel geometry."));
+    b.append(&label("Use an allocated shared jewel socket. Record exact rolls from the supported ordinary jewels, Time-Lost, and Against the Darkness modifiers. The preview also shows other unique jewel geometry."));
     let start = gtk::Button::with_label("Open jewel editor");
     start.set_widget_name("tree-jewel-editor-open");
     let status = label("Enable a scoped route and allocate a shared jewel socket first.");
@@ -65,7 +66,9 @@ fn editor(ctrl: Controller, ctx: Rc<JewelContext>, status: gtk::Label) -> gtk::B
     picker.set_hexpand(true);
     picker.update_property(&[gtk::accessible::Property::Label("Allocated shared socket")]);
     let types = Rc::new(
-        std::iter::once((SAPPHIRE_ID, "Sapphire"))
+        ORDINARY_BASES
+            .iter()
+            .map(|&(id, name, _)| (id, name))
             .chain(
                 FAMILIES
                     .iter()
@@ -221,7 +224,13 @@ fn editor(ctrl: Controller, ctx: Rc<JewelContext>, status: gtk::Label) -> gtk::B
                                         .collect::<Vec<_>>()
                                         .join(" and ")
                                 });
-                        let unit = if a.stat_id.ends_with('%') { "%" } else { "" };
+                        let unit = if a.stat_id.ends_with('%')
+                            || a.effects.contains(&Effect::SurpassingImpale)
+                        {
+                            "%"
+                        } else {
+                            ""
+                        };
                         let row_title = if a.id == "JewelRadiusMediumSize" {
                             format!("{title} · {:?}", a.side)
                         } else if a.min == a.max {
@@ -255,10 +264,15 @@ fn editor(ctrl: Controller, ctx: Rc<JewelContext>, status: gtk::Label) -> gtk::B
                 let effects = jewels.effects(&ctx, &route)?;
                 for e in effects.traces {
                     t.append(&label(&format!(
-                        "#{} · {}: +{}% increased {} · {}",
+                        "#{} · {}: +{}% {}{} · {}",
                         e.socket,
                         e.affix_id,
                         e.increased_pct,
+                        if e.effect == Effect::SurpassingImpale {
+                            ""
+                        } else {
+                            "increased "
+                        },
                         name(e.effect),
                         e.raw_stat_id
                     )));

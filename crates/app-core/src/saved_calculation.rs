@@ -59,7 +59,7 @@ pub fn active_passives(
         .collect())
 }
 
-/// A validated radius effect contributes to an existing passive allocation;
+/// A validated jewel effect contributes to an existing passive allocation;
 /// it is not another node and must not consume the passive input budget.
 pub struct RadiusPassiveInput {
     pub node: String,
@@ -93,7 +93,9 @@ pub fn radius_passive_inputs(
         &owned
     };
     let mut grouped = BTreeMap::<_, Vec<_>>::new();
-    for line in context.radius_lines(Some(jewels), &routes, active)? {
+    let lines = context.radius_lines(Some(jewels), &routes, active)?;
+    let ordinary = context.ordinary_lines(Some(jewels), &routes, active)?;
+    for line in lines.into_iter().chain(ordinary) {
         grouped
             .entry((line.node, line.socket))
             .or_default()
@@ -103,8 +105,16 @@ pub fn radius_passive_inputs(
         .into_iter()
         .map(|((node, socket), stats)| {
             let source = PassiveInput {
-                id: format!("radius:{socket}:{node}"),
-                name: format!("Radius jewel in socket #{socket} on passive #{node}"),
+                id: if node == socket {
+                    format!("jewel:{socket}")
+                } else {
+                    format!("radius:{socket}:{node}")
+                },
+                name: if node == socket {
+                    format!("Ordinary jewel in socket #{socket}")
+                } else {
+                    format!("Radius jewel in socket #{socket} on passive #{node}")
+                },
                 stats,
             };
             RadiusPassiveInput { node, source }
@@ -202,7 +212,7 @@ pub fn evaluate_workspace(
         let owner = ordinary
             .iter_mut()
             .find(|row| row.id == contribution.node)
-            .ok_or("Radius jewel contribution has no eligible active passive.")?;
+            .ok_or("Jewel contribution has no eligible active passive.")?;
         owner
             .stats
             .extend(contribution.source.stats.iter().cloned());
@@ -223,7 +233,7 @@ pub fn evaluate_workspace(
         let owner = ordinary
             .iter()
             .find(|row| row.id == contribution.node)
-            .ok_or("Radius jewel contribution has no eligible active passive.")?;
+            .ok_or("Jewel contribution has no eligible active passive.")?;
         for stat in source.stats {
             let passive_source = format!("{} #{}: {stat}", owner.name, owner.id);
             // Replace the contribution's generic node trace, not another

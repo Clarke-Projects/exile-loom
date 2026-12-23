@@ -1,4 +1,4 @@
-//! Exact ordinary Sapphire and selected Time-Lost jewel rolls.
+//! Exact ordinary and selected Time-Lost jewel rolls.
 //! Unique, corruption and cluster effects are not inferred.
 //! Backup schema 1: `{"schema":1,"catalog":"<pinned release>","socketed":{`
 //! `"<numeric node ID>":{"id":"Metadata/Items/Jewels/JewelInt",`
@@ -22,6 +22,12 @@ use std::{
 
 pub const SAPPHIRE_ID: &str = "Metadata/Items/Jewels/JewelInt";
 pub const SAPPHIRE_POOL: &str = "401";
+pub const ORDINARY_BASES: &[(&str, &str, &str)] = &[
+    (SAPPHIRE_ID, "Sapphire", SAPPHIRE_POOL),
+    ("Metadata/Items/Jewels/JewelStr", "Ruby", "399"),
+    ("Metadata/Items/Jewels/JewelDex", "Emerald", "400"),
+    ("Metadata/Items/Jewels/JewelDiamond", "Diamond", "402"),
+];
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd)]
 pub enum Effect {
     PresenceArea,
@@ -31,6 +37,7 @@ pub enum Effect {
     MinionDamage,
     MinionAttackSpeed,
     MinionCastSpeed,
+    SurpassingImpale,
 }
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Side {
@@ -101,7 +108,7 @@ pub struct Affix {
     pub stat_id: &'static str,
     pub effects: &'static [Effect],
 }
-const AFF: [Affix; 6] = [
+const AFF: [Affix; 7] = [
     Affix {
         id: "JewelPresenceRadius",
         side: Side::Prefix,
@@ -162,7 +169,48 @@ const AFF: [Affix; 6] = [
         stat_id: "minion_attack_and_cast_speed_+%",
         effects: &[Effect::MinionAttackSpeed, Effect::MinionCastSpeed],
     },
+    Affix {
+        id: "JewelImpaleSurpassingExtract",
+        side: Side::Prefix,
+        group: "ImpaleSurpassingChanceExtraction",
+        pool_family: "ImpaleSurpassingChanceExtraction",
+        min: 6,
+        max: 10,
+        stat_id: "surpassing_chance_%_to_extract_up_to_an_additional_impale_stack",
+        effects: &[Effect::SurpassingImpale],
+    },
 ];
+
+/// Only these seven exact modifier identities have checked calculation
+/// semantics. The per-base membership is verified against the pinned pool.
+fn ordinary_affixes(id: &str) -> Option<impl Iterator<Item = &'static Affix>> {
+    let allowed: &[usize] = match id {
+        SAPPHIRE_ID => &[0, 1, 2, 3, 4, 5],
+        "Metadata/Items/Jewels/JewelStr" => &[0],
+        "Metadata/Items/Jewels/JewelDex" => &[6],
+        "Metadata/Items/Jewels/JewelDiamond" => &[0, 1, 2, 3, 4, 5, 6],
+        _ => return None,
+    };
+    Some(allowed.iter().map(|&i| &AFF[i]))
+}
+
+fn ordinary_line(roll: &Roll) -> Option<String> {
+    let n = roll.roll;
+    Some(match roll.id.as_str() {
+        "JewelPresenceRadius" => format!("{n}% increased Presence Area of Effect"),
+        "JewelFreezeAmount" => format!("{n}% increased Freeze Buildup"),
+        "JewelEnergyShield" => format!("{n}% increased maximum Energy Shield"),
+        "JewelCastSpeed" => format!("{n}% increased Cast Speed"),
+        "JewelMinionDamage" => format!("Minions deal {n}% increased Damage"),
+        "JewelMinionAttackandCastSpeed" => {
+            format!("Minions have {n}% increased Attack and Cast Speed")
+        }
+        "JewelImpaleSurpassingExtract" => {
+            format!("{n}% Surpassing chance to extract an additional Impale")
+        }
+        _ => return None,
+    })
+}
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum Error {
     Catalog(String),
@@ -245,49 +293,51 @@ impl JewelContext {
             Error::Catalog(e.to_string())
         }
         catalog::verify(release).map_err(data_err)?;
-        let base = catalog::exact(release, Module::Bases, SAPPHIRE_ID)
-            .map_err(data_err)?
-            .ok_or_else(|| data_err("missing Sapphire base"))?;
-        let detail: Value = serde_json::from_str(&base.detail).map_err(data_err)?;
-        if base.id != SAPPHIRE_ID
-            || base.category != "Jewels"
-            || detail["state"] != "released"
-            || detail["pool"] != SAPPHIRE_POOL
-        {
-            return Err(data_err("Sapphire base identity/pool changed"));
-        }
-        let pool = catalog::pool_candidates(release, SAPPHIRE_ID, 1).map_err(data_err)?;
-        for rule in &AFF {
-            let id = format!("mod:{}", rule.id);
-            let mut candidates = pool.iter().filter(|(candidate, _, side, gate)| {
-                candidate == &id && side == rule.side.key() && *gate == 1
-            });
-            if candidates.next().is_none() || candidates.next().is_some() {
-                return Err(data_err(format!(
-                    "missing or ambiguous pool-401 entry {id}"
-                )));
-            }
-            let row = catalog::exact(release, rule.side.module(), &id)
+        for &(base_id, name, pool_id) in ORDINARY_BASES {
+            let base = catalog::exact(release, Module::Bases, base_id)
                 .map_err(data_err)?
-                .ok_or_else(|| data_err(format!("missing catalog modifier {id}")))?;
-            let raw: Value = serde_json::from_str(&row.detail).map_err(data_err)?;
-            let expected = [json!(rule.group)];
-            if row.id != id
-                || row.category != rule.side.category()
-                || raw["generation"] != rule.side.key()
-                || raw["domain"] != "misc"
-                || raw["itemLevel"].as_u64() != Some(1)
-                || raw["groups"].as_array().map(Vec::as_slice) != Some(expected.as_slice())
-                || !raw["stats"].as_array().is_some_and(|s| {
-                    s.len() == 1
-                        && s[0]["id"] == rule.stat_id
-                        && s[0]["min"].as_u64() == Some(u64::from(rule.min))
-                        && s[0]["max"].as_u64() == Some(u64::from(rule.max))
-                })
+                .ok_or_else(|| data_err(format!("missing {name} base")))?;
+            let detail: Value = serde_json::from_str(&base.detail).map_err(data_err)?;
+            if base.id != base_id
+                || base.category != "Jewels"
+                || detail["state"] != "released"
+                || detail["pool"] != pool_id
             {
-                return Err(data_err(format!(
-                    "unverified modifier family/stats for {id}"
-                )));
+                return Err(data_err(format!("{name} identity/pool changed")));
+            }
+            let pool = catalog::pool_candidates(release, base_id, 1).map_err(data_err)?;
+            for rule in ordinary_affixes(base_id).expect("known ordinary base") {
+                let id = format!("mod:{}", rule.id);
+                let mut candidates = pool.iter().filter(|(candidate, _, side, gate)| {
+                    candidate == &id && side == rule.side.key() && *gate == 1
+                });
+                if candidates.next().is_none() || candidates.next().is_some() {
+                    return Err(data_err(format!(
+                        "missing or ambiguous pool {pool_id} entry {id}"
+                    )));
+                }
+                let row = catalog::exact(release, rule.side.module(), &id)
+                    .map_err(data_err)?
+                    .ok_or_else(|| data_err(format!("missing catalog modifier {id}")))?;
+                let raw: Value = serde_json::from_str(&row.detail).map_err(data_err)?;
+                let expected = [json!(rule.group)];
+                if row.id != id
+                    || row.category != rule.side.category()
+                    || raw["generation"] != rule.side.key()
+                    || raw["domain"] != "misc"
+                    || raw["itemLevel"].as_u64() != Some(1)
+                    || raw["groups"].as_array().map(Vec::as_slice) != Some(expected.as_slice())
+                    || !raw["stats"].as_array().is_some_and(|s| {
+                        s.len() == 1
+                            && s[0]["id"] == rule.stat_id
+                            && s[0]["min"].as_u64() == Some(u64::from(rule.min))
+                            && s[0]["max"].as_u64() == Some(u64::from(rule.max))
+                    })
+                {
+                    return Err(data_err(format!(
+                        "unverified modifier family/stats for {id}"
+                    )));
+                }
             }
         }
         let tree = catalog::tree(release).map_err(data_err)?;
@@ -329,12 +379,12 @@ impl JewelContext {
         self.sockets.contains(id)
     }
     pub fn affixes(&self) -> &'static [Affix] {
-        &AFF
+        &AFF[..6]
     }
 
     pub fn affixes_for(&self, id: &str) -> Vec<&'static Affix> {
-        if id == SAPPHIRE_ID {
-            AFF.iter().collect()
+        if let Some(affixes) = ordinary_affixes(id) {
+            affixes.collect()
         } else if id == AGAINST_DARKNESS_ID {
             against_darkness::AFFIXES.iter().collect()
         } else {
@@ -351,6 +401,40 @@ impl JewelContext {
             })
             .as_ref()
             .map_err(Clone::clone)
+    }
+
+    /// Ordinary jewels affect the wearer once per allocated shared socket,
+    /// regardless of adjacent radius nodes. Keep combined minion speed as one
+    /// exact line instead of expanding it twice through the display trace.
+    pub fn ordinary_lines(
+        &self,
+        raw: Option<&Value>,
+        route: &WeaponRoutes,
+        active: &BTreeSet<String>,
+    ) -> Result<Vec<RadiusLine>, Error> {
+        let Some(raw) = raw else {
+            return Ok(vec![]);
+        };
+        let jewels = Jewels::from_json(raw, self, route)?;
+        let mut lines = vec![];
+        for (socket, jewel) in jewels.socketed() {
+            if ordinary_affixes(jewel.id()).is_none() {
+                continue;
+            }
+            if !active.contains(socket) {
+                return Err(Error::SocketNotShared(socket.clone()));
+            }
+            for roll in jewel.mods() {
+                let description =
+                    ordinary_line(roll).ok_or_else(|| Error::UnknownAffix(roll.id.clone()))?;
+                lines.push(RadiusLine {
+                    node: socket.clone(),
+                    socket: socket.clone(),
+                    description,
+                });
+            }
+        }
+        Ok(lines)
     }
 
     /// One authoritative set of exact, source-labeled lines for the active
@@ -441,7 +525,8 @@ impl Jewel {
         if unique != (self.rarity == Rarity::Unique) || (unique && self.mods.len() != 2) {
             return Err(Error::UniqueRolls);
         }
-        if self.id != SAPPHIRE_ID && !unique && time_lost::family(&self.id).is_none() {
+        if ordinary_affixes(&self.id).is_none() && !unique && time_lost::family(&self.id).is_none()
+        {
             return Err(Error::UnsupportedBase(self.id.clone()));
         }
         if self.mods.is_empty() {
@@ -451,8 +536,8 @@ impl Jewel {
         let mut groups = BTreeSet::new();
         let mut families = BTreeSet::new();
         for m in &self.mods {
-            let rule = if self.id == SAPPHIRE_ID {
-                AFF.iter().find(|r| r.id == m.id)
+            let rule = if let Some(mut affixes) = ordinary_affixes(&self.id) {
+                affixes.find(|r| r.id == m.id)
             } else if unique {
                 against_darkness::AFFIXES.iter().find(|r| r.id == m.id)
             } else {
@@ -577,12 +662,12 @@ impl Jewels {
         self.validate(ctx, route)?;
         let mut out = Effects::default();
         for (socket, j) in &self.socketed {
-            if j.id() != SAPPHIRE_ID {
+            if ordinary_affixes(j.id()).is_none() {
                 continue; // Time-Lost contributions require an explicit active set.
             }
             for m in &j.mods {
-                let rule = AFF
-                    .iter()
+                let rule = ordinary_affixes(j.id())
+                    .expect("validated ordinary base")
                     .find(|r| r.id == m.id)
                     .ok_or_else(|| Error::UnknownAffix(m.id.clone()))?;
                 for &effect in rule.effects {
