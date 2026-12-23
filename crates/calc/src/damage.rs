@@ -1072,21 +1072,75 @@ impl SpellHitScale<'_> {
 pub(crate) struct IntrinsicSpellScale {
     gear: SpellGear,
     mods: crate::spell_supports::Modifiers,
-    cold_attunement: bool,
+    support_extra_cold: f64,
+    support_fire_lightning_factor: f64,
 }
 
 impl IntrinsicSpellScale {
     pub fn from_inputs(input: &crate::skill_system::Input<'_>) -> Self {
-        let cold_attunement = input.links.into_iter().flatten().any(|link| {
-            link.id == COLD_ATTUNEMENT && crate::skill_resources::support_effect(link).is_some()
-        });
+        let mut support_extra_cold = 0.;
+        let mut support_fire_lightning_factor = 1.;
+        let mut mods =
+            crate::spell_supports::Modifiers::from_verified_links(input.links, &[COLD_ATTUNEMENT]);
+        let mut seen = std::collections::BTreeSet::new();
+        for link in input.links.into_iter().flatten() {
+            if !seen.insert(link.id) {
+                continue;
+            }
+            let Some(effect) = crate::skill_resources::support_effect(link) else {
+                continue;
+            };
+            if link
+                .detail
+                .is_some_and(|d| d.get("sourceRequirements").is_some())
+            {
+                // Both values are exact linked action stat IDs. Read rank one
+                // only for fixed-rank support gems; no historical constants.
+                if !effect["levels"]
+                    .as_object()
+                    .is_some_and(|r| r.len() == 1 && r.contains_key("1"))
+                {
+                    if link.id == COLD_ATTUNEMENT {
+                        mods.verified_cast_rate = false;
+                    }
+                    continue;
+                }
+                let sets = effect["levels"]["1"]["effects"].as_array();
+                let mut matching = sets
+                    .into_iter()
+                    .flatten()
+                    .filter(|s| s["sourceStatSetId"] == effect["id"]);
+                let stats = matching
+                    .next()
+                    .filter(|_| matching.next().is_none())
+                    .map(|s| &s["sourceStats"]);
+                let gain = stats
+                    .and_then(|s| s["non_skill_base_all_damage_%_to_gain_as_cold"].as_i64())
+                    .filter(|n| (0..=1000).contains(n));
+                let less = stats
+                    .and_then(|s| s["support_fire_and_lightning_damage_+%_final"].as_i64())
+                    .filter(|n| (-100..=1000).contains(n));
+                if let (Some(gain), Some(less)) = (gain, less) {
+                    support_extra_cold += gain as f64;
+                    support_fire_lightning_factor *= 1. + less as f64 / 100.;
+                    mods.sources.push(format!("{}: exact source gain {gain}% Cold, {less:+}% multiplicative Fire and Lightning damage.",link.name));
+                } else if link.id == COLD_ATTUNEMENT {
+                    mods.verified_cast_rate = false;
+                    mods.sources.push(format!(
+                        "{}: exact current gain/reduction source incomplete.",
+                        link.name
+                    ));
+                }
+            } else if link.id == COLD_ATTUNEMENT {
+                support_extra_cold += 25.;
+                support_fire_lightning_factor *= 0.5;
+            }
+        }
         Self {
             gear: SpellGear::from_equipment(input.equipment.wearer_rows()),
-            mods: crate::spell_supports::Modifiers::from_verified_links(
-                input.links,
-                &[COLD_ATTUNEMENT],
-            ),
-            cold_attunement,
+            mods,
+            support_extra_cold,
+            support_fire_lightning_factor,
         }
     }
 
@@ -1181,8 +1235,8 @@ impl IntrinsicSpellScale {
                 } else {
                     1.
                 },
-            extra_cold: self.gear.extra_cold + if self.cold_attunement { 25. } else { 0. },
-            less_fire_lightning: if self.cold_attunement { 0.5 } else { 1. },
+            extra_cold: self.gear.extra_cold + self.support_extra_cold,
+            less_fire_lightning: self.support_fire_lightning_factor,
             maximum_physical: self.mods.physical_maximum_more,
         }
         .basis(ty, base)

@@ -178,12 +178,12 @@ fn skill_values(reports: &[calc::damage::SkillReport]) -> SkillValues<'_> {
             (name, report.effective_level as f64, 0, false),
         );
         if report.actor == calc::damage::Actor::Player
-            && let Some(dps) = report.repeatable
+            && let Some(dps) = report.repeatable.as_ref()
         {
             values.insert(
                 (
                     id,
-                    dps.action_id,
+                    dps.action_id.as_str(),
                     if dps.scope.is_some() {
                         UNINFUSED_DPS
                     } else {

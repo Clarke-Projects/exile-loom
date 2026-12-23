@@ -1037,7 +1037,7 @@ pub(crate) fn catalog_groups_projected(
             options,
         );
         let coverage = result.coverage();
-        let repeatable = result.catalog.repeatable;
+        let repeatable = result.catalog.repeatable.clone();
         let mut group_reports = if !result.prefers_catalog() {
             let Ok(report) = result.damage else { continue };
             vec![report]
@@ -1853,7 +1853,7 @@ mod shared_calculation_tests {
         let result = evaluate_snapshot_groups(&snapshot, &root, Default::default());
         let report = result.iter().find(|r| r.group_id == id).unwrap();
         assert_eq!(report.repeatable, draft_shaped.catalog.repeatable);
-        let rate = report.repeatable.unwrap();
+        let rate = report.repeatable.as_ref().unwrap();
         assert_eq!(rate.action_id, "CometPlayer");
         assert!(rate.dps > 0.);
         assert!(report.parts.len() > 1);
@@ -3321,4 +3321,73 @@ fn exact_linked_curse_sources_are_group_scoped_and_catalog_checked() {
         .unwrap()
         .push(serde_json::json!("Persistent"));
     assert!(evidence(&persistent, Some(&[link])).is_none());
+}
+
+#[cfg(test)]
+mod versioned_source_calculation_tests {
+    use calc::{
+        skill_modifiers::HitModifiers,
+        skill_resources::Support,
+        skill_system::{GearContext, Input, evaluate_group},
+    };
+    use serde_json::Value;
+
+    #[test]
+    #[ignore = "requires independently SHA-verified versioned source fixture"]
+    fn actual_patch_direct_spell_and_support_calculations() {
+        let root =
+            std::path::PathBuf::from(std::env::var_os("EXILE_VERIFIED_SOURCE_INPUTS").unwrap());
+        let read = |file: &str| {
+            serde_json::from_slice::<Value>(&std::fs::read(root.join(file)).unwrap()).unwrap()
+        };
+        let data = catalog::source_skills::normalize_gems(
+            &read("rep-skill_gems.min.json"),
+            &read("rep-skills.min.json"),
+        )
+        .unwrap();
+        let passives = HitModifiers::default();
+        let evaluate = |id: &str, detail: &Value, links: &[Support<'_>]| {
+            evaluate_group(
+                id,
+                Input {
+                    detail,
+                    base: 20,
+                    equipment: GearContext::from_recorded(&[]),
+                    links: Some(links),
+                    passives: &passives,
+                },
+            )
+            .catalog
+            .repeatable
+        };
+        let mut supported = 0;
+        for g in data
+            .values()
+            .filter(|g| g.module == catalog::Module::Skills && g.detail["state"] == "released")
+        {
+            if let Some(output) = evaluate(&g.id, &g.detail, &[]) {
+                assert!(output.dps.is_finite() && output.dps > 0.);
+                assert!(output.source.contains("selected-version"));
+                supported += 1;
+            }
+        }
+        let entangle_id = "Metadata/Items/Gem/SkillGemEntangle";
+        let entangle = &data[entangle_id];
+        let base = evaluate(entangle_id, &entangle.detail, &[]).unwrap();
+        assert_eq!(base.action_id, "EntanglePlayer");
+        assert!((base.dps - 152.9 / 0.9).abs() < 1e-8, "{base:?}");
+        let cold = &data["Metadata/Items/Gems/SupportGemColdInfusion"];
+        let link = [Support {
+            id: &cold.id,
+            name: &cold.name,
+            detail: Some(&cold.detail),
+        }];
+        let with_cold = evaluate(entangle_id, &entangle.detail, &link).unwrap();
+        assert!((with_cold.dps - 191.4 / 0.9).abs() < 1e-8, "{with_cold:?}");
+        println!(
+            "Current source generic direct spell DPS across {supported} released gems; Entangle {:.6} -> {:.6} with exact Cold Attunement",
+            base.dps, with_cold.dps
+        );
+        assert!(supported > 20);
+    }
 }

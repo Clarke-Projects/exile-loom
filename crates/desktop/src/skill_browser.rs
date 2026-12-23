@@ -398,7 +398,7 @@ fn headline(reports: &[SkillReport], g: &Value, mode: Source) -> Option<String> 
     let r = rs.first()?;
     damage_headline(r)
 }
-pub(super) fn repeatable_headline(r: calc::repeatable_player::Output) -> String {
+pub(super) fn repeatable_headline(r: &calc::repeatable_player::Output) -> String {
     if let Some(scope) = r.scope {
         format!("{:.2} hit DPS subtotal · {scope}", r.dps)
     } else {
@@ -407,7 +407,7 @@ pub(super) fn repeatable_headline(r: calc::repeatable_player::Output) -> String 
 }
 pub(super) fn render_repeatable(
     out: &gtk::Box,
-    result: calc::repeatable_player::Output,
+    result: &calc::repeatable_player::Output,
     name: &str,
 ) {
     let block = minor(&format!(
@@ -425,7 +425,7 @@ pub(super) fn timed_dot_headline(v: calc::timed_dot::Output) -> String {
     format!("{:.2} DoT/s while applied", v.damage_per_second)
 }
 pub(super) fn damage_headline(r: &SkillReport) -> Option<String> {
-    if let Some(result) = r.repeatable {
+    if let Some(result) = r.repeatable.as_ref() {
         return Some(repeatable_headline(result));
     }
     if let Some(result) = r.parts.iter().find_map(|p| p.timed_dot) {
@@ -733,7 +733,7 @@ fn report_panel(out: &gtk::Box, reports: &[SkillReport], g: &Value) {
         for p in &r.parts {
             render_part(out, p);
         }
-        if let Some(dps) = r.repeatable {
+        if let Some(dps) = r.repeatable.as_ref() {
             render_repeatable(out, dps, "repeatable-player-hit-dps");
         }
         render_minion_roster(out, r);
@@ -1483,7 +1483,7 @@ fn damage_calculator(model: &Value, reports: &Rc<Vec<SkillReport>>) -> gtk::Box 
                 if p.dps_kind == Some(calc::damage::DpsKind::PerMinionAction) {
                     render_minion_roster(&e, r);
                 }
-                if let Some(dps) = r.repeatable {
+                if let Some(dps) = r.repeatable.as_ref() {
                     render_repeatable(&e, dps, "repeatable-player-hit-dps-calculator");
                 }
                 sources(&e, &r.sources, "Calculation sources");
@@ -2754,6 +2754,7 @@ mod shared_calculation_tests {
             .find(|r| r.group_id == id)
             .unwrap()
             .repeatable
+            .as_ref()
             .unwrap();
         let view = page(&planned, None, None, None);
         fn count(w: &gtk::Widget, label: &str, counts: &mut (usize, usize)) {

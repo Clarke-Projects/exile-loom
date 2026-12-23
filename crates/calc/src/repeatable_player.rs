@@ -7,13 +7,13 @@ use crate::{
     skill_system::{Input, Report},
 };
 
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Output {
     pub average: f64,
     pub per_second: f64,
     pub dps: f64,
     pub scope: Option<&'static str>,
-    pub action_id: &'static str,
+    pub action_id: String,
     pub source: &'static str,
     pub attack: bool,
 }
@@ -165,6 +165,99 @@ fn hit_only_or_ordinary_cast_link(name: &str) -> bool {
     )
 }
 
+/// A patch-sourced one-event direct spell calculation. Scope is deliberately
+/// one landed hit per use, not a claim about multi-hit or encounter cadence.
+fn versioned_spell(input: &Input<'_>, report: &Report) -> Option<Output> {
+    let catalog = catalog_skill::evaluate(input.detail, report.rank.effective).ok()?;
+    // Use only direct, repeatable casts; channelled, persistent, triggered and
+    // cooldown-based actions have their own distinct rate ownership.
+    let mut candidates = catalog.actions.iter().filter(|a| {
+        a.is_direct_player_spell()
+            && a.has_type("Hit")
+            && a.has_exact_level
+            && a.cooldown_ms.is_none()
+            && a.stored_uses.is_none()
+            // Fissure creation has an explicit initial direct hit; any
+            // subsequent vines or other sustained components stay excluded.
+            && (!a.has_type("Sustained") || a.has_type("CreatesFissure"))
+            && ![
+                "Channel",
+                "Channelling",
+                "Persistent",
+                "InbuiltTrigger",
+                "Triggered",
+                "CreatesMinion",
+                "CommandsMinions",
+                "OngoingSkill",
+            ]
+            .iter()
+            .any(|tag| a.has_type(tag))
+    });
+    let action = candidates.next()?;
+    if candidates.next().is_some() {
+        return None;
+    }
+    let cast_ms = action.listed_cast_ms?;
+    let mut primary = action
+        .components
+        .iter()
+        .filter(|p| p.source_stat_set_id.as_deref() == Some(action.id.as_str()));
+    let component = primary.next()?;
+    if primary.next().is_some() {
+        return None;
+    }
+    let [IntrinsicDamage::Hit { element, low, high }] = component.damage.as_slice() else {
+        return None;
+    };
+    let (label, ty) = match element {
+        catalog_skill::DamageType::Physical => {
+            ("physical", crate::skill_modifiers::DamageType::Physical)
+        }
+        catalog_skill::DamageType::Fire => ("fire", crate::skill_modifiers::DamageType::Fire),
+        catalog_skill::DamageType::Cold => ("cold", crate::skill_modifiers::DamageType::Cold),
+        catalog_skill::DamageType::Lightning => {
+            ("lightning", crate::skill_modifiers::DamageType::Lightning)
+        }
+        catalog_skill::DamageType::Chaos => ("chaos", crate::skill_modifiers::DamageType::Chaos),
+    };
+    let lo = *component
+        .source_stats
+        .get(&format!("spell_minimum_base_{label}_damage"))? as f64;
+    let hi = *component
+        .source_stats
+        .get(&format!("spell_maximum_base_{label}_damage"))? as f64;
+    if lo != *low || hi != *high || lo < 0. || hi < lo {
+        return None;
+    }
+    let crit = component.source_crit_pct?;
+    // Verified catalog link identities only. Current source lines drive
+    // ordinary support scaling, not pre-patch hardcoded damage/crit curves.
+    let mut seen = std::collections::BTreeSet::new();
+    for link in input.links? {
+        if !seen.insert(link.id)
+            || support_effect(link).is_none()
+            || !link
+                .detail
+                .is_some_and(|d| d.get("sourceRequirements").is_some())
+        {
+            return None;
+        }
+    }
+    let scale = IntrinsicSpellScale::from_inputs(input);
+    let bounds = scale
+        .basis([lo, hi], ty, action, input.passives)
+        .project(0.);
+    let [low, high] = total_typed(&bounds);
+    let (speed, crit_weight) = scale.repeatable_inputs(crit, input.passives)?;
+    let average = (low + high) / 2. * crit_weight;
+    let per_second = 1000. / cast_ms * speed;
+    let dps = average * per_second;
+    (average.is_finite() && average>0. && per_second.is_finite() && per_second>0. && dps.is_finite()).then(||Output{
+        average,per_second,dps,scope:None,
+        action_id:action.id.clone(),source:"Exact selected-version action, stat-set identity, rank hit range, cast time and critical chance. One landed primary hit per use; alternate hits and encounter effects excluded.",attack:false
+    })
+}
+
 pub(crate) fn evaluate(
     gem_id: &str,
     input: &Input<'_>,
@@ -173,6 +266,9 @@ pub(crate) fn evaluate(
 ) -> Option<Output> {
     if input.detail["state"] != "released" {
         return None;
+    }
+    if input.detail.get("sourceRequirements").is_some() {
+        return versioned_spell(input, report);
     }
     let projectile = pinned_projectile(gem_id, report.rank.effective);
     let uninfused = pinned_uninfused(gem_id, report.rank.effective);
@@ -343,7 +439,7 @@ pub(crate) fn evaluate(
         average,
         per_second,
         dps: average * per_second,
-        action_id,
+        action_id: action_id.into(),
         scope: uninfused.map(|u| u.scope),
         source,
         attack: is_attack,
@@ -358,6 +454,34 @@ mod tests {
     };
     use serde_json::json;
 
+    #[test]
+    fn exact_source_direct_hit_uses_current_version_values_without_skill_id_whitelist() {
+        let detail = json!({"state":"released","sourceRequirements":{"20":{"level":90}},
+            "tags":["spell","cold"],"effects":[{"id":"NewPatchSpell","name":"New Spell","types":["Spell","Hit","Cold"],"castMs":500,"levels":{"20":{"effects":[{"set":"Main","lines":["Deals 100 to 200 Cold Damage"],"sourceStatSetId":"NewPatchSpell","sourceStats":{"spell_minimum_base_cold_damage":100,"spell_maximum_base_cold_damage":200},"sourceCritPct":10.0}]}}}]});
+        let run = |d: &serde_json::Value| {
+            evaluate_group(
+                "unlisted",
+                Input {
+                    detail: d,
+                    base: 20,
+                    equipment: GearContext::from_recorded(&[]),
+                    links: Some(&[]),
+                    passives: &HitModifiers::default(),
+                },
+            )
+            .catalog
+            .repeatable
+        };
+        let r = run(&detail).unwrap();
+        assert_eq!(r.action_id, "NewPatchSpell");
+        assert!((r.dps - 330.).abs() < 1e-8);
+        let mut changed = detail.clone();
+        changed["effects"][0]["castMs"] = json!(1000);
+        assert!((run(&changed).unwrap().dps - 165.).abs() < 1e-8);
+        changed["effects"][0]["levels"]["20"]["effects"][0]["sourceStats"]["spell_minimum_base_cold_damage"] =
+            json!(101);
+        assert!(run(&changed).is_none());
+    }
     #[test]
     fn pinned_primary_projectile_ignores_terrain_and_refuses_changed_damage_data() {
         let mut detail = json!({"state":"released","tags":["spell","cold","projectile"],"effects":[{

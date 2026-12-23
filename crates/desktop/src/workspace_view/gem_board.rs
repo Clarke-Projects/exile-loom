@@ -509,6 +509,7 @@ fn summary(
                 ));
                 damage = projected
                     .repeatable
+                    .as_ref()
                     .map(ui::repeatable_headline)
                     .or_else(|| {
                         projected
@@ -1248,7 +1249,7 @@ fn skill_result(
             }
         }
     }
-    if let Some(result) = projected.repeatable {
+    if let Some(result) = projected.repeatable.as_ref() {
         ui::render_repeatable(&out, result, &format!("repeatable-player-hit-dps-{index}"));
     }
     ui::timing_evidence(&out, &projected.action_timing);

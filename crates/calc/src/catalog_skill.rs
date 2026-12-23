@@ -94,6 +94,12 @@ pub struct Component {
     pub damage: Vec<IntrinsicDamage>,
     /// Original lines, including any unsupported conditions and mechanics.
     pub lines: Vec<String>,
+    /// Exact source stat-set identity and resolved rank-specific values. Old
+    /// snapshots have no such fields and retain their historical rules.
+    pub source_stat_set_id: Option<String>,
+    pub source_stats: BTreeMap<String, i64>,
+    pub source_crit_pct: Option<f64>,
+    pub source_weapon_damage_percent: Option<u64>,
 }
 
 #[derive(Debug, PartialEq)]
@@ -270,6 +276,17 @@ pub fn evaluate(detail: &Value, exact_level: u64) -> Result<CatalogSkill, &'stat
                     label,
                     damage,
                     lines,
+                    source_stat_set_id: effect["sourceStatSetId"].as_str().map(str::to_owned),
+                    source_stats: effect["sourceStats"]
+                        .as_object()
+                        .into_iter()
+                        .flatten()
+                        .filter_map(|(id, v)| Some((id.clone(), v.as_i64()?)))
+                        .collect(),
+                    source_crit_pct: effect["sourceCritPct"]
+                        .as_f64()
+                        .filter(|n| (0. ..=100.).contains(n)),
+                    source_weapon_damage_percent: effect["sourceWeaponDamagePercent"].as_u64(),
                 })
             })
             .collect();

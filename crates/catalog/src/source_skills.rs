@@ -95,6 +95,60 @@ fn copy_nonempty(to: &mut Map<String, Value>, name: &str, value: &Value) {
     }
 }
 
+/// Extract exact resolved stat values without interpolation or guessing
+/// positional identity. Rank overrides with their own ID are authoritative;
+/// unnamed values require the verified same-length static vector.
+fn source_stat_values(set: &Value, rank: &Value) -> Result<Value, String> {
+    let base = set["static"]["stats"]
+        .as_array()
+        .map(Vec::as_slice)
+        .unwrap_or(&[]);
+    let values = rank["stats"].as_array().map(Vec::as_slice).unwrap_or(&[]);
+    let mut result = Map::new();
+    for (index, row) in base.iter().enumerate() {
+        let override_row = (values.len() == base.len())
+            .then(|| values.get(index))
+            .flatten()
+            .filter(|v| !v.is_null());
+        let Some(id) = row["id"].as_str() else {
+            continue;
+        };
+        let chosen = match override_row {
+            Some(v) if v["id"].as_str().is_none_or(|s| s == id) => v.get("value"),
+            Some(_) => None,
+            None if matches!(row["type"].as_str(), Some("constant" | "implicit")) => {
+                row.get("value")
+            }
+            None => None,
+        };
+        if let Some(value) = chosen.and_then(Value::as_i64)
+            && result.insert(id.into(), json!(value)).is_some()
+        {
+            return Err("Duplicate exact stat ID in source stat set.".into());
+        }
+    }
+    for (index, row) in values.iter().enumerate().filter(|(_, r)| !r.is_null()) {
+        if row.get("id").is_none() {
+            if values.len() != base.len()
+                || base.get(index).and_then(|v| v["id"].as_str()).is_none()
+            {
+                return Err("Ambiguous positional rank stat in source.".into());
+            }
+            continue;
+        }
+        let id = text(&row["id"], "rank stat ID")?;
+        let amount = row["value"]
+            .as_i64()
+            .ok_or("Missing exact rank stat value.")?;
+        if let Some(old) = result.insert(id.into(), json!(amount))
+            && old != json!(amount)
+        {
+            return Err("Conflicting exact rank stat identity.".into());
+        }
+    }
+    Ok(Value::Object(result))
+}
+
 pub fn normalize_action(id: &str, skills: &Value) -> Result<Value, String> {
     let source = obj(skills, "skill table")?
         .get(id)
@@ -160,9 +214,13 @@ pub fn normalize_action(id: &str, skills: &Value) -> Result<Value, String> {
     for set in sets {
         let sid = text(&set["id"], "stat set ID")?;
         let label = set["label"]
-            .as_array()
-            .and_then(|a| a.first())
-            .and_then(Value::as_str)
+            .as_str()
+            .or_else(|| {
+                set["label"]
+                    .as_array()
+                    .and_then(|a| a.first())
+                    .and_then(Value::as_str)
+            })
             .unwrap_or(sid);
         let order = set["static"]["tooltip_order"].as_array().map(Vec::as_slice);
         for line in ordered_lines(&set["static"], order)? {
@@ -179,7 +237,7 @@ pub fn normalize_action(id: &str, skills: &Value) -> Result<Value, String> {
                 );
             }
         }
-        labels.push((label, levels, order));
+        labels.push((sid, label, set, levels, order));
     }
     copy_nonempty(&mut out, "always", &json!(always));
     let rank_fields = [
@@ -211,12 +269,21 @@ pub fn normalize_action(id: &str, skills: &Value) -> Result<Value, String> {
             }
         }
         let mut sections = vec![];
-        for (label, section, order) in &labels {
+        for (sid, label, set, section, order) in &labels {
             if let Some(v) = section.and_then(|p| p.get(&key)) {
                 let lines = ordered_lines(v, *order)?;
-                if !lines.is_empty() {
-                    sections.push(json!({"set":label,"lines":lines}));
-                }
+                let stats = source_stat_values(set, v)?;
+                let crit = v
+                    .get("crit_chance")
+                    .unwrap_or(&set["static"]["crit_chance"])
+                    .as_u64()
+                    .filter(|n| *n <= 10_000)
+                    .map(|n| n as f64 / 100.);
+                let weapon = v
+                    .get("damage_multiplier")
+                    .unwrap_or(&set["static"]["damage_multiplier"])
+                    .as_u64();
+                sections.push(json!({"set":label,"lines":lines,"sourceStatSetId":sid,"sourceStats":stats,"sourceCritPct":crit,"sourceWeaponDamagePercent":weapon}));
             }
         }
         if !sections.is_empty() {
@@ -358,6 +425,17 @@ pub fn stage_projection(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn exact_rank_stat_identity_and_labels_are_preserved() {
+        let skills = json!({"a":{"active_skill":{"types":["Spell"]},"cast_time":1000,"stat_sets":[{"id":"a","label":"Projectile","static":{"crit_chance":1200,"stats":[{"id":"spell_minimum_base_cold_damage","type":"float"},{"id":"spell_maximum_base_cold_damage","type":"float"},{"id":"is_area_damage","type":"implicit","value":1}]},"per_level":{"20":{"stats":[{"value":100},{"value":150},null],"stat_text":{"cold":"Deals 100 to 150 Cold Damage"}}}}]}});
+        let action = normalize_action("a", &skills).unwrap();
+        let rank = &action["levels"]["20"]["effects"][0];
+        assert_eq!(rank["set"], "Projectile");
+        assert_eq!(rank["sourceStatSetId"], "a");
+        assert_eq!(rank["sourceCritPct"], 12.0);
+        assert_eq!(rank["sourceStats"]["spell_minimum_base_cold_damage"], 100);
+        assert_eq!(rank["sourceStats"]["is_area_damage"], 1);
+    }
     #[test]
     fn exact_action_ids_and_rank_data_are_required() {
         let g = json!({"g":{"base_item":{"id":"g","display_name":"Example","release_state":"released"},"gem_type":"active","grants_skills":["a"],"requirements":{"20":{"level":90,"strength":86,"intelligence":86}},"max_level":20}});

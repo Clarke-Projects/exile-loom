@@ -492,7 +492,7 @@ pub fn evaluate_group_with_options(
     if let Ok(scored) = &mut damage
         && scored.actor == crate::damage::Actor::Player
     {
-        scored.repeatable = catalog.repeatable;
+        scored.repeatable = catalog.repeatable.clone();
     }
     GroupReport { catalog, damage }
 }
