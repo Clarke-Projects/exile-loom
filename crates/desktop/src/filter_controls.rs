@@ -95,7 +95,13 @@ fn preview_bool(key: &str, field_label: &str) -> gtk::DropDown {
 }
 /// F2: read an optional numeric field — `None` while its toggle is unchecked.
 fn opt_num(set: &gtk::CheckButton, sp: &gtk::SpinButton) -> Option<u16> {
-    set.is_active().then(|| sp.value_as_int() as u16)
+    if !set.is_active() {
+        return None;
+    }
+    // Commit any typed text into the adjustment before reading, matching the
+    // lv/area preview path, so a freshly typed number is never read stale.
+    sp.update();
+    Some(sp.value_as_int() as u16)
 }
 /// F2: read a tri-state boolean — index 0 (Unknown) is `None`.
 fn opt_bool(dd: &gtk::DropDown) -> Option<bool> {
@@ -1387,16 +1393,23 @@ pub fn panel(
     let add = gtk::Button::with_label("Add cyan priority rule at top");
     checks.append(&add);
     let row = gtk::Box::new(gtk::Orientation::Horizontal, 7);
-    let rarity = choices(&["Normal", "Magic", "Rare", "Unique"], "Preview rarity");
-    rarity.set_selected(1);
-    let lv = spin(1., 100., 60.);
-    lv.update_property(&[gtk::accessible::Property::Label("Preview item level")]);
-    let area = spin(1., 100., 65.);
-    area.set_widget_name("filter-preview-arealevel");
-    area.update_property(&[gtk::accessible::Property::Label("Preview area level")]);
+    // Rarity starts Unknown so a rule that depends on it stays indeterminate
+    // until the user states one, instead of silently assuming Magic. Item and
+    // area level join the optional set/unknown pattern, so unset stays None and
+    // preview() fails closed for them too.
+    let rarity = choices(
+        &["Unknown", "Normal", "Magic", "Rare", "Unique"],
+        "Preview rarity",
+    );
+    rarity.set_selected(0);
+    rarity.set_widget_name("filter-preview-rarity");
+    let (lv_set, lv) = preview_numeric("itemlevel", "Item level", 1., 100., 60.);
+    let (area_set, area) = preview_numeric("arealevel", "Area level", 1., 100., 65.);
     for w in [
         rarity.upcast_ref::<gtk::Widget>(),
+        lv_set.upcast_ref(),
         lv.upcast_ref(),
+        area_set.upcast_ref(),
         area.upcast_ref(),
     ] {
         row.append(w);
@@ -1417,18 +1430,21 @@ pub fn panel(
         "Preview item class; empty means unknown",
     )]);
     more_box.append(&class_entry);
+    // Numeric ranges span the rule editor's engine-supported bounds — the engine
+    // stores every numeric as u16 (0..=65535) — so any value a rule can
+    // reference is previewable; an unset field stays None via its toggle.
     let (dl_set, dl_spin) = preview_numeric("drop_level", "Drop level", 0., 100., 0.);
     let (quality_set, quality_spin) = preview_numeric("quality", "Quality", 0., 100., 0.);
-    let (sockets_set, sockets_spin) = preview_numeric("sockets", "Sockets", 0., 10., 0.);
-    let (gem_level_set, gem_level_spin) = preview_numeric("gem_level", "Gem level", 0., 40., 0.);
+    let (sockets_set, sockets_spin) = preview_numeric("sockets", "Sockets", 0., 100., 0.);
+    let (gem_level_set, gem_level_spin) = preview_numeric("gem_level", "Gem level", 0., 100., 0.);
     let (stack_size_set, stack_size_spin) =
         preview_numeric("stack_size", "Stack size", 0., 1000., 0.);
     let (waystone_tier_set, waystone_tier_spin) =
         preview_numeric("waystone_tier", "Waystone tier", 0., 100., 0.);
     let (uit_set, uit_spin) =
         preview_numeric("unidentified_item_tier", "Unidentified tier", 0., 100., 0.);
-    let (width_set, width_spin) = preview_numeric("width", "Width", 0., 10., 0.);
-    let (height_set, height_spin) = preview_numeric("height", "Height", 0., 10., 0.);
+    let (width_set, width_spin) = preview_numeric("width", "Width", 0., 100., 0.);
+    let (height_set, height_spin) = preview_numeric("height", "Height", 0., 100., 0.);
     let (ba_set, ba_spin) = preview_numeric("base_armour", "Base armour", 0., 65535., 0.);
     let (be_set, be_spin) = preview_numeric("base_evasion", "Base evasion", 0., 65535., 0.);
     let (bs_set, bs_spin) =
@@ -1502,9 +1518,7 @@ pub fn panel(
         preview_button.connect_clicked(move |_|{
             let name=base.text();
             if !names.contains(name.trim()){status.set_text("Enter a verified exact base name first.");return;}
-            lv.update();
-            area.update();
-            let rarity=[Rarity::Normal,Rarity::Magic,Rarity::Rare,Rarity::Unique].get(rarity.selected() as usize).copied();
+            let rarity=if rarity.selected()==0{None}else{[Rarity::Normal,Rarity::Magic,Rarity::Rare,Rarity::Unique].get(rarity.selected() as usize-1).copied()};
             let class_text=class_entry.text();
             let class=if class_text.trim().is_empty(){None}else{Some(class_text.trim())};
             let d=Document::parse(&source());
@@ -1514,9 +1528,9 @@ pub fn panel(
                 name:name.trim(),
                 rarity,
                 class,
-                item_level:Some(lv.value_as_int() as u16),
+                item_level:opt_num(&lv_set,&lv),
                 drop_level:opt_num(&dl_set,&dl_spin),
-                area_level:Some(area.value_as_int() as u16),
+                area_level:opt_num(&area_set,&area),
                 quality:opt_num(&quality_set,&quality_spin),
                 sockets:opt_num(&sockets_set,&sockets_spin),
                 identified:opt_bool(&identified_dd),
