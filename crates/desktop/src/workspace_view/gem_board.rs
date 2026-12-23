@@ -3636,6 +3636,18 @@ mod tests {
             Ok(())
         })
         .unwrap();
+        // Workspace commits intentionally schedule redraw on GTK's idle loop.
+        // Wait for that real listener rather than reading the stale prior frame.
+        let context = gtk::glib::MainContext::default();
+        for _ in 0..100 {
+            while context.pending() {
+                context.iteration(false);
+            }
+            if card(&a).contains("Effective level 19") && card(&b).contains("Effective level 19") {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
         for board in [&a, &b] {
             let read = card(board);
             assert!(read.contains("Effective level 19"), "{read}");
