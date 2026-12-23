@@ -979,7 +979,7 @@ mod stats_layout_tests {
             })
             .unwrap();
             let board = known_sheet(&build, &ctrl);
-            let tile = find(board.upcast_ref(), "stat-life-recoup").unwrap();
+            let tile = find(board.upcast_ref(), "overview-stat-life-recoup").unwrap();
             let mut labels = Vec::new();
             collect(&tile, &mut labels);
             assert!(labels.iter().any(|s| s == &format!("{n}%")), "{labels:?}");
