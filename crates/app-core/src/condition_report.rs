@@ -1061,6 +1061,55 @@ mod tests {
     use super::*;
     use calc::conditions::{Condition, Metric};
     #[test]
+    fn exact_offering_wand_corrupted_blood_source_is_not_socketable_or_parent_linked() {
+        let root = catalog::default_release();
+        let c = builds::drafts::Catalog::new(&root);
+        let id = "Metadata/Items/Gems/SkillGemExsanguinate";
+        assert!(c.socketable_skill(id).is_none());
+        let detail = c.skill_detail(id).unwrap();
+        let actions = skill_actions(&detail, 20, &Effects::default(), true);
+        let a = actions
+            .iter()
+            .find(|a| {
+                a.id == "ExsanguinatePlayer"
+                    && a.effects
+                        .modifier(Condition::CorruptedBlood, Metric::CorruptedBloodDamageDealt)
+                        .is_some()
+            })
+            .unwrap();
+        let state = conditions::corrupted_blood::State {
+            max_life: Some(1000.),
+            stored: Some(200.),
+            ..Default::default()
+        };
+        let r = state.apply(&a.effects, Some([100., 250.])).unwrap();
+        assert_eq!(r.requested, Some([200., 500.]));
+        assert_eq!(r.deposited, Some([200., 300.]));
+        assert!(r.cannot_remove_on_this_hit);
+        // Greatwolf's Bane's application belongs to its triggered beam,
+        // not to the connected player's ordinary hit.
+        let support = c
+            .support_detail("Metadata/Items/Gems/SupportGemGreatwolfsBane")
+            .unwrap();
+        assert!(
+            support["effects"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter(|e| e["supportRules"].is_object())
+                .all(|e| !e["always"].to_string().contains("Inflicts Corrupted Blood"))
+        );
+        assert!(
+            support["effects"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|e| e["id"] == "TriggeredSevirasWrathBeamPlayer"
+                    && e["always"].to_string().contains("100% of Damage Dealt"))
+        );
+    }
+
+    #[test]
     fn exact_shredding_force_route_counts_only_personal_pins() {
         use conditions::{conditional::Fact, scenario::Target};
         let root = catalog::default_release();

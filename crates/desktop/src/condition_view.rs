@@ -1060,7 +1060,7 @@ mod tests {
         let release = catalog::default_release();
         let c = builds::drafts::Catalog::new(&release);
         let mut w = builds::drafts::Workspace::default();
-        w.place_skill(0, "Metadata/Items/Gems/SkillGemExsanguinate", &c)
+        w.place_skill(0, "Metadata/Items/Gem/SkillGemEntangle", &c)
             .unwrap();
         w.set_planned_gem_level(0, Some(20), &c).unwrap();
         let report =
@@ -1101,7 +1101,9 @@ mod tests {
         };
         let before = result();
         assert!(
-            before.iter().any(|r| r.contains("Corrupted Blood")),
+            !before
+                .iter()
+                .any(|r| r.contains("Independent Corrupted Blood")),
             "{before:?}"
         );
         spin("condition-blood-max-life").set_value(1000.);

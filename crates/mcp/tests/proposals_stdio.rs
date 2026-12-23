@@ -1907,7 +1907,7 @@ fn native_corrupted_blood_storage_is_not_dps_over_stdio() {
         .unwrap();
     let c = builds::drafts::Catalog::new(&release);
     let mut w = builds::drafts::Workspace::default();
-    w.place_skill(0, "Metadata/Items/Gems/SkillGemExsanguinate", &c)
+    w.place_skill(0, "Metadata/Items/Gem/SkillGemEntangle", &c)
         .unwrap();
     w.set_planned_gem_level(0, Some(20), &c).unwrap();
     store.save_workspace(build.id, 0, &w, &release).unwrap();
@@ -1932,18 +1932,15 @@ fn native_corrupted_blood_storage_is_not_dps_over_stdio() {
             .unwrap_or_else(|| panic!("{r}"));
         let hit = rows
             .iter()
-            .filter(|g| g["name"] == "Exsanguinate")
+            .filter(|g| g["name"] == "Entangle")
             .flat_map(|g| g["hits"].as_array().unwrap())
-            .find(|h| h["condition_scenario"]["corrupted_blood_normal"]["requested"].is_array())
+            .find(|h| h["condition_scenario"]["corrupted_blood_independent_removal"].is_object())
             .unwrap_or_else(|| panic!("{r}"));
         let v = &hit["condition_scenario"];
-        let a = &v["corrupted_blood_normal"];
-        assert_eq!(
-            a["requested"][0].as_f64().unwrap(),
-            v["effective_normal_hit"][0].as_f64().unwrap() * 2.
-        );
-        assert!(a["resulting_pool"][1].as_f64().unwrap() <= 500.);
-        assert_eq!(a["cannot_remove_on_this_hit"], true);
+        // A non-inflicting spell does not gain an application just because
+        // there is stored Corrupted Blood in the scenario.
+        assert!(v["corrupted_blood_normal"].is_null());
+        assert_eq!(v["corrupted_blood_independent_removal"]["remaining"], 0.);
         assert_eq!(
             v["corrupted_blood_independent_removal"]["total_life_loss"],
             550.
