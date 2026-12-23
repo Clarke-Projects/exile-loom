@@ -1742,3 +1742,5 @@ fn linked_sqlite_version_meets_portable_security_floor() {
         "SQLite {actual} below verified 3.54.1 floor"
     );
 }
+
+pub mod source_skills;
