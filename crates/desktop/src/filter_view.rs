@@ -708,8 +708,25 @@ mod tests {
         let view = page(&win, &catalog::default_release(), active.clone());
         win.set_child(Some(&view));
         win.present();
+        let initial = widgets(view.upcast_ref());
+        initial
+            .iter()
+            .filter_map(|w| w.downcast_ref::<gtk::Button>())
+            .find(|b| b.widget_name() == "open-filter-wizard")
+            .expect("open wizard button")
+            .emit_clicked();
+        widgets(view.upcast_ref())
+            .iter()
+            .filter_map(|w| w.downcast_ref::<gtk::Expander>())
+            .find(|e| e.label().as_deref() == Some("Loot sound settings"))
+            .expect("loot sound settings")
+            .set_expanded(true);
         let all = widgets(view.upcast_ref());
-        let named = |name| all.iter().find(|w| w.widget_name() == name).unwrap();
+        let named = |name| {
+            all.iter()
+                .find(|w| w.widget_name() == name)
+                .unwrap_or_else(|| panic!("missing widget {name}"))
+        };
         let press = |name| {
             named(name)
                 .downcast_ref::<gtk::Button>()
@@ -725,7 +742,6 @@ mod tests {
             .unwrap();
         let review = named("wizard-apply").downcast_ref::<gtk::Button>().unwrap();
         let status = named("wizard-status").downcast_ref::<gtk::Label>().unwrap();
-        press("open-filter-wizard");
         named("wizard-build-targets")
             .downcast_ref::<gtk::CheckButton>()
             .unwrap()
