@@ -73,8 +73,19 @@ pub fn radius_passive_inputs(
     active: &BTreeSet<String>,
     checked: Option<&JewelContext>,
 ) -> Result<Vec<RadiusPassiveInput>> {
+    Ok(jewel_projection(draft, release, graph, active, checked)?.0)
+}
+
+type JewelProjection = (Vec<RadiusPassiveInput>, BTreeMap<String, u16>);
+fn jewel_projection(
+    draft: &Workspace,
+    release: &Path,
+    graph: Option<&WeaponGraph>,
+    active: &BTreeSet<String>,
+    checked: Option<&JewelContext>,
+) -> Result<JewelProjection> {
     let Some(jewels) = &draft.jewels else {
-        return Ok(Vec::new());
+        return Ok((Vec::new(), BTreeMap::new()));
     };
     let scope = draft
         .weapon_scope
@@ -93,35 +104,39 @@ pub fn radius_passive_inputs(
         &owned
     };
     let mut grouped = BTreeMap::<_, Vec<_>>::new();
-    for line in context.allocated_lines(Some(jewels), &routes, active)? {
+    let effects = context.allocated_effects(Some(jewels), &routes, active)?;
+    for line in effects.lines {
         grouped
             .entry((line.node, line.socket))
             .or_default()
             .push(line.description);
     }
-    Ok(grouped
-        .into_iter()
-        .map(|((node, socket), stats)| {
-            let source = PassiveInput {
-                id: if node == socket {
-                    format!("jewel:{socket}")
-                } else {
-                    format!("radius:{socket}:{node}")
-                },
-                name: if node == socket {
-                    if jewels["socketed"][&socket]["id"] == passives::jewels::CONTROLLED {
-                        format!("Controlled Metamorphosis in socket #{socket}")
+    Ok((
+        grouped
+            .into_iter()
+            .map(|((node, socket), stats)| {
+                let source = PassiveInput {
+                    id: if node == socket {
+                        format!("jewel:{socket}")
                     } else {
-                        format!("Ordinary jewel in socket #{socket}")
-                    }
-                } else {
-                    format!("Radius jewel in socket #{socket} on passive #{node}")
-                },
-                stats,
-            };
-            RadiusPassiveInput { node, source }
-        })
-        .collect())
+                        format!("radius:{socket}:{node}")
+                    },
+                    name: if node == socket {
+                        if jewels["socketed"][&socket]["id"] == passives::jewels::CONTROLLED {
+                            format!("Controlled Metamorphosis in socket #{socket}")
+                        } else {
+                            format!("Ordinary jewel in socket #{socket}")
+                        }
+                    } else {
+                        format!("Radius jewel in socket #{socket} on passive #{node}")
+                    },
+                    stats,
+                };
+                RadiusPassiveInput { node, source }
+            })
+            .collect(),
+        effects.scales,
+    ))
 }
 
 /// One projection of active passive effects, used by character, damage and
@@ -149,19 +164,26 @@ pub fn effective_passives(
     active: &BTreeSet<String>,
     checked: Option<&JewelContext>,
 ) -> Result<EffectivePassives> {
+    let (jewels, scales) = jewel_projection(workspace, release, graph, active, checked)?;
     let nodes = data
         .nodes
         .iter()
         .filter(|node| active.contains(&node.id))
         .map(|node| {
             let raw: Value = serde_json::from_str(&node.raw)?;
-            let stats = raw["stats"]
+            let mut stats = raw["stats"]
                 .as_array()
                 .into_iter()
                 .flatten()
                 .filter_map(Value::as_str)
                 .map(crate::game_text::clean_game_text)
-                .collect();
+                .collect::<Vec<_>>();
+            if let Some(factor) = scales.get(&node.id) {
+                let class = graph
+                    .ok_or("Passive effect scaling needs a verified class graph.")?
+                    .class();
+                stats = passives::jewels::scaling::scale_lines(class, &node.id, &stats, *factor)?;
+            }
             Ok(PassiveInput {
                 id: node.id.clone(),
                 name: node.name.clone(),
@@ -169,7 +191,6 @@ pub fn effective_passives(
             })
         })
         .collect::<Result<Vec<_>>>()?;
-    let jewels = radius_passive_inputs(workspace, release, graph, active, checked)?;
     Ok(EffectivePassives { nodes, jewels })
 }
 

@@ -471,13 +471,25 @@ impl JewelContext {
         route: &WeaponRoutes,
         active: &BTreeSet<String>,
     ) -> Result<Vec<RadiusLine>, Error> {
+        Ok(self.allocated_effects(raw, route, active)?.lines)
+    }
+    /// Project scaling and additive contributions from one checked jewel
+    /// record. Every consumer gets the same active-set radius and factors.
+    pub fn allocated_effects(
+        &self,
+        raw: Option<&Value>,
+        route: &WeaponRoutes,
+        active: &BTreeSet<String>,
+    ) -> Result<RadiusEffects, Error> {
         let Some(raw) = raw else {
-            return Ok(vec![]);
+            return Ok(RadiusEffects::default());
         };
         let jewels = Jewels::from_json(raw, self, route)?;
-        let mut lines = self.radius_lines_checked(&jewels, active)?;
-        lines.extend(Self::ordinary_lines_checked(&jewels, active)?);
-        Ok(lines)
+        let mut effects = self.radius_lines_checked(&jewels, active)?;
+        effects
+            .lines
+            .extend(Self::ordinary_lines_checked(&jewels, active)?);
+        Ok(effects)
     }
     fn ordinary_lines_checked(
         jewels: &Jewels,
@@ -529,14 +541,14 @@ impl JewelContext {
             return Ok(Vec::new());
         };
         let jewels = Jewels::from_json(raw, self, route)?;
-        self.radius_lines_checked(&jewels, active)
+        Ok(self.radius_lines_checked(&jewels, active)?.lines)
     }
     fn radius_lines_checked(
         &self,
         jewels: &Jewels,
         active: &BTreeSet<String>,
-    ) -> Result<Vec<RadiusLine>, Error> {
-        let mut lines = Vec::new();
+    ) -> Result<RadiusEffects, Error> {
+        let mut effects = RadiusEffects::default();
         let mut checked_nodes = BTreeSet::new();
         for (socket, jewel) in jewels.socketed() {
             let variant = if time_lost::family(jewel.id()).is_some() {
@@ -559,11 +571,29 @@ impl JewelContext {
                 if !checked_nodes.insert(node.id.clone()) {
                     return Err(Error::Overlap(node.id));
                 }
-                lines.extend(jewel.mods().iter().filter_map(|m| {
+                let factor = if jewel.id() == AGAINST_DARKNESS_ID {
+                    100
+                } else {
+                    time_lost::factor(jewel, node.kind)
+                };
+                if factor != 100 {
+                    effects.scales.insert(node.id.clone(), factor);
+                }
+                effects.lines.extend(jewel.mods().iter().filter_map(|m| {
                     let description = if jewel.id() == AGAINST_DARKNESS_ID {
                         against_darkness::line(m, node.kind)
                     } else {
-                        time_lost::line(m, node.kind)
+                        // Each added raw modifier is scaled independently, not
+                        // the sum of an entire node or an unrelated tooltip.
+                        let applied = i32::from(m.roll) * i32::from(factor) / 100;
+                        let scaled = Roll {
+                            id: m.id.clone(),
+                            roll: i16::try_from(applied).ok()?,
+                        };
+                        if scaled.roll == 0 {
+                            return None;
+                        }
+                        time_lost::line(&scaled, node.kind)
                     }?;
                     Some(RadiusLine {
                         node: node.id.clone(),
@@ -573,7 +603,7 @@ impl JewelContext {
                 }));
             }
         }
-        Ok(lines)
+        Ok(effects)
     }
 }
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -743,6 +773,13 @@ pub struct RadiusLine {
     pub node: String,
     pub socket: String,
     pub description: String,
+}
+
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct RadiusEffects {
+    pub lines: Vec<RadiusLine>,
+    /// Effective percentage per existing physical passive in the active set.
+    pub scales: BTreeMap<String, u16>,
 }
 
 #[derive(Clone, Debug, Default, Eq, PartialEq)]

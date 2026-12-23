@@ -1,5 +1,5 @@
 //! Exact Time-Lost affix subset cross-checked against the runtime pool and
-//! native game Mods.RadiusJewelType. Special scaling rules are not inferred.
+//! native game Mods.RadiusJewelType. Special scaling uses exact source proof.
 use super::{Affix, Error, Jewel, Roll, Side};
 use crate::radius_jewels::{self as radius, NodeKind, Size};
 use catalog::Module;
@@ -48,7 +48,7 @@ const fn rule_with_pool(
     }
 }
 
-const AFFIXES: [Affix; 6] = [
+const AFFIXES: [Affix; 9] = [
     rule(
         "JewelRadiusPhysicalDamage",
         Side::Prefix,
@@ -97,6 +97,31 @@ const AFFIXES: [Affix; 6] = [
         150,
         150,
         "local_jewel_effect_base_radius",
+    ),
+    rule_with_pool(
+        "JewelRadiusLargeSize",
+        Side::Prefix,
+        "JewelRadiusLargerRadius",
+        "JewelRadiusLargerRadiusTwo",
+        300,
+        300,
+        "local_jewel_effect_base_radius",
+    ),
+    rule(
+        "JewelRadiusSmallNodeEffect",
+        Side::Suffix,
+        "JewelRadiusSmallNodeEffect",
+        16,
+        24,
+        "local_jewel_small_passive_in_radius_effect_+%",
+    ),
+    rule(
+        "JewelRadiusNotableEffectNew",
+        Side::Suffix,
+        "JewelRadiusNotableEffect",
+        16,
+        24,
+        "local_jewel_notable_passive_in_radius_effect_+%",
     ),
 ];
 
@@ -2328,10 +2353,10 @@ const EXTRA: &[Extra] = &[
 pub(super) fn affixes(id: &str) -> Option<impl Iterator<Item = &'static Affix>> {
     let f = family(id)?;
     let (allowed, bit): (&[usize], u8) = match f.name {
-        "Time-Lost Ruby" => (&[0, 5], 1),
-        "Time-Lost Emerald" => (&[1, 5], 2),
-        "Time-Lost Sapphire" => (&[2, 3, 4, 5], 4),
-        "Time-Lost Diamond" => (&[0, 1, 2, 3, 4, 5], 8),
+        "Time-Lost Ruby" => (&[0, 5, 6, 7, 8], 1),
+        "Time-Lost Emerald" => (&[1, 5, 6, 7, 8], 2),
+        "Time-Lost Sapphire" => (&[2, 3, 4, 5, 6, 7, 8], 4),
+        "Time-Lost Diamond" => (&[0, 1, 2, 3, 4, 5, 6, 7, 8], 8),
         _ => return None,
     };
     Some(
@@ -2352,12 +2377,15 @@ pub fn title(id: &str) -> Option<&'static str> {
         "JewelRadiusEnergyShield" => "Small passives also grant increased Maximum Energy Shield",
         "JewelRadiusCastSpeed" => "Notables also grant increased Cast Speed",
         "JewelRadiusMediumSize" => "Upgrades radius to Medium",
+        "JewelRadiusLargeSize" => "Upgrades radius to Large · 25% reduced Small Passive effect",
+        "JewelRadiusSmallNodeEffect" => "Increased effect of Small Passives in radius",
+        "JewelRadiusNotableEffectNew" => "Increased effect of Notable Passives in radius",
         _ => return EXTRA.iter().find(|r| r.affix.id == id).map(|r| r.title),
     })
 }
 
 pub(super) fn roll_is_percent(id: &str) -> Option<bool> {
-    if id == "JewelRadiusMediumSize" {
+    if matches!(id, "JewelRadiusMediumSize" | "JewelRadiusLargeSize") {
         return Some(false);
     }
     if AFFIXES.iter().any(|a| a.id == id) {
@@ -2369,11 +2397,27 @@ pub(super) fn roll_is_percent(id: &str) -> Option<bool> {
         .map(|r| r.template.contains("{n}%"))
 }
 pub(super) fn size(jewel: &Jewel) -> Size {
-    if jewel.mods().iter().any(|r| r.id == "JewelRadiusMediumSize") {
+    if jewel.mods().iter().any(|r| r.id == "JewelRadiusLargeSize") {
+        Size::Large
+    } else if jewel.mods().iter().any(|r| r.id == "JewelRadiusMediumSize") {
         Size::Medium
     } else {
         Size::Small
     }
+}
+
+/// Effect increased/reduced modifiers share the same additive bucket.
+pub(super) fn factor(jewel: &Jewel, kind: NodeKind) -> u16 {
+    let mut percent = 100i16;
+    for roll in jewel.mods() {
+        percent += match (roll.id.as_str(), kind) {
+            ("JewelRadiusLargeSize", NodeKind::Small) => -25,
+            ("JewelRadiusSmallNodeEffect", NodeKind::Small)
+            | ("JewelRadiusNotableEffectNew", NodeKind::Notable) => roll.roll,
+            _ => 0,
+        };
+    }
+    percent as u16
 }
 
 pub(super) fn line(roll: &Roll, kind: NodeKind) -> Option<String> {
@@ -2446,6 +2490,10 @@ pub(super) fn verify(release: &Path, jewel: &Jewel) -> Result<(), Error> {
         let good = has_stat(rule.stat_id, rule.min, rule.max)
             && if rule.id == "JewelRadiusMediumSize" {
                 stats.len() == 2 && has_stat("local_jewel_display_radius_change", 1, 1)
+            } else if rule.id == "JewelRadiusLargeSize" {
+                stats.len() == 3
+                    && has_stat("local_jewel_display_radius_change", 2, 2)
+                    && has_stat("local_jewel_small_passive_in_radius_effect_+%", -25, -25)
             } else {
                 stats.len() == 1
             };
@@ -2524,7 +2572,13 @@ mod additive_tests {
                 };
                 let jewel = Jewel::new(f.id, Rarity::Magic, vec![selected.clone()]).unwrap();
                 verify(&release, &jewel).unwrap_or_else(|e| panic!("{} {} {e}", f.name, a.id));
-                if a.id != "JewelRadiusMediumSize" {
+                if !matches!(
+                    a.id,
+                    "JewelRadiusMediumSize"
+                        | "JewelRadiusLargeSize"
+                        | "JewelRadiusSmallNodeEffect"
+                        | "JewelRadiusNotableEffectNew"
+                ) {
                     assert_ne!(
                         line(&selected, NodeKind::Small).is_some(),
                         line(&selected, NodeKind::Notable).is_some(),
