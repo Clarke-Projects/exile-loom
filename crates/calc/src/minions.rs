@@ -1486,3 +1486,28 @@ mod tests {
         assert!(result.magus.is_some());
     }
 }
+
+#[cfg(test)]
+mod condition_owner_tests {
+    use super::*;
+
+    #[test]
+    fn magus_child_identity_requires_exact_link_and_parts() {
+        let fixture = crate::planned();
+        let reports = crate::damage::evaluate_actor_groups(&fixture, Default::default());
+        let magus = reports
+            .iter()
+            .find(|r| r.actor == crate::damage::Actor::DemonMagus && r.name == "Entangle")
+            .unwrap();
+        let link = "Metadata/Items/Gem/SkillGemEntangle".to_owned();
+        assert_eq!(
+            magus_child_id(std::slice::from_ref(&link), magus),
+            Some(link.as_str())
+        );
+        assert!(magus_child_id(&[], magus).is_none());
+        assert!(magus_child_id(&[link.clone(), link], magus).is_none());
+        let mut wrong = magus.clone();
+        wrong.parts[0].name = "Invented".into();
+        assert!(magus_child_id(&["Metadata/Items/Gem/SkillGemEntangle".into()], &wrong).is_none());
+    }
+}
