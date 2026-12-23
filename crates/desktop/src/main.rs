@@ -2714,6 +2714,74 @@ mod session_tests {
                 .unwrap()
                 .changed
         );
+        // The shipped launcher sets DEMON_ASSET_DIR to the preview directory.
+        // Verify real paintables rather than merely the underlying item names:
+        // a misplaced asset root otherwise leaves the entire board blank.
+        for release in [&pin, &active] {
+            let artwork_win = planner_window(&app);
+            render_window(
+                &artwork_win,
+                release,
+                &pin,
+                false,
+                Some("overview"),
+                false,
+                Some(Rc::new(builds::Store::memory().unwrap())),
+            );
+            artwork_win.present();
+            settle();
+            let root = artwork_win.child().unwrap();
+            let verify_gear = || {
+                let board = find(&root, |w| {
+                    w.is_mapped() && w.widget_name() == "overview-inventory"
+                })
+                .expect("mapped inventory board");
+                for key in ["main", "off", "head", "body", "boots", "life", "ring1"] {
+                    let tile = find(&board, |w| {
+                        w.widget_name() == format!("overview-slot-{key}")
+                    })
+                    .unwrap_or_else(|| panic!("missing inventory slot {key}"));
+                    assert!(
+                        find(&tile, |w| w.downcast_ref::<gtk::Picture>().is_some_and(
+                            |p| p.paintable().is_some_and(
+                                |a| a.intrinsic_width() > 0 && a.intrinsic_height() > 0
+                            )
+                        ))
+                        .is_some(),
+                        "missing actual gear artwork: {key} in {}",
+                        release.display()
+                    );
+                }
+            };
+            let verify_gems = || {
+                for name in ["skill-group-0", "skill-support-0-0"] {
+                    let tile = find(&root, |w| w.is_mapped() && w.widget_name() == name)
+                        .unwrap_or_else(|| panic!("missing gem control {name}"));
+                    assert!(
+                        find(&tile, |w| w.is::<crate::catalog_art::ContainedArt>()).is_some(),
+                        "missing actual gem artwork: {name} in {}",
+                        release.display()
+                    );
+                }
+            };
+            let select = |page: &str| {
+                find(&root, |w| {
+                    w.is_mapped() && w.widget_name() == format!("nav-{page}")
+                })
+                .unwrap()
+                .downcast::<gtk::ToggleButton>()
+                .unwrap()
+                .emit_clicked();
+                settle();
+            };
+            verify_gear();
+            verify_gems();
+            select("equipment");
+            verify_gear();
+            select("skills");
+            verify_gems();
+            artwork_win.close();
+        }
         assert!(!data.join("demon-magus/builds-v1.sqlite").exists());
         win.close();
     }
