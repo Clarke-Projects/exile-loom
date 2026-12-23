@@ -31,6 +31,8 @@ pub struct Target {
     /// Personally pinned by the player during the previous eight seconds.
     /// Missing is unknown; zero is an explicit scenario.
     pub player_recently_pinned_count: Option<u32>,
+    /// A selected verified active Pin source from the current build report.
+    pub breaking_pin_source: Option<u32>,
 }
 impl Target {
     pub fn validate(self) -> Result<Self, &'static str> {
@@ -88,6 +90,14 @@ fn defended(
         .collect())
 }
 
+/// Resolved only from an exact, linked, Pin-capable action in the active
+/// build/weapon-set report, not from a caller-supplied armour value.
+#[derive(Clone, Copy, Debug, Serialize)]
+pub struct ActiveBreakingPin {
+    pub source: u32,
+    pub flat_armour: f64,
+}
+
 #[derive(Clone, Debug)]
 pub struct HitInput {
     pub parts: Vec<TypedDamage>,
@@ -110,7 +120,31 @@ impl HitInput {
         threshold: Option<f64>,
         target: Target,
     ) -> Result<Value, &'static str> {
+        self.preview_target_with_pin(user, threshold, target, None)
+    }
+    pub fn preview_target_with_pin(
+        &self,
+        user: &[Fact],
+        threshold: Option<f64>,
+        target: Target,
+        pin: Option<ActiveBreakingPin>,
+    ) -> Result<Value, &'static str> {
         let target = target.validate()?;
+        if target.breaking_pin_source != pin.map(|p| p.source)
+            || pin.is_some_and(|p| {
+                !p.flat_armour.is_finite()
+                    || !(0. ..=10000.).contains(&p.flat_armour)
+                    || p.flat_armour == 0.
+            })
+        {
+            return Err("Breaking Pin source is not resolved against this build.");
+        }
+        let mut selected_facts = user.to_vec();
+        if pin.is_some() && !selected_facts.contains(&Fact::EnemyPinned) {
+            selected_facts.push(Fact::EnemyPinned);
+        }
+        let user = selected_facts.as_slice();
+
         if threshold.is_some_and(|v| !v.is_finite() || v <= 0. || v > 1e9) {
             return Err("Reference threshold must be positive and at most one billion.");
         }
@@ -256,25 +290,42 @@ impl HitInput {
                     poise.push(json!({"condition":condition,"effective_threshold":t,"mitigated":target.defences.is_some(),"buildup":v}));
                 }
             }
-            // Per-hit break is a damage-dealt coefficient, not physical damage.
-            // Combine physical/fire/chaos sources once, then cap at explicit remaining armour.
-            let break_range = |rows: &[super::HitCondition]| {
-                rows.iter()
-                    .find(|r| r.condition == Condition::ArmourBreak)
-                    .map_or([0., 0.], |r| r.range)
-            };
-            let n = break_range(nrs);
-            let c = break_range(crs);
-            if n[1] > 0. || c[1] > 0. {
-                let cap = target.defences.and_then(|d| d.armour).map(f64::from);
-                armour_break = Some(json!({
-                    "normal": n, "critical": c, "mitigated": target.defences.is_some(),
-                    "remaining_effective_armour":cap,
-                    "normal_reduction_to_zero":cap.map(|a|n.map(|v|v.min(a))),
-                    "critical_reduction_to_zero":cap.map(|a|c.map(|v|v.min(a))),
-                    "scope":"Sum of modeled hit-based break coefficients; no poison ticks, below-zero break, immunity, duration, refresh or other attacks assumed."
-                }));
-            }
+        }
+        // The active Pin is a target debuff, not a local hit multiplier.
+        // Apply its flat amount once per subsequent eligible landed hit, even
+        // from another actor. Do not infer this amount from generic Pinned.
+        let flat = pin
+            .filter(|_| {
+                !normal.disabled.contains(&Condition::ArmourBreak)
+                    && normal_parts.iter().any(|d| d.bounds[1] > 0.)
+            })
+            .map(|p| p.flat_armour);
+        let break_range = |rows: &[super::HitCondition], flat: Option<f64>| {
+            rows.iter()
+                .find(|r| r.condition == Condition::ArmourBreak)
+                .map_or([0., 0.], |r| r.range)
+                .map(|v| v + flat.unwrap_or(0.))
+        };
+        let normal_break = effective_nrefs.as_ref().map(|r| break_range(r, flat));
+        let critical_break = effective_crefs.as_ref().map(|r| {
+            break_range(
+                r,
+                flat.filter(|_| !critical.disabled.contains(&Condition::ArmourBreak)),
+            )
+        });
+        if flat.is_some()
+            || normal_break.is_some_and(|r| r[1] > 0.)
+            || critical_break.is_some_and(|r| r[1] > 0.)
+        {
+            let cap = target.defences.and_then(|d| d.armour).map(f64::from);
+            armour_break = Some(json!({
+                "normal":normal_break,"critical":critical_break,
+                "active_breaking_pin_flat":flat,"mitigated":target.defences.is_some(),
+                "remaining_effective_armour":cap,
+                "normal_reduction_to_zero":cap.zip(normal_break).map(|(a,r)|r.map(|v|v.min(a))),
+                "critical_reduction_to_zero":cap.zip(critical_break).map(|(a,r)|r.map(|v|v.min(a))),
+                "scope":"Sum of modeled hit-based break coefficients and selected active Pin's flat break per landed hit. Missing damage mitigation leaves the combined outcome unresolved; no poison ticks, below-zero break, immunity, duration, refresh or other attacks assumed."
+            }));
         }
         let mut chance_refs = Vec::new();
         let mut damaging = Vec::new();
@@ -491,13 +542,85 @@ impl HitInput {
             }
         }
         Ok(
-            json!({"scope":"Hypothetical reference from verified baseline damage; explicit effective target defences apply to poise/shock/chill and hit-based armour break only. Damaging ailments use pre-mitigation source damage and are unmitigated application references. Verified gain-as-extra damage and counted personal-Pin critical bonus are recomputed; other conditional hit changes remain unresolved. No monster defaults, proc uptime or automatic enemy debuffs.","target":target,"conditional_gain_hit":gained.as_ref().map(|p| crate::damage::total_typed(p)),"personally_pinned_crit_bonus":pin_bonus,"personally_pinned_count_unresolved":count_unresolved,"effective_normal_hit":target.defences.and(effective_normal).map(crate::damage::total_typed),"effective_critical_hit":target.defences.and(effective_critical).map(crate::damage::total_typed),"mitigation_unavailable":defended_normal.as_ref().and_then(|v|v.as_ref().err()).or_else(||defended_critical.as_ref().and_then(|v|v.as_ref().err())),"armour_break_per_hit":armour_break,"facts":user,"action_facts":self.action_facts,"normal_modifiers":normal.json(),"critical_modifiers":critical.json(),"normal_hit_references":nrefs,"critical_hit_references":crefs,"poise_by_outcome":poise,"damaging_applications":damaging,"chance_references":chance_refs,"crit_chance":crit.map(|(p,_)|p),"conditional_hit_damage_requires_recalculation":count_unresolved||hit_changes(&normal)||hit_changes(&critical)}),
+            json!({"scope":"Hypothetical reference from verified baseline damage; explicit effective target defences apply to poise/shock/chill and hit-based armour break only. Damaging ailments use pre-mitigation source damage and are unmitigated application references. Verified gain-as-extra damage and counted personal-Pin critical bonus are recomputed; other conditional hit changes remain unresolved. No monster defaults, proc uptime or automatic enemy debuffs.","target":target,"active_breaking_pin":pin,"conditional_gain_hit":gained.as_ref().map(|p| crate::damage::total_typed(p)),"personally_pinned_crit_bonus":pin_bonus,"personally_pinned_count_unresolved":count_unresolved,"effective_normal_hit":target.defences.and(effective_normal).map(crate::damage::total_typed),"effective_critical_hit":target.defences.and(effective_critical).map(crate::damage::total_typed),"mitigation_unavailable":defended_normal.as_ref().and_then(|v|v.as_ref().err()).or_else(||defended_critical.as_ref().and_then(|v|v.as_ref().err())),"armour_break_per_hit":armour_break,"facts":user,"action_facts":self.action_facts,"normal_modifiers":normal.json(),"critical_modifiers":critical.json(),"normal_hit_references":nrefs,"critical_hit_references":crefs,"poise_by_outcome":poise,"damaging_applications":damaging,"chance_references":chance_refs,"crit_chance":crit.map(|(p,_)|p),"conditional_hit_damage_requires_recalculation":count_unresolved||hit_changes(&normal)||hit_changes(&critical)}),
         )
     }
 }
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn selected_breaking_pin_is_target_wide_and_capped_once() {
+        let mut a = super::super::ActorEffects::default();
+        super::super::passive(
+            &mut a,
+            "break",
+            "Break Armour equal to 20% of Physical Damage dealt",
+        );
+        let h = HitInput {
+            parts: vec![TypedDamage {
+                kind: DamageType::Physical,
+                bounds: [100., 100.],
+                share_bps: None,
+            }],
+            hit_basis: None,
+            effects: a.player,
+            action_facts: vec![Fact::Spell],
+            minion: false,
+            melee: false,
+            crit_chance: Some(10.),
+            crit_bonus: Some(100.),
+            repeatable: None,
+        };
+        let generic = h.preview(&[Fact::EnemyPinned], None).unwrap();
+        assert_eq!(generic["armour_break_per_hit"]["normal"], json!([20., 20.]));
+        let target = Target {
+            breaking_pin_source: Some(0),
+            ..Default::default()
+        };
+        assert!(h.preview_target(&[], None, target).is_err());
+        let pin = ActiveBreakingPin {
+            source: 0,
+            flat_armour: 1639.,
+        };
+        let r = h
+            .preview_target_with_pin(&[], None, target, Some(pin))
+            .unwrap();
+        assert_eq!(r["armour_break_per_hit"]["normal"], json!([1659., 1659.]));
+        assert_eq!(r["armour_break_per_hit"]["critical"], json!([1679., 1679.]));
+        assert_eq!(r["facts"], json!(["enemy_pinned"]));
+        let target = Target {
+            defences: Some(crate::target_hit::Defences {
+                armour: Some(1000),
+                ..Default::default()
+            }),
+            ..target
+        };
+        let r = h
+            .preview_target_with_pin(&[], None, target, Some(pin))
+            .unwrap();
+        assert_eq!(
+            r["armour_break_per_hit"]["normal_reduction_to_zero"],
+            json!([1000., 1000.])
+        );
+        let mut minion = h.clone();
+        minion.minion = true;
+        minion.effects = Effects::default();
+        minion.crit_chance = None;
+        let r = minion
+            .preview_target_with_pin(
+                &[],
+                None,
+                Target {
+                    breaking_pin_source: Some(0),
+                    ..Default::default()
+                },
+                Some(pin),
+            )
+            .unwrap();
+        assert_eq!(r["armour_break_per_hit"]["normal"], json!([1639., 1639.]));
+        assert!(r["armour_break_per_hit"]["critical"].is_null());
+    }
     #[test]
     fn personally_pinned_count_is_explicit_and_adds_to_the_increase_bucket() {
         let mut a = super::super::ActorEffects::default();

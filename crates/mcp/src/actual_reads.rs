@@ -17,7 +17,8 @@ pub fn condition_target_schema() -> Value {
         "defences":{"type":"object","additionalProperties":false,"properties":{"armour":{"type":"integer","minimum":0,"maximum":10000000},"fire":{"type":"integer","minimum":-200,"maximum":100},"cold":{"type":"integer","minimum":-200,"maximum":100},"lightning":{"type":"integer","minimum":-200,"maximum":100},"chaos":{"type":"integer","minimum":-200,"maximum":100}}},
         "ailment_threshold":threshold,"freeze_threshold":threshold,"stun_threshold":threshold,"pin_threshold":threshold,"electrocute_threshold":threshold,
         "prior_flammability":{"type":"number","minimum":0,"maximum":1000000000},
-        "player_recently_pinned_count":{"type":"integer","minimum":0,"maximum":1000,"description":"Enemies personally pinned by the player in the past 8 seconds; omit when unknown. No minion or enemy-state inference."}
+        "player_recently_pinned_count":{"type":"integer","minimum":0,"maximum":1000,"description":"Enemies personally pinned by the player in the past 8 seconds; omit when unknown. No minion or enemy-state inference."},
+        "breaking_pin_source":{"type":"integer","minimum":0,"description":"Select the source index from breaking_pin_sources in the same revision-pinned calculation report. Explicitly assumes that exact Pin is currently active."}
     }})
 }
 pub fn calc_schema() -> Value {
@@ -503,13 +504,19 @@ pub fn calculate(
             Ok(r) => r,
             Err(e) => return Ok(s.response(unavailable(e.to_string()))),
         };
+        let pin = report.resolve_breaking_pin(condition_target)?;
         let mut result = report.header_json();
         result["groups"] = s.page(
             report
                 .groups
                 .iter()
                 .map(|group| {
-                    group.json_with_target(condition_threshold, &condition_facts, condition_target)
+                    group.json_with_target_and_pin(
+                        condition_threshold,
+                        &condition_facts,
+                        condition_target,
+                        pin,
+                    )
                 })
                 .collect(),
         );

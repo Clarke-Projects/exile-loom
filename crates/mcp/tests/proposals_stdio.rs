@@ -992,6 +992,85 @@ fn native_free_hound_grant_is_visible_over_stdio_without_a_gem_slot() {
 
 #[test]
 #[ignore = "requires pinned dataset"]
+fn native_breaking_pin_resolves_live_group_and_rejects_unknown_source() {
+    let release = catalog::default_release();
+    let db = Wire::temp_db("breaking-pin");
+    let store = builds::Store::open(&db).unwrap();
+    let build = store
+        .create("Active Pin fixture", "Witch", "Infernalist", false)
+        .unwrap();
+    let c = builds::drafts::Catalog::new(&release);
+    let mut w = builds::drafts::Workspace::default();
+    for (i, id) in [
+        "Metadata/Items/Gem/SkillGemBoneCage",
+        "Metadata/Items/Gems/SkillGemSkeletalSniper",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        w.place_skill(i, id, &c).unwrap();
+        w.set_planned_gem_level(i, Some(20), &c).unwrap();
+    }
+    w.loadout = w
+        .loadout
+        .add_support(0, "Metadata/Items/Gems/SupportGemBreakingPin", &c)
+        .unwrap();
+    store.save_workspace(build.id, 0, &w, &release).unwrap();
+    let before = store.export_backup(build.id).unwrap();
+    let mut wire = Wire::launch(&[
+        "--builds-db",
+        db.to_str().unwrap(),
+        "--with-saved-calculations",
+    ]);
+    wire.session("native-breaking-pin");
+    for set in ["I", "II"] {
+        let meta = wire.call(
+            2,
+            "get_build_state",
+            json!({"build_id":build.id,"source":"planned","weapon_set":set,"section":"metadata"}),
+        );
+        let expected = meta["result"]["structuredContent"]["expected"].clone();
+        let mut args = json!({"build_id":build.id,"source":"planned","weapon_set":set,"section":"conditions","expected":expected});
+        let baseline = wire.call(3, "calculate_saved_build", args.clone());
+        let output = &baseline["result"]["structuredContent"]["output"];
+        let source = &output["breaking_pin_sources"][0];
+        assert_eq!(source["source"]["flat_armour"], 1639., "{baseline}");
+        args["condition_target"] = json!({"breaking_pin_source":source["source"]["source"]});
+        let active = wire.call(4, "calculate_saved_build", args.clone());
+        let rows = active["result"]["structuredContent"]["output"]["groups"]["rows"]
+            .as_array()
+            .unwrap();
+        assert!(
+            rows.iter()
+                .filter(|g| g["actor"] == "minion")
+                .flat_map(|g| g["hits"].as_array().unwrap())
+                .any(
+                    |h| h["condition_scenario"]["armour_break_per_hit"]["active_breaking_pin_flat"]
+                        == 1639.
+                ),
+            "{active}"
+        );
+        args["condition_target"] = json!({"breaking_pin_source":999});
+        let bad = wire.call(5, "calculate_saved_build", args.clone());
+        assert!(
+            bad["result"]["isError"] == true || bad["error"].is_object(),
+            "{bad}"
+        );
+        args["condition_target"] = json!({"breaking_pin_source":0,"flat_armour":9876});
+        let forged = wire.call(6, "calculate_saved_build", args);
+        assert!(
+            forged["result"]["isError"] == true || forged["error"].is_object(),
+            "{forged}"
+        );
+    }
+    assert_eq!(store.export_backup(build.id).unwrap(), before);
+    drop(wire);
+    drop(store);
+    std::fs::remove_dir_all(db.parent().unwrap()).unwrap();
+}
+
+#[test]
+#[ignore = "requires pinned dataset"]
 fn native_personal_pin_count_is_explicit_over_stdio_in_both_sets() {
     let release = catalog::default_release();
     let db = Wire::temp_db("shredding-force");

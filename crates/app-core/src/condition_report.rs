@@ -67,9 +67,27 @@ impl Group {
         facts: &[conditions::conditional::Fact],
         target: conditions::scenario::Target,
     ) -> Value {
-        json!({"skill_id":self.id,"name":self.name,"actor":self.actor,"effects":self.effects.json(),
-            "hits":self.hits.iter().map(|h|json!({"action":h.action,"damage_types":h.types.iter().map(|(kind,bounds)|json!({"type":kind,"hit_range":bounds})).collect::<Vec<_>>(),"action_rate":h.rate,"minion_count":h.count,"freeze_cold_input":h.freeze_cold_input,"roster_freeze_cold_input_per_second":h.roster_freeze_cold_input_per_second,"condition_scenario":h.scenario.as_ref().and_then(|input|input.preview_target(facts,threshold,target).ok()),"condition_references":h.condition_references.iter().map(|r|{let mut v=serde_json::to_value(r).expect("serializable finite hit reference");v["reference_buildup_percent"]=json!(threshold.and_then(|t|r.reference_buildup_percent(t)));v["drenched_reference_buildup_percent"]=json!(threshold.and_then(|t|r.drenched_reference_percent(t)));v}).collect::<Vec<_>>()})).collect::<Vec<_>>(),"notes":self.notes,"action_conditions":self.actions.iter().map(Action::json).collect::<Vec<_>>()})
+        self.json_with_target_and_pin(threshold, facts, target, None)
     }
+    pub fn json_with_target_and_pin(
+        &self,
+        threshold: Option<f64>,
+        facts: &[conditions::conditional::Fact],
+        target: conditions::scenario::Target,
+        pin: Option<conditions::scenario::ActiveBreakingPin>,
+    ) -> Value {
+        json!({"skill_id":self.id,"name":self.name,"actor":self.actor,"effects":self.effects.json(),
+            "hits":self.hits.iter().map(|h|json!({"action":h.action,"damage_types":h.types.iter().map(|(kind,bounds)|json!({"type":kind,"hit_range":bounds})).collect::<Vec<_>>(),"action_rate":h.rate,"minion_count":h.count,"freeze_cold_input":h.freeze_cold_input,"roster_freeze_cold_input_per_second":h.roster_freeze_cold_input_per_second,"condition_scenario":h.scenario.as_ref().and_then(|input|input.preview_target_with_pin(facts,threshold,target,pin).ok()),"condition_references":h.condition_references.iter().map(|r|{let mut v=serde_json::to_value(r).expect("serializable finite hit reference");v["reference_buildup_percent"]=json!(threshold.and_then(|t|r.reference_buildup_percent(t)));v["drenched_reference_buildup_percent"]=json!(threshold.and_then(|t|r.drenched_reference_percent(t)));v}).collect::<Vec<_>>()})).collect::<Vec<_>>(),"notes":self.notes,"action_conditions":self.actions.iter().map(Action::json).collect::<Vec<_>>()})
+    }
+}
+#[derive(Clone, Debug, serde::Serialize)]
+pub struct BreakingPinSource {
+    pub source: conditions::scenario::ActiveBreakingPin,
+    pub skill_id: String,
+    pub skill: String,
+    pub actor: &'static str,
+    pub action: String,
+    pub provenance: String,
 }
 #[derive(Default, Debug)]
 pub struct Report {
@@ -78,8 +96,82 @@ pub struct Report {
     pub notes: Vec<String>,
 }
 impl Report {
+    /// Discover only exact ordinary player/minion hits with verified Pin
+    /// capability and one rank-checked breaking-pin support effect.
+    /// Ambiguous duplicate skill/action ownership is not selectable.
+    pub fn breaking_pin_sources(&self) -> Vec<BreakingPinSource> {
+        use conditions::{Condition, Metric};
+        let mut sources = vec![];
+        for g in &self.groups {
+            if !matches!(g.actor, "player" | "minion") {
+                continue;
+            }
+            for hit in &g.hits {
+                if !hit.condition_references.iter().any(|r| {
+                    r.condition == Condition::Pin
+                        && r.quantity == "poise_numerator"
+                        && r.range[1] > 0.
+                }) {
+                    continue;
+                }
+                let Some(input) = hit.scenario.as_ref() else {
+                    continue;
+                };
+                if input.effects.disabled.contains(&Condition::Pin) {
+                    continue;
+                }
+                let Some(m) = input.effects.modifier(
+                    Condition::ArmourBreak,
+                    Metric::ArmourBreakWhilePinnedBySkill,
+                ) else {
+                    continue;
+                };
+                let [provenance] = m.sources.as_slice() else {
+                    continue;
+                };
+                if !m.added.is_finite() || !(0. ..=10000.).contains(&m.added) || m.added == 0. {
+                    continue;
+                }
+                let appearances = self
+                    .groups
+                    .iter()
+                    .filter(|o| o.id == g.id && o.actor == g.actor)
+                    .flat_map(|o| o.hits.iter())
+                    .filter(|h| h.action == hit.action)
+                    .count();
+                if appearances != 1 {
+                    continue;
+                }
+                sources.push(BreakingPinSource {
+                    source: conditions::scenario::ActiveBreakingPin {
+                        source: sources.len() as u32,
+                        flat_armour: m.added,
+                    },
+                    skill_id: g.id.clone(),
+                    skill: g.name.clone(),
+                    actor: g.actor,
+                    action: hit.action.clone(),
+                    provenance: provenance.clone(),
+                });
+            }
+        }
+        sources
+    }
+    pub fn resolve_breaking_pin(
+        &self,
+        target: conditions::scenario::Target,
+    ) -> Result<Option<conditions::scenario::ActiveBreakingPin>, &'static str> {
+        target
+            .breaking_pin_source
+            .map(|idx| {
+                self.breaking_pin_sources().into_iter()
+            .find(|s|s.source.source==idx).map(|s|s.source)
+            .ok_or("Breaking Pin source is unavailable or ambiguous in this build and weapon set.")
+            })
+            .transpose()
+    }
     pub fn header_json(&self) -> Value {
-        json!({"scope":SCOPE,"player":self.global.player.json(),"minions":self.global.minion.json(),"notes":self.notes})
+        json!({"scope":SCOPE,"player":self.global.player.json(),"minions":self.global.minion.json(),"notes":self.notes,"breaking_pin_sources":self.breaking_pin_sources()})
     }
     pub fn json(&self) -> Value {
         let mut r = self.header_json();
@@ -1286,6 +1378,92 @@ mod tests {
                 .any(|r| r.condition == Condition::Stun)
         );
         assert!(group.hits[0].rate.is_none());
+    }
+    #[test]
+    fn breaking_pin_selects_exact_supported_action_and_reaches_other_actors() {
+        use conditions::{conditional::Fact, scenario::Target};
+        let root = catalog::default_release();
+        let c = builds::drafts::Catalog::new(&root);
+        let mut w = builds::drafts::Workspace::default();
+        for (i, id) in [
+            "Metadata/Items/Gem/SkillGemBoneCage",
+            "Metadata/Items/Gems/SkillGemSkeletalSniper",
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            w.place_skill(i, id, &c).unwrap();
+            w.set_planned_gem_level(i, Some(20), &c).unwrap();
+        }
+        let support = "Metadata/Items/Gems/SupportGemBreakingPin";
+        w.loadout = w.loadout.add_support(0, support, &c).unwrap();
+        let report = workspace(&w, &root, "Witch", "Infernalist", None).unwrap();
+        let sources = report.breaking_pin_sources();
+        assert_eq!(sources.len(), 1, "{sources:?}");
+        assert_eq!(sources[0].skill, "Bone Cage");
+        assert_eq!(sources[0].source.flat_armour, 1639.);
+        let minion = report
+            .groups
+            .iter()
+            .find(|g| {
+                g.actor == "minion"
+                    && g.name == "Skeletal Sniper"
+                    && g.hits.iter().any(|h| h.scenario.is_some())
+            })
+            .unwrap();
+        let baseline = minion.json_with_facts(None, &[Fact::EnemyPinned]);
+        assert!(baseline["hits"][0]["condition_scenario"]["active_breaking_pin"].is_null());
+        let target = Target {
+            breaking_pin_source: Some(0),
+            ..Default::default()
+        };
+        let pin = report.resolve_breaking_pin(target).unwrap();
+        let result = minion.json_with_target_and_pin(None, &[], target, pin);
+        assert!(
+            result["hits"].as_array().unwrap().iter().any(
+                |h| h["condition_scenario"]["armour_break_per_hit"]["active_breaking_pin_flat"]
+                    == 1639.
+            ),
+            "{result}"
+        );
+        assert!(
+            report
+                .resolve_breaking_pin(Target {
+                    breaking_pin_source: Some(999),
+                    ..Default::default()
+                })
+                .is_err()
+        );
+        w.loadout = w.loadout.remove_support(0, support, &c).unwrap();
+        let removed = workspace(&w, &root, "Witch", "Infernalist", None).unwrap();
+        assert!(removed.breaking_pin_sources().is_empty());
+        assert!(removed.resolve_breaking_pin(target).is_err());
+        // The inverse direction matters for minion builds: a supported
+        // Skeletal Sniper causes the Pin, the player's Bone Cage hits it.
+        w.loadout = w
+            .loadout
+            .add_support(1, "Metadata/Items/Gems/SupportGemPinTwo", &c)
+            .unwrap();
+        w.loadout = w.loadout.add_support(1, support, &c).unwrap();
+        let r = workspace(&w, &root, "Witch", "Infernalist", None).unwrap();
+        let sources = r.breaking_pin_sources();
+        assert_eq!(sources.len(), 1, "{sources:?}");
+        assert_eq!(sources[0].actor, "minion");
+        assert_eq!(sources[0].skill, "Skeletal Sniper");
+        let p = r
+            .groups
+            .iter()
+            .find(|g| g.actor == "player" && g.name == "Bone Cage")
+            .unwrap();
+        let result =
+            p.json_with_target_and_pin(None, &[], target, r.resolve_breaking_pin(target).unwrap());
+        assert!(
+            result["hits"].as_array().unwrap().iter().any(
+                |h| h["condition_scenario"]["armour_break_per_hit"]["active_breaking_pin_flat"]
+                    == 1639.
+            ),
+            "{result}"
+        );
     }
     #[test]
     fn breaking_pin_uses_checked_rank_but_requires_pin_from_this_skill() {

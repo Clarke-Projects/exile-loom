@@ -120,8 +120,14 @@ fn preview_text(
     facts: &[Fact],
     threshold: f64,
     target: calc::conditions::scenario::Target,
+    pin: Option<calc::conditions::scenario::ActiveBreakingPin>,
 ) -> String {
-    let v = match input.preview_target(facts, (threshold > 0.).then_some(threshold), target) {
+    let v = match input.preview_target_with_pin(
+        facts,
+        (threshold > 0.).then_some(threshold),
+        target,
+        pin,
+    ) {
         Ok(v) => v,
         Err(e) => return e.into(),
     };
@@ -136,11 +142,9 @@ fn preview_text(
         );
     }
     let range = |v: &serde_json::Value| {
-        format!(
-            "{:.2}–{:.2}",
-            v[0].as_f64().unwrap_or_default(),
-            v[1].as_f64().unwrap_or_default()
-        )
+        v[0].as_f64()
+            .zip(v[1].as_f64())
+            .map_or_else(|| "unknown".into(), |(a, b)| format!("{a:.2}–{b:.2}"))
     };
     if let Some(b) = v["personally_pinned_crit_bonus"].as_f64() {
         lines.push(format!(
@@ -238,6 +242,12 @@ fn preview_text(
     }
     let armour = &v["armour_break_per_hit"];
     if armour.is_object() {
+        if let Some(flat) = armour["active_breaking_pin_flat"].as_f64() {
+            lines.push(format!(
+                "Active Breaking Pin: {flat:.0} flat armour break per eligible hit"
+            ));
+        }
+
         lines.push(format!(
             "Armour break per hit ({}): normal {} · critical {}",
             if armour["mitigated"] == true {
@@ -252,7 +262,7 @@ fn preview_text(
             lines.push(format!("Reduction down to zero armour · normal {} · critical {} (below-zero break not assumed)",range(&armour["normal_reduction_to_zero"]),range(&armour["critical_reduction_to_zero"])));
         }
     }
-    if !facts.is_empty() {
+    if !facts.is_empty() || pin.is_some() {
         for m in v["normal_modifiers"]["modifiers"]
             .as_array()
             .into_iter()
@@ -418,6 +428,36 @@ pub fn panel(result: Result<Report, Box<dyn std::error::Error>>) -> gtk::Box {
         gtk::Expander::new(Some("Effective target defences and thresholds (optional)"));
     detail_exp.set_child(Some(&details));
     target.append(&detail_exp);
+    let pin_sources = Rc::new(
+        result
+            .as_ref()
+            .map_or_else(|_| vec![], |r| r.breaking_pin_sources()),
+    );
+    let mut pin_choices = vec!["No active Breaking Pin source. ".to_owned()];
+    pin_choices.extend(pin_sources.iter().map(|s| {
+        format!(
+            "{} · {} · {} · {:.0} armour",
+            s.skill, s.actor, s.action, s.source.flat_armour
+        )
+    }));
+    let labels = pin_choices.iter().map(String::as_str).collect::<Vec<_>>();
+    let pin_selector = gtk::DropDown::from_strings(&labels);
+    pin_selector.set_widget_name("condition-active-breaking-pin");
+    if !pin_sources.is_empty() {
+        target.append(&crate::label(
+            "Assume an active Pin caused by this exact supported action; no automatic uptime.",
+        ));
+        target.append(&pin_selector);
+    }
+    let source_choices = pin_sources.clone();
+    let values = target_values.clone();
+    pin_selector.connect_selected_notify(move |s| {
+        values.borrow_mut().breaking_pin_source = s
+            .selected()
+            .checked_sub(1)
+            .and_then(|i| source_choices.get(i as usize))
+            .map(|source| source.source.source);
+    });
     let fact_box = crate::vertical(3);
     let fact_controls = Fact::USER
         .iter()
@@ -520,7 +560,8 @@ pub fn panel(result: Result<Report, Box<dyn std::error::Error>>) -> gtk::Box {
                         }
                     }
                     if let Some(input) = h.scenario.clone() {
-                        let l = crate::label(&preview_text(&input, &[], 0., Default::default()));
+                        let l =
+                            crate::label(&preview_text(&input, &[], 0., Default::default(), None));
                         l.set_wrap(true);
                         l.set_widget_name("condition-target-result");
                         let exp =
@@ -531,6 +572,7 @@ pub fn panel(result: Result<Report, Box<dyn std::error::Error>>) -> gtk::Box {
                             let weak = l.downgrade();
                             let facts = facts.clone();
                             let values = target_values.clone();
+                            let source_choices = pin_sources.clone();
                             move |t| {
                                 if let Some(l) = weak.upgrade() {
                                     l.set_text(&preview_text(
@@ -538,6 +580,15 @@ pub fn panel(result: Result<Report, Box<dyn std::error::Error>>) -> gtk::Box {
                                         &facts.borrow(),
                                         t,
                                         *values.borrow(),
+                                        values
+                                            .borrow()
+                                            .breaking_pin_source
+                                            .and_then(|idx| {
+                                                source_choices
+                                                    .iter()
+                                                    .find(|s| s.source.source == idx)
+                                            })
+                                            .map(|s| s.source),
                                     ));
                                 }
                             }
@@ -556,6 +607,13 @@ pub fn panel(result: Result<Report, Box<dyn std::error::Error>>) -> gtk::Box {
                         let callback = update.clone();
                         let weak = threshold.downgrade();
                         use_defences.connect_toggled(move |_| {
+                            if let Some(t) = weak.upgrade() {
+                                callback(t.value());
+                            }
+                        });
+                        let callback = update.clone();
+                        let weak = threshold.downgrade();
+                        pin_selector.connect_selected_notify(move |_| {
                             if let Some(t) = weak.upgrade() {
                                 callback(t.value());
                             }
@@ -665,6 +723,78 @@ mod tests {
         path::PathBuf,
         time::{Duration, Instant},
     };
+    #[test]
+    #[ignore = "requires isolated Wayland/GTK display"]
+    fn native_active_breaking_pin_source_selects_and_restores() {
+        gtk::init().unwrap();
+        let release = catalog::default_release();
+        let c = builds::drafts::Catalog::new(&release);
+        let mut w = builds::drafts::Workspace::default();
+        for (i, id) in [
+            "Metadata/Items/Gem/SkillGemBoneCage",
+            "Metadata/Items/Gems/SkillGemSkeletalSniper",
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            w.place_skill(i, id, &c).unwrap();
+            w.set_planned_gem_level(i, Some(20), &c).unwrap();
+        }
+        w.loadout = w
+            .loadout
+            .add_support(0, "Metadata/Items/Gems/SupportGemBreakingPin", &c)
+            .unwrap();
+        let report =
+            app_core::condition_report::workspace(&w, &release, "Witch", "Infernalist", None)
+                .unwrap();
+        let b = panel(Ok(report));
+        fn descend(w: &gtk::Widget, rows: &mut Vec<gtk::Widget>) {
+            if rows.contains(w) {
+                return;
+            }
+            rows.push(w.clone());
+            let mut child = w.first_child();
+            while let Some(c) = child {
+                child = c.next_sibling();
+                descend(&c, rows);
+            }
+            if let Some(exp) = w.downcast_ref::<gtk::Expander>()
+                && let Some(c) = exp.child()
+            {
+                descend(&c, rows);
+            }
+        }
+        let mut rows = vec![];
+        descend(b.upcast_ref(), &mut rows);
+        let dropdown = rows
+            .iter()
+            .find(|w| w.widget_name() == "condition-active-breaking-pin")
+            .unwrap()
+            .downcast_ref::<gtk::DropDown>()
+            .unwrap();
+        let result = || {
+            rows.iter()
+                .filter(|w| w.widget_name() == "condition-target-result")
+                .filter_map(|w| w.downcast_ref::<gtk::Label>())
+                .map(|l| l.text().to_string())
+                .collect::<Vec<_>>()
+        };
+        let before = result();
+        assert!(!before.iter().any(|v| v.contains("Active Breaking Pin:")));
+        dropdown.set_selected(1);
+        assert!(
+            result()
+                .iter()
+                .filter(|v| v.contains("Active Breaking Pin: 1639"))
+                .count()
+                >= 2,
+            "{:?}",
+            result()
+        );
+        dropdown.set_selected(0);
+        assert_eq!(result(), before);
+    }
+
     #[test]
     #[ignore = "requires isolated Wayland/GTK display"]
     fn native_personal_pin_count_recomputes_and_restores() {
