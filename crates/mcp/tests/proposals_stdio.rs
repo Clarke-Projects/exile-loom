@@ -815,6 +815,87 @@ fn preview_passive_route_reuses_budget_graph_and_does_not_allocate() {
 
 #[test]
 #[ignore = "requires pinned dataset"]
+fn native_condition_target_is_pinned_and_shared_over_stdio() {
+    let release = catalog::default_release();
+    let db = Wire::temp_db("condition-target");
+    let store = builds::Store::open(&db).unwrap();
+    let build = store
+        .create("Target fixture", "Witch", "Infernalist", true)
+        .unwrap();
+    let before = store.export_backup(build.id).unwrap();
+    let mut wire = Wire::launch(&[
+        "--builds-db",
+        db.to_str().unwrap(),
+        "--with-saved-calculations",
+    ]);
+    wire.session("native-condition-target");
+    let meta = wire.call(
+        2,
+        "get_build_state",
+        json!({"build_id":build.id,"source":"planned","weapon_set":"I","section":"metadata"}),
+    );
+    let pin = &meta["result"]["structuredContent"]["expected"];
+    assert!(pin.is_object(), "{meta}");
+    let mut args = json!({"build_id":build.id,"source":"planned","weapon_set":"I","section":"conditions","expected":pin,"limit":1,"condition_threshold":1000});
+    let baseline = wire.call(3, "calculate_saved_build", args.clone());
+    let row = &baseline["result"]["structuredContent"]["output"]["groups"]["rows"][0];
+    assert!(
+        row["hits"][0]["condition_scenario"].is_object(),
+        "{baseline}"
+    );
+    let target = json!({"defences":{"armour":100000,"fire":50,"cold":50,"lightning":50,"chaos":50},"freeze_threshold":2000,"prior_flammability":10});
+    args["condition_target"] = target.clone();
+    let preview = wire.call(4, "calculate_saved_build", args.clone());
+    let output = &preview["result"]["structuredContent"]["output"];
+    let result = &output["groups"]["rows"][0];
+    let actual = store.actual_read(build.id, &release).unwrap();
+    let direct = app_core::condition_report::snapshot(&actual.model, &release).unwrap();
+    let target_parsed = serde_json::from_value(target).unwrap();
+    let direct_wire: Value = serde_json::from_str(
+        &direct.groups[0]
+            .json_with_target(Some(1000.), &[], target_parsed)
+            .to_string(),
+    )
+    .unwrap();
+    assert_eq!(*result, direct_wire, "{preview}");
+    let scen = &result["hits"][0]["condition_scenario"];
+    assert!(scen["effective_normal_hit"][0].as_f64().unwrap() > 0.);
+    assert_eq!(scen["target"]["freeze_threshold"], 2000.);
+    assert_eq!(scen["target"]["prior_flammability"], 10.);
+    assert_eq!(
+        row["hits"][0]["condition_scenario"]["effective_normal_hit"],
+        Value::Null
+    );
+    args["condition_target"] = json!({"defences":{}});
+    let incomplete = wire.call(5, "calculate_saved_build", args.clone());
+    let missing = &incomplete["result"]["structuredContent"]["output"]["groups"]["rows"][0]["hits"]
+        [0]["condition_scenario"];
+    assert!(
+        missing["mitigation_unavailable"].is_string(),
+        "{incomplete}"
+    );
+    assert!(missing["effective_normal_hit"].is_null());
+    for bad in [
+        json!({"freeze_threshold":0}),
+        json!({"defences":{"armour":10000001}}),
+        json!({"typo":1}),
+    ] {
+        args["condition_target"] = bad;
+        let refusal = wire.call(6, "calculate_saved_build", args.clone());
+        assert_eq!(refusal["result"]["isError"], true, "{refusal}");
+    }
+    args["condition_target"] = json!({"freeze_threshold":1000});
+    args["section"] = json!("skill_damage");
+    let wrong = wire.call(7, "calculate_saved_build", args);
+    assert_eq!(wrong["result"]["isError"], true, "{wrong}");
+    assert_eq!(store.export_backup(build.id).unwrap(), before);
+    drop(wire);
+    drop(store);
+    std::fs::remove_dir_all(db.parent().unwrap()).unwrap();
+}
+
+#[test]
+#[ignore = "requires pinned dataset"]
 fn native_saved_reads_use_visible_snapshot_draft_and_explicit_sets() {
     let release = catalog::default_release();
     let db = Wire::temp_db("actual-reads");
