@@ -1449,6 +1449,59 @@ fn native_disconnected_jewel_proposal_and_dependency_refusal_over_stdio() {
 
 #[test]
 #[ignore = "requires pinned release data"]
+fn native_signed_radius_jewel_requires_exact_signed_value_over_stdio() {
+    let release = catalog::default_release();
+    let db = Wire::temp_db("signed-radius-jewel");
+    let store = builds::Store::open(&db).unwrap();
+    let build = store
+        .create("Signed radius fixture", "Witch", "Infernalist", false)
+        .unwrap();
+    let mut w = builds::drafts::Workspace::default();
+    w.weapon_scope = Some(
+        json!({"schema":1,"class":"Witch","sharedPool":15,"perSetCap":1,
+        "shared":["44871","56216","9485","60685","1826","39037","57710","40783","15358","10320","14548","3443","55180","28544"],
+        "set1":["53975"],"set2":["41905"]}),
+    );
+    store.save_workspace(build.id, 0, &w, &release).unwrap();
+    let baseline = store.export_backup(build.id).unwrap();
+    let mut wire = Wire::launch(&[
+        "--builds-db",
+        db.to_str().unwrap(),
+        "--with-saved-calculations",
+    ]);
+    wire.session("signed-radius");
+    let read = wire.call(2, "get_build", json!({"build_id":build.id}));
+    let expect = read["result"]["structuredContent"]["expect"].clone();
+    let op = |roll| json!({"op":"equip_jewel","node_id":"28544","jewel":{"id":"Metadata/Items/Jewels/JewelRadiusStrDexInt","rarity":"Magic","mods":[{"id":"JewelRadiusSlowEffectOnSelf","roll":roll}]}});
+    let bad = wire.call(
+        3,
+        "propose_build_edits",
+        json!({"build_id":build.id,"expected":expect,"ops":[op(4)]}),
+    );
+    assert_eq!(bad["result"]["isError"], true, "{bad}");
+    let good = wire.call(
+        4,
+        "propose_build_edits",
+        json!({"build_id":build.id,"expected":expect,"ops":[op(-4)]}),
+    );
+    let doc = &good["result"]["structuredContent"]["proposal"];
+    assert_eq!(doc["status"], "pending", "{good}");
+    assert_eq!(store.export_backup(build.id).unwrap(), baseline);
+    let id = doc["id"].as_str().unwrap();
+    builds::proposals::decide(&builds::proposals::inbox_dir(&db), id, true, None).unwrap();
+    builds::proposals::apply(&store, &db, &release, id).unwrap();
+    let (_, saved) = store.load_workspace(build.id, &release).unwrap().unwrap();
+    assert_eq!(
+        saved.jewels.unwrap()["socketed"]["28544"]["mods"][0]["roll"],
+        -4
+    );
+    drop(wire);
+    drop(store);
+    std::fs::remove_dir_all(db.parent().unwrap()).unwrap();
+}
+
+#[test]
+#[ignore = "requires pinned release data"]
 fn native_radius_recoup_shared_resources_over_stdio() {
     let release = catalog::default_release();
     let db = Wire::temp_db("radius-recoup");

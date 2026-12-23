@@ -669,6 +669,87 @@ mod tests {
 
     #[test]
     #[ignore = "requires an isolated native GTK display"]
+    fn native_radius_affix_search_preserves_signed_roll_and_saved_identity() {
+        gtk::init().unwrap();
+        let db = Rc::new(Store::memory().unwrap());
+        let build = db
+            .create("Signed radius fixture", "Witch", "Infernalist", false)
+            .unwrap();
+        let release = catalog::default_release();
+        let ctrl = Controller::open(&build, &release, db.clone(), Rc::new(|_| {})).unwrap();
+        ctrl.edit(|w,_| {
+            w.weapon_scope=Some(json!({"schema":1,"class":"Witch","sharedPool":15,"perSetCap":1,
+                "shared":["44871","56216","9485","60685","1826","39037","57710","40783","15358","10320","14548","3443","55180","28544"],
+                "set1":["53975"],"set2":["41905"]}));
+            w.weapon_view=2;Ok(())
+        }).unwrap();
+        let view = page(ctrl.clone(), "Witch");
+        let window = gtk::Window::builder().child(&view).build();
+        window.present();
+        let named = |name: &str| find(view.upcast_ref(), name).unwrap();
+        let click = |name: &str| {
+            named(name)
+                .downcast::<gtk::Button>()
+                .unwrap()
+                .emit_clicked()
+        };
+        click("tree-jewel-editor-open");
+        let base = named("tree-jewel-base")
+            .downcast::<gtk::DropDown>()
+            .unwrap();
+        let model = base.model().unwrap();
+        let index = (0..model.n_items())
+            .find(|&i| {
+                model
+                    .item(i)
+                    .unwrap()
+                    .downcast::<gtk::StringObject>()
+                    .unwrap()
+                    .string()
+                    == "Time-Lost Diamond"
+            })
+            .unwrap();
+        base.set_selected(index);
+        let search = named("tree-jewel-affix-search")
+            .downcast::<gtk::SearchEntry>()
+            .unwrap();
+        search.set_text("slowing potency");
+        search.emit_by_name::<()>("search-changed", &[]);
+        let check = named("tree-jewel-mod-JewelRadiusSlowEffectOnSelf")
+            .downcast::<gtk::CheckButton>()
+            .unwrap();
+        assert!(check.parent().unwrap().is_visible());
+        assert!(
+            !named("tree-jewel-mod-JewelRadiusMinionDamage")
+                .parent()
+                .unwrap()
+                .is_visible()
+        );
+        check.set_active(true);
+        let spin = named("tree-jewel-roll-JewelRadiusSlowEffectOnSelf")
+            .downcast::<gtk::SpinButton>()
+            .unwrap();
+        assert_eq!(
+            (spin.adjustment().lower(), spin.adjustment().upper()),
+            (-5., -2.)
+        );
+        spin.set_value(-4.);
+        search.set_text("minion");
+        search.emit_by_name::<()>("search-changed", &[]);
+        assert!(check.parent().unwrap().is_visible());
+        assert_eq!(spin.value_as_int(), -4);
+        click("tree-jewel-save");
+        let (_, saved) = db.load_workspace(build.id, &release).unwrap().unwrap();
+        let j = saved.jewels.unwrap();
+        assert_eq!(
+            j["socketed"]["28544"]["mods"],
+            json!([{"id":"JewelRadiusSlowEffectOnSelf","roll":-4}])
+        );
+        window.close();
+    }
+
+    #[test]
+    #[ignore = "requires an isolated native GTK display"]
     fn native_tree_jewel_editor_saves_exact_unique_rolls_and_removes_them() {
         gtk::init().unwrap();
         let db = Rc::new(Store::memory().unwrap());
