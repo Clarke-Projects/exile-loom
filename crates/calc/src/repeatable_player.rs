@@ -258,6 +258,140 @@ fn versioned_spell(input: &Input<'_>, report: &Report) -> Option<Output> {
     })
 }
 
+/// One shared weapon cadence calculation for both historical and versioned
+/// source actions. Local weapon speed is rounded before global scaling.
+fn single_weapon_rate(
+    input: &Input<'_>,
+    speed: f64,
+    extra_seconds: f64,
+    support_speed: f64,
+) -> Option<f64> {
+    let gear = input.equipment.wearer_rows();
+    let weapon = gear.iter().find(|item| item["slot"] == "main")?;
+    if weapon["catalog_base_units"] != true
+        || gear.iter().any(|item| {
+            item["slot"] == "off"
+                && !matches!(
+                    item["category"].as_str(),
+                    Some("Shields" | "Foci" | "Sceptres")
+                )
+        })
+    {
+        return None;
+    }
+    let ms = weapon["properties"]["attack_time"].as_f64()?;
+    let base_aps = f64::from(weapon_base_aps_hundredths(ms)?) / 100.;
+    let mut local = 0.;
+    let mut global = support_speed + input.passives.attack_speed();
+    for item in gear {
+        if item["catalog_base_units"] != true {
+            continue;
+        }
+        for field in ["fixed_implicit_stats", "craft_stats", "socket_stats"] {
+            if field == "craft_stats" && item["craft_exact"] != true {
+                continue;
+            }
+            for row in item[field].as_array().into_iter().flatten() {
+                match row[0].as_str() {
+                    Some("local_attack_speed_+%") if item["slot"] == "main" => {
+                        local += row[1].as_f64()?
+                    }
+                    Some("attack_speed_+%" | "attack_and_cast_speed_+%") => {
+                        global += row[1].as_f64()?
+                    }
+                    _ => (),
+                }
+            }
+        }
+    }
+    let weapon_aps = (base_aps * (1. + local / 100.) * 100.).round() / 100.;
+    if weapon_aps <= 0.
+        || !weapon_aps.is_finite()
+        || !(speed > 0. && speed.is_finite() && extra_seconds >= 0. && extra_seconds.is_finite())
+    {
+        return None;
+    }
+    let rate = speed * (1. + global / 100.) / (1. / weapon_aps + extra_seconds);
+    (rate > 0. && rate.is_finite()).then_some(rate)
+}
+
+/// The exact source action's explicit speed percentage and a single verified
+/// weapon-hit stat set. Animation-dependent, simultaneous and alternate-hit
+/// actions remain distinct; no legacy skill-name timing table is consulted.
+fn versioned_attack(input: &Input<'_>, report: &Report, damage: &SkillReport) -> Option<Output> {
+    if !input.links?.is_empty()
+        || damage.actor != Actor::Player
+        || damage.effective_level != report.rank.effective
+    {
+        return None;
+    }
+    let [part] = damage.parts.as_slice() else {
+        return None;
+    };
+    if part.kind != Basis::DraftSubtotal || part.hit_basis.is_none() {
+        return None;
+    }
+    let catalog = catalog_skill::evaluate(input.detail, report.rank.effective).ok()?;
+    let mut actions = catalog.actions.iter().filter(|a| {
+        a.activity == Activity::Attack
+            && a.has_type("Hit")
+            && a.has_exact_level
+            && a.cooldown_ms.is_none()
+            && a.stored_uses.is_none()
+            && ![
+                "Minion",
+                "MinionSkill",
+                "Triggered",
+                "InbuiltTrigger",
+                "Proxy",
+                "Channel",
+                "Channelling",
+                "Persistent",
+                "OngoingSkill",
+                "ConsumesFullyBrokenArmour",
+            ]
+            .iter()
+            .any(|tag| a.has_type(tag))
+    });
+    let action = actions.next()?;
+    if actions.next().is_some() {
+        return None;
+    }
+    let mut components = action
+        .components
+        .iter()
+        .filter(|c| c.source_weapon_damage_percent.is_some());
+    let c = components.next()?;
+    if components.next().is_some()
+        || c.source_stat_set_id.as_deref() != Some(action.id.as_str())
+        || [
+            "base_skill_show_average_damage_instead_of_dps",
+            "action_attack_or_cast_time_uses_animation_length",
+            "display_skill_hits_with_both_weapons_when_dual_wielding",
+        ]
+        .iter()
+        .any(|id| c.source_stats.get(*id).is_some_and(|n| *n != 0))
+    {
+        return None;
+    }
+    let raw = input.detail["effects"]
+        .as_array()?
+        .iter()
+        .find(|e| e["id"].as_str() == Some(action.id.as_str()))?;
+    let rank = &raw["levels"][report.rank.effective.to_string()];
+    let exact = |key: &str| rank.get(key).or_else(|| raw["static"].get(key));
+    // The verified exporter omits neutral zero time. Do not invent how a
+    // nonneutral action-time override composes with the weapon animation.
+    if exact("attack_time").is_some_and(|v| v.as_f64() != Some(0.)) {
+        return None;
+    }
+    let speed = 1. + exact("attack_speed_multiplier")?.as_f64()? / 100.;
+    let per_second = single_weapon_rate(input, speed, 0., 0.)?;
+    let average = (part.minimum + part.maximum) / 2.;
+    let dps = average * per_second;
+    (average>0. && average.is_finite() && dps.is_finite()).then(||Output{average,per_second,dps,scope:Some("Noncritical repeatable weapon-hit subtotal"),action_id:action.id.clone(),source:"Exact selected-version weapon attack time and explicit rank action speed, checked local and global attack speed; one landed noncritical hit per use, no alternate hits, unknown support effects or mitigation.",attack:true})
+}
+
 pub(crate) fn evaluate(
     gem_id: &str,
     input: &Input<'_>,
@@ -268,7 +402,7 @@ pub(crate) fn evaluate(
         return None;
     }
     if input.detail.get("sourceRequirements").is_some() {
-        return versioned_spell(input, report);
+        return versioned_spell(input, report).or_else(|| versioned_attack(input, report, damage?));
     }
     let projectile = pinned_projectile(gem_id, report.rank.effective);
     let uninfused = pinned_uninfused(gem_id, report.rank.effective);
@@ -378,51 +512,8 @@ pub(crate) fn evaluate(
             {
                 return None;
             }
-            let gear = input.equipment.wearer_rows();
-            let weapon = gear.iter().find(|item| item["slot"] == "main")?;
-            if weapon["catalog_base_units"] != true
-                || gear.iter().any(|item| {
-                    item["slot"] == "off"
-                        && !matches!(
-                            item["category"].as_str(),
-                            Some("Shields" | "Foci" | "Sceptres")
-                        )
-                })
-            {
-                return None;
-            }
-            let ms = weapon["properties"]["attack_time"]
-                .as_f64()
-                .filter(|n| (100. ..=5000.).contains(n))?;
-            let base_aps = f64::from(weapon_base_aps_hundredths(ms)?) / 100.;
-            let mut local = 0.;
-            let mut global = attack_support_speed + input.passives.attack_speed();
-            for item in gear {
-                if item["catalog_base_units"] != true {
-                    continue;
-                }
-                for field in ["fixed_implicit_stats", "craft_stats", "socket_stats"] {
-                    if field == "craft_stats" && item["craft_exact"] != true {
-                        continue;
-                    }
-                    for row in item[field].as_array().into_iter().flatten() {
-                        match row[0].as_str() {
-                            Some("local_attack_speed_+%") if item["slot"] == "main" => {
-                                local += row[1].as_f64()?
-                            }
-                            Some("attack_speed_+%" | "attack_and_cast_speed_+%") => {
-                                global += row[1].as_f64()?
-                            }
-                            _ => (),
-                        }
-                    }
-                }
-            }
-            let weapon_aps = (base_aps * (1. + local / 100.) * 100.).round() / 100.;
-            if weapon_aps <= 0. {
-                return None;
-            }
-            let per_second = speed * (1. + global / 100.) / (1. / weapon_aps + extra_seconds);
+            let per_second =
+                single_weapon_rate(input, *speed, *extra_seconds, attack_support_speed)?;
             (
                 (part.minimum + part.maximum) / 2.,
                 per_second,

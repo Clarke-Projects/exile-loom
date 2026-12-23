@@ -3434,6 +3434,28 @@ mod versioned_source_calculation_tests {
             [report.parts[0].minimum, report.parts[0].maximum],
             [21., 36.]
         );
+        let wind_dps = report.repeatable.unwrap();
+        assert!((wind_dps.per_second - 1.05).abs() < 1e-8);
+        assert!((wind_dps.dps - 29.925).abs() < 1e-8);
+        let mut changed = wind.detail.clone();
+        changed["effects"][0]["levels"]["20"]["attack_speed_multiplier"] = json!(-50);
+        assert!(
+            (calculate(&wind.id, &changed, staff)
+                .unwrap()
+                .repeatable
+                .unwrap()
+                .per_second
+                - 0.7)
+                .abs()
+                < 1e-8
+        );
+        changed["effects"][0]["levels"]["20"]["attack_time"] = json!(150);
+        assert!(
+            calculate(&wind.id, &changed, staff)
+                .unwrap()
+                .repeatable
+                .is_none()
+        );
         let storm = &data["Metadata/Items/Gem/SkillGemStormWave"];
         let report = calculate(&storm.id, &storm.detail, staff).unwrap();
         assert_eq!(
@@ -3441,7 +3463,9 @@ mod versioned_source_calculation_tests {
             [24., 41.]
         );
         assert_eq!(report.parts[0].typed_damage.len(), 2);
+        assert!((report.repeatable.unwrap().dps - 34.125).abs() < 1e-8);
         let mut supported = 0;
+        let mut rated = 0;
         for g in data
             .values()
             .filter(|g| g.module == catalog::Module::Skills && g.detail["state"] == "released")
@@ -3479,9 +3503,15 @@ mod versioned_source_calculation_tests {
                         .any(|s| s.contains("Exact current source stat sets"))
                 );
                 supported += 1;
+                if let Some(rate) = report.repeatable {
+                    assert!(rate.dps > 0. && rate.dps.is_finite());
+                    rated += 1;
+                }
             }
         }
-        println!("Current-source weapon hit contributions across {supported} released gems.");
+        println!(
+            "Current-source weapon hit contributions across {supported} released gems, explicit repeatable rates for {rated}."
+        );
         assert!(supported > 35);
     }
 }
