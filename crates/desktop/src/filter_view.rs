@@ -14,6 +14,7 @@ use std::{
 
 mod overlay_review;
 mod revision_compare;
+mod wizard;
 
 #[cfg(test)]
 use filters::overlay::BEGIN;
@@ -188,6 +189,8 @@ pub fn page(win: &gtk::ApplicationWindow, release: &Path, active: Active) -> gtk
     };
     let bar = gtk::Box::new(gtk::Orientation::Horizontal, 6);
     let open = gtk::Button::with_label("Open filter");
+    let create = gtk::Button::with_label("Create filter");
+    create.set_widget_name("open-filter-wizard");
     let check = gtk::Button::with_label("Check rules");
     let add = gtk::Button::with_label("Review build bases");
     add.set_widget_name("review-build-bases");
@@ -195,7 +198,9 @@ pub fn page(win: &gtk::ApplicationWindow, release: &Path, active: Active) -> gtk
     let compare = gtk::Button::with_label("Compare with baseline");
     let save = gtk::Button::with_label("Export copy");
     let restore = gtk::Button::with_label("Revert edits");
-    for w in [&open, &check, &add, &visual, &compare, &save, &restore] {
+    for w in [
+        &create, &open, &check, &add, &visual, &compare, &save, &restore,
+    ] {
         bar.append(w);
     }
     page.append(&bar);
@@ -402,9 +407,18 @@ pub fn page(win: &gtk::ApplicationWindow, release: &Path, active: Active) -> gtk
     overlay_review::mount(
         &root_tabs,
         &add,
-        active,
+        active.clone(),
         names.clone(),
         source.clone(),
+        apply.clone(),
+    );
+    wizard::mount(
+        &root_tabs,
+        &create,
+        release,
+        active,
+        source.clone(),
+        dirty.clone(),
         apply,
     );
     {
@@ -674,6 +688,123 @@ mod tests {
 
     #[test]
     #[ignore = "requires a local GTK display"]
+    fn native_filter_wizard_reviews_exact_build_targets_and_refuses_stale_draft() {
+        gtk::init().unwrap();
+        fn widgets(w: &gtk::Widget) -> Vec<gtk::Widget> {
+            let mut out = vec![w.clone()];
+            let mut child = w.first_child();
+            while let Some(c) = child {
+                out.extend(widgets(&c));
+                child = c.next_sibling();
+            }
+            out
+        }
+        let win = gtk::ApplicationWindow::builder()
+            .default_width(1200)
+            .default_height(800)
+            .build();
+        crate::build_view::install_theme(&win);
+        let model = serde_json::json!({"items":[{"id":"Metadata/Items/Weapons/OneHandWeapons/Wands/FourWand2","slot":"main","rarity":"Rare"},{"id":"unique:110","slot":"boots","rarity":"Unique"}]});
+        let active = Rc::new(RefCell::new(model.clone()));
+        let view = page(&win, &catalog::default_release(), active.clone());
+        win.set_child(Some(&view));
+        win.present();
+        let initial = widgets(view.upcast_ref());
+        initial
+            .iter()
+            .filter_map(|w| w.downcast_ref::<gtk::Button>())
+            .find(|b| b.widget_name() == "open-filter-wizard")
+            .expect("open wizard button")
+            .emit_clicked();
+        widgets(view.upcast_ref())
+            .iter()
+            .filter_map(|w| w.downcast_ref::<gtk::Expander>())
+            .find(|e| e.label().as_deref() == Some("Loot sound settings"))
+            .expect("loot sound settings")
+            .set_expanded(true);
+        let all = widgets(view.upcast_ref());
+        let named = |name| {
+            all.iter()
+                .find(|w| w.widget_name() == name)
+                .unwrap_or_else(|| panic!("missing widget {name}"))
+        };
+        let press = |name| {
+            named(name)
+                .downcast_ref::<gtk::Button>()
+                .unwrap()
+                .emit_clicked()
+        };
+        let source = all
+            .iter()
+            .find_map(|w| w.downcast_ref::<gtk::TextView>())
+            .unwrap();
+        let generated = named("wizard-source")
+            .downcast_ref::<gtk::TextView>()
+            .unwrap();
+        let review = named("wizard-apply").downcast_ref::<gtk::Button>().unwrap();
+        let status = named("wizard-status").downcast_ref::<gtk::Label>().unwrap();
+        named("wizard-build-targets")
+            .downcast_ref::<gtk::CheckButton>()
+            .unwrap()
+            .set_active(true);
+        named("wizard-target-alert")
+            .downcast_ref::<gtk::SpinButton>()
+            .unwrap()
+            .set_value(5.);
+        named("wizard-alert-volume")
+            .downcast_ref::<gtk::SpinButton>()
+            .unwrap()
+            .set_value(222.);
+        let await_preview = || {
+            press("wizard-preview");
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+            while !review.is_sensitive() {
+                let ctx = gtk::glib::MainContext::default();
+                if ctx.pending() {
+                    ctx.iteration(false);
+                }
+                std::thread::sleep(std::time::Duration::from_millis(10));
+                assert!(std::time::Instant::now() < deadline, "{}", status.text());
+            }
+        };
+        await_preview();
+        assert!(buffer_text(source).is_empty());
+        assert!(buffer_text(generated).contains("Planned craft/base candidate: Bone Wand"));
+        assert!(
+            buffer_text(generated)
+                .contains("Planned unique-base candidate (identity unconfirmed): Lattice Sandals")
+        );
+        assert!(buffer_text(generated).contains("PlayAlertSound 5 222"));
+        source.buffer().set_text("Show\n    Rarity Rare\n");
+        press("wizard-apply");
+        assert_eq!(buffer_text(source), "Show\n    Rarity Rare\n");
+        all.iter()
+            .filter_map(|w| w.downcast_ref::<gtk::Button>())
+            .find(|b| b.label().as_deref() == Some("Revert edits"))
+            .unwrap()
+            .emit_clicked();
+        await_preview();
+        *active.borrow_mut() = Value::Null;
+        press("wizard-apply");
+        assert!(buffer_text(source).is_empty());
+        assert!(status.text().contains("changed"));
+        *active.borrow_mut() = model;
+        await_preview();
+        let exact = buffer_text(generated);
+        press("wizard-apply");
+        assert_eq!(buffer_text(source), exact);
+        assert_eq!(
+            named("filter-root-tabs")
+                .downcast_ref::<gtk::Notebook>()
+                .unwrap()
+                .current_page(),
+            Some(0)
+        );
+        win.close();
+    }
+
+    #[test]
+    #[ignore = "requires a local GTK display"]
     fn native_loot_filter_editor_and_diagnostics_report_empty_states() {
         gtk::init().unwrap();
         fn widgets(w: &gtk::Widget) -> Vec<gtk::Widget> {
@@ -766,9 +897,9 @@ mod tests {
         let root_tabs = named(&all, "filter-root-tabs")
             .downcast::<gtk::Notebook>()
             .unwrap();
-        // Filter editor, Rule tools, the build-overlay review page and the
-        // revision-compare page are all embedded; nothing may open as a popup.
-        assert_eq!(root_tabs.n_pages(), 4);
+        // Filter editor, Rule tools, build-overlay review, creation wizard
+        // and revision comparison are embedded; no popup rule editor.
+        assert_eq!(root_tabs.n_pages(), 5);
         let tools = named(&all, "filter-rule-tools-tab");
         let mut anc = tools.parent();
         let mut inside = false;

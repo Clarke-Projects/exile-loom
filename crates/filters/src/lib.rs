@@ -582,4 +582,6 @@ mod tests {
 
 pub mod controls;
 
+pub mod generator;
+
 pub mod overlay;

@@ -3,6 +3,7 @@ pub mod ascendancy_grants;
 pub mod build_diff;
 pub mod captured_diff;
 pub mod default_weapon;
+pub mod filter_generator;
 pub mod game_text;
 pub mod gear_diff;
 pub mod gear_search;
