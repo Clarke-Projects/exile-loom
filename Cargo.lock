@@ -19,7 +19,7 @@ dependencies = [
 
 [[package]]
 name = "app-core"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "builds",
  "calc",
@@ -61,7 +61,7 @@ dependencies = [
 
 [[package]]
 name = "builds"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "calc",
  "catalog",
@@ -106,7 +106,7 @@ dependencies = [
 
 [[package]]
 name = "calc"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "loadout",
  "serde",
@@ -115,7 +115,7 @@ dependencies = [
 
 [[package]]
 name = "catalog"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "flate2",
  "rusqlite",
@@ -161,7 +161,7 @@ dependencies = [
 
 [[package]]
 name = "crafting"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "catalog",
  "rusqlite",
@@ -189,7 +189,7 @@ dependencies = [
 
 [[package]]
 name = "demon-planner-mcp"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "app-core",
  "builds",
@@ -206,7 +206,7 @@ dependencies = [
 
 [[package]]
 name = "desktop"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "app-core",
  "builds",
@@ -270,7 +270,7 @@ dependencies = [
 
 [[package]]
 name = "filters"
-version = "0.3.0"
+version = "0.3.1"
 
 [[package]]
 name = "find-msvc-tools"
@@ -359,7 +359,7 @@ dependencies = [
 
 [[package]]
 name = "gamepad"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "libloading",
 ]
@@ -671,7 +671,7 @@ checksum = "6dbf3de79e51f3d586ab4cb9d5c3e2c14aa28ed23d180cf89b4df0454a69cc87"
 
 [[package]]
 name = "imports"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "base64",
  "flate2",
@@ -735,7 +735,7 @@ dependencies = [
 
 [[package]]
 name = "loadout"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "serde_json",
 ]
@@ -851,7 +851,7 @@ dependencies = [
 
 [[package]]
 name = "passives"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "catalog",
  "serde_json",
@@ -859,7 +859,7 @@ dependencies = [
 
 [[package]]
 name = "patches"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "html5ever",
  "rusqlite",
@@ -1145,7 +1145,7 @@ checksum = "3244542535d5de959d90ec55d1b5ff0fd2bb7b1310223907d5f11932847f7b59"
 
 [[package]]
 name = "sockets"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "catalog",
  "serde_json",
@@ -1421,7 +1421,7 @@ dependencies = [
 
 [[package]]
 name = "xtask"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "catalog",
  "serde_json",
