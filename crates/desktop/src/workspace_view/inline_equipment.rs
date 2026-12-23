@@ -1969,6 +1969,9 @@ mod tests {
             .default_height(920)
             .child(&page)
             .build();
+        // Exercise the real themed application, including its nonnegative
+        // scrollbar geometry, rather than a bare Breeze test window.
+        crate::build_view::install_theme(&win);
         win.present();
         let nav = wait::<gtk::Stack>(&page, "inline-equipment-deck");
         let open = |source: &str, set: u8, slot: &str| {

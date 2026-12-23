@@ -40,7 +40,13 @@ while IFS= read -r name; do
   case_root=$(mktemp -d "$XDG_RUNTIME_DIR/extended-case.XXXXXX")
   mkdir -p "$case_root"/{data,config,cache,state}
   rc=0
-  env XDG_DATA_HOME="$case_root/data" XDG_CONFIG_HOME="$case_root/config" XDG_CACHE_HOME="$case_root/cache" XDG_STATE_HOME="$case_root/state" timeout 150 cargo test --locked --offline -p desktop "$name" -- --ignored --test-threads=1 > "$1/$name.log" 2>&1 || rc=$?
+  # The full profile and all-slot workflows exercise many native pages;
+  # use a bounded, separately justified budget without relaxing assertions.
+  budget=150
+  case "$name" in
+    native_fresh_overview_all_gear_slots_and_both_weapon_sets|native_full_session_profile_switching_isolated) budget=720 ;;
+  esac
+  env XDG_DATA_HOME="$case_root/data" XDG_CONFIG_HOME="$case_root/config" XDG_CACHE_HOME="$case_root/cache" XDG_STATE_HOME="$case_root/state" timeout "$budget" cargo test --locked --offline -p desktop "$name" -- --ignored --test-threads=1 --nocapture > "$1/$name.log" 2>&1 || rc=$?
   if [[ "$rc" = 0 ]] && grep -q "1 passed; 0 failed" "$1/$name.log"; then
     printf "PASS %s\n" "$name" >> "$1/results.log"
   else

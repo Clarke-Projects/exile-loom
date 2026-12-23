@@ -43,8 +43,9 @@ def check(root: Path, compiler_listing: Path | None = None) -> str:
             )
     if not tests:
         raise ValueError("No ignored desktop tests found.")
-    ordinary_script_names = set(NAME.findall((root / "tools/native_qa.sh").read_text()))
-    ordinary_script_names.update(NAME.findall((root / "tools/wayland_qa.sh").read_text()))
+    # X11 references cannot satisfy the mandatory native Wayland matrix.
+    # X11 remains an optional compatibility gate, not a coverage substitute.
+    ordinary_script_names = set(NAME.findall((root / "tools/wayland_qa.sh").read_text()))
     ordinary = tests & ordinary_script_names
     extended = registered(root / "tools/qa/wayland_extended_cases.txt")
     specialized = registered(root / "tools/qa/wayland_special_cases.txt")
@@ -57,7 +58,7 @@ def check(root: Path, compiler_listing: Path | None = None) -> str:
             f"stale={sorted(stale)} overlap={sorted(overlap)}"
         )
     return (
-        f"{len(tests)} ignored desktop tests assigned: {len(ordinary)} existing native/Wayland, "
+        f"{len(tests)} ignored desktop tests assigned: {len(ordinary)} mandatory Wayland, "
         f"{len(extended)} extended private Wayland, {len(specialized)} explicit special harnesses."
     )
 

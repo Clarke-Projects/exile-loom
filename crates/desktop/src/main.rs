@@ -5148,20 +5148,36 @@ mod session_tests {
                 .downcast::<gtk::Label>()
                 .unwrap();
             assert!(text.text().contains(&profile.name));
-            assert!(
-                find(&root, |w| w.is_mapped()
-                    && w.downcast_ref::<gtk::Label>()
-                        .is_some_and(|l| l.text().starts_with(spirit)))
+            // The shared character sheet presents an exact value in a
+            // named Spirit row, not the retired flat "known Spirit" caption.
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+            loop {
+                settle();
+                if let Some(row) = find(&root, |w| {
+                    w.is_mapped() && w.widget_name() == "overview-stat-spirit"
+                }) && find(&row, |w| {
+                    w.is_mapped()
+                        && w.downcast_ref::<gtk::Label>()
+                            .is_some_and(|l| l.text() == spirit)
+                })
                 .is_some()
-            );
+                {
+                    break;
+                }
+                assert!(
+                    std::time::Instant::now() < deadline,
+                    "{}: expected visible Spirit {spirit}",
+                    profile.name
+                );
+            }
         };
         let recurring = || {
-            open(&witch, "100 known Spirit");
+            open(&witch, "100");
             select("equipment");
             select("tree");
-            open(&ranger, "0 known Spirit");
+            open(&ranger, "0");
             select("skills");
-            open(&druid, "0 known Spirit");
+            open(&druid, "0");
             select("gear-diff");
         };
         recurring();

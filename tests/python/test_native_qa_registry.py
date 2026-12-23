@@ -26,6 +26,10 @@ def test_native_registry_reports_missing_and_stale_tests(tmp_path: Path):
     with pytest.raises(ValueError, match="unassigned=.*native_ab"):
         check(tmp_path)
     (qa / "wayland_extended_cases.txt").write_text("native_ab\n")
+    # An X11-only reference must not meet mandatory Wayland coverage.
+    with pytest.raises(ValueError, match="unassigned=.*native_a"):
+        check(tmp_path)
+    (qa / "wayland_extended_cases.txt").write_text("native_a\nnative_ab\n")
     assert "2 ignored desktop tests assigned" in check(tmp_path)
     (qa / "wayland_special_cases.txt").write_text("not_real # stale\n")
     with pytest.raises(ValueError, match="stale=.*not_real"):

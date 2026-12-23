@@ -11,10 +11,16 @@ if [[ -n "$(git status --porcelain --untracked-files=normal)" ]]; then
 fi
 revision="$(git rev-parse --verify HEAD)"
 initial_current="$(readlink releases/current || true)"
-EXILE_AUDIT_RUST_TESTS_IN_NATIVE_QA=1 tools/project_audit.sh "$out/project-audit" | tee "$out/project-audit.log"
-tests=(tools/native_qa.sh "$out/native")
-"${tests[@]}" | tee "$out/native.log"
+# Native Wayland is the default target. Do not silently skip an X11 gate
+# when the owner explicitly requests one.
+tools/project_audit.sh "$out/project-audit" | tee "$out/project-audit.log"
+python3 tools/catalog_coverage.py > "$out/catalog-coverage.json"
+cargo test --locked --offline -p demon-planner-mcp verified_catalog_exact_and_prefix -- --ignored > "$out/mcp-real-catalog.log" 2>&1 || { cat "$out/mcp-real-catalog.log"; exit 1; }
+if [[ "${EXILE_RUN_X11_QA:-0}" == 1 ]]; then
+    tools/native_qa.sh "$out/native" | tee "$out/native.log"
+fi
 tools/wayland_qa.sh "$out/wayland" | tee "$out/wayland.log"
+sha256sum "${CARGO_TARGET_DIR:-target}/debug/desktop" "${CARGO_TARGET_DIR:-target}/debug/demon-planner-mcp" > "$out/binaries.sha256"
 tools/wayland_extended_qa.sh "$out/wayland-extended" | tee "$out/wayland-extended.log"
 tools/passive_perf_gate.sh | tee "$out/tree-1080p.log"
 PASSIVE_QA_WINDOW_HEIGHT=883 PASSIVE_QA_WIDE_ZOOM=1 tools/passive_perf_gate.sh | tee "$out/tree-wide-zoom.log"

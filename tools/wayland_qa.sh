@@ -60,6 +60,15 @@ dbus-update-activation-environment WAYLAND_DISPLAY DISPLAY GDK_BACKEND QT_QPA_PL
 export G_DEBUG=fatal-warnings
 env -u GSK_RENDERER -u GDK_DISABLE timeout 35 "${CARGO_TARGET_DIR:-target}/debug/desktop" --smoke > "$1/default.log" 2>&1 || exit 3
 grep -q "all ten pages" "$1/default.log" || exit 3
+# Preserve the four-theme launch gate without requiring Xvfb or modifying
+# the desktop theme. Each smoke uses its own empty disposable profile.
+for theme in Breeze Breeze-Dark Adwaita Adwaita-dark; do
+    theme_root=$(mktemp -d "$XDG_RUNTIME_DIR/theme-case.XXXXXX")
+    mkdir -p "$theme_root"/{data,config,cache,state}
+    env -u GSK_RENDERER -u GDK_DISABLE GTK_THEME="$theme" XDG_DATA_HOME="$theme_root/data" XDG_CONFIG_HOME="$theme_root/config" XDG_CACHE_HOME="$theme_root/cache" XDG_STATE_HOME="$theme_root/state" timeout 35 "${CARGO_TARGET_DIR:-target}/debug/desktop" --smoke > "$1/theme-$theme.log" 2>&1 || exit 3
+    grep -q "all ten pages" "$1/theme-$theme.log" || exit 3
+    if grep -Ei "GtkGizmo.*slider.*reported min|Theme parser|Gtk-CRITICAL" "$1/theme-$theme.log"; then exit 3; fi
+done
 env -u GSK_RENDERER -u GDK_DISABLE timeout 35 "${CARGO_TARGET_DIR:-target}/debug/desktop" --gamepad --smoke > "$1/controller-opt-in.log" 2>&1 || exit 4
 grep -q "all ten pages" "$1/controller-opt-in.log" || exit 4
 env GDK_DISABLE=vulkan cargo test --locked --offline -p desktop native_titlebar_actions -- --ignored > "$1/titlebar.log" 2>&1 || exit 5
