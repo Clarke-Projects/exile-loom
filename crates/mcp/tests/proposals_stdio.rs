@@ -1845,7 +1845,7 @@ fn native_workspace_item_grant_rank_support_and_scope_over_stdio() {
                 .as_array()
                 .unwrap()
                 .iter()
-                .any(|r| r["id"] == skill),
+                .any(|r| r["skill_id"] == skill),
             "{r}"
         );
     }
