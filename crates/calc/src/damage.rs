@@ -394,12 +394,46 @@ pub(crate) fn checked_minion_basic(
     {
         return None;
     }
-    let (_, raw, _) = minion_curve(skill_id)?;
-    let mut report = minion_base_reference(skill_id, rank.effective)?;
-    if report.name == "Summon Infernal Hound" {
-        // The separate class grant depends on the actual character level.
+    if minion_curve(skill_id)?.0 == "Summon Infernal Hound" {
+        // Class grants are evaluated only after a checked allocation and rank.
         return None;
     }
+    project_minion_basic(skill_id, input, rank, options)
+}
+
+/// For the exact checked class grant, never a socketable skill gem. The
+/// caller proves the allocation; this boundary also verifies the pinned rank.
+pub fn checked_infernal_hound_basic(
+    character_level: u64,
+    input: &crate::skill_system::Input<'_>,
+    options: minions::MinionOptions,
+) -> Option<SkillReport> {
+    let id = "Metadata/Items/Gem/SkillGemAscendancySummonInfernalHound";
+    let level = minions::infernal_hound_grant_level(character_level)?;
+    if input.base != level
+        || input.detail["state"] != "released"
+        || !input.detail["effects"]
+            .as_array()?
+            .iter()
+            .any(|e| e["id"] == "SummonInfernalHoundPlayer")
+        || input.links.is_none_or(|links| !links.is_empty())
+    {
+        return None;
+    }
+    let rank = crate::skill_system::rank(input);
+    let mut report = project_minion_basic(id, input, &rank, options)?;
+    report.sources.insert(0, format!("Exact Loyal Hellhound grant: base rank {level} at character level {character_level}; unlinked basic action."));
+    Some(report)
+}
+
+fn project_minion_basic(
+    skill_id: &str,
+    input: &crate::skill_system::Input<'_>,
+    rank: &crate::skill_system::SkillRank,
+    options: minions::MinionOptions,
+) -> Option<SkillReport> {
+    let (_, raw, _) = minion_curve(skill_id)?;
+    let mut report = minion_base_reference(skill_id, rank.effective)?;
     let bounds = &raw["levels"][rank.effective.to_string()];
     let attack = raw["attack"].as_bool()?;
     let projection = crate::minions::basic_hit_with_inputs(

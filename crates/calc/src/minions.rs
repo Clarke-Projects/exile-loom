@@ -34,18 +34,54 @@ pub fn infernal_hound_grant_roster() -> Option<u64> {
         .flatten()
 }
 
+/// Select the grant rank from the exact published character-level track.
+pub fn infernal_hound_grant_level(character_level: u64) -> Option<u64> {
+    if !(1..=100).contains(&character_level) {
+        return None;
+    }
+    TABLES["hound"]["required_levels"]
+        .as_object()?
+        .iter()
+        .filter_map(|(lv, required)| {
+            (required.as_u64()? <= character_level)
+                .then(|| lv.parse::<u64>().ok())
+                .flatten()
+        })
+        .max()
+}
+
+/// Exact source identity and scope in a projected native snapshot.
+fn snapshot_hound_capacity(b: &Value) -> Option<u64> {
+    if b["character_class"] != "Witch" || b["ascendancy"] != "Infernalist" {
+        return None;
+    }
+    let tree = b["tree"].as_array()?;
+    let exact = |id: &str, stat: &str| {
+        let mut rows = tree.iter().filter(|n| n["id"] == id);
+        let row = rows.next()?;
+        (rows.next().is_none()
+            && row["allocation"] == "asc"
+            && row["stats"].as_array()?.as_slice() == [Value::from(stat)])
+        .then_some(())
+    };
+    exact("17754", "Grants Skill: Summon Infernal Hound")?;
+    let base = infernal_hound_grant_roster()?;
+    if tree.iter().any(|n| n["id"] == "10694") {
+        exact("10694", "Summon 2 additional Infernal Hounds")?;
+        Some(base + 2)
+    } else {
+        Some(base)
+    }
+}
+
 /// Derive the free tree skill's base from the pinned character-level track;
 /// +minion item levels remain separate and don't modify the grant requirement.
 pub(crate) fn infernal_hound_base(b: &Value, g: &Value) -> Result<(u64, f64), &'static str> {
-    let row = &TABLES["hound"];
-    if !is_infernal_hound(g)
-        || !b["tree"].as_array().is_some_and(|tree| {
-            tree.iter()
-                .any(|n| n["allocation"] == "asc" && n["id"] == row["grant_node"])
-        })
-    {
-        return Err("Loyal Hellhound must be allocated to grant Summon Infernal Hound");
+    if !is_infernal_hound(g) {
+        return Err("Not the exact Infernal Hound grant");
     }
+    let capacity = snapshot_hound_capacity(b)
+        .ok_or("Loyal Hellhound and any Loyal Pack effect must have exact allocated sources")?;
     if b["gems"]
         .as_array()
         .into_iter()
@@ -56,25 +92,17 @@ pub(crate) fn infernal_hound_base(b: &Value, g: &Value) -> Result<(u64, f64), &'
     {
         return Err("Duplicate Infernal Hound group");
     }
-    let count = g["count"].as_u64().unwrap_or(1);
-    if count != row["count"].as_u64().ok_or("Missing pinned Hound count")? {
-        return Err("Loyal Hellhound grants one Infernal Hound");
+    if g.get("count")
+        .is_some_and(|count| !count.is_null() && count.as_u64().is_none_or(|n| n > capacity))
+    {
+        return Err("Infernal Hound recorded count exceeds the verified granted roster");
     }
     let character_level = b["level"]
         .as_u64()
         .ok_or("Missing character level for the Infernal Hound grant")?;
-    let level = row["required_levels"]
-        .as_object()
-        .ok_or("Missing pinned Infernal Hound level curve")?
-        .iter()
-        .filter_map(|(lv, required)| {
-            (required.as_u64()? <= character_level)
-                .then(|| lv.parse::<u64>().ok())
-                .flatten()
-        })
-        .max()
+    let level = infernal_hound_grant_level(character_level)
         .ok_or("Missing supported Infernal Hound base level")?;
-    let cost = row["base_reservation"]
+    let cost = TABLES["hound"]["base_reservation"]
         .as_f64()
         .ok_or("Missing Infernal Hound base Spirit reservation")?;
     Ok((level, cost))
@@ -1426,6 +1454,44 @@ mod tests {
         assert_eq!(
             infernal_hound_base(&b, b["gems"].as_array().unwrap().last().unwrap()),
             Ok((19, 0.))
+        );
+        // A saved roster can include all three granted Hounds only when
+        // the additional grant is an exact allocated ascendancy source.
+        let i = b["gems"].as_array().unwrap().len() - 1;
+        b["gems"][i]["count"] = json!(3);
+        assert!(infernal_hound_base(&b, &b["gems"][i]).is_err());
+        b["tree"].as_array_mut().unwrap().push(json!({
+            "id":"10694","allocation":"asc","stats":["Summon 2 additional Infernal Hounds"]
+        }));
+        assert_eq!(infernal_hound_base(&b, &b["gems"][i]), Ok((19, 0.)));
+        let actions = evaluate(&b, MinionOptions::default())
+            .unwrap()
+            .basic_actions;
+        let hound = actions
+            .iter()
+            .find(|r| r.name == "Summon Infernal Hound")
+            .unwrap();
+        assert_eq!(hound.recorded_count, Some(3));
+        assert_eq!(hound.count, 3);
+        let resources = recovery(&b, RecoveryOptions::default()).unwrap();
+        let line = resources
+            .reservations
+            .iter()
+            .find(|v| v.name == hound.name)
+            .unwrap();
+        assert_eq!((line.count, line.reserved_each), (3, 0.));
+        b["gems"][i]["count"] = json!(4);
+        assert!(infernal_hound_base(&b, &b["gems"][i]).is_err());
+        b["gems"][i].as_object_mut().unwrap().remove("count");
+        assert!(
+            evaluate(&b, MinionOptions::default())
+                .unwrap()
+                .basic_actions
+                .iter()
+                .find(|r| r.name == "Summon Infernal Hound")
+                .unwrap()
+                .recorded_count
+                .is_none()
         );
         b["tree"]
             .as_array_mut()

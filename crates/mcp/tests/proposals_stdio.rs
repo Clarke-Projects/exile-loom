@@ -815,6 +815,64 @@ fn preview_passive_route_reuses_budget_graph_and_does_not_allocate() {
 
 #[test]
 #[ignore = "requires pinned dataset"]
+fn native_free_hound_grant_is_visible_over_stdio_without_a_gem_slot() {
+    let release = catalog::default_release();
+    let db = Wire::temp_db("hound-grant");
+    let store = builds::Store::open(&db).unwrap();
+    let build = store
+        .create("Hound fixture", "Witch", "Infernalist", false)
+        .unwrap();
+    let tree = catalog::tree_for(&release, "Witch", Some("Infernalist")).unwrap();
+    let graph = passives::RouteGraph::with_ascendancy(&tree, "Witch", "Infernalist").unwrap();
+    let mut route = passives::RouteState::default();
+    for id in ["39470", "17754", "770", "10694"] {
+        route = graph.toggle(&route, id).unwrap();
+    }
+    store.save_route(build.id, 0, &route.to_json()).unwrap();
+    let mut w = builds::drafts::Workspace::default();
+    w.level = Some(84);
+    store.save_workspace(build.id, 0, &w, &release).unwrap();
+    let before = store.export_backup(build.id).unwrap();
+    let mut wire = Wire::launch(&[
+        "--builds-db",
+        db.to_str().unwrap(),
+        "--with-saved-calculations",
+    ]);
+    wire.session("native-hound-grant");
+    for set in ["I", "II"] {
+        let meta = wire.call(
+            2,
+            "get_build_state",
+            json!({"build_id":build.id,"source":"planned","weapon_set":set,"section":"metadata"}),
+        );
+        let pin = meta["result"]["structuredContent"]["expected"].clone();
+        let mut args = json!({"build_id":build.id,"source":"planned","weapon_set":set,"section":"skill_damage","expected":pin});
+        let damage = wire.call(3, "calculate_saved_build", args.clone());
+        let rows = &damage["result"]["structuredContent"]["output"]["reports"];
+        assert_eq!(rows["total"], 1, "{damage}");
+        let hound = &rows["rows"][0];
+        assert_eq!(hound["skill"], "Summon Infernal Hound");
+        assert_eq!(hound["actor"], "minion");
+        assert!(hound["parts"][0]["dps"].as_f64().unwrap() > 0.);
+        args["section"] = json!("conditions");
+        let conditions = wire.call(4, "calculate_saved_build", args);
+        let rows = &conditions["result"]["structuredContent"]["output"]["groups"]["rows"];
+        assert!(
+            rows.as_array()
+                .unwrap()
+                .iter()
+                .any(|g| g["name"] == "Summon Infernal Hound" && g["actor"] == "minion"),
+            "{conditions}"
+        );
+    }
+    assert_eq!(store.export_backup(build.id).unwrap(), before);
+    drop(wire);
+    drop(store);
+    std::fs::remove_dir_all(db.parent().unwrap()).unwrap();
+}
+
+#[test]
+#[ignore = "requires pinned dataset"]
 fn native_condition_target_is_pinned_and_shared_over_stdio() {
     let release = catalog::default_release();
     let db = Wire::temp_db("condition-target");

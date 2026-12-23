@@ -123,7 +123,13 @@ fn summary(
         .and_then(|id| groups.iter().position(|g| g.gem() == id))
         .unwrap_or(0);
     let diagnostics = draft.loadout.validate(&catalog);
-    let items = (!groups.is_empty()).then(|| ctrl.calculation_equipment(&draft));
+    let hound_route = ctrl.ordinary().ok().filter(|route| {
+        route
+            .ascendancy
+            .contains(app_core::ascendancy_grants::HOUND_NODE)
+    });
+    let items =
+        (!groups.is_empty() || hound_route.is_some()).then(|| ctrl.calculation_equipment(&draft));
     if let Some(result) = &items {
         match result {
             Ok(equipment) => {
@@ -140,7 +146,7 @@ fn summary(
             }
         }
     }
-    let active_modifiers = if slots.used == 0 {
+    let active_modifiers = if slots.used == 0 && hound_route.is_none() {
         Ok(Default::default())
     } else {
         ctrl.skill_modifiers(&draft)
@@ -643,6 +649,60 @@ fn summary(
         flow.add(&card);
     }
     card_deck.append(&ui::grid_with_inspector(&left, &selection));
+    // Class grants do not consume the nine ordinary skill slots. This is the
+    // same report used by saved-build reads and the condition engine.
+    if let Some(route) = hound_route
+        && let Ok(tree) = ctrl.tree_data()
+        && let Some(Ok(items)) = &items
+        && let Ok(passives) = &active_modifiers
+        && let Some(grant) = app_core::skills::workspace_hound_grant(
+            &draft,
+            &tree,
+            &route,
+            &catalog,
+            items.context(),
+            passives,
+        )
+    {
+        let card = ui::card("skill-browser-calc");
+        card.set_widget_name("draft-hound-grant");
+        let header = gtk::Box::new(gtk::Orientation::Horizontal, 9);
+        header.append(&badge(
+            Some(app_core::ascendancy_grants::HOUND_GEM),
+            "Summon Infernal Hound",
+            38,
+        ));
+        header.append(&ui::title("Summon Infernal Hound · Ascendancy grant"));
+        card.append(&header);
+        card.append(&note(&format!(
+            "0 base Spirit · Granted roster capacity {} · No ordinary skill slot",
+            grant.capacity
+        )));
+        if let Some(base) = grant.base {
+            card.append(&note(&format!("Base rank {base} from character level")));
+        } else {
+            card.append(&note(
+                "Set the build's character level to calculate the granted skill rank.",
+            ));
+        }
+        if let Some(report) = grant.damage {
+            card.append(&note(&format!(
+                "Effective level {} · Unlinked basic action",
+                report.effective_level
+            )));
+            for part in &report.parts {
+                ui::render_part(&card, part);
+            }
+            ui::target_reports(&card, &report.parts);
+            ui::sources(&card, &report.sources, "Calculation sources");
+        } else if grant.base.is_some() {
+            card.append(&note(
+                "No verified unlinked basic-action report for the saved grant.",
+            ));
+        }
+        card.append(&note("Capacity is not an active count. Linked-grant editing and command coverage are not yet available."));
+        card_deck.append(&card);
+    }
     card_deck
 }
 
@@ -3537,6 +3597,56 @@ mod tests {
             next = w.next_sibling();
         }
         None
+    }
+
+    #[test]
+    #[ignore = "requires a local GTK display"]
+    fn native_hound_grant_shares_both_boards_without_a_gem_slot() {
+        gtk::init().unwrap();
+        let db = Rc::new(Store::memory().unwrap());
+        let build = db
+            .create("Grant fixture", "Witch", "Infernalist", false)
+            .unwrap();
+        let release = catalog::default_release();
+        let ctrl = Controller::open(&build, &release, db.clone(), Rc::new(|_| {})).unwrap();
+        let mut route = passives::RouteState::default();
+        for id in ["39470", "17754", "770", "10694"] {
+            route = ctrl.route_graph().unwrap().toggle(&route, id).unwrap();
+        }
+        db.save_route(build.id, 0, &route.to_json()).unwrap();
+        let a = gem_board(ctrl.clone());
+        let b = gem_board(ctrl.clone());
+        fn text(w: &gtk::Widget) -> String {
+            if let Some(l) = w.downcast_ref::<gtk::Label>() {
+                return l.text().to_string();
+            }
+            let mut rows = Vec::new();
+            let mut child = w.first_child();
+            while let Some(c) = child {
+                rows.push(text(&c));
+                child = c.next_sibling();
+            }
+            rows.join(" ")
+        }
+        let card = |root: &gtk::Box| text(&find(root.upcast_ref(), "draft-hound-grant").unwrap());
+        assert!(card(&a).contains("Granted roster capacity 3"));
+        assert!(card(&a).contains("Set the build's character level"));
+        ctrl.edit(|w, _| {
+            w.level = Some(84);
+            Ok(())
+        })
+        .unwrap();
+        for board in [&a, &b] {
+            let read = card(board);
+            assert!(read.contains("Effective level 19"), "{read}");
+            assert!(read.contains("Unlinked basic action"), "{read}");
+            assert!(read.contains("DPS"), "{read}");
+            assert!(
+                text(&find(board.upcast_ref(), "draft-gem-capacity").unwrap()).contains("0 / 9")
+            );
+        }
+        assert_eq!(card(&a), card(&b));
+        assert!(ctrl.snapshot().loadout.groups().is_empty());
     }
 
     #[test]

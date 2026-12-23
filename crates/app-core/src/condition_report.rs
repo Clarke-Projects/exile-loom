@@ -932,6 +932,16 @@ pub fn workspace(
         }
     }
     let reports = crate::skills::evaluate_workspace_groups(w, release, class, ascendancy, route)?;
+    if reports
+        .iter()
+        .any(|r| r.group_id == crate::ascendancy_grants::HOUND_GEM)
+        && let Some(base) = w
+            .level
+            .and_then(|n| calc::minions::infernal_hound_grant_level(u64::from(n)))
+        && let Some(granted) = group(&c, crate::ascendancy_grants::HOUND_GEM, base, Some(vec![]))
+    {
+        groups.push(granted);
+    }
     assemble(&mut report, &c, groups, &reports);
     Ok(report)
 }

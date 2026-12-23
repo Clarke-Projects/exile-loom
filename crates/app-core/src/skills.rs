@@ -198,7 +198,69 @@ pub fn evaluate_workspace_groups(
             reports.push(report);
         }
     }
+    if let Some(grant) =
+        workspace_hound_grant(workspace, &tree, &route, &catalog, items.context(), &mods)
+        && let Some(damage) = grant.damage
+    {
+        reports.push(damage);
+    }
     Ok(reports)
+}
+
+/// An independently granted skill is not a main skill slot. Capacity is
+/// the grant's maximum, not a measured or selected active minion count.
+pub struct HoundGrant {
+    pub capacity: u64,
+    pub base: Option<u64>,
+    pub damage: Option<SkillReport>,
+}
+
+pub fn workspace_hound_grant(
+    workspace: &builds::drafts::Workspace,
+    tree: &catalog::Tree,
+    route: &passives::RouteState,
+    catalog: &builds::drafts::Catalog<'_>,
+    gear: calc::skill_system::GearContext<'_>,
+    passives: &calc::skill_modifiers::HitModifiers,
+) -> Option<HoundGrant> {
+    use crate::ascendancy_grants::{HOUND_GEM, infernal_hound_roster};
+    let capacity = infernal_hound_roster(tree, route, catalog)?;
+    let base = workspace
+        .level
+        .and_then(|n| calc::minions::infernal_hound_grant_level(u64::from(n)));
+    // A legacy saved grant row (with potentially linked supports) cannot be
+    // silently treated as an unlinked new grant.
+    let damage = if workspace.loadout.groups().iter().any(|g| {
+        g.gem() == HOUND_GEM
+            || g.gem() == "Metadata/Items/Gems/SkillGemAscendancySummonInfernalHound"
+    }) {
+        None
+    } else {
+        base.and_then(|base| {
+            let detail = catalog.skill_detail(HOUND_GEM)?;
+            let input = calc::skill_system::Input {
+                detail: &detail,
+                base,
+                equipment: gear,
+                links: Some(&[]),
+                passives,
+            };
+            let mut r = calc::damage::checked_infernal_hound_basic(
+                u64::from(workspace.level?),
+                &input,
+                Default::default(),
+            )?;
+            r.sources.push(format!(
+                "Verified grant capacity {capacity}; no active Hound count recorded."
+            ));
+            Some(r)
+        })
+    };
+    Some(HoundGrant {
+        capacity,
+        base,
+        damage,
+    })
 }
 
 /// Shared active-node hit modifiers, with radius effects and exact catalog IDs.
@@ -278,6 +340,57 @@ mod roster_tests {
         assert_eq!(
             evaluate_workspace_groups(&w, &root, "Witch", "Infernalist", None).unwrap()[0].count,
             None
+        );
+    }
+
+    #[test]
+    fn hound_granted_rank_and_basic_action_follow_validated_route_not_skill_slots() {
+        let root = catalog::default_release();
+        let tree = catalog::tree_for(&root, "Witch", Some("Infernalist")).unwrap();
+        let graph = passives::RouteGraph::with_ascendancy(&tree, "Witch", "Infernalist").unwrap();
+        let mut route = passives::RouteState::default();
+        let mut w = Workspace::default();
+        w.level = Some(84);
+        assert!(
+            evaluate_workspace_groups(&w, &root, "Witch", "Infernalist", None)
+                .unwrap()
+                .is_empty()
+        );
+        for id in ["39470", "17754", "770", "10694"] {
+            route = graph.toggle(&route, id).unwrap();
+        }
+        let raw = route.to_json();
+        for set in [1, 2] {
+            w.weapon_view = set;
+            let scores =
+                evaluate_workspace_groups(&w, &root, "Witch", "Infernalist", Some(&raw)).unwrap();
+            assert_eq!(scores.len(), 1);
+            let report = &scores[0];
+            assert_eq!(report.group_id, crate::ascendancy_grants::HOUND_GEM);
+            assert_eq!(report.effective_level, 19);
+            assert_eq!(report.parts[0].rate, Some(1.33));
+            assert!(report.parts[0].dps.unwrap() > 0.);
+            assert!(report.count.is_none());
+            assert!(report.minion_roster_dps().is_none());
+            assert!(report.sources.iter().any(|s| s.contains("capacity 3")));
+            assert_eq!(w.skill_slots(&Catalog::new(&root)).used, 0);
+            let conditions =
+                crate::condition_report::workspace(&w, &root, "Witch", "Infernalist", Some(&raw))
+                    .unwrap();
+            assert!(
+                conditions
+                    .groups
+                    .iter()
+                    .any(|g| g.id == crate::ascendancy_grants::HOUND_GEM
+                        && g.actor == "minion"
+                        && !g.hits.is_empty())
+            );
+        }
+        w.level = None;
+        assert!(
+            evaluate_workspace_groups(&w, &root, "Witch", "Infernalist", Some(&raw))
+                .unwrap()
+                .is_empty()
         );
     }
 
