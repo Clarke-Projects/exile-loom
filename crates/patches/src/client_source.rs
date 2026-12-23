@@ -115,6 +115,57 @@ fn manifest(official: &str, raw: &[u8]) -> Result<SourceRelease, String> {
     })
 }
 
+#[derive(Clone, Debug)]
+pub struct StagedSource {
+    pub release: SourceRelease,
+    pub archive: PathBuf,
+}
+
+/// User-triggered Pull acquires the exact package independently of installed
+/// game data. This only stages source evidence: it never changes the active
+/// catalog, immutable historical builds, or any engine's calculation tables.
+pub fn discover_and_stage() -> Result<StagedSource, String> {
+    let release = discover()?;
+    let root = crate::store::path()
+        .and_then(|p| p.parent().map(|d| d.join("patch-source-data")))
+        .ok_or("No local patch source staging directory.")?;
+    let archive = stage(&release, &root)?;
+    let raw = crate::discovery::fetch_fixed(
+        &format!("{MIRROR}/{}/manifest.json", release.version),
+        "application/json",
+    )
+    .map_err(|e| e.to_string())?;
+    if manifest(&release.version, &raw)? != release {
+        return Err("The versioned source manifest changed during download.".into());
+    }
+    let dir = archive.parent().ok_or("No versioned source directory.")?;
+    let path = dir.join("manifest.json");
+    if path.exists() {
+        let n = std::fs::symlink_metadata(&path).map_err(|e| e.to_string())?;
+        if !n.is_file()
+            || n.len() != raw.len() as u64
+            || std::fs::read(&path).map_err(|e| e.to_string())? != raw
+        {
+            return Err("Existing source manifest differs from the verified receipt.".into());
+        }
+    } else {
+        let tmp = dir.join(format!(".manifest-{}.tmp", std::process::id()));
+        let mut f = std::fs::OpenOptions::new()
+            .create_new(true)
+            .write(true)
+            .open(&tmp)
+            .map_err(|e| e.to_string())?;
+        let result = (|| {
+            f.write_all(&raw)?;
+            f.sync_all()?;
+            std::fs::hard_link(&tmp, &path)
+        })();
+        let _ = std::fs::remove_file(&tmp);
+        result.map_err(|e| e.to_string())?;
+    }
+    Ok(StagedSource { release, archive })
+}
+
 pub fn discover() -> Result<SourceRelease, String> {
     let version = official_version()?;
     let raw = crate::discovery::fetch_fixed(

@@ -40,6 +40,9 @@ pub struct HistoryPull {
     pub current_gap_count: usize,
     pub legacy_index_end: Option<bool>,
     pub cancelled: bool,
+    /// Optional versioned data acquisition receipt; note history on its own
+    /// does not authorize applying a catalog.
+    pub client_source: Option<Result<crate::client_source::StagedSource, String>>,
 }
 
 impl HistoryPull {

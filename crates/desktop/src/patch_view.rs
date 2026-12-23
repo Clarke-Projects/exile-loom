@@ -940,6 +940,10 @@ impl PatchUpdate {
                         }
                         t.buffer().set_text(&report_text);
                         let count = report.notes.len();
+                        let client_source = report.client_source.as_ref().map(|source| match source {
+                            Ok(staged) => format!(" GGG live client {}: verified versioned source archive staged ({} bytes). Catalog and calculation migration must complete before applying that version.", staged.release.version, staged.release.bytes),
+                            Err(err) => format!(" Versioned game-data source unavailable: {err}"),
+                        });
                         let verified_current=report.verified_current();
                         let latest_current=report.notes.iter().filter(|row| matches!(row.note.source(), SourceTopic::PoE2Community { comment: None, .. })).max_by(|a,b|a.published_at.cmp(&b.published_at)).map(|row|row.title.clone());
                         let historical_gap = report.legacy_index_end == Some(false);
@@ -959,6 +963,7 @@ impl PatchUpdate {
                                     else{summary.push_str(&format!(" Newest fetched current-feed note: {title}; current coverage is incomplete."));}
                                 }
                                 if historical_gap { summary.push_str(" Historical coverage has a gap; see details."); }
+                                if let Some(source) = client_source.as_ref() { summary.push_str(source); }
                                 match prepared {
                                     Ok(_) if active_at_open => {
                                         summary.push_str(" The supported update is already active. Nothing to apply.");
@@ -1076,7 +1081,13 @@ pub fn page(
         data,
         baseline,
         activated,
-        Arc::new(|scope, stop| pull_history(scope, || stop.load(Ordering::Relaxed))),
+        Arc::new(|scope, stop| {
+            let mut pulled = pull_history(scope, || stop.load(Ordering::Relaxed));
+            if !pulled.cancelled && !stop.load(Ordering::Relaxed) {
+                pulled.client_source = Some(patches::client_source::discover_and_stage());
+            }
+            pulled
+        }),
         Arc::new(|path, cancel| crate::patch_artwork::fetch_missing(path, cancel)),
     )
 }
