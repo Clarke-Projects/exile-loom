@@ -1164,6 +1164,91 @@ pub(crate) mod tests {
         );
     }
 
+    /// Snapshot every file under `root` as (relative path, bytes) so a test
+    /// can prove byte-identity across an apply/rollback cycle.
+    fn directory_bytes(root: &Path) -> std::collections::BTreeMap<PathBuf, Vec<u8>> {
+        fn walk(dir: &Path, root: &Path, out: &mut std::collections::BTreeMap<PathBuf, Vec<u8>>) {
+            for entry in std::fs::read_dir(dir).unwrap() {
+                let path = entry.unwrap().path();
+                if path.is_dir() {
+                    walk(&path, root, out);
+                } else {
+                    out.insert(
+                        path.strip_prefix(root).unwrap().to_path_buf(),
+                        std::fs::read(&path).unwrap(),
+                    );
+                }
+            }
+        }
+        let mut out = Default::default();
+        walk(root, root, &mut out);
+        out
+    }
+    #[test]
+    fn rollback_after_install_restores_the_packaged_baseline_byte_for_byte() {
+        let run = MigrationTestDir::create();
+        let base = catalog::default_release();
+        catalog::verify_base(&base).unwrap();
+        // Pre-apply: no snapshot is active and the packaged state is the
+        // pinned pre-patch state.
+        assert_eq!(active_at(&base, &run.0).unwrap(), None);
+        assert!(
+            catalog::search(&base, catalog::Module::Bases, "Sanguar Resin")
+                .unwrap()
+                .is_empty()
+        );
+        let igniferis = |path: &Path| {
+            catalog::exact(path, catalog::Module::Uniques, IGNIFERIS)
+                .unwrap()
+                .unwrap()
+                .detail
+        };
+        assert!(igniferis(&base).contains(PINNED_LINE));
+        let before = directory_bytes(&base);
+        assert!(!before.is_empty());
+
+        // Apply through the real path into the disposable parent.
+        let prepared = prepare_official(&pulled_fixture()).unwrap();
+        let wanted = prepared.receipt();
+        let installed = install_at(prepared, &base, &run.0).unwrap();
+        assert!(installed.changed);
+        assert_eq!(
+            active_at(&base, &run.0).unwrap(),
+            Some(installed.path.clone())
+        );
+        assert_eq!(applied_receipt(&base, &installed.path).unwrap(), wanted);
+        assert_eq!(
+            catalog::search(&installed.path, catalog::Module::Bases, "Sanguar Resin")
+                .unwrap()
+                .len(),
+            1
+        );
+        // Applying never touches the packaged baseline, not even one byte.
+        assert_eq!(directory_bytes(&base), before);
+
+        // Rollback: deactivation is removal of the snapshot; nothing else has
+        // to be restored because the baseline was never modified.
+        std::fs::remove_dir_all(&installed.path).unwrap();
+        assert_eq!(active_at(&base, &run.0).unwrap(), None);
+        assert_eq!(
+            std::fs::read_dir(&run.0).unwrap().count(),
+            0,
+            "no orphaned staging data after rollback"
+        );
+        // The receipt honestly reports that no patch is active.
+        assert!(applied_receipt(&base, &base).is_err());
+        // The packaged baseline is byte-identical to the pre-apply snapshot
+        // and the pre-patch probes hold again.
+        assert_eq!(directory_bytes(&base), before);
+        catalog::verify_base(&base).unwrap();
+        assert!(
+            catalog::search(&base, catalog::Module::Bases, "Sanguar Resin")
+                .unwrap()
+                .is_empty()
+        );
+        assert!(igniferis(&base).contains(PINNED_LINE));
+    }
+
     #[test]
     #[ignore = "requires an actual prior installed v1 snapshot in a disposable fixture path"]
     fn verified_legacy_snapshot_migrates_without_repulled_notes_and_preserves_rollback() {

@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- SYNTHETIC legacy-layout format fixture — NOT a captured real build.
+     Exercises the root-level <Spec> path (no <Tree> section) that PoB 2
+     v0.26.0 still accepts, plus a legacy <URL> that must never be fetched
+     or decoded. Built from the tagged serializer field names in
+     crates/imports/src/pob.rs; see fixtures/README.md for the SHA-256 pin. -->
+<PathOfBuilding2>
+  <Build level="80" className="Monk"/>
+  <Spec title="Legacy Layout" treeVersion="1_0" nodes="49363">
+    <URL>https://invalid.example/legacy-tree-never-fetched</URL>
+  </Spec>
+</PathOfBuilding2>

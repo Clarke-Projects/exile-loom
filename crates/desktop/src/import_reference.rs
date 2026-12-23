@@ -115,6 +115,7 @@ pub fn import(
       "tree":ids.into_iter().map(|id|json!({"id":id.to_string()})).collect::<Vec<_>>(),
       "import_record":data.to_json(),
       "reference":{"title":data.name,"source":"Imported GGG .build file","author":data.author,"description":data.description,
+      "imported_at":imported_at_utc(),"source_file":source_file_name(file),
       "equipment":notes,"skills":skills,"passives":passives}});
     store.create_reference(&name, class, asc, model, &bytes)
 }
@@ -124,15 +125,19 @@ pub fn import_pob(
     fallback_name: &str,
     store: &builds::Store,
 ) -> Result<builds::ReferenceImport, Box<dyn std::error::Error>> {
-    import_pob_reference(release, bytes, fallback_name, store, None)
+    import_pob_reference(release, bytes, fallback_name, store, None, None)
 }
 
+/// `source_file` is the local file the bytes came from, when the import was
+/// file-based; pasted codes and fetched links keep it null. Only the base
+/// name is ever recorded.
 pub fn import_pob_reference(
     release: &Path,
     bytes: &[u8],
     fallback_name: &str,
     store: &builds::Store,
-    origin: Option<&imports::maxroll::ShareLink>,
+    origin: Option<imports::ShareOrigin>,
+    source_file: Option<&Path>,
 ) -> Result<builds::ReferenceImport, Box<dyn std::error::Error>> {
     let lookup = Lookup::new(release)?;
     let data = imports::parse_pob(bytes, &lookup)?;
@@ -222,11 +227,12 @@ pub fn import_pob_reference(
       "tree_revision":"73854d1d3484e99dac5a4f82f3b6e0ab9ee45c18","level":null,"items":[],"gems":[],
       "tree":ids.into_iter().map(|id|json!({"id":id.to_string()})).collect::<Vec<_>>(),
       "reference":{"title":name,"source":"Imported Path of Building 2 reference","description":raw["notes"],
-        "planning_level":data.level,"passives":passives,"pob_tree_status":tree_status,"pob_variant_choices":source_choices},
+        "planning_level":data.level,"passives":passives,"pob_tree_status":tree_status,"pob_variant_choices":source_choices,
+        "imported_at":imported_at_utc(),"source_file":source_file.map(source_file_name)},
       "import_record":raw});
-    if let Some(link) = origin {
-        model["reference"]["source"] = json!("Imported Maxroll public PoB 2 reference");
-        model["reference"]["source_url"] = json!(link.url());
+    if let Some(origin) = origin {
+        model["reference"]["source"] = json!(origin.source_label());
+        model["reference"]["source_url"] = json!(origin.url());
     }
     store.create_reference(&name, class, asc, model, bytes)
 }
@@ -243,6 +249,43 @@ pub fn read_pob_file(p: &Path) -> Result<Vec<u8>, Box<dyn std::error::Error>> {
         return Err("PoB file exceeds 4 MiB.".into());
     }
     Ok(data)
+}
+/// Civil date from days since 1970-01-01 (Howard Hinnant's algorithm).
+fn civil_from_days(days: i64) -> (i64, u32, u32) {
+    let z = days + 719_468;
+    let era = z / 146_097;
+    let doe = z - era * 146_097; // [0, 146096]
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
+    let y = yoe + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = (doy - (153 * mp + 2) / 5 + 1) as u32;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 } as u32;
+    (y + i64::from(m <= 2), m, d)
+}
+/// RFC3339 UTC for a Unix timestamp, without a date crate dependency.
+fn utc_rfc3339(secs: u64) -> String {
+    let rem = secs % 86_400;
+    let (y, m, d) = civil_from_days((secs / 86_400) as i64);
+    format!(
+        "{y:04}-{m:02}-{d:02}T{:02}:{:02}:{:02}Z",
+        rem / 3600,
+        (rem % 3600) / 60,
+        rem % 60
+    )
+}
+/// The import event's own clock record — never a provider timestamp.
+fn imported_at_utc() -> String {
+    let secs = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    utc_rfc3339(secs)
+}
+/// Record only the file's base name — never the directory (which could leak
+/// the user name) and never the full path.
+fn source_file_name(file: &Path) -> Option<String> {
+    file.file_name().and_then(|n| n.to_str()).map(str::to_owned)
 }
 fn poh_equipment(b: &gtk::Box, raw: &Value) {
     b.append(&tag("Original PoB item text and item-set membership. Numerical ranges are not turned into native mod rolls."));
@@ -443,6 +486,14 @@ pub fn overview(data: &Value) -> gtk::Box {
     if let Some(url) = r["source_url"].as_str() {
         b.append(&tag(url));
     }
+    if let Some(file) = r["source_file"].as_str() {
+        b.append(&tag(&format!("Source file: {file}")));
+    }
+    if let Some(at) = r["imported_at"].as_str() {
+        b.append(&tag(&format!(
+            "Imported at {at} UTC · Exile Loom local record, not a provider timestamp"
+        )));
+    }
     if let Some(level) = r["planning_level"].as_u64() {
         b.append(&tag(&format!(
             "Level {level} in the PoB plan · not an in-game observation"
@@ -611,10 +662,16 @@ mod tests {
         let second = dir.join("second.build");
         std::fs::write(&first, bytes).unwrap();
         std::fs::write(&second, bytes).unwrap();
-        assert!(matches!(
-            import(&release, &first, &store).unwrap(),
-            builds::ReferenceImport::Created(_)
-        ));
+        // The import records where the bytes came from — base name only.
+        let builds::ReferenceImport::Created(first_ref) = import(&release, &first, &store).unwrap()
+        else {
+            panic!("the first import must create a reference")
+        };
+        let provenance = first_ref.model(calc::planned());
+        assert_eq!(provenance["reference"]["source_file"], json!("first.build"));
+        let at = provenance["reference"]["imported_at"].as_str().unwrap();
+        assert_eq!(at.len(), 20);
+        assert!(at.ends_with('Z') && at.contains('T'));
         assert!(matches!(
             import(&release, &second, &store).unwrap(),
             builds::ReferenceImport::AlreadyImported { name, archived: false } if name == "Public Witch fixture"
@@ -1044,5 +1101,73 @@ mod tests {
         }
         assert_eq!(store.active().unwrap(), owner.id);
         assert_eq!(store.export_backup(owner.id).unwrap(), owner_before);
+    }
+    #[test]
+    fn utc_rfc3339_formats_known_epochs() {
+        assert_eq!(utc_rfc3339(0), "1970-01-01T00:00:00Z");
+        // Century leap day: 2000 is a leap year, 1900 and 2100 are not.
+        assert_eq!(utc_rfc3339(951_782_400), "2000-02-29T00:00:00Z");
+        assert_eq!(utc_rfc3339(1_704_067_200), "2024-01-01T00:00:00Z");
+        assert_eq!(utc_rfc3339(1_704_153_600), "2024-01-02T00:00:00Z");
+        assert_eq!(utc_rfc3339(1_704_074_400), "2024-01-01T02:00:00Z");
+    }
+    #[test]
+    fn pob_provenance_distinguishes_file_from_pasted_imports() {
+        let release = catalog::default_release();
+        let store = builds::Store::memory().unwrap();
+        let dir = std::env::temp_dir().join(format!(
+            "exile-provenance-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir(&dir).unwrap();
+        struct Remove(std::path::PathBuf);
+        impl Drop for Remove {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+        let _guard = Remove(dir.clone());
+        let file = dir.join("captured export.xml");
+        let xml = br#"<PathOfBuilding2><Build className="Witch" ascendClassName="Infernalist"/></PathOfBuilding2>"#;
+        std::fs::write(&file, xml).unwrap();
+        let bytes = std::fs::read(&file).unwrap();
+        let builds::ReferenceImport::Created(from_file) =
+            import_pob_reference(&release, &bytes, "Fallback", &store, None, Some(&file)).unwrap()
+        else {
+            panic!("a file import must create a reference")
+        };
+        let v = from_file.model(calc::planned());
+        assert_eq!(v["reference"]["source_file"], json!("captured export.xml"));
+        let at = v["reference"]["imported_at"].as_str().unwrap();
+        assert_eq!(at.len(), 20);
+        assert!(at.ends_with('Z') && at.contains('T'));
+        // The directory (and with it any user name) never enters the model.
+        assert!(!v.to_string().contains(&dir.display().to_string()));
+        // Pasted bytes keep source_file null but still record the event.
+        let builds::ReferenceImport::Created(pasted) = import_pob(
+            &release,
+            br#"<PathOfBuilding2><Build className="Sorceress"/></PathOfBuilding2>"#,
+            "Pasted",
+            &store,
+        )
+        .unwrap() else {
+            panic!("a paste import must create a reference")
+        };
+        let p = pasted.model(calc::planned());
+        assert!(p["reference"]["source_file"].is_null());
+        assert!(p["reference"]["imported_at"].as_str().is_some());
+        // Backup round-trips preserve the provenance record exactly.
+        let next = store
+            .import_backup(&store.export_backup(from_file.id).unwrap())
+            .unwrap();
+        let n = next.model(calc::planned());
+        assert_eq!(n["reference"]["source_file"], v["reference"]["source_file"]);
+        assert_eq!(n["reference"]["imported_at"], v["reference"]["imported_at"]);
+        // Reference imports never take over the active build.
+        assert_eq!(store.active().unwrap(), 0);
     }
 }
