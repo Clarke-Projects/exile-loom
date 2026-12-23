@@ -1110,6 +1110,73 @@ mod tests {
 
     #[test]
     #[ignore = "requires isolated Wayland/GTK display"]
+    fn native_victim_condition_controls_restore_baseline() {
+        gtk::init().unwrap();
+        let release = catalog::default_release();
+        let c = builds::drafts::Catalog::new(&release);
+        let mut w = builds::drafts::Workspace::default();
+        w.place_skill(0, "Metadata/Items/Gem/SkillGemEntangle", &c)
+            .unwrap();
+        w.set_planned_gem_level(0, Some(20), &c).unwrap();
+        for id in [
+            "Metadata/Items/Gems/SupportGemLacerate",
+            "Metadata/Items/Gems/SupportGemEnvenom",
+        ] {
+            w.loadout = w.loadout.add_support(0, id, &c).unwrap();
+        }
+        let report =
+            app_core::condition_report::workspace(&w, &release, "Witch", "Infernalist", None)
+                .unwrap();
+        let b = panel(Ok(report));
+        fn descend(w: &gtk::Widget, rows: &mut Vec<gtk::Widget>) {
+            if rows.contains(w) {
+                return;
+            }
+            rows.push(w.clone());
+            let mut child = w.first_child();
+            while let Some(c) = child {
+                child = c.next_sibling();
+                descend(&c, rows);
+            }
+            if let Some(exp) = w.downcast_ref::<gtk::Expander>()
+                && let Some(c) = exp.child()
+            {
+                descend(&c, rows);
+            }
+        }
+        let mut rows = vec![];
+        descend(b.upcast_ref(), &mut rows);
+        let find = |id: &str| rows.iter().find(|w| w.widget_name() == id).unwrap();
+        let spin = |id: &str| find(id).downcast_ref::<gtk::SpinButton>().unwrap();
+        let aggravated = find("condition-preview-aggravated-bleed")
+            .downcast_ref::<gtk::DropDown>()
+            .unwrap();
+        let result = || {
+            rows.iter()
+                .filter(|w| w.widget_name() == "condition-target-result")
+                .filter_map(|w| w.downcast_ref::<gtk::Label>())
+                .map(|l| l.text().to_string())
+                .collect::<Vec<_>>()
+        };
+        let before = result();
+        spin("condition-incision").set_value(3.);
+        spin("condition-festering-wounds").set_value(20.);
+        aggravated.set_selected(1);
+        let after = result();
+        assert!(
+            after.iter().any(|r| r.contains("Incision: 3")
+                && r.contains("bleeding target effect ×2")
+                && r.contains("poison target effect ×1.4")),
+            "{after:?}"
+        );
+        spin("condition-incision").set_value(-1.);
+        spin("condition-festering-wounds").set_value(-1.);
+        aggravated.set_selected(0);
+        assert_eq!(result(), before);
+    }
+
+    #[test]
+    #[ignore = "requires isolated Wayland/GTK display"]
     fn native_corrupted_blood_event_controls_restore_baseline() {
         gtk::init().unwrap();
         let release = catalog::default_release();
