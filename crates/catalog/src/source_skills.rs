@@ -257,13 +257,28 @@ pub fn normalize_gems(gems: &Value, skills: &Value) -> Result<BTreeMap<String, S
             }
             effects.push(normalize_action(action, skills)?);
         }
+        let requirements = obj(&g["requirements"], "gem equip requirements")?;
+        for (rank, row) in requirements {
+            let rank: u64 = rank.parse().map_err(|_| "Invalid requirement rank.")?;
+            if rank == 0
+                || !row["level"].as_u64().is_some_and(|n| n <= 100)
+                || obj(row, "gem requirement row")?.iter().any(|(key, value)| {
+                    !matches!(
+                        key.as_str(),
+                        "level" | "strength" | "dexterity" | "intelligence"
+                    ) || !value.as_u64().is_some_and(|n| n <= u8::MAX.into())
+                })
+            {
+                return Err(format!("Invalid gem requirements for {id} rank {rank}."));
+            }
+        }
         let row = SourceGem {
             id: id.clone(),
             name: name.into(),
             module,
             kind,
             category: category.into(),
-            detail: json!({"state":state,"tier":g["crafting_level"],"cutting":g.get("crafting_types").cloned().unwrap_or(json!([])),"tags":g.get("tags").cloned().unwrap_or(json!([])),"weights":g.get("requirement_weights").cloned().unwrap_or(json!({})),"effects":effects,"recommended":g.get("recommended_supports").cloned().unwrap_or(json!([]))}),
+            detail: json!({"state":state,"tier":g["crafting_level"],"cutting":g.get("crafting_types").cloned().unwrap_or(json!([])),"tags":g.get("tags").cloned().unwrap_or(json!([])),"weights":g.get("requirement_weights").cloned().unwrap_or(json!({})),"sourceRequirements":requirements,"sourceMaxLevel":g["max_level"],"effects":effects,"recommended":g.get("recommended_supports").cloned().unwrap_or(json!([]))}),
             icon_dds_file: g["icon_dds_file"].as_str().map(str::to_owned),
         };
         result.insert(id.clone(), row);
@@ -325,7 +340,7 @@ mod tests {
     use super::*;
     #[test]
     fn exact_action_ids_and_rank_data_are_required() {
-        let g = json!({"g":{"base_item":{"id":"g","display_name":"Example","release_state":"released"},"gem_type":"active","grants_skills":["a"]}});
+        let g = json!({"g":{"base_item":{"id":"g","display_name":"Example","release_state":"released"},"gem_type":"active","grants_skills":["a"],"requirements":{"20":{"level":90,"strength":86,"intelligence":86}},"max_level":20}});
         let s = json!({"a":{"active_skill":{"types":["Spell"]},"cast_time":700,"per_level":{"20":{"costs":{"Mana":15}}},"stat_sets":[{"id":"a","static":{"stat_text":{"one":"[Curse] test"},"tooltip_order":["one"]},"per_level":{"20":{"stat_text":{"two":"5 [Fire] Damage"}}}}]}});
         let rows = normalize_gems(&g, &s).unwrap();
         let a = &rows["g"].detail["effects"][0];

@@ -236,8 +236,12 @@ fn summary(
         if slots.rows[i] == SlotState::Equipped
             && let Some(base) = legal_level.or(minimum.filter(|_| shown_level.is_none()))
         {
-            let text = requirement_label(group.gem(), base)
-                .unwrap_or_else(|| "No verified equip requirements at this base level".into());
+            let text = requirement_label(
+                group.gem(),
+                base,
+                catalog.skill_detail(group.gem()).as_ref(),
+            )
+            .unwrap_or_else(|| "No verified equip requirements at this base level".into());
             let requirement = note(&text);
             requirement.set_widget_name(&format!("draft-gem-requirements-{i}"));
             words.append(&requirement);
@@ -1149,8 +1153,8 @@ fn reservation_controls(
     controls
 }
 
-fn requirement_label(id: &str, level: u8) -> Option<String> {
-    let entry = calc::gem_requirements::equip(id, level)?;
+fn requirement_label(id: &str, level: u8, detail: Option<&serde_json::Value>) -> Option<String> {
+    let entry = calc::gem_requirements::equip_from_detail(id, detail?, level)?;
     let mut limits = Vec::new();
     if entry.character_level != 0 {
         limits.push(format!("level {}", entry.character_level));
