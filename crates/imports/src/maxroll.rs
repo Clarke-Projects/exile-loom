@@ -91,41 +91,8 @@ impl ShareLink {
     }
 }
 
-fn decode_response(mut output: Vec<u8>) -> Result<Vec<u8>, ImportError> {
-    let bad = |msg| fail("Maxroll share link", msg);
-    let at = output
-        .iter()
-        .rposition(|b| *b == b'\n')
-        .ok_or_else(|| bad("Missing HTTPS response metadata."))?;
-    let (code, media) = std::str::from_utf8(&output[at + 1..])
-        .ok()
-        .and_then(|line| line.split_once('\t'))
-        .ok_or_else(|| bad("Invalid HTTPS response metadata."))?;
-    if code != "200" {
-        return Err(bad("The public download did not return HTTP 200."));
-    }
-    if !media
-        .split(';')
-        .next()
-        .is_some_and(|s| s.trim().eq_ignore_ascii_case("text/plain"))
-    {
-        return Err(bad(
-            "The public download did not return a plain-text PoB code.",
-        ));
-    }
-    if at > MAX_BYTES {
-        return Err(bad("Response exceeds 2 MiB."));
-    }
-    output.truncate(at);
-    if output.trim_ascii().is_empty()
-        || !output
-            .iter()
-            .all(|b| b.is_ascii_alphanumeric() || b.is_ascii_whitespace() || b"-_=".contains(b))
-    {
-        return Err(bad("The public download is not an exported PoB code."));
-    }
-    // Preserve bytes so duplicate detection is identical to file import.
-    Ok(output)
+fn decode_response(output: Vec<u8>) -> Result<Vec<u8>, ImportError> {
+    crate::decode_public_code_response(output, "Maxroll share link")
 }
 
 #[cfg(test)]

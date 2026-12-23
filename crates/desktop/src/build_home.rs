@@ -128,14 +128,14 @@ fn pob_import(
     window.add_css_class("planner-app");
     let body = content();
     body.append(&heading("Import from Path of Building 2"));
-    body.append(&label("Open a local PoB 2 file, paste an export code, or paste a public Maxroll PoB 2 share link and choose Fetch Maxroll link. Imports are references only and do not equip anything."));
+    body.append(&label("Open a local PoB 2 file, paste an export code, or paste a public Maxroll or pob.codes PoB 2 share link and choose Fetch share link. Imports are references only and do not equip anything."));
     let editor = gtk::TextView::builder()
         .monospace(true)
         .wrap_mode(gtk::WrapMode::Char)
         .accepts_tab(false)
         .build();
     editor.update_property(&[gtk::accessible::Property::Label(
-        "PoB 2 export code or Maxroll share link",
+        "PoB 2 export code or public share link",
     )]);
     let input = scrolled(&editor);
     // This text view wraps even very long export-code tokens.
@@ -148,15 +148,15 @@ fn pob_import(
     let file = gtk::Button::with_label("Open XML / code file");
     let paste = gtk::Button::with_label("Import pasted code");
     paste.add_css_class("suggested-action");
-    let maxroll = gtk::Button::with_label("Fetch Maxroll link");
+    let share = gtk::Button::with_label("Fetch share link");
     let cancel = gtk::Button::with_label("Cancel");
-    for w in [&file, &paste, &maxroll, &cancel] {
+    for w in [&file, &paste, &share, &cancel] {
         actions.append(w);
     }
     body.append(&actions);
     window.set_child(Some(&body));
     type AcceptPob =
-        dyn Fn(Vec<u8>, String, Option<imports::maxroll::ShareLink>, Option<std::path::PathBuf>);
+        dyn Fn(Vec<u8>, String, Option<imports::ShareOrigin>, Option<std::path::PathBuf>);
     let accept: Rc<AcceptPob> = {
         let w = window.downgrade();
         let release = release.to_owned();
@@ -165,18 +165,17 @@ fn pob_import(
             // A plain paste has neither a share origin nor a source file and
             // goes through the byte-import wrapper; anything else carries its
             // provenance explicitly.
-            let result = match (origin.as_ref(), source_file.as_deref()) {
-                (None, None) => {
-                    crate::import_reference::import_pob(&release, &bytes, &name, &store)
-                }
-                _ => crate::import_reference::import_pob_reference(
+            let result = if origin.is_none() && source_file.is_none() {
+                crate::import_reference::import_pob(&release, &bytes, &name, &store)
+            } else {
+                crate::import_reference::import_pob_reference(
                     &release,
                     &bytes,
                     &name,
                     &store,
-                    origin.as_ref(),
+                    origin,
                     source_file.as_deref(),
-                ),
+                )
             };
             match result {
                 Ok(result) => {
@@ -229,12 +228,12 @@ fn pob_import(
         let w = window.downgrade();
         let accept = accept.clone();
         let note = note.clone();
-        let actions = [file.downgrade(), paste.downgrade(), maxroll.downgrade()];
-        maxroll.connect_clicked(move |_| {
+        let actions = [file.downgrade(), paste.downgrade(), share.downgrade()];
+        share.connect_clicked(move |_| {
             let b = editor.buffer();
             let text = b.text(&b.start_iter(), &b.end_iter(), true);
-            let link = match imports::maxroll::ShareLink::parse(&text) {
-                Ok(link) => link,
+            let target = match imports::ShareOrigin::parse(&text) {
+                Ok(target) => target,
                 Err(e) => {
                     note.set_text(&e.to_string());
                     return;
@@ -243,24 +242,25 @@ fn pob_import(
             for button in actions.iter().filter_map(|button| button.upgrade()) {
                 button.set_sensitive(false);
             }
-            note.set_text("Fetching the public Maxroll PoB 2 code…");
+            note.set_text("Fetching the public PoB 2 share code…");
             let (send, receive) = std::sync::mpsc::sync_channel(1);
-            let link_to_fetch = link.clone();
+            let target_to_fetch = target.clone();
             if std::thread::Builder::new()
-                .name("maxroll-pob-fetch".into())
+                .name("pob-share-fetch".into())
                 .spawn(move || {
-                    let _ = send.send(link_to_fetch.fetch());
+                    let _ = send.send(target_to_fetch.fetch());
                 })
                 .is_err()
             {
                 for button in actions.iter().filter_map(|button| button.upgrade()) {
                     button.set_sensitive(true);
                 }
-                note.set_text("Could not start the Maxroll download.");
+                note.set_text("Could not start the share download.");
                 return;
             }
             let (w, note, accept, actions) =
                 (w.clone(), note.clone(), accept.clone(), actions.clone());
+            let name = target.reference_name().to_owned();
             gtk::glib::timeout_add_local(std::time::Duration::from_millis(100), move || {
                 if w.upgrade().is_none_or(|window| !window.is_visible()) {
                     return gtk::glib::ControlFlow::Break;
@@ -278,12 +278,7 @@ fn pob_import(
                     button.set_sensitive(true);
                 }
                 match result {
-                    Ok(bytes) => accept(
-                        bytes,
-                        "Maxroll PoB 2 reference".into(),
-                        Some(link.clone()),
-                        None,
-                    ),
+                    Ok(bytes) => accept(bytes, name.clone(), Some(target.clone()), None),
                     Err(e) => note.set_text(&e),
                 }
                 gtk::glib::ControlFlow::Break
@@ -1514,8 +1509,8 @@ mod tests {
             button("Import pasted code").emit_clicked();
             assert!(dialog.is_visible());
             assert_eq!(store.list().unwrap().len(), if duplicate { 3 } else { 2 });
-            button("Fetch Maxroll link").emit_clicked();
-            assert!(!button("Fetch Maxroll link").is_sensitive());
+            button("Fetch share link").emit_clicked();
+            assert!(!button("Fetch share link").is_sensitive());
             for _ in 0..300 {
                 while ctx.iteration(false) {}
                 if !dialog.is_visible() {

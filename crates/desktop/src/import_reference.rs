@@ -136,7 +136,7 @@ pub fn import_pob_reference(
     bytes: &[u8],
     fallback_name: &str,
     store: &builds::Store,
-    origin: Option<&imports::maxroll::ShareLink>,
+    origin: Option<imports::ShareOrigin>,
     source_file: Option<&Path>,
 ) -> Result<builds::ReferenceImport, Box<dyn std::error::Error>> {
     let lookup = Lookup::new(release)?;
@@ -230,9 +230,9 @@ pub fn import_pob_reference(
         "planning_level":data.level,"passives":passives,"pob_tree_status":tree_status,"pob_variant_choices":source_choices,
         "imported_at":imported_at_utc(),"source_file":source_file.map(source_file_name)},
       "import_record":raw});
-    if let Some(link) = origin {
-        model["reference"]["source"] = json!("Imported Maxroll public PoB 2 reference");
-        model["reference"]["source_url"] = json!(link.url());
+    if let Some(origin) = origin {
+        model["reference"]["source"] = json!(origin.source_label());
+        model["reference"]["source_url"] = json!(origin.url());
     }
     store.create_reference(&name, class, asc, model, bytes)
 }
