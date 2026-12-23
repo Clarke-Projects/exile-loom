@@ -16,7 +16,8 @@ pub fn condition_target_schema() -> Value {
     json!({"type":"object","additionalProperties":false,"description":"Explicit effective enemy defences and separate effective condition thresholds, after external debuffs. No enemy defaults.","properties":{
         "defences":{"type":"object","additionalProperties":false,"properties":{"armour":{"type":"integer","minimum":0,"maximum":10000000},"fire":{"type":"integer","minimum":-200,"maximum":100},"cold":{"type":"integer","minimum":-200,"maximum":100},"lightning":{"type":"integer","minimum":-200,"maximum":100},"chaos":{"type":"integer","minimum":-200,"maximum":100}}},
         "ailment_threshold":threshold,"freeze_threshold":threshold,"stun_threshold":threshold,"pin_threshold":threshold,"electrocute_threshold":threshold,
-        "prior_flammability":{"type":"number","minimum":0,"maximum":1000000000}
+        "prior_flammability":{"type":"number","minimum":0,"maximum":1000000000},
+        "player_recently_pinned_count":{"type":"integer","minimum":0,"maximum":1000,"description":"Enemies personally pinned by the player in the past 8 seconds; omit when unknown. No minion or enemy-state inference."}
     }})
 }
 pub fn calc_schema() -> Value {

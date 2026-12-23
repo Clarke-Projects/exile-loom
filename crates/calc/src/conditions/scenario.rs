@@ -28,6 +28,9 @@ pub struct Target {
     pub electrocute_threshold: Option<f64>,
     /// Surviving Flammability from prior applications, across all actors.
     pub prior_flammability: Option<f64>,
+    /// Personally pinned by the player during the previous eight seconds.
+    /// Missing is unknown; zero is an explicit scenario.
+    pub player_recently_pinned_count: Option<u32>,
 }
 impl Target {
     pub fn validate(self) -> Result<Self, &'static str> {
@@ -52,6 +55,9 @@ impl Target {
             .is_some_and(|v| !v.is_finite() || !(0. ..=1e9).contains(&v))
         {
             return Err("Prior active Flammability must be nonnegative and at most one billion.");
+        }
+        if self.player_recently_pinned_count.is_some_and(|n| n > 1000) {
+            return Err("Personally pinned enemy count must be between zero and 1000.");
         }
         Ok(self)
     }
@@ -155,14 +161,40 @@ impl HitInput {
                     )
                 })
         };
-        let crit = self.crit_chance.zip(self.crit_bonus).filter(|(p, b)| {
-            p.is_finite()
-                && (0. ..=100.).contains(p)
-                && b.is_finite()
-                && *b >= 0.
-                && !hit_changes(&normal)
-                && !hit_changes(&critical)
-        });
+        let per_pin = normal
+            .modifier(
+                Condition::Pin,
+                Metric::CriticalDamageBonusPerPersonallyPinned,
+            )
+            .map(|m| m.added);
+        let pin_bonus = per_pin
+            .filter(|_| !self.minion)
+            .zip(target.player_recently_pinned_count)
+            .and_then(|(pct, count)| {
+                let base_inc = self.hit_basis.as_ref()?.crit_increase_from_base100?;
+                let baseline = self.crit_bonus?;
+                // PoB2 CalcOffence: BASE * (1 + sum INC/100) * MORE,
+                // clamped at zero. With proven BASE=100 and MORE=1,
+                // the added increase is percentage points of bonus.
+                if (100. + base_inc).max(0.) != baseline || !base_inc.is_finite() {
+                    return None;
+                }
+                let bonus = (100. + base_inc + pct * f64::from(count)).max(0.);
+                bonus.is_finite().then_some(bonus)
+            });
+        let count_unresolved = per_pin.is_some() && pin_bonus.is_none();
+        let crit = self
+            .crit_chance
+            .zip(pin_bonus.or(self.crit_bonus))
+            .filter(|(p, b)| {
+                p.is_finite()
+                    && (0. ..=100.).contains(p)
+                    && b.is_finite()
+                    && *b >= 0.
+                    && !count_unresolved
+                    && !hit_changes(&normal)
+                    && !hit_changes(&critical)
+            });
         let crit_parts = crit.map(|(_, b)| {
             normal_parts
                 .iter()
@@ -459,13 +491,72 @@ impl HitInput {
             }
         }
         Ok(
-            json!({"scope":"Hypothetical reference from verified baseline damage; explicit effective target defences apply to poise/shock/chill and hit-based armour break only. Damaging ailments use pre-mitigation source damage and are unmitigated application references. Only verified gain-as-extra damage is recomputed; other conditional hit changes remain unresolved. No monster defaults, proc uptime or automatic enemy debuffs.","target":target,"conditional_gain_hit":gained.as_ref().map(|p| crate::damage::total_typed(p)),"effective_normal_hit":target.defences.and(effective_normal).map(crate::damage::total_typed),"effective_critical_hit":target.defences.and(effective_critical).map(crate::damage::total_typed),"mitigation_unavailable":defended_normal.as_ref().and_then(|v|v.as_ref().err()).or_else(||defended_critical.as_ref().and_then(|v|v.as_ref().err())),"armour_break_per_hit":armour_break,"facts":user,"action_facts":self.action_facts,"normal_modifiers":normal.json(),"critical_modifiers":critical.json(),"normal_hit_references":nrefs,"critical_hit_references":crefs,"poise_by_outcome":poise,"damaging_applications":damaging,"chance_references":chance_refs,"crit_chance":crit.map(|(p,_)|p),"conditional_hit_damage_requires_recalculation":hit_changes(&normal)||hit_changes(&critical)}),
+            json!({"scope":"Hypothetical reference from verified baseline damage; explicit effective target defences apply to poise/shock/chill and hit-based armour break only. Damaging ailments use pre-mitigation source damage and are unmitigated application references. Verified gain-as-extra damage and counted personal-Pin critical bonus are recomputed; other conditional hit changes remain unresolved. No monster defaults, proc uptime or automatic enemy debuffs.","target":target,"conditional_gain_hit":gained.as_ref().map(|p| crate::damage::total_typed(p)),"personally_pinned_crit_bonus":pin_bonus,"personally_pinned_count_unresolved":count_unresolved,"effective_normal_hit":target.defences.and(effective_normal).map(crate::damage::total_typed),"effective_critical_hit":target.defences.and(effective_critical).map(crate::damage::total_typed),"mitigation_unavailable":defended_normal.as_ref().and_then(|v|v.as_ref().err()).or_else(||defended_critical.as_ref().and_then(|v|v.as_ref().err())),"armour_break_per_hit":armour_break,"facts":user,"action_facts":self.action_facts,"normal_modifiers":normal.json(),"critical_modifiers":critical.json(),"normal_hit_references":nrefs,"critical_hit_references":crefs,"poise_by_outcome":poise,"damaging_applications":damaging,"chance_references":chance_refs,"crit_chance":crit.map(|(p,_)|p),"conditional_hit_damage_requires_recalculation":count_unresolved||hit_changes(&normal)||hit_changes(&critical)}),
         )
     }
 }
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn personally_pinned_count_is_explicit_and_adds_to_the_increase_bucket() {
+        let mut a = super::super::ActorEffects::default();
+        super::super::passive(
+            &mut a,
+            "Shredding Force",
+            "10% increased Critical Damage Bonus for each Enemy you've Pinned in the past 8 seconds",
+        );
+        assert!(a.minion.is_empty());
+        let basis = crate::damage::PlayerHitBasis {
+            base: [100., 100.],
+            converted: [1., 0., 0., 0., 0.],
+            gains: Default::default(),
+            increased: [1.; 5],
+            more: [1.; 5],
+            maximum_only: [1.; 5],
+            attack_shares: None,
+            crit_increase_from_base100: Some(50.),
+        };
+        let h = HitInput {
+            parts: basis.project(0.),
+            hit_basis: Some(basis),
+            effects: a.player,
+            action_facts: vec![Fact::Spell],
+            minion: false,
+            melee: false,
+            crit_chance: Some(20.),
+            crit_bonus: Some(150.),
+            repeatable: None,
+        };
+        let missing = h.preview(&[Fact::EnemyPinned], None).unwrap();
+        assert_eq!(missing["personally_pinned_count_unresolved"], true);
+        assert!(missing["crit_chance"].is_null());
+        for (count, bonus) in [(0, 150.), (3, 180.)] {
+            let v = h
+                .preview_target(
+                    &[],
+                    None,
+                    Target {
+                        player_recently_pinned_count: Some(count),
+                        ..Default::default()
+                    },
+                )
+                .unwrap();
+            assert_eq!(v["personally_pinned_crit_bonus"], bonus);
+            assert_eq!(v["conditional_hit_damage_requires_recalculation"], false);
+        }
+        assert!(
+            h.preview_target(
+                &[],
+                None,
+                Target {
+                    player_recently_pinned_count: Some(1001),
+                    ..Default::default()
+                }
+            )
+            .is_err()
+        );
+    }
     #[test]
     fn pinned_gain_replays_verified_converted_base_without_chaining() {
         let mut a = super::super::ActorEffects::default();
@@ -485,6 +576,7 @@ mod tests {
             more: [1.; 5],
             maximum_only: [1.; 5],
             attack_shares: None,
+            crit_increase_from_base100: Some(0.),
         };
         let mut h = HitInput {
             parts: basis.project(0.),

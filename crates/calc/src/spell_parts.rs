@@ -342,6 +342,7 @@ pub fn evaluate(b: &Value, spell: PlayerSpell) -> Result<SpellReport, &'static s
             more: [more; 5],
             maximum_only: [if heft { 1.3 } else { 1. }, 1., 1., 1., 1.],
             attack_shares: None,
+            crit_increase_from_base100: Some(m.crit_bonus),
         };
         let shares = gains.after_conversion(converted);
         let physical = range(shares[0], m.physical, if heft { 1.3 } else { 1. });

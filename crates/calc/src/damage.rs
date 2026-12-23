@@ -163,6 +163,9 @@ pub struct PlayerHitBasis {
     pub(crate) more: [f64; 5],
     pub(crate) maximum_only: [f64; 5],
     pub(crate) attack_shares: Option<[u64; 5]>,
+    /// Sum of known increased crit-bonus modifiers for a verified base-100%
+    /// bonus and no separate more/override effects.
+    pub(crate) crit_increase_from_base100: Option<f64>,
 }
 
 impl PlayerHitBasis {
@@ -1057,6 +1060,9 @@ impl SpellHitScale<'_> {
                 }
             }),
             attack_shares: None,
+            crit_increase_from_base100: Some(
+                self.gear.critical_bonus + self.passives.critical_bonus(),
+            ),
         }
     }
 }

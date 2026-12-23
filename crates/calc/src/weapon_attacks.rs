@@ -573,6 +573,7 @@ fn evaluate_with_rank_and_stage(
                     more: [1.; 5],
                     maximum_only: [1.; 5],
                     attack_shares: Some(shares),
+                    crit_increase_from_base100: None,
                 });
                 let contributions = part
                     .typed_damage

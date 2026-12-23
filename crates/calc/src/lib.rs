@@ -337,6 +337,7 @@ pub(crate) fn evaluate_entangle(b: &Value, fissure: bool) -> Result<Report, &'st
         more: [more; 5],
         maximum_only: [1.; 5],
         attack_shares: None,
+        crit_increase_from_base100: Some(crit_bonus - 100.),
     };
     let typed_damage = hit_basis.project(0.);
     let [low, high] = damage::total_typed(&typed_damage);

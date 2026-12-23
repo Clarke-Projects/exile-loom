@@ -992,6 +992,88 @@ fn native_free_hound_grant_is_visible_over_stdio_without_a_gem_slot() {
 
 #[test]
 #[ignore = "requires pinned dataset"]
+fn native_personal_pin_count_is_explicit_over_stdio_in_both_sets() {
+    let release = catalog::default_release();
+    let db = Wire::temp_db("shredding-force");
+    let store = builds::Store::open(&db).unwrap();
+    let build = store
+        .create("Pin fixture", "Witch", "Infernalist", false)
+        .unwrap();
+    let tree = catalog::tree_for(&release, "Witch", Some("Infernalist")).unwrap();
+    let graph = passives::RouteGraph::with_ascendancy(&tree, "Witch", "Infernalist").unwrap();
+    let initial = graph
+        .set_budget(&passives::RouteState::default(), 120)
+        .unwrap();
+    let route = graph
+        .apply_route(
+            &initial,
+            &graph.shortest_route(&initial, "5284").unwrap().unwrap(),
+        )
+        .unwrap();
+    store.save_route(build.id, 0, &route.to_json()).unwrap();
+    let c = builds::drafts::Catalog::new(&release);
+    let mut w = builds::drafts::Workspace::default();
+    w.level = Some(90);
+    w.place_skill(0, "Metadata/Items/Gem/SkillGemEntangle", &c)
+        .unwrap();
+    w.set_planned_gem_level(0, Some(20), &c).unwrap();
+    store.save_workspace(build.id, 0, &w, &release).unwrap();
+    let before = store.export_backup(build.id).unwrap();
+    let mut wire = Wire::launch(&[
+        "--builds-db",
+        db.to_str().unwrap(),
+        "--with-saved-calculations",
+    ]);
+    wire.session("native-shredding-force");
+    for set in ["I", "II"] {
+        let meta = wire.call(
+            2,
+            "get_build_state",
+            json!({"build_id":build.id,"source":"planned","weapon_set":set,"section":"metadata"}),
+        );
+        let pin = meta["result"]["structuredContent"]["expected"].clone();
+        let mut args = json!({"build_id":build.id,"source":"planned","weapon_set":set,"section":"conditions","expected":pin});
+        let baseline = wire.call(3, "calculate_saved_build", args.clone());
+        let base =
+            &baseline["result"]["structuredContent"]["output"]["groups"]["rows"][0]["hits"][0];
+        assert!(base["condition_scenario"].is_object(), "{baseline}");
+        assert_eq!(
+            base["condition_scenario"]["personally_pinned_count_unresolved"],
+            true
+        );
+        args["condition_facts"] = json!(["enemy_pinned"]);
+        let generic = wire.call(4, "calculate_saved_build", args.clone());
+        let g = &generic["result"]["structuredContent"]["output"]["groups"]["rows"][0]["hits"][0]["condition_scenario"];
+        assert!(g["personally_pinned_crit_bonus"].is_null(), "{generic}");
+        args["condition_target"] = json!({"player_recently_pinned_count":0});
+        let zero = wire.call(5, "calculate_saved_build", args.clone());
+        let z = &zero["result"]["structuredContent"]["output"]["groups"]["rows"][0]["hits"][0]["condition_scenario"];
+        let baseline = z["personally_pinned_crit_bonus"].as_f64().unwrap();
+        args["condition_target"] = json!({"player_recently_pinned_count":3});
+        let counted = wire.call(6, "calculate_saved_build", args.clone());
+        let hit = &counted["result"]["structuredContent"]["output"]["groups"]["rows"][0]["hits"][0]
+            ["condition_scenario"];
+        assert_eq!(
+            hit["personally_pinned_crit_bonus"],
+            baseline + 30.,
+            "{counted}"
+        );
+        assert_eq!(hit["conditional_hit_damage_requires_recalculation"], false);
+        args["condition_target"] = json!({"player_recently_pinned_count":1001});
+        let bad = wire.call(7, "calculate_saved_build", args);
+        assert!(
+            bad["result"]["isError"] == true || bad["error"].is_object(),
+            "{bad}"
+        );
+    }
+    assert_eq!(store.export_backup(build.id).unwrap(), before);
+    drop(wire);
+    drop(store);
+    std::fs::remove_dir_all(db.parent().unwrap()).unwrap();
+}
+
+#[test]
+#[ignore = "requires pinned dataset"]
 fn native_ossification_gain_is_replayed_over_stdio_in_both_sets() {
     let release = catalog::default_release();
     let db = Wire::temp_db("ossification");

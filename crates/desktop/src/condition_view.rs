@@ -29,6 +29,7 @@ fn effect_rows(parent: &gtk::Box, e: &Effects) {
             | Metric::PoisonDamageAsArmourBreak
             | Metric::ChaosDamageAsArmourBreak
             | Metric::DamageGainAsPhysical => format!("{:.1}%", m.added),
+            Metric::CriticalDamageBonusPerPersonallyPinned => m.description(),
             Metric::FasterDamage => format!("{:+.1}%", m.increased),
             Metric::MaxStacks
             | Metric::FlatArmourReduction
@@ -141,6 +142,13 @@ fn preview_text(
             v[1].as_f64().unwrap_or_default()
         )
     };
+    if let Some(b) = v["personally_pinned_crit_bonus"].as_f64() {
+        lines.push(format!(
+            "Critical damage bonus with explicit recent personal Pins: {b:.1}%"
+        ));
+    } else if v["personally_pinned_count_unresolved"] == true {
+        lines.push("Recent personal Pins or verified critical bonus inputs unknown; no conditional critical hit assumed.".into());
+    }
     if v["conditional_gain_hit"].is_array() {
         lines.push(format!(
             "Conditional gain-as-extra hit (before mitigation) · {}",
@@ -337,6 +345,21 @@ pub fn panel(result: Result<Report, Box<dyn std::error::Error>>) -> gtk::Box {
         details.append(&row);
         target_controls.push(spin);
     }
+    let pin_row = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+    pin_row.append(&crate::label(
+        "Enemies personally pinned in the last 8 seconds (-1 = unknown)",
+    ));
+    let pin_count = gtk::SpinButton::with_range(-1., 1000., 1.);
+    pin_count.set_value(-1.);
+    pin_count.set_widget_name("condition-player-recently-pinned-count");
+    let values = target_values.clone();
+    pin_count.connect_value_changed(move |s| {
+        let n = s.value_as_int();
+        values.borrow_mut().player_recently_pinned_count = u32::try_from(n).ok();
+    });
+    pin_row.append(&pin_count);
+    details.append(&pin_row);
+    target_controls.push(pin_count);
     let use_defences =
         gtk::CheckButton::with_label("Use explicit effective armour and resistances below");
     use_defences.set_widget_name("condition-use-defences");
@@ -642,6 +665,82 @@ mod tests {
         path::PathBuf,
         time::{Duration, Instant},
     };
+    #[test]
+    #[ignore = "requires isolated Wayland/GTK display"]
+    fn native_personal_pin_count_recomputes_and_restores() {
+        gtk::init().unwrap();
+        let release = catalog::default_release();
+        let tree = catalog::tree_for(&release, "Witch", Some("Infernalist")).unwrap();
+        let graph = passives::RouteGraph::with_ascendancy(&tree, "Witch", "Infernalist").unwrap();
+        let initial = graph
+            .set_budget(&passives::RouteState::default(), 120)
+            .unwrap();
+        let route = graph
+            .apply_route(
+                &initial,
+                &graph.shortest_route(&initial, "5284").unwrap().unwrap(),
+            )
+            .unwrap();
+        let c = builds::drafts::Catalog::new(&release);
+        let mut w = builds::drafts::Workspace::default();
+        w.place_skill(0, "Metadata/Items/Gem/SkillGemEntangle", &c)
+            .unwrap();
+        w.set_planned_gem_level(0, Some(20), &c).unwrap();
+        let report = app_core::condition_report::workspace(
+            &w,
+            &release,
+            "Witch",
+            "Infernalist",
+            Some(&route.to_json()),
+        )
+        .unwrap();
+        let b = panel(Ok(report));
+        fn descend(w: &gtk::Widget, rows: &mut Vec<gtk::Widget>) {
+            if rows.contains(w) {
+                return;
+            }
+            rows.push(w.clone());
+            let mut child = w.first_child();
+            while let Some(c) = child {
+                child = c.next_sibling();
+                descend(&c, rows);
+            }
+            if let Some(exp) = w.downcast_ref::<gtk::Expander>()
+                && let Some(c) = exp.child()
+            {
+                descend(&c, rows);
+            }
+        }
+        let mut rows = vec![];
+        descend(b.upcast_ref(), &mut rows);
+        let count = rows
+            .iter()
+            .find(|w| w.widget_name() == "condition-player-recently-pinned-count")
+            .unwrap()
+            .downcast_ref::<gtk::SpinButton>()
+            .unwrap();
+        let result = || {
+            rows.iter()
+                .filter(|w| w.widget_name() == "condition-target-result")
+                .filter_map(|w| w.downcast_ref::<gtk::Label>())
+                .map(|l| l.text().to_string())
+                .collect::<Vec<_>>()
+        };
+        let before = result();
+        assert!(before.iter().any(|r| r.contains("Recent personal Pins")));
+        count.set_value(0.);
+        let zero = result();
+        assert!(
+            zero.iter()
+                .any(|r| r.contains("Critical damage bonus with explicit recent personal Pins")),
+            "{zero:?}"
+        );
+        count.set_value(3.);
+        assert_ne!(result(), zero);
+        count.set_value(-1.);
+        assert_eq!(result(), before);
+    }
+
     #[test]
     #[ignore = "requires isolated Wayland/GTK display"]
     fn native_pinned_gain_condition_toggle_recomputes_and_restores() {

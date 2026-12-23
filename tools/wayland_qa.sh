@@ -86,6 +86,8 @@ env GDK_DISABLE=vulkan cargo test --locked --offline -p desktop native_pinned_ga
 grep -q "1 passed" "$1/gain-matrix.log" || exit 18
 env GDK_DISABLE=vulkan cargo test --locked --offline -p desktop native_pinned_gain_condition_toggle_recomputes_and_restores -- --ignored > "$1/pinned-gain.log" 2>&1 || exit 19
 grep -q "1 passed" "$1/pinned-gain.log" || exit 19
+env GDK_DISABLE=vulkan cargo test --locked --offline -p desktop native_personal_pin_count_recomputes_and_restores -- --ignored > "$1/personal-pin-count.log" 2>&1 || exit 20
+grep -q "1 passed" "$1/personal-pin-count.log" || exit 20
 env GDK_DISABLE=vulkan cargo test --locked --offline -p desktop native_action_timing_evidence_never_claims_hit_frequency -- --ignored > "$1/action-timing.log" 2>&1 || exit 14
 grep -q "1 passed" "$1/action-timing.log" || exit 14
 env GDK_DISABLE=vulkan cargo test --locked --offline -p desktop native_meta_skill_editor_validates_persists_and_removes_child -- --ignored > "$1/meta-sockets.log" 2>&1 || exit 15

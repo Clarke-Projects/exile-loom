@@ -101,6 +101,7 @@ pub enum Metric {
     CriticalChance,
     CriticalDamageBonus,
     DamageGainAsPhysical,
+    CriticalDamageBonusPerPersonallyPinned,
     AdditionalResistanceReduction,
     ChaosDamageAsArmourBreak,
     OwnThreshold,
@@ -135,6 +136,9 @@ impl Metric {
             Self::CriticalChance => "Conditional critical chance",
             Self::CriticalDamageBonus => "Conditional critical damage bonus",
             Self::DamageGainAsPhysical => "Damage gained as extra Physical",
+            Self::CriticalDamageBonusPerPersonallyPinned => {
+                "Increased critical damage bonus per enemy personally pinned in the last 8s"
+            }
             Self::AdditionalResistanceReduction => "Additional resistance reduction (pp)",
             Self::ChaosDamageAsArmourBreak => "Chaos damage as armour break",
             Self::OwnThreshold => "Own threshold (defensive)",
@@ -175,6 +179,9 @@ impl Modifier {
                 format!("{:.1}% of qualifying damage dealt", self.added)
             }
             Metric::DamageGainAsPhysical => format!("{:.1}% of converted base damage", self.added),
+            Metric::CriticalDamageBonusPerPersonallyPinned => {
+                format!("{:.1}% increased per personally pinned enemy", self.added)
+            }
             Metric::MaxStacks => format!(
                 "{:+.0} additional · ×{:.2} limit multiplier",
                 self.added,
@@ -512,6 +519,22 @@ fn add_unresolved(out: &mut Effects, line: &str, source: &str) {
 pub fn passive(out: &mut ActorEffects, name: &str, line: &str) {
     let l = line.trim().to_ascii_lowercase();
     let src = format!("{name}: {line}");
+    if let Some((
+        n,
+        "increased critical damage bonus for each enemy you've pinned in the past 8 seconds",
+    )) = numeric(&l)
+        && (0. ..=100.).contains(&n)
+    {
+        out.player.add(
+            Condition::Pin,
+            Metric::CriticalDamageBonusPerPersonallyPinned,
+            Operation::Added,
+            n,
+            src,
+        );
+        return;
+    }
+
     if application::defense(&mut out.player, line, &src) {
         return;
     }

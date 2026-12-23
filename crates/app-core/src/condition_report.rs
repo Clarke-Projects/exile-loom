@@ -963,6 +963,103 @@ mod tests {
     use super::*;
     use calc::conditions::{Condition, Metric};
     #[test]
+    fn exact_shredding_force_route_counts_only_personal_pins() {
+        use conditions::{conditional::Fact, scenario::Target};
+        let root = catalog::default_release();
+        let tree = catalog::tree_for(&root, "Witch", Some("Infernalist")).unwrap();
+        let node = tree.nodes.iter().find(|n| n.id == "5284").unwrap();
+        let raw: Value = serde_json::from_str(&node.raw).unwrap();
+        let lines: Vec<String> = raw["stats"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|v| crate::game_text::clean_game_text(v.as_str().unwrap()))
+            .collect();
+        assert!(lines.iter().any(|l|l.eq_ignore_ascii_case("10% increased Critical Damage Bonus for each Enemy you've Pinned in the past 8 seconds")),"{lines:?}");
+        let graph = passives::RouteGraph::with_ascendancy(&tree, "Witch", "Infernalist").unwrap();
+        let initial = graph
+            .set_budget(&passives::RouteState::default(), 120)
+            .unwrap();
+        let route = graph
+            .apply_route(
+                &initial,
+                &graph.shortest_route(&initial, "5284").unwrap().unwrap(),
+            )
+            .unwrap();
+        let c = builds::drafts::Catalog::new(&root);
+        let mut w = builds::drafts::Workspace::default();
+        for (i, id) in [
+            "Metadata/Items/Gem/SkillGemEntangle",
+            "Metadata/Items/Gems/SkillGemSkeletalSniper",
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            w.place_skill(i, id, &c).unwrap();
+            w.set_planned_gem_level(i, Some(20), &c).unwrap();
+        }
+        let r = workspace(&w, &root, "Witch", "Infernalist", Some(&route.to_json())).unwrap();
+        let h = r
+            .groups
+            .iter()
+            .find(|g| g.actor == "player" && g.name == "Entangle")
+            .unwrap()
+            .hits[0]
+            .scenario
+            .as_ref()
+            .unwrap();
+        let base = h.crit_bonus.unwrap();
+        assert!(
+            h.preview(&[Fact::EnemyPinned], None).unwrap()["personally_pinned_crit_bonus"]
+                .is_null()
+        );
+        let target = Target {
+            player_recently_pinned_count: Some(3),
+            ..Default::default()
+        };
+        let preview = h.preview_target(&[], None, target).unwrap();
+        assert_eq!(
+            preview["personally_pinned_crit_bonus"],
+            base + 30.,
+            "{preview}"
+        );
+        for g in r.groups.iter().filter(|g| g.actor == "minion") {
+            assert!(
+                g.effects
+                    .modifier(
+                        Condition::Pin,
+                        Metric::CriticalDamageBonusPerPersonallyPinned
+                    )
+                    .is_none()
+            );
+            for h in g.hits.iter().filter_map(|h| h.scenario.as_ref()) {
+                assert!(
+                    h.preview_target(&[], None, target).unwrap()["personally_pinned_crit_bonus"]
+                        .is_null()
+                );
+            }
+        }
+        let mut model = calc::planned();
+        model["tree"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"id":node.id,"name":node.name,"stats":lines}));
+        let s = snapshot(&model, &root).unwrap();
+        let h = s
+            .groups
+            .iter()
+            .find(|g| g.actor == "player" && g.name == "Entangle")
+            .unwrap()
+            .hits[0]
+            .scenario
+            .as_ref()
+            .unwrap();
+        assert_eq!(
+            h.preview_target(&[], None, target).unwrap()["personally_pinned_crit_bonus"],
+            h.crit_bonus.unwrap() + 30.
+        );
+    }
+    #[test]
     fn exact_ossification_route_recalculates_player_hits_not_minions() {
         let root = catalog::default_release();
         let tree = catalog::tree_for(&root, "Witch", Some("Infernalist")).unwrap();
