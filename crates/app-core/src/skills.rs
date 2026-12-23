@@ -3237,3 +3237,88 @@ fn planned_header_ranks_use_the_shared_verified_snapshot_projection() {
     gem["links"] = serde_json::json!([{"id":"unverified"}]);
     assert!(!snapshot_group_ranks(&invalid, &root).contains_key(curse));
 }
+
+#[cfg(test)]
+#[test]
+fn exact_linked_curse_sources_are_group_scoped_and_catalog_checked() {
+    use calc::curse_triggers::{DOEDRES_UNDOING, IMMINENT_DOOM, LinkedEffect};
+    use calc::skill_resources::Support;
+    use calc::skill_system::{self, GearContext, Input};
+    let release = catalog::default_release();
+    let catalog = builds::drafts::Catalog::new(&release);
+    let skill = catalog
+        .skill_detail("Metadata/Items/Gems/SkillGemVulnerability")
+        .unwrap();
+    let doom = catalog.support_detail(IMMINENT_DOOM).unwrap();
+    let frogs = catalog.support_detail(DOEDRES_UNDOING).unwrap();
+    let passive = calc::skill_modifiers::HitModifiers::default();
+    let evidence = |detail: &serde_json::Value, links: Option<&[Support<'_>]>| {
+        skill_system::evaluate(Input {
+            detail,
+            base: 20,
+            equipment: GearContext::from_recorded(&[]),
+            links,
+            passives: &passive,
+        })
+        .curse_trigger_sources
+    };
+    let link = Support {
+        id: IMMINENT_DOOM,
+        name: "Imminent Doom",
+        detail: Some(&doom),
+    };
+    let ground = Support {
+        id: DOEDRES_UNDOING,
+        name: "Doedre's Undoing",
+        detail: Some(&frogs),
+    };
+    let verified = evidence(&skill, Some(std::slice::from_ref(&link))).unwrap();
+    assert_eq!(verified.parent_action, "VulnerabilityPlayer");
+    assert_eq!(verified.parent_rank, 20);
+    assert_eq!(verified.base_duration_seconds, 9.);
+    assert_eq!(verified.base_cast_ms, 700.);
+    assert_eq!(verified.base_application_delay_seconds, 1.5);
+    assert!(!verified.curse_zone);
+    assert!(matches!(
+        verified.effects.as_slice(),
+        [LinkedEffect::CurseRemoval {
+            less_curse_duration_pct: 60,
+            max_trigger_delay_ms: 400,
+            ..
+        }]
+    ));
+    let both = evidence(&skill, Some(&[link.clone(), ground.clone()])).unwrap();
+    assert!(both.curse_zone);
+    assert!(matches!(
+        both.effects.as_slice(),
+        [
+            LinkedEffect::CurseRemoval { .. },
+            LinkedEffect::GroundSpawn {
+                spawn_interval_ms: 250,
+                base_ground_area_limit: 2,
+                displayed_toads_per_area_limit: 4,
+                ..
+            }
+        ]
+    ));
+    assert!(evidence(&skill, None).is_none());
+    assert!(evidence(&skill, Some(&[link.clone(), link.clone()])).is_none());
+    let mut forged = doom.clone();
+    forged["effects"][1]["id"] = serde_json::json!("DoomBlastPlayer");
+    assert!(
+        evidence(
+            &skill,
+            Some(&[Support {
+                detail: Some(&forged),
+                ..link.clone()
+            }])
+        )
+        .is_none()
+    );
+    let mut persistent = skill.clone();
+    persistent["effects"][0]["types"]
+        .as_array_mut()
+        .unwrap()
+        .push(serde_json::json!("Persistent"));
+    assert!(evidence(&persistent, Some(&[link])).is_none());
+}

@@ -128,6 +128,8 @@ env GDK_DISABLE=vulkan cargo test --locked --offline -p desktop native_corrupted
 grep -q "1 passed" "$1/corrupted-blood.log" || exit 26
 env GDK_DISABLE=vulkan cargo test --locked --offline -p desktop native_victim_condition_controls_restore_baseline -- --ignored > "$1/victim-conditions.log" 2>&1 || exit 27
 grep -q "1 passed" "$1/victim-conditions.log" || exit 27
+env GDK_DISABLE=vulkan cargo test --locked --offline -p desktop native_linked_curse_sources_stay_group_scoped -- --ignored > "$1/linked-curse-sources.log" 2>&1 || exit 27
+grep -q "1 passed" "$1/linked-curse-sources.log" || exit 27
 env GDK_DISABLE=vulkan cargo test --locked --offline -p desktop native_necrotic_pool_controls_restore_baseline -- --ignored > "$1/necrotic-pool.log" 2>&1 || exit 28
 grep -q "1 passed" "$1/necrotic-pool.log" || exit 28
 env GDK_DISABLE=vulkan cargo test --locked --offline -p desktop native_surpassing_impale_branches_restore_baseline -- --ignored > "$1/surpassing-impale.log" 2>&1 || exit 29

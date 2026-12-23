@@ -1726,3 +1726,19 @@ mod class_resolution_tests {
         assert!(tree_for(&r, "Witch", Some("witch3b")).is_err());
     }
 }
+
+#[cfg(test)]
+#[test]
+fn linked_sqlite_version_meets_portable_security_floor() {
+    // All app binaries share the workspace bundled SQLite, independent of
+    // the distribution's or Flatpak runtime's dynamic SQLite version.
+    let conn = rusqlite::Connection::open_in_memory().unwrap();
+    let actual: String = conn
+        .query_row("SELECT sqlite_version()", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(actual, rusqlite::version());
+    assert!(
+        rusqlite::version_number() >= 3_054_001,
+        "SQLite {actual} below verified 3.54.1 floor"
+    );
+}
