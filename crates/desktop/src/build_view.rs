@@ -1061,7 +1061,7 @@ fn native_overview_character_sheet_evidence() {
         paint.snapshot(&snap, f64::from(win.width()), f64::from(win.height()));
         win.renderer()
             .unwrap()
-            .render_texture(&snap.to_node().unwrap(), None)
+            .render_texture(snap.to_node().unwrap(), None)
             .save_to_png(path)
             .unwrap();
         win.close();
