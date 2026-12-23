@@ -1415,7 +1415,7 @@ mod stats_layout_tests {
         .unwrap();
         let ward = known_sheet(&build, &ctrl);
         assert_eq!(value(&ward, "Runic Ward"), "107");
-        assert_eq!(value(&ward, "Ward regen"), "5.4/s");
+        assert_eq!(value(&ward, "Ward regen"), "5.35/s");
         ctrl.edit(|draft, catalogue| {
             draft.equip_base(loadout::Slot::Body, None, catalogue)?;
             Ok(())
