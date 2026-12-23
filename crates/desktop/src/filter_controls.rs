@@ -58,6 +58,53 @@ fn spin(l: f64, h: f64, value: f64) -> gtk::SpinButton {
     x.set_numeric(true);
     x
 }
+/// F2 preview helper: an optional numeric field is a "set" toggle plus a spin.
+/// Unchecked means unknown, so the field stays `None` and preview() fails
+/// closed instead of guessing a value.
+fn preview_numeric(
+    key: &str,
+    field_label: &str,
+    lo: f64,
+    hi: f64,
+    def: f64,
+) -> (gtk::CheckButton, gtk::SpinButton) {
+    let set = gtk::CheckButton::with_label(&format!("Set {field_label}"));
+    set.set_widget_name(&format!("filter-preview-{key}-set"));
+    let sp = spin(lo, hi, def);
+    sp.set_widget_name(&format!("filter-preview-{key}"));
+    sp.update_property(&[gtk::accessible::Property::Label(&format!(
+        "Preview {field_label}; unchecked means unknown"
+    ))]);
+    sp.set_sensitive(false);
+    let sp2 = sp.clone();
+    set.connect_toggled(move |b| {
+        sp2.set_sensitive(b.is_active());
+    });
+    (set, sp)
+}
+/// F2 preview helper: a tri-state boolean defaulting to Unknown, so an unset
+/// flag is never silently treated as false.
+fn preview_bool(key: &str, field_label: &str) -> gtk::DropDown {
+    let dd = choices(
+        &["Unknown", "True", "False"],
+        &format!("Preview {field_label}"),
+    );
+    dd.set_widget_name(&format!("filter-preview-{key}"));
+    dd.set_selected(0);
+    dd
+}
+/// F2: read an optional numeric field — `None` while its toggle is unchecked.
+fn opt_num(set: &gtk::CheckButton, sp: &gtk::SpinButton) -> Option<u16> {
+    set.is_active().then(|| sp.value_as_int() as u16)
+}
+/// F2: read a tri-state boolean — index 0 (Unknown) is `None`.
+fn opt_bool(dd: &gtk::DropDown) -> Option<bool> {
+    match dd.selected() {
+        1 => Some(true),
+        2 => Some(false),
+        _ => None,
+    }
+}
 /// LF5: the selected rule's list index, when a real row is selected. The
 /// list is the single source of truth for which rule the editors act on.
 fn selected_index(list: &gtk::ListBox) -> Option<usize> {
@@ -1347,20 +1394,86 @@ pub fn panel(
     let area = spin(1., 100., 65.);
     area.set_widget_name("filter-preview-arealevel");
     area.update_property(&[gtk::accessible::Property::Label("Preview area level")]);
-    let corrupt = gtk::CheckButton::with_label("Corrupted");
-    let mirror = gtk::CheckButton::with_label("Mirrored");
-    let identify = gtk::CheckButton::with_label("Identified");
     for w in [
         rarity.upcast_ref::<gtk::Widget>(),
         lv.upcast_ref(),
         area.upcast_ref(),
-        corrupt.upcast_ref(),
-        mirror.upcast_ref(),
-        identify.upcast_ref(),
     ] {
         row.append(w);
     }
     checks.append(&row);
+    // F2: every remaining engine visibility field is optional and starts
+    // unknown. Unset fields stay `None`, so preview() fails closed (reports
+    // Indeterminate) instead of guessing — booleans in particular are no longer
+    // defaulted to false.
+    let more = gtk::Expander::new(Some("More item conditions (optional)"));
+    let more_box = vertical(6);
+    let class_entry = gtk::Entry::builder()
+        .placeholder_text("Item class, e.g. Ring (empty = unknown)")
+        .max_length(80)
+        .build();
+    class_entry.set_widget_name("filter-preview-class");
+    class_entry.update_property(&[gtk::accessible::Property::Label(
+        "Preview item class; empty means unknown",
+    )]);
+    more_box.append(&class_entry);
+    let (dl_set, dl_spin) = preview_numeric("drop_level", "Drop level", 0., 100., 0.);
+    let (quality_set, quality_spin) = preview_numeric("quality", "Quality", 0., 100., 0.);
+    let (sockets_set, sockets_spin) = preview_numeric("sockets", "Sockets", 0., 10., 0.);
+    let (gem_level_set, gem_level_spin) = preview_numeric("gem_level", "Gem level", 0., 40., 0.);
+    let (stack_size_set, stack_size_spin) =
+        preview_numeric("stack_size", "Stack size", 0., 1000., 0.);
+    let (waystone_tier_set, waystone_tier_spin) =
+        preview_numeric("waystone_tier", "Waystone tier", 0., 100., 0.);
+    let (uit_set, uit_spin) =
+        preview_numeric("unidentified_item_tier", "Unidentified tier", 0., 100., 0.);
+    let (width_set, width_spin) = preview_numeric("width", "Width", 0., 10., 0.);
+    let (height_set, height_spin) = preview_numeric("height", "Height", 0., 10., 0.);
+    let (ba_set, ba_spin) = preview_numeric("base_armour", "Base armour", 0., 65535., 0.);
+    let (be_set, be_spin) = preview_numeric("base_evasion", "Base evasion", 0., 65535., 0.);
+    let (bs_set, bs_spin) =
+        preview_numeric("base_energy_shield", "Base energy shield", 0., 65535., 0.);
+    for (set, sp) in [
+        (&dl_set, &dl_spin),
+        (&quality_set, &quality_spin),
+        (&sockets_set, &sockets_spin),
+        (&gem_level_set, &gem_level_spin),
+        (&stack_size_set, &stack_size_spin),
+        (&waystone_tier_set, &waystone_tier_spin),
+        (&uit_set, &uit_spin),
+        (&width_set, &width_spin),
+        (&height_set, &height_spin),
+        (&ba_set, &ba_spin),
+        (&be_set, &be_spin),
+        (&bs_set, &bs_spin),
+    ] {
+        let line = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+        line.append(set);
+        line.append(sp);
+        more_box.append(&line);
+    }
+    let corrupted_dd = preview_bool("corrupted", "Corrupted");
+    let mirrored_dd = preview_bool("mirrored", "Mirrored");
+    let identified_dd = preview_bool("identified", "Identified");
+    let twice_corrupted_dd = preview_bool("twice_corrupted", "Twice corrupted");
+    let any_enchantment_dd = preview_bool("any_enchantment", "Any enchantment");
+    let always_show_dd = preview_bool("always_show", "Always show");
+    let is_vaal_unique_dd = preview_bool("is_vaal_unique", "Is Vaal unique");
+    let has_vaal_unique_mod_dd = preview_bool("has_vaal_unique_mod", "Has Vaal unique mod");
+    for dd in [
+        &corrupted_dd,
+        &mirrored_dd,
+        &identified_dd,
+        &twice_corrupted_dd,
+        &any_enchantment_dd,
+        &always_show_dd,
+        &is_vaal_unique_dd,
+        &has_vaal_unique_mod_dd,
+    ] {
+        more_box.append(dd);
+    }
+    more.set_child(Some(&more_box));
+    checks.append(&more);
     let preview_button = gtk::Button::with_label("Preview this item");
     checks.append(&preview_button);
     {
@@ -1392,10 +1505,38 @@ pub fn panel(
             lv.update();
             area.update();
             let rarity=[Rarity::Normal,Rarity::Magic,Rarity::Rare,Rarity::Unique].get(rarity.selected() as usize).copied();
+            let class_text=class_entry.text();
+            let class=if class_text.trim().is_empty(){None}else{Some(class_text.trim())};
             let d=Document::parse(&source());
-            let item=Item{name:name.trim(),rarity,item_level:Some(lv.value_as_int() as u16),
+            // F2: every field the user did not explicitly set stays `None`, so
+            // preview() fails closed (Indeterminate) for rules that depend on it.
+            let item=Item{
+                name:name.trim(),
+                rarity,
+                class,
+                item_level:Some(lv.value_as_int() as u16),
+                drop_level:opt_num(&dl_set,&dl_spin),
                 area_level:Some(area.value_as_int() as u16),
-                corrupted:Some(corrupt.is_active()),mirrored:Some(mirror.is_active()),identified:Some(identify.is_active()),..Default::default()};
+                quality:opt_num(&quality_set,&quality_spin),
+                sockets:opt_num(&sockets_set,&sockets_spin),
+                identified:opt_bool(&identified_dd),
+                corrupted:opt_bool(&corrupted_dd),
+                mirrored:opt_bool(&mirrored_dd),
+                gem_level:opt_num(&gem_level_set,&gem_level_spin),
+                stack_size:opt_num(&stack_size_set,&stack_size_spin),
+                waystone_tier:opt_num(&waystone_tier_set,&waystone_tier_spin),
+                unidentified_item_tier:opt_num(&uit_set,&uit_spin),
+                width:opt_num(&width_set,&width_spin),
+                height:opt_num(&height_set,&height_spin),
+                base_armour:opt_num(&ba_set,&ba_spin),
+                base_evasion:opt_num(&be_set,&be_spin),
+                base_energy_shield:opt_num(&bs_set,&bs_spin),
+                twice_corrupted:opt_bool(&twice_corrupted_dd),
+                any_enchantment:opt_bool(&any_enchantment_dd),
+                always_show:opt_bool(&always_show_dd),
+                is_vaal_unique:opt_bool(&is_vaal_unique_dd),
+                has_vaal_unique_mod:opt_bool(&has_vaal_unique_mod_dd),
+            };
             match preview(&d,&item){
                 Decision::Matched{line,action}=>status.set_text(&format!("{} from rule at line {line}. Effective styles still need in-game verification.",action_title(action))),
                 Decision::NoMatch=>status.set_text("No modeled rule matched. Game default visibility is not inferred."),
