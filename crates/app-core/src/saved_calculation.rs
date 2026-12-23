@@ -73,8 +73,19 @@ pub fn radius_passive_inputs(
     active: &BTreeSet<String>,
     checked: Option<&JewelContext>,
 ) -> Result<Vec<RadiusPassiveInput>> {
+    Ok(jewel_projection(draft, release, graph, active, checked)?.0)
+}
+
+type JewelProjection = (Vec<RadiusPassiveInput>, BTreeMap<String, u16>);
+fn jewel_projection(
+    draft: &Workspace,
+    release: &Path,
+    graph: Option<&WeaponGraph>,
+    active: &BTreeSet<String>,
+    checked: Option<&JewelContext>,
+) -> Result<JewelProjection> {
     let Some(jewels) = &draft.jewels else {
-        return Ok(Vec::new());
+        return Ok((Vec::new(), BTreeMap::new()));
     };
     let scope = draft
         .weapon_scope
@@ -93,35 +104,39 @@ pub fn radius_passive_inputs(
         &owned
     };
     let mut grouped = BTreeMap::<_, Vec<_>>::new();
-    for line in context.allocated_lines(Some(jewels), &routes, active)? {
+    let effects = context.allocated_effects(Some(jewels), &routes, active)?;
+    for line in effects.lines {
         grouped
             .entry((line.node, line.socket))
             .or_default()
             .push(line.description);
     }
-    Ok(grouped
-        .into_iter()
-        .map(|((node, socket), stats)| {
-            let source = PassiveInput {
-                id: if node == socket {
-                    format!("jewel:{socket}")
-                } else {
-                    format!("radius:{socket}:{node}")
-                },
-                name: if node == socket {
-                    if jewels["socketed"][&socket]["id"] == passives::jewels::CONTROLLED {
-                        format!("Controlled Metamorphosis in socket #{socket}")
+    Ok((
+        grouped
+            .into_iter()
+            .map(|((node, socket), stats)| {
+                let source = PassiveInput {
+                    id: if node == socket {
+                        format!("jewel:{socket}")
                     } else {
-                        format!("Ordinary jewel in socket #{socket}")
-                    }
-                } else {
-                    format!("Radius jewel in socket #{socket} on passive #{node}")
-                },
-                stats,
-            };
-            RadiusPassiveInput { node, source }
-        })
-        .collect())
+                        format!("radius:{socket}:{node}")
+                    },
+                    name: if node == socket {
+                        if jewels["socketed"][&socket]["id"] == passives::jewels::CONTROLLED {
+                            format!("Controlled Metamorphosis in socket #{socket}")
+                        } else {
+                            format!("Ordinary jewel in socket #{socket}")
+                        }
+                    } else {
+                        format!("Radius jewel in socket #{socket} on passive #{node}")
+                    },
+                    stats,
+                };
+                RadiusPassiveInput { node, source }
+            })
+            .collect(),
+        effects.scales,
+    ))
 }
 
 /// One projection of active passive effects, used by character, damage and
@@ -132,12 +147,27 @@ pub fn radius_passive_inputs(
 pub struct EffectivePassives {
     pub nodes: Vec<PassiveInput>,
     pub jewels: Vec<RadiusPassiveInput>,
+    pub scales: BTreeMap<String, u16>,
 }
 impl EffectivePassives {
     pub fn lines(&self) -> impl Iterator<Item = &PassiveInput> {
         self.nodes
             .iter()
             .chain(self.jewels.iter().map(|j| &j.source))
+    }
+    /// Bounded by allocated points; only changed nodes are returned. The
+    /// catalog's base definitions remain separate from this live projection.
+    pub fn changed_node_views(&self) -> BTreeMap<String, Value> {
+        self.nodes.iter().filter_map(|node| {
+            let factor = self.scales.get(&node.id).copied();
+            let contributions = self.jewels.iter().filter(|j| j.node == node.id)
+                .map(|j| serde_json::json!({"source":j.source.name,"stats":j.source.stats}))
+                .collect::<Vec<_>>();
+            if factor.is_none() && contributions.is_empty() { return None; }
+            Some((node.id.clone(), serde_json::json!({
+                "effect_percent":factor.unwrap_or(100),"stats":node.stats,"jewel_effects":contributions
+            })))
+        }).collect()
     }
 }
 
@@ -149,19 +179,26 @@ pub fn effective_passives(
     active: &BTreeSet<String>,
     checked: Option<&JewelContext>,
 ) -> Result<EffectivePassives> {
+    let (jewels, scales) = jewel_projection(workspace, release, graph, active, checked)?;
     let nodes = data
         .nodes
         .iter()
         .filter(|node| active.contains(&node.id))
         .map(|node| {
             let raw: Value = serde_json::from_str(&node.raw)?;
-            let stats = raw["stats"]
+            let mut stats = raw["stats"]
                 .as_array()
                 .into_iter()
                 .flatten()
                 .filter_map(Value::as_str)
                 .map(crate::game_text::clean_game_text)
-                .collect();
+                .collect::<Vec<_>>();
+            if let Some(factor) = scales.get(&node.id) {
+                let class = graph
+                    .ok_or("Passive effect scaling needs a verified class graph.")?
+                    .class();
+                stats = passives::jewels::scaling::scale_lines(class, &node.id, &stats, *factor)?;
+            }
             Ok(PassiveInput {
                 id: node.id.clone(),
                 name: node.name.clone(),
@@ -169,8 +206,41 @@ pub fn effective_passives(
             })
         })
         .collect::<Result<Vec<_>>>()?;
-    let jewels = radius_passive_inputs(workspace, release, graph, active, checked)?;
-    Ok(EffectivePassives { nodes, jewels })
+    Ok(EffectivePassives {
+        nodes,
+        jewels,
+        scales,
+    })
+}
+
+/// Headless callers use the same validated scoped route and effective
+/// projection without reconstructing the passive graph themselves.
+pub fn saved_effective_node_views(
+    workspace: &Workspace,
+    release: &Path,
+    tree: &catalog::Tree,
+    class: &str,
+    ascendancy: &str,
+    route: Option<&Value>,
+) -> Result<BTreeMap<String, Value>> {
+    let saved = route
+        .map(RouteState::from_json)
+        .transpose()?
+        .unwrap_or_default();
+    let graph = RouteGraph::with_ascendancy(tree, class, ascendancy).map_err(|e| e.note())?;
+    graph.validate(&saved).map_err(|e| e.note())?;
+    let weapon = workspace
+        .weapon_scope
+        .as_ref()
+        .map(|_| {
+            builds::drafts::scoped_weapon_graph(release, tree, class, workspace.jewels.as_ref())
+        })
+        .transpose()?;
+    let active = active_passives(workspace, &saved, weapon.as_ref())?;
+    Ok(
+        effective_passives(workspace, release, tree, weapon.as_ref(), &active, None)?
+            .changed_node_views(),
+    )
 }
 
 /// Only the provided canonical input is used; there is no profile fallback.
@@ -237,6 +307,7 @@ pub fn evaluate_workspace(
     let EffectivePassives {
         nodes,
         jewels: radius,
+        ..
     } = effective_passives(w, release, data, weapon_graph, &active, jewel_context)?;
     let mut ordinary = nodes
         .into_iter()
@@ -1348,6 +1419,83 @@ mod tests {
         }
         workspace.jewels.as_mut().unwrap()["socketed"]["28544"]["mods"][0]["roll"] = 9.into();
         assert!(evaluate(&workspace).is_err());
+    }
+
+    #[test]
+    fn time_lost_small_scaling_changes_base_and_each_added_modifier_in_both_sets() {
+        let release = catalog::default_release();
+        let tree = catalog::tree_for(&release, "Witch", None).unwrap();
+        let graph = RouteGraph::new(&tree, "Witch").unwrap();
+        let weapon_graph = WeaponGraph::new(&tree, "Witch").unwrap();
+        let saved = RouteState::default();
+        let mut w = Workspace::default();
+        w.weapon_scope = Some(serde_json::json!({
+            "schema":1,"class":"Witch","sharedPool":15,"perSetCap":1,
+            "shared":["44871","56216","9485","60685","1826","39037","57710","40783","15358","10320","14548","3443","55180","28544"],
+            "set1":["63545"],"set2":["41905"],
+        }));
+        let calculate = |w: &Workspace| {
+            evaluate_workspace(WorkspaceInput {
+                workspace: w,
+                release: &release,
+                tree: &tree,
+                route_graph: &graph,
+                weapon_graph: Some(&weapon_graph),
+                jewel_context: None,
+                saved_route: &saved,
+                base_attributes: [7, 7, 15],
+                campaign: Totals::default(),
+            })
+            .unwrap()
+            .0
+        };
+        for (set, small, base_count) in [(1, 5, 2), (2, 4, 1)] {
+            w.weapon_view = set;
+            w.jewels = None;
+            let baseline = calculate(&w).minion_damage_increased;
+            for (large, effect, expected_factor, base, added) in [
+                (false, true, 120, 12, 2),
+                (true, false, 75, 7, 1),
+                (true, true, 95, 9, 1),
+            ] {
+                let mut mods = vec![serde_json::json!({"id":"JewelRadiusMinionDamage","roll":2})];
+                if large {
+                    mods.push(serde_json::json!({"id":"JewelRadiusLargeSize","roll":300}));
+                }
+                if effect {
+                    mods.push(serde_json::json!({"id":"JewelRadiusSmallNodeEffect","roll":20}));
+                }
+                w.jewels = Some(serde_json::json!({"schema":1,"catalog":catalog::DATASET,
+                    "socketed":{"28544":{"id":"Metadata/Items/Jewels/JewelRadiusInt","rarity":"Rare","mods":mods}}}));
+                let active = active_passives(&w, &saved, Some(&weapon_graph)).unwrap();
+                let projection =
+                    effective_passives(&w, &release, &tree, Some(&weapon_graph), &active, None)
+                        .unwrap();
+                for row in projection
+                    .nodes
+                    .iter()
+                    .filter(|n| n.id == "3443" || n.id == "63545")
+                {
+                    assert_eq!(
+                        row.stats,
+                        [format!("Minions deal {base}% increased Damage")],
+                        "{expected_factor}% set {set}"
+                    );
+                }
+                assert_eq!(projection.jewels.len(), small as usize);
+                assert!(
+                    projection
+                        .jewels
+                        .iter()
+                        .all(|j| j.source.stats
+                            == [format!("Minions deal {added}% increased Damage")])
+                );
+                assert_eq!(
+                    calculate(&w).minion_damage_increased - baseline,
+                    (base - 10) * base_count + added * small
+                );
+            }
+        }
     }
 
     #[test]

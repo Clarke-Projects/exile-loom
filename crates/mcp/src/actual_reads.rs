@@ -353,7 +353,26 @@ pub fn state(store: &Store, release: &Path, args: &Map<String, Value>) -> Result
         "equipment_choices"=>{
             let slot=slot(args)?;let w=s.equipment_workspace(release);let mut rows=Vec::new();let q=q.to_lowercase();for module in [catalog::Module::Bases,catalog::Module::Uniques]{for item in catalog::equipment_picker_entries(release,module).map_err(|e|e.to_string())? {if !item.name.to_lowercase().contains(&q)&&!item.id.to_lowercase().contains(&q){continue;}let mut next=w.clone();if next.equip_base(slot,Some(&item.id),&cat).is_ok(){rows.push(json!({"id":item.id,"name":item.name,"category":item.category,"unique":module==catalog::Module::Uniques}));}}}s.page(rows)
         },
-        "passive_nodes"=>{let tree=catalog::tree_for(release,&s.actual.build.class,Some(&s.actual.build.ascendancy)).map_err(|e|e.to_string())?;let q=q.to_lowercase();s.page(tree.nodes.into_iter().filter(|n|n.id==q||n.name.to_lowercase().contains(&q)||n.raw.to_lowercase().contains(&q)).map(|n|json!({"id":n.id,"name":n.name,"kind":n.kind,"ascendancy":n.ascendancy,"stats":serde_json::from_str::<Value>(&n.raw).ok().and_then(|v|v.get("stats").cloned())})).collect())},
+        "passive_nodes"=>{
+            let tree=catalog::tree_for(release,&s.actual.build.class,Some(&s.actual.build.ascendancy)).map_err(|e|e.to_string())?;
+            let q=q.to_lowercase();
+            // The original catalog definition is always distinct from the
+            // selected planned route's actual effect projection.
+            let (views,error)=if s.planned && !s.actual.build.snapshot && !s.actual.build.is_reference()
+                && s.actual.workspace.jewels.is_some(){
+                let result={
+                    let mut w=s.actual.workspace.clone();
+                    w.weapon_view=s.set;
+                    app_core::saved_calculation::saved_effective_node_views(&w,release,&tree,
+                        &s.actual.build.class,&s.actual.build.ascendancy,s.actual.route.as_ref())
+                };
+                match result{Ok(views)=>(views,None),Err(e)=>(Default::default(),Some(e.to_string()))}
+            }else{(Default::default(),None)};
+            s.page(tree.nodes.into_iter().filter(|n|n.id==q||n.name.to_lowercase().contains(&q)||n.raw.to_lowercase().contains(&q))
+                .map(|n|json!({"id":n.id,"name":n.name,"kind":n.kind,"ascendancy":n.ascendancy,
+                    "stats":serde_json::from_str::<Value>(&n.raw).ok().and_then(|v|v.get("stats").cloned()),
+                    "effective":views.get(&n.id),"effective_error":error})).collect())
+        },
         "granted_skills" | "granted_support_choices" => {
             use builds::drafts::hound_grant::{HOUND_GEM,HoundGrant};
             if !s.planned || s.actual.build.snapshot || s.actual.build.is_reference(){

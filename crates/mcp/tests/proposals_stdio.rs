@@ -1502,6 +1502,97 @@ fn native_signed_radius_jewel_requires_exact_signed_value_over_stdio() {
 
 #[test]
 #[ignore = "requires pinned release data"]
+fn native_scaled_radius_effects_shared_over_stdio() {
+    let release = catalog::default_release();
+    let db = Wire::temp_db("scaled-radius-jewel");
+    let store = builds::Store::open(&db).unwrap();
+    let build = store
+        .create("Scaled radius fixture", "Witch", "Infernalist", false)
+        .unwrap();
+    let mut w = builds::drafts::Workspace::default();
+    let c = builds::drafts::Catalog::new(&release);
+    let brute = "Metadata/Items/Gems/SkillGemSkeletalBrute";
+    w.place_skill(0, brute, &c).unwrap();
+    w.set_planned_gem_level(0, Some(20), &c).unwrap();
+    w.weapon_scope = Some(
+        json!({"schema":1,"class":"Witch","sharedPool":15,"perSetCap":1,
+        "shared":["44871","56216","9485","60685","1826","39037","57710","40783","15358","10320","14548","3443","55180","28544"],
+        "set1":["63545"],"set2":["41905"]}),
+    );
+    store.save_workspace(build.id, 0, &w, &release).unwrap();
+    let before = store.export_backup(build.id).unwrap();
+    let mut wire = Wire::launch(&[
+        "--builds-db",
+        db.to_str().unwrap(),
+        "--with-saved-calculations",
+    ]);
+    wire.session("scaled-radius");
+    let read = wire.call(2, "get_build", json!({"build_id":build.id}));
+    let expect = read["result"]["structuredContent"]["expect"].clone();
+    let proposal = json!({"kind":"edit_build","build_id":build.id,"expected":expect,"ops":[
+        {"op":"equip_jewel","node_id":"28544","jewel":{"id":"Metadata/Items/Jewels/JewelRadiusInt","rarity":"Rare","mods":[
+            {"id":"JewelRadiusMinionDamage","roll":2},{"id":"JewelRadiusSmallNodeEffect","roll":20}
+        ]}}
+    ]});
+    for set in ["I", "II"] {
+        let response=wire.call(3,"preview_build_calculations",json!({"proposal":proposal,"source":"planned","weapon_set":set,"section":"skill_damage","limit":10}));
+        let body = &response["result"]["structuredContent"];
+        let dps = |side: &str| {
+            body[side]["output"]["reports"]["rows"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|row| row["skill"] == "Skeletal Brute")
+                .unwrap()["parts"][0]["dps"]
+                .as_f64()
+                .unwrap()
+        };
+        assert!(dps("after") > dps("before"), "{response}");
+    }
+    assert_eq!(store.export_backup(build.id).unwrap(), before);
+    let response = wire.call(
+        4,
+        "propose_build_edits",
+        json!({"build_id":build.id,"expected":expect,"ops":proposal["ops"]}),
+    );
+    let doc = &response["result"]["structuredContent"]["proposal"];
+    assert_eq!(doc["status"], "pending", "{response}");
+    let id = doc["id"].as_str().unwrap();
+    builds::proposals::decide(&builds::proposals::inbox_dir(&db), id, true, None).unwrap();
+    builds::proposals::apply(&store, &db, &release, id).unwrap();
+    for (set, node) in [("I", "63545"), ("II", "3443")] {
+        let meta = wire.call(
+            5,
+            "get_build_state",
+            json!({"build_id":build.id,"source":"planned","weapon_set":set,"section":"metadata"}),
+        );
+        let pin = meta["result"]["structuredContent"]["expected"].clone();
+        let data=wire.call(6,"get_build_state",json!({"build_id":build.id,"source":"planned","weapon_set":set,"section":"passive_nodes","query":node,"limit":20,"expected":pin}));
+        // Raw node text includes adjacent IDs, so a textual search may
+        // also return neighbors. Select the canonical ID, not the first hit.
+        let row = data["result"]["structuredContent"]["output"]["rows"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["id"] == node)
+            .unwrap_or_else(|| panic!("Missing exact node {node}: {data}"));
+        assert_eq!(row["effective"]["effect_percent"], 120, "{data}");
+        assert_eq!(
+            row["effective"]["stats"],
+            json!(["Minions deal 12% increased Damage"])
+        );
+        assert_eq!(
+            row["effective"]["jewel_effects"][0]["stats"],
+            json!(["Minions deal 2% increased Damage"])
+        );
+    }
+    drop(wire);
+    drop(store);
+    std::fs::remove_dir_all(db.parent().unwrap()).unwrap();
+}
+
+#[test]
+#[ignore = "requires pinned release data"]
 fn native_radius_recoup_shared_resources_over_stdio() {
     let release = catalog::default_release();
     let db = Wire::temp_db("radius-recoup");

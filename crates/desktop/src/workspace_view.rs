@@ -271,6 +271,28 @@ impl Controller {
             &active,
         )?)
     }
+    pub(crate) fn effective_passive_views(&self, draft: &Workspace) -> Result<Value> {
+        let saved = self.ordinary()?;
+        self.route_graph()?
+            .validate(&saved)
+            .map_err(|error| error.note())?;
+        let graph = draft
+            .weapon_scope
+            .as_ref()
+            .map(|_| self.weapon_graph_for(draft))
+            .transpose()?;
+        let active = app_core::saved_calculation::active_passives(draft, &saved, graph.as_deref())?;
+        let context = self.jewel_context(draft)?;
+        let projection = app_core::saved_calculation::effective_passives(
+            draft,
+            self.release(),
+            self.tree_data()?.as_ref(),
+            graph.as_deref(),
+            &active,
+            context.as_deref(),
+        )?;
+        Ok(json!(projection.changed_node_views()))
+    }
     pub(crate) fn skill_modifiers(
         &self,
         draft: &Workspace,

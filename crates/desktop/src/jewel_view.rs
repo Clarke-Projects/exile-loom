@@ -402,14 +402,19 @@ fn editor(ctrl: Controller, ctx: Rc<JewelContext>, status: gtk::Label) -> gtk::B
                     .chain(ordinary.ascendancy.iter().map(String::as_str))
                     .map(str::to_owned)
                     .collect();
-                match ctx.allocated_lines(base.jewels.as_ref(), &route, &active) {
-                    Ok(lines) => {
-                        if lines.is_empty() {
+                match ctx.allocated_effects(base.jewels.as_ref(), &route, &active) {
+                    Ok(effects) => {
+                        if effects.lines.is_empty() && effects.scales.is_empty() {
                             t.append(&label(
                                 "No verified jewel contributions for the active set.",
                             ));
                         }
-                        for line in lines {
+                        for (node, factor) in effects.scales {
+                            t.append(&label(&format!(
+                                "Passive #{node} · {factor}% effective passive modifiers"
+                            )));
+                        }
+                        for line in effects.lines {
                             let source = if line.socket == line.node {
                                 format!("Socket #{} · jewel", line.socket)
                             } else {

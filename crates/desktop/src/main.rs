@@ -347,6 +347,15 @@ fn tree_and_campaign(
                         };
                         let mut projected = weapon_view::projection(&model, &routes, set);
                         projected["_direct_jewel_eligible"] = serde_json::json!(direct);
+                        if state.jewels.is_some() {
+                            match w.effective_passive_views(&state) {
+                                Ok(views) => projected["_effective_passive_views"] = views,
+                                Err(e) => {
+                                    projected["_effective_passive_error"] =
+                                        serde_json::json!(e.to_string())
+                                }
+                            }
+                        }
                         graph_state.replace(Some(cached));
                         replace_page(
                             host,

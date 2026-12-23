@@ -460,7 +460,7 @@ fn preview_data(build: &Build, ctrl: &Controller) -> Value {
         .chain(rs.ascendancy.iter().map(String::as_str))
         .map(|id| json!({"id":id}))
         .collect::<Vec<_>>();
-    json!({"character_class":build.class,"ascendancy":build.ascendancy,"name":build.name,"tree":tree})
+    json!({"character_class":build.class,"ascendancy":build.ascendancy,"name":build.name,"tree":tree,"_jewel_record":w.jewels,"_weapon_set":w.weapon_view})
 }
 
 pub fn overview(
@@ -673,11 +673,18 @@ pub fn overview(
             {
                 return;
             }
-            let data = preview_data(&b, &c);
+            let mut data = preview_data(&b, &c);
             if loaded.borrow().as_ref() == Some(&data) {
                 return;
             }
             loaded.replace(Some(data.clone()));
+            let w = c.snapshot();
+            if w.jewels.is_some() {
+                match c.effective_passive_views(&w) {
+                    Ok(views) => data["_effective_passive_views"] = views,
+                    Err(e) => data["_effective_passive_error"] = json!(e.to_string()),
+                }
+            }
             let (graph, release) = (graph.downgrade(), c.release().to_owned());
             let access = access.clone();
             gtk::glib::idle_add_local_once(move || {
