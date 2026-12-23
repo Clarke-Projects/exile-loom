@@ -2911,7 +2911,7 @@ mod shared_calculation_tests {
             "properties": {"physical_damage_min": 100, "physical_damage_max": 200},
             "craft_stats": [["attack_skill_gem_level_+", 5]]
         })];
-        let report = calc::damage::draft_from_equipment(
+        let mut report = calc::damage::draft_from_equipment(
             "Metadata/Items/Gem/SkillGemFragmentationRounds",
             Some(20),
             &[],
@@ -2920,6 +2920,13 @@ mod shared_calculation_tests {
         )
         .unwrap();
         assert_eq!(report.effective_level, 25);
+        // The exact rank-25 primary slot is now proven by the client.
+        assert_eq!(report.parts.len(), 2);
+        let primary = damage_headline(&report).unwrap();
+        assert!(primary.starts_with("Projectile: "), "{primary}");
+        // Independently exercise a genuinely alternate-only display shape
+        // without relying on a known missing game-data row as the fixture.
+        report.parts.retain(|p| p.name.starts_with("Vs Frozen"));
         assert_eq!(report.parts.len(), 1);
         let headline = damage_headline(&report).unwrap();
         assert!(headline.starts_with("Vs Frozen: "), "{headline}");
