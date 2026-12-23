@@ -1,0 +1,276 @@
+//! Versioned public game-data source discovery, independent of Steam or patch
+//! note titles. A source receipt is NOT an authorized active catalog.
+use serde_json::Value;
+use sha2::{Digest, Sha256};
+use std::io::{Read, Write};
+use std::net::{TcpStream, ToSocketAddrs};
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::time::Duration;
+
+const PATCH_HOST: &str = "patch.pathofexile2.com";
+const CDN_ROOT: &str = "https://patch-poe2.poecdn.com/";
+const MIRROR: &str = "https://data.exiledata.dev/poe2";
+const MAX_ARCHIVE: u64 = 128 * 1024 * 1024;
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct SourceRelease {
+    pub version: String,
+    pub archive: String,
+    pub bytes: u64,
+    pub sha256: String,
+    pub manifest_sha256: String,
+}
+fn version_from_url(url: &str) -> Result<String, String> {
+    let v = url
+        .strip_prefix(CDN_ROOT)
+        .and_then(|v| v.strip_suffix('/'))
+        .ok_or("Unexpected official patch CDN host or path.")?;
+    if v.len() > 40
+        || !(4..=5).contains(&v.split('.').count())
+        || !v
+            .split('.')
+            .all(|c| !c.is_empty() && c.bytes().all(|b| b.is_ascii_digit()))
+    {
+        return Err("Invalid version from official patch server.".into());
+    }
+    Ok(v.into())
+}
+
+/// Decode only the first length-prefixed UTF-16LE official CDN URL. Ignore
+/// the other endpoint fields, never contact a host supplied by the packet.
+fn frame_version(reader: &mut impl Read) -> Result<String, String> {
+    let mut head = [0; 35];
+    reader.read_exact(&mut head).map_err(|e| e.to_string())?;
+    if head[0] != 2 || !(1..=128).contains(&head[34]) {
+        return Err("Unrecognized GGG patch-version response.".into());
+    }
+    let mut bytes = vec![0; usize::from(head[34]) * 2];
+    reader.read_exact(&mut bytes).map_err(|e| e.to_string())?;
+    let units = bytes
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .map(|p| u16::from_le_bytes([p[0], p[1]]))
+        .collect::<Vec<_>>();
+    let url = String::from_utf16(&units).map_err(|_| "Invalid UTF-16 GGG patch URL.")?;
+    version_from_url(&url)
+}
+
+pub fn official_version() -> Result<String, String> {
+    let timeout = Duration::from_secs(5);
+    let mut stream = None;
+    for addr in (PATCH_HOST, 13060)
+        .to_socket_addrs()
+        .map_err(|e| e.to_string())?
+        .take(4)
+    {
+        if let Ok(s) = TcpStream::connect_timeout(&addr, timeout) {
+            stream = Some(s);
+            break;
+        }
+    }
+    let mut s = stream.ok_or("Official patch-version server could not be reached.")?;
+    s.set_read_timeout(Some(timeout))
+        .map_err(|e| e.to_string())?;
+    s.set_write_timeout(Some(timeout))
+        .map_err(|e| e.to_string())?;
+    s.write_all(&[1, 7]).map_err(|e| e.to_string())?;
+    frame_version(&mut s)
+}
+
+fn manifest(official: &str, raw: &[u8]) -> Result<SourceRelease, String> {
+    let p: Value = serde_json::from_slice(raw).map_err(|e| e.to_string())?;
+    // Public mirror metadata can lag the live official server. Require an
+    // exact version and constrained path, bounded size and complete digest.
+    let path = format!("poe2-{official}.zip");
+    let a = &p["archive"];
+    let bytes = a["bytes"]
+        .as_u64()
+        .filter(|n| (1..=MAX_ARCHIVE).contains(n))
+        .ok_or("Unavailable or oversized source data archive.")?;
+    let hash = a["sha256"]
+        .as_str()
+        .filter(|s| {
+            s.len() == 64
+                && s.bytes()
+                    .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+        })
+        .ok_or("Missing source archive SHA-256.")?;
+    if p["game"] != "poe2"
+        || p["gameVersion"] != official
+        || a["path"] != path
+        || !p["files"].as_array().is_some_and(|f| !f.is_empty())
+    {
+        return Err(
+            "The mirror manifest does not describe the exact official client version.".into(),
+        );
+    }
+    Ok(SourceRelease {
+        version: official.into(),
+        archive: path,
+        bytes,
+        sha256: hash.into(),
+        manifest_sha256: format!("{:x}", Sha256::digest(raw)),
+    })
+}
+
+pub fn discover() -> Result<SourceRelease, String> {
+    let version = official_version()?;
+    let raw = crate::discovery::fetch_fixed(
+        &format!("{MIRROR}/{version}/manifest.json"),
+        "application/json",
+    )
+    .map_err(|e| {
+        format!("GGG client {version} is live, but its versioned data export is unavailable: {e}")
+    })?;
+    manifest(&version, &raw)
+}
+
+/// Stage a verified immutable archive, never overwrite active catalog data.
+/// An existing file is validated against the receipt before reuse.
+pub fn stage(release: &SourceRelease, root: &Path) -> Result<PathBuf, String> {
+    let safe_version = version_from_url(&format!("{CDN_ROOT}{}/", release.version))?;
+    let expected_archive = format!("poe2-{safe_version}.zip");
+    if release.archive != expected_archive || !(1..=MAX_ARCHIVE).contains(&release.bytes) {
+        return Err("Invalid versioned source receipt.".into());
+    }
+    let dir = root.join(&safe_version);
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    let file = dir.join(&expected_archive);
+    let valid = |bytes: &[u8]| {
+        bytes.len() as u64 == release.bytes
+            && format!("{:x}", Sha256::digest(bytes)) == release.sha256
+    };
+    if file.exists() {
+        let n = std::fs::symlink_metadata(&file).map_err(|e| e.to_string())?;
+        if !n.is_file() || n.len() != release.bytes {
+            return Err("Existing source archive is not the expected regular file.".into());
+        }
+        let bytes = std::fs::read(&file).map_err(|e| e.to_string())?;
+        if !valid(&bytes) {
+            return Err(
+                "Existing source archive hash does not match the official-version receipt.".into(),
+            );
+        }
+        return Ok(file);
+    }
+    let url = format!("{MIRROR}/{safe_version}/{expected_archive}");
+    let mut child = Command::new("/usr/bin/curl")
+        .env_clear()
+        .args([
+            "-q",
+            "--silent",
+            "--show-error",
+            "--fail",
+            "--proto",
+            "=https",
+            "--noproxy",
+            "*",
+            "--no-location",
+            "--globoff",
+            "--max-redirs",
+            "0",
+            "--connect-timeout",
+            "10",
+            "--max-time",
+            "120",
+            "--max-filesize",
+            &release.bytes.to_string(),
+            "--url",
+            &url,
+        ])
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .stdout(Stdio::piped())
+        .spawn()
+        .map_err(|e| e.to_string())?;
+    let mut bytes = Vec::new();
+    let result = child
+        .stdout
+        .take()
+        .ok_or("No source archive stream.")?
+        .take(release.bytes + 1)
+        .read_to_end(&mut bytes);
+    if result.is_err() || bytes.len() as u64 > release.bytes {
+        let _ = child.kill();
+        let _ = child.wait();
+        return Err("Source archive stream exceeded its bound.".into());
+    }
+    if !child.wait().map_err(|e| e.to_string())?.success() || !valid(&bytes) {
+        return Err("Downloaded source archive size or SHA-256 mismatch.".into());
+    }
+    let tmp = dir.join(format!(".source-{}.tmp", std::process::id()));
+    let mut f = std::fs::OpenOptions::new()
+        .create_new(true)
+        .write(true)
+        .open(&tmp)
+        .map_err(|e| e.to_string())?;
+    let result = (|| {
+        f.write_all(&bytes)?;
+        f.sync_all()?;
+        // Never replace an already published immutable archive.
+        std::fs::hard_link(&tmp, &file)
+    })();
+    let _ = std::fs::remove_file(&tmp);
+    result.map_err(|e| e.to_string())?;
+    Ok(file)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+    #[test]
+    fn exact_official_version_framing_and_host() {
+        let frame = |url: &str| {
+            let code: Vec<_> = url.encode_utf16().collect();
+            let mut r = vec![0; 35];
+            r[0] = 2;
+            r[34] = code.len() as u8;
+            r.extend(code.into_iter().flat_map(u16::to_le_bytes));
+            r
+        };
+        assert_eq!(
+            frame_version(&mut frame("https://patch-poe2.poecdn.com/1.0.1.1/").as_slice()).unwrap(),
+            "1.0.1.1"
+        );
+        assert!(frame_version(&mut frame("https://example.com/1.0.1.1/").as_slice()).is_err());
+        assert!(
+            frame_version(&mut frame("https://patch-poe2.poecdn.com/../1.0.1.1/").as_slice())
+                .is_err()
+        );
+        assert!(
+            frame_version(&mut &frame("https://patch-poe2.poecdn.com/1.0.1.1/")[..40]).is_err()
+        );
+    }
+    #[test]
+    fn mirror_manifest_must_match_live_client_and_archive_identity() {
+        let mut m = json!({"game":"poe2","gameVersion":"1.0.1.1","archive":{"path":"poe2-1.0.1.1.zip","bytes":123,"sha256":"a".repeat(64)},"files":[{"path":"skills.min.json"}]});
+        assert_eq!(
+            manifest("1.0.1.1", &serde_json::to_vec(&m).unwrap())
+                .unwrap()
+                .bytes,
+            123
+        );
+        assert!(manifest("1.0.1.2", &serde_json::to_vec(&m).unwrap()).is_err());
+        m["archive"]["path"] = json!("../other.zip");
+        assert!(manifest("1.0.1.1", &serde_json::to_vec(&m).unwrap()).is_err());
+    }
+    #[test]
+    #[ignore = "requires public GGG patch-version server and current versioned mirror"]
+    fn live_client_release_source_is_versioned() {
+        let release = discover().unwrap();
+        println!("{release:?}");
+        assert_eq!(release.archive, format!("poe2-{}.zip", release.version));
+        let root = std::env::temp_dir().join(format!("loom-client-source-{}", std::process::id()));
+        std::fs::create_dir(&root).unwrap();
+        let file = stage(&release, &root).unwrap();
+        let original = std::fs::read(&file).unwrap();
+        assert_eq!(original.len() as u64, release.bytes);
+        assert_eq!(stage(&release, &root).unwrap(), file);
+        std::fs::write(&file, b"broken").unwrap();
+        assert!(stage(&release, &root).is_err());
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+}
