@@ -24,6 +24,9 @@ pub fn condition_target_schema() -> Value {
         "enemy_rarity":{"enum":["normal","magic","rare","unique"],"description":"Explicit target rarity for player armour break, Exposure effect, and immobilisation consumption. Omit when unknown."},
         "consumption":{"type":"object","additionalProperties":false,"required":["condition","consumed_before","additional_allowed"],"properties":{"condition":{"enum":["pin","freeze","electrocute"]},"consumed_before":{"type":"integer","minimum":0},"additional_allowed":{"type":"integer","minimum":0,"maximum":1000}},"description":"Preview one explicitly eligible consumption from an active debuff. No automatic application or skill benefit assumed."},
 
+        "incision_stacks":{"type":"integer","minimum":0,"maximum":10,"description":"Explicit surviving Incision; all consumed on a successful Bleeding application."},
+        "festering_wounds":{"type":"integer","minimum":0,"maximum":20,"description":"Explicit surviving target Festering Wounds; each 2% more Poison effect."},
+        "preview_aggravated_bleed":{"type":"boolean","description":"Independently preview this new Bleeding application as aggravated. Does not infer from prior aggravated Bleeds."},
         "corrupted_blood":blood,
         "prior_impales":{"type":"array","maxItems":128,"description":"Explicit surviving Impales on the hypothetical target; omit if unknown, [] if known empty. Extraction is read-only and independently previewed for normal/critical outcomes.","items":{"type":"object","additionalProperties":false,"required":["kind","magnitude"],"properties":{"kind":{"enum":["physical","spectral"]},"magnitude":{"type":"number","minimum":0,"maximum":1000000000000_u64}}}}
     }})

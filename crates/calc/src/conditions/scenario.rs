@@ -41,6 +41,11 @@ pub struct Target {
     /// Preview a single explicitly legal consumption, not automatic triggers.
     pub consumption: Option<super::lifecycle::Consumption>,
     pub corrupted_blood: Option<super::corrupted_blood::State>,
+    /// Surviving target stacks across actors, not per-skill inferred proc counts.
+    pub incision_stacks: Option<u32>,
+    pub festering_wounds: Option<u32>,
+    /// Explicit assumption for this individual newly modeled Bleeding application.
+    pub preview_aggravated_bleed: Option<bool>,
 }
 impl Target {
     pub fn validate(self) -> Result<Self, &'static str> {
@@ -71,6 +76,12 @@ impl Target {
         }
         if self.critical_weakness_stacks.is_some_and(|n| n > 10) {
             return Err("Critical Weakness stack count must be between zero and ten.");
+        }
+        if self.incision_stacks.is_some_and(|n| n > 10) {
+            return Err("Incision stack count must be between zero and ten.");
+        }
+        if self.festering_wounds.is_some_and(|n| n > 20) {
+            return Err("Festering Wounds stack count must be between zero and twenty.");
         }
         if let Some(state) = self.corrupted_blood {
             state.validate()?;
@@ -377,8 +388,15 @@ impl HitInput {
                         .find(|r| r.condition == condition && r.quantity == "poise_numerator")
                         .map_or([0., 0.], |r| r.range)
                 };
-                let normal_range = range(nrs);
-                let critical_range = range(crs);
+                // Daze is a victim-side buildup multiplier, not an outgoing
+                // skill or damage bonus. Pinned 1.0.0.4.3 keyword duration 8s.
+                let daze = if condition == Condition::Stun && user.contains(&Fact::EnemyDazed) {
+                    1.5
+                } else {
+                    1.
+                };
+                let normal_range = range(nrs).map(|v| v * daze);
+                let critical_range = range(crs).map(|v| v * daze);
                 if normal_range[1] == 0. && critical_range[1] == 0. {
                     continue;
                 }
@@ -392,7 +410,7 @@ impl HitInput {
                     t,
                     user.contains(&Fact::EnemyDrenched),
                 ) {
-                    poise.push(json!({"condition":condition,"effective_threshold":t,"mitigated":target.defences.is_some(),"buildup":v}));
+                    poise.push(json!({"condition":condition,"effective_threshold":t,"mitigated":target.defences.is_some(),"target_daze_multiplier":daze,"buildup":v}));
                 }
             }
         }
@@ -527,9 +545,21 @@ impl HitInput {
                 } else {
                     math::flat_chance(chance(&normal, c), chance(&critical, c))
                 };
-                let Some(chances) = chances else {
+                let Some(mut chances) = chances else {
                     continue;
                 };
+                // Incision is an independent target-side chance to receive
+                // Bleeding, after outgoing chance. Existing stacks cannot
+                // create eligible physical damage or override Cannot Bleed.
+                let incision = (c == Condition::Bleeding)
+                    .then_some(target.incision_stacks)
+                    .flatten();
+                let source_chances = chances;
+                if let Some(stacks) = incision {
+                    let additional = f64::from(stacks) * 10.;
+                    chances.normal_percent = (chances.normal_percent + additional).min(100.);
+                    chances.critical_percent = (chances.critical_percent + additional).min(100.);
+                }
                 if chances.normal_percent == 0. && chances.critical_percent == 0. {
                     continue;
                 }
@@ -572,9 +602,13 @@ impl HitInput {
                             .then_some(cap.floor() as u32)
                     };
                     let cap = cap_for(&normal).filter(|cap| Some(*cap) == cap_for(&critical));
-                    let pressure = self.repeatable.zip(cap).and_then(|((rate, count), cap)| {
-                        math::stack_potential(v, rate, 100., count, cap)
-                    });
+                    let pressure = self
+                        .repeatable
+                        .filter(|_| incision.is_none_or(|n| n == 0))
+                        .zip(cap)
+                        .and_then(|((rate, count), cap)| {
+                            math::stack_potential(v, rate, 100., count, cap)
+                        });
                     let poison_break = if c == Condition::Poison {
                         let amount = |e: &Effects| {
                             e.modifier(Condition::ArmourBreak, Metric::PoisonDamageAsArmourBreak)
@@ -595,7 +629,44 @@ impl HitInput {
                     } else {
                         None
                     };
-                    damaging.push(json!({"condition":c,"application":v,"stack_cap_reference":cap,"assuming_every_repeatable_action_hits":pressure,"poison_armour_break_reference":poison_break}));
+                    // Per-application target effect: moving OR explicitly
+                    // aggravated this very application, never both. An already
+                    // aggravated enemy's older Bleed is not evidence for a new one.
+                    let multiplier = match c {
+                        Condition::Bleeding
+                            if user.contains(&Fact::EnemyMoving)
+                                || target.preview_aggravated_bleed == Some(true) =>
+                        {
+                            2.
+                        }
+                        Condition::Poison => {
+                            1. + f64::from(target.festering_wounds.unwrap_or(0)) * 0.02
+                        }
+                        _ => 1.,
+                    };
+                    let target_application = (multiplier != 1.)
+                        .then(|| {
+                            math::damaging_application(
+                                c,
+                                math::HitOutcomes {
+                                    normal: n,
+                                    critical: z,
+                                    crit_chance_percent: p,
+                                },
+                                chances,
+                                math::DamagingModifiers {
+                                    magnitude: 1.,
+                                    duration_multiplier: duration,
+                                    rate_multiplier: rate,
+                                    target_multiplier: multiplier,
+                                },
+                            )
+                        })
+                        .flatten();
+                    // Every successful Bleeding application consumes all prior
+                    // Incision at once; no automatic stacks or repeated DPS.
+                    let incision_reference = incision.map(|stacks| json!({"prior_stacks":stacks,"source_chance":source_chances,"chance_with_stacks":chances,"remaining_on_success":0,"remaining_on_failure":stacks}));
+                    damaging.push(json!({"condition":c,"application":v,"target_application":target_application,"target_application_multiplier":multiplier,"incision_reference":incision_reference,"stack_cap_reference":cap,"assuming_every_repeatable_action_hits":pressure,"poison_armour_break_reference":poison_break}));
                 }
             }
             if let Some(t) = target.threshold(Condition::Ignite, threshold) {
@@ -680,6 +751,94 @@ impl HitInput {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn victim_daze_incision_festering_and_bleed_do_not_double_count() {
+        use super::super::{ActorEffects, support};
+        let mut a = ActorEffects::default();
+        support(
+            &mut a.player,
+            "Bleed I",
+            "Supported Skills have 50% chance to inflict Bleeding",
+        );
+        support(
+            &mut a.player,
+            "Poison I",
+            "Supported Skills have 40% chance to Poison on Hit",
+        );
+        let hit = HitInput {
+            parts: vec![TypedDamage {
+                kind: DamageType::Physical,
+                bounds: [100., 100.],
+                share_bps: None,
+            }],
+            hit_basis: None,
+            effects: a.player,
+            action_facts: vec![Fact::Spell],
+            minion: false,
+            melee: false,
+            crit_chance: Some(10.),
+            crit_bonus: Some(100.),
+            repeatable: Some((2., 1)),
+        };
+        let baseline = hit.preview(&[], Some(1000.)).unwrap();
+        let find = |v: &Value, key: &str, name: &str| {
+            v[key]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|r| r["condition"] == name)
+                .unwrap()
+                .clone()
+        };
+        let target = Target {
+            incision_stacks: Some(3),
+            festering_wounds: Some(20),
+            preview_aggravated_bleed: Some(true),
+            ..Default::default()
+        };
+        let r = hit
+            .preview_target(&[Fact::EnemyMoving, Fact::EnemyDazed], Some(1000.), target)
+            .unwrap();
+        let n = find(&baseline, "poise_by_outcome", "stun");
+        let z = find(&r, "poise_by_outcome", "stun");
+        assert_eq!(
+            z["buildup"]["normal_percent"][0].as_f64().unwrap(),
+            1.5 * n["buildup"]["normal_percent"][0].as_f64().unwrap()
+        );
+        let bleed = find(&r, "damaging_applications", "bleeding");
+        assert_eq!(bleed["application"]["normal_dps"], json!([30., 30.]));
+        assert_eq!(bleed["target_application"]["normal_dps"], json!([60., 60.]));
+        assert_eq!(
+            bleed["incision_reference"]["chance_with_stacks"]["normal_percent"],
+            80.
+        );
+        assert_eq!(bleed["incision_reference"]["remaining_on_success"], 0);
+        assert!(bleed["assuming_every_repeatable_action_hits"].is_null());
+        let poison = find(&r, "damaging_applications", "poison");
+        assert_eq!(
+            poison["target_application"]["normal_dps"],
+            json!([28., 28.])
+        );
+        let prior = hit
+            .preview(&[Fact::EnemyBleedingAggravated], Some(1000.))
+            .unwrap();
+        assert_eq!(
+            find(&prior, "damaging_applications", "bleeding")["target_application_multiplier"],
+            1.
+        );
+        assert!(
+            hit.preview_target(
+                &[],
+                None,
+                Target {
+                    incision_stacks: Some(11),
+                    ..Default::default()
+                }
+            )
+            .is_err()
+        );
+    }
+
     #[test]
     fn rarity_scales_player_break_but_not_minion_and_sunder_blocks_further_break() {
         use super::super::lifecycle::EnemyRarity;

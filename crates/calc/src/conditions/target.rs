@@ -40,6 +40,14 @@ pub fn standard(e: &Effects) -> Vec<TargetEffect> {
     };
     for (c, rows) in [
         (
+            Condition::Daze,
+            &[(
+                "more Stun buildup taken (%)",
+                50.,
+                "standard applied Daze; base duration 8 seconds",
+            )][..],
+        ),
+        (
             Condition::Shock,
             &[(
                 "increased damage taken (%)",

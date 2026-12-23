@@ -1249,6 +1249,88 @@ fn native_release_one_target_debuffs_apply_to_exact_saved_hit() {
 }
 
 #[test]
+#[ignore = "requires pinned release data"]
+fn native_victim_conditions_are_per_application_over_stdio() {
+    let release = catalog::default_release();
+    let db = Wire::temp_db("victim-conditions");
+    let store = builds::Store::open(&db).unwrap();
+    let build = store
+        .create("Victim fixture", "Witch", "Infernalist", false)
+        .unwrap();
+    let c = builds::drafts::Catalog::new(&release);
+    let mut w = builds::drafts::Workspace::default();
+    w.place_skill(0, "Metadata/Items/Gem/SkillGemEntangle", &c)
+        .unwrap();
+    w.set_planned_gem_level(0, Some(20), &c).unwrap();
+    for id in [
+        "Metadata/Items/Gems/SupportGemLacerate",
+        "Metadata/Items/Gems/SupportGemEnvenom",
+    ] {
+        w.loadout = w.loadout.add_support(0, id, &c).unwrap();
+    }
+    store.save_workspace(build.id, 0, &w, &release).unwrap();
+    let before = store.export_backup(build.id).unwrap();
+    let mut wire = Wire::launch(&[
+        "--builds-db",
+        db.to_str().unwrap(),
+        "--with-saved-calculations",
+    ]);
+    wire.session("native-victim-conditions");
+    for set in ["I", "II"] {
+        let meta = wire.call(
+            2,
+            "get_build_state",
+            json!({"build_id":build.id,"source":"planned","weapon_set":set,"section":"metadata"}),
+        );
+        let expected = meta["result"]["structuredContent"]["expected"].clone();
+        let mut args = json!({"build_id":build.id,"source":"planned","weapon_set":set,"section":"conditions","expected":expected,"condition_facts":["enemy_dazed","enemy_moving"],"condition_target":{"stun_threshold":1000,"incision_stacks":3,"festering_wounds":20,"preview_aggravated_bleed":true}});
+        let r = wire.call(3, "calculate_saved_build", args.clone());
+        let groups = r["result"]["structuredContent"]["output"]["groups"]["rows"]
+            .as_array()
+            .unwrap_or_else(|| panic!("{r}"));
+        let hit = groups
+            .iter()
+            .filter(|g| g["name"] == "Entangle")
+            .flat_map(|g| g["hits"].as_array().unwrap())
+            .find(|h| {
+                h["condition_scenario"]["damaging_applications"]
+                    .as_array()
+                    .is_some_and(|a| a.iter().any(|a| a["condition"] == "bleeding"))
+            })
+            .unwrap_or_else(|| panic!("{r}"));
+        let v = &hit["condition_scenario"];
+        let dot = v["damaging_applications"].as_array().unwrap();
+        let bleed = dot.iter().find(|a| a["condition"] == "bleeding").unwrap();
+        assert_eq!(bleed["target_application_multiplier"], 2.);
+        assert_eq!(
+            bleed["incision_reference"]["chance_with_stacks"]["normal_percent"],
+            80.
+        );
+        assert_eq!(bleed["incision_reference"]["remaining_on_success"], 0);
+        assert!(bleed["assuming_every_repeatable_action_hits"].is_null());
+        let poison = dot.iter().find(|a| a["condition"] == "poison").unwrap();
+        assert_eq!(poison["target_application_multiplier"], 1.4);
+        assert!(
+            v["poise_by_outcome"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|a| a["condition"] == "stun" && a["target_daze_multiplier"] == 1.5)
+        );
+        args["condition_target"]["festering_wounds"] = json!(21);
+        let invalid = wire.call(4, "calculate_saved_build", args);
+        assert!(
+            invalid["result"]["isError"] == true || invalid["error"].is_object(),
+            "{invalid}"
+        );
+    }
+    assert_eq!(store.export_backup(build.id).unwrap(), before);
+    drop(wire);
+    drop(store);
+    std::fs::remove_dir_all(db.parent().unwrap()).unwrap();
+}
+
+#[test]
 #[ignore = "requires pinned dataset"]
 fn native_breaking_pin_resolves_live_group_and_rejects_unknown_source() {
     let release = catalog::default_release();

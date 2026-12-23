@@ -204,6 +204,9 @@ fn preview_text(
     }
     for r in v["poise_by_outcome"].as_array().into_iter().flatten() {
         let b = &r["buildup"];
+        if r["target_daze_multiplier"] == 1.5 {
+            lines.push("Dazed target: 50% more Stun Buildup taken (if active).".into());
+        }
         lines.push(format!(
             "{} ({}) · normal {}% · critical {}% · mean {:.2}% per successful hit",
             r["condition"].as_str().unwrap_or("Condition"),
@@ -221,6 +224,19 @@ fn preview_text(
     }
     for r in v["damaging_applications"].as_array().into_iter().flatten() {
         let a = &r["application"];
+        let target_ailment = &r["target_application"];
+        if target_ailment.is_object() {
+            lines.push(format!("{} target effect ×{} · normal {}/s · critical {}/s (before other target mitigation; not uptime)",
+                r["condition"].as_str().unwrap_or("Condition"), r["target_application_multiplier"],
+                range(&target_ailment["normal_dps"]), range(&target_ailment["critical_dps"])));
+        }
+        if r["incision_reference"].is_object() {
+            let ir = &r["incision_reference"];
+            lines.push(format!(
+                "Incision: {} prior stacks · remaining on successful Bleeding {} · on failure {}",
+                ir["prior_stacks"], ir["remaining_on_success"], ir["remaining_on_failure"]
+            ));
+        }
         if let (Some(n), Some(c)) = (
             r["assuming_every_repeatable_action_hits"]["applications_per_second"].as_f64(),
             r["stack_cap_reference"].as_u64(),
@@ -469,6 +485,45 @@ pub fn panel(result: Result<Report, Box<dyn std::error::Error>>) -> gtk::Box {
     weakness_row.append(&weakness);
     details.append(&weakness_row);
     target_controls.push(weakness);
+    type StackSetter = fn(&mut calc::conditions::scenario::Target, Option<u32>);
+    let stacks: [(&str, &str, u32, StackSetter); 2] = [
+        ("Incision stacks (-1 = unknown)", "incision", 10, |t, v| {
+            t.incision_stacks = v
+        }),
+        (
+            "Festering Wounds stacks (-1 = unknown)",
+            "festering-wounds",
+            20,
+            |t, v| t.festering_wounds = v,
+        ),
+    ];
+    for (label, id, max, set) in stacks {
+        let row = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+        row.append(&crate::label(label));
+        let spin = gtk::SpinButton::with_range(-1., f64::from(max), 1.);
+        spin.set_value(-1.);
+        spin.set_widget_name(&format!("condition-{id}"));
+        let values = target_values.clone();
+        spin.connect_value_changed(move |spin| {
+            set(
+                &mut values.borrow_mut(),
+                u32::try_from(spin.value_as_int()).ok(),
+            )
+        });
+        row.append(&spin);
+        details.append(&row);
+        target_controls.push(spin);
+    }
+    let aggravated = gtk::DropDown::from_strings(&[
+        "New Bleeding: no aggravated assumption",
+        "Preview this Bleeding as aggravated",
+    ]);
+    aggravated.set_widget_name("condition-preview-aggravated-bleed");
+    let values = target_values.clone();
+    aggravated.connect_selected_notify(move |s| {
+        values.borrow_mut().preview_aggravated_bleed = (s.selected() == 1).then_some(true)
+    });
+    details.append(&aggravated);
     type BloodSetter = fn(&mut calc::conditions::corrupted_blood::State, Option<f64>);
     let blood_inputs: [(&str, &str, BloodSetter); 4] = [
         ("Target maximum Life", "max-life", |s, v| s.max_life = v),
@@ -852,7 +907,7 @@ pub fn panel(result: Result<Report, Box<dyn std::error::Error>>) -> gtk::Box {
                                 callback(t.value());
                             }
                         });
-                        for selector in [&rarity_selector, &consumption_selector] {
+                        for selector in [&rarity_selector, &consumption_selector, &aggravated] {
                             let callback = update.clone();
                             let weak = threshold.downgrade();
                             selector.connect_selected_notify(move |_| {
