@@ -168,8 +168,9 @@ the agent from the intended build, and `remove_overlay` removes only the native
 marked block. These operations share the native exact-base editor; selection
 is explicit, not a live build binding, and the owner reviews the exact names.
 The supported condition fields and typed font, text/background/border color,
-beam and minimap icons use the native filter editor; unknown conditions and
-unsupported sound semantics are not invented. Exact BaseType checks use the
+beam, minimap icons, numbered `PlayAlertSound` (1–16, volume 0–300), and
+`DisableDropSound True` use the native filter editor. Custom/positional sounds and
+unknown conditions are preserved, not interpreted; conflicting edits are refused. Exact BaseType checks use the
 same pinned catalog as GTK. Local lint is conservative, not game validation;
 syntax errors refuse submissions.
 
@@ -182,6 +183,20 @@ server memory; a new upload replaces it. Revocation or changed revision
 invalidates it. No chunks touch the copy or filesystem. `simulate_filter`
 checks one exact catalog base and explicit item properties using the shared
 native conservative order matcher; missing facts can yield indeterminate.
+
+With saved calculations enabled, `preview_generated_filter` generates a complete
+read-only draft using the native GTK wizard's typed generator and verified catalog.
+Supply `profile` with `name`, optional `strictness` and `progression` (choose the
+exact tool-schema labels), category policy/level/protection overrides, the four
+style tiers (`protected`, `unique`, `highlight`, `build_target`) and audio
+settings (alert sound 1–16, volume 0–300). Optional `planned_build` requires
+`build_id`, `weapon_set` (`I`, `II` or `Both`), and the exact `expected` pin from
+`get_build_state` metadata; stale pins refuse generation. The result contains
+paste-ready `text`, coverage, and explicit source/set scope. An unidentified
+unique-base candidate is not an exact unique or affix match. Unmapped classes
+remain visible. Generation does not grant, stage, write or install a filter,
+and the game reload is not claimed. Review and submit the returned text using
+the existing grant/pin/proposal workflow above.
 
 The owner sees complete replacement text in **Builds → Proposals**.
 Approval checks the grant, revision and original bytes. Filter proposals

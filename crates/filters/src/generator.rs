@@ -9,7 +9,7 @@
 //!   `crate::directive_kind`; real-filter forms were checked against the
 //!   project-approved exports (`My build/Demon Magus - Semi-Strict.filter`,
 //!   `My build/Demon Magus - Campaign and Early Maps.filter`): `Class == "A" "B"`,
-//!   `PlayAlertSound <1-6> <vol>`, `DisableDropSound True`,
+//!   `PlayAlertSound <1-16> <vol>`, `DisableDropSound True`,
 //!   `MinimapIcon <0|1|2> <Color> <Shape>`, `PlayEffect <Color>`.
 //!   `HasExplicitMod` appears in real exports but is NOT modeled by the engine,
 //!   so the generator never emits it (see `CoverageReport::notes`).
@@ -438,7 +438,7 @@ impl Default for VisualTheme {
 }
 
 /// The audio theme. Alert ids are the confirmed PoE2 `PlayAlertSound` ids
-/// (1–6 as used by the approved exports); volume is the confirmed 0–300
+/// (1–16 per GGG; 1–6 in approved exports); volume is the confirmed 0–300
 /// second argument. Junk silencing uses the confirmed `DisableDropSound True`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AudioTheme {
@@ -567,7 +567,7 @@ impl fmt::Display for GeneratorError {
             }
             Self::AlertOutOfRange(id) => write!(
                 f,
-                "Alert sound id {id} is outside the confirmed PoE2 range 1–6."
+                "Alert sound id {id} is outside the confirmed PoE2 range 1–16."
             ),
             Self::VolumeOutOfRange(v) => {
                 write!(f, "Alert volume {v} is outside the confirmed range 0–300.")
@@ -650,17 +650,22 @@ fn validate_base_name(name: &str) -> Result<(), GeneratorError> {
 }
 
 fn validate_audio(audio: &AudioTheme) -> Result<(), GeneratorError> {
+    use crate::controls::AlertSound;
     for id in [
         audio.protected_alert,
         audio.highlight_alert,
         audio.unique_alert,
         audio.build_target_alert,
     ] {
-        if !(1..=6).contains(&id) {
+        if !(AlertSound::MIN_ID..=AlertSound::MAX_ID).contains(&id) {
             return Err(GeneratorError::AlertOutOfRange(id));
         }
+        // Share validation with the typed advanced rule editor and MCP edits.
+        if AlertSound::new(id, audio.volume).is_err() {
+            return Err(GeneratorError::VolumeOutOfRange(audio.volume));
+        }
     }
-    if audio.volume > 300 {
+    if audio.volume > AlertSound::MAX_VOLUME {
         return Err(GeneratorError::VolumeOutOfRange(audio.volume));
     }
     Ok(())
@@ -1500,10 +1505,10 @@ mod tests {
             emit(&config, &view),
             Err(GeneratorError::AlertOutOfRange(0))
         );
-        config.audio.unique_alert = 7;
+        config.audio.unique_alert = 17;
         assert_eq!(
             emit(&config, &view),
-            Err(GeneratorError::AlertOutOfRange(7))
+            Err(GeneratorError::AlertOutOfRange(17))
         );
         config.audio.unique_alert = 3;
         config.audio.volume = 301;

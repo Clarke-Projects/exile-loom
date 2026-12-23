@@ -393,6 +393,97 @@ pub fn panel(
         }
     }
     visual.append(&grid);
+    visual.append(&heading("Loot sounds"));
+    let audio_status = note("Select a rule to inspect its sound directives.");
+    audio_status.set_widget_name("filter-sound-current");
+    visual.append(&audio_status);
+    let alert_mode = choices(&modes, "Alert sound edit action");
+    alert_mode.set_widget_name("filter-alert-mode");
+    let alert_id = spin(
+        f64::from(AlertSound::MIN_ID),
+        f64::from(AlertSound::MAX_ID),
+        1.,
+    );
+    alert_id.set_widget_name("filter-alert-id");
+    let alert_volume = spin(0., f64::from(AlertSound::MAX_VOLUME), 300.);
+    alert_volume.set_widget_name("filter-alert-volume");
+    let drop_mode = choices(&modes, "Ordinary drop sound suppression action");
+    drop_mode.set_widget_name("filter-drop-sound-mode");
+    let audio_grid = gtk::Grid::builder()
+        .column_spacing(7)
+        .row_spacing(8)
+        .build();
+    audio_grid.attach(&label("Numbered alert (1–16)"), 0, 0, 1, 1);
+    audio_grid.attach(&alert_mode, 1, 0, 1, 1);
+    audio_grid.attach(&alert_id, 2, 0, 1, 1);
+    audio_grid.attach(&alert_volume, 3, 0, 1, 1);
+    audio_grid.attach(&label("Suppress drop sound"), 0, 1, 1, 1);
+    audio_grid.attach(&drop_mode, 1, 1, 1, 1);
+    visual.append(&audio_grid);
+    visual.append(&note("Replace uses a verified numbered alert and volume 0–300, or DisableDropSound True. Removing a directive leaves earlier matching rule behavior untouched. Custom and positional sounds stay in source; no local audio playback is claimed."));
+    let reflect_audio: Rc<dyn Fn()> = {
+        let (source, rules, list) = (source.clone(), rules.clone(), list.downgrade());
+        let (mode, id, volume, drop, status) = (
+            alert_mode.clone(),
+            alert_id.clone(),
+            alert_volume.clone(),
+            drop_mode.clone(),
+            audio_status.clone(),
+        );
+        Rc::new(move || {
+            mode.set_selected(0);
+            drop.set_selected(0);
+            id.set_value(1.);
+            volume.set_value(300.);
+            let Some(list) = list.upgrade() else { return };
+            let Some(line) = selected_index(&list).and_then(|i| rules.borrow().get(i).copied())
+            else {
+                status.set_text("Select a rule to inspect its sound directives.");
+                return;
+            };
+            let doc = Document::parse(&source());
+            let Some(rule) = doc.blocks().iter().find(|r| r.line == line) else {
+                return;
+            };
+            let mut notes = Vec::new();
+            for d in &rule.directives {
+                match d.name.as_str() {
+                    "PlayAlertSound" => {
+                        let args = d.args.iter().map(|t| t.text.as_str()).collect::<Vec<_>>();
+                        if d.args.iter().all(|t| !t.quoted)
+                            && let Ok(alert) = filters::controls::AlertSound::parse(&args)
+                        {
+                            id.set_value(f64::from(alert.id));
+                            volume.set_value(f64::from(alert.volume));
+                            notes.push(format!("Alert {} · volume {}", alert.id, alert.volume));
+                        } else {
+                            notes.push("Unmodeled numbered alert (preserved)".into());
+                        }
+                    }
+                    "DisableDropSound" => notes.push(format!(
+                        "DisableDropSound {}",
+                        d.args
+                            .iter()
+                            .map(|t| t.text.as_str())
+                            .collect::<Vec<_>>()
+                            .join(" ")
+                    )),
+                    "EnableDropSound"
+                    | "PlayAlertSoundPositional"
+                    | "CustomAlertSound"
+                    | "CustomAlertSoundOptional" => {
+                        notes.push(format!("{} (preserved; manual source only)", d.name))
+                    }
+                    _ => {}
+                }
+            }
+            status.set_text(&if notes.is_empty() {
+                "No explicit sound directives in selected rule".into()
+            } else {
+                notes.join(" · ")
+            });
+        })
+    };
     let (a, t, tx) = swatch("Change text colour");
     visual.append(&a);
     let (a, b, bg) = swatch("Change background colour");
@@ -442,6 +533,14 @@ pub fn panel(
                 border: rgba(&o, &br),
                 text: rgba(&t, &tx),
                 background: rgba(&b, &bg),
+                alert: explicit(
+                    &alert_mode,
+                    filters::controls::AlertSound {
+                        id: alert_id.value_as_int() as u8,
+                        volume: alert_volume.value_as_int() as u16,
+                    },
+                ),
+                silence_drop: explicit(&drop_mode, ()),
             };
             match edit_style(&doc, line, styles) {
                 Ok(result) if result != doc.as_text() => {
@@ -1366,8 +1465,12 @@ pub fn panel(
                 }
             }
         });
-        *reflect_hook.borrow_mut() = Some(reflect.clone());
-        reflect();
+        let combined: Rc<dyn Fn()> = Rc::new(move || {
+            reflect();
+            reflect_audio();
+        });
+        *reflect_hook.borrow_mut() = Some(combined.clone());
+        combined();
     }
 
     // Add a new exact-base rule or preview the current rules for an item.
@@ -1506,7 +1609,7 @@ pub fn panel(
             let level=min.is_active().then(||ilvl.value_as_int() as u16);
             let style=Style{beam:Edit::Apply((Color::Cyan,false)),
               icon:Edit::Apply((IconSize::Medium,Color::Cyan,Shape::Triangle)),font:Edit::Apply(45),
-              border:Edit::Apply([89,221,247,255]),text:Edit::Apply([175,244,255,255]),background:Edit::Apply([9,37,53,239])};
+              border:Edit::Apply([89,221,247,255]),text:Edit::Apply([175,244,255,255]),background:Edit::Apply([9,37,53,239]),..Default::default()};
             match insert_base_rule(&source(),base.text().trim(),|n|names.contains(n),level,Action::Show,style){
                 Ok(t)=>{change(t);refresh();status.set_text("Added at top for normal, magic and rare items that are not corrupted or mirrored.");},
                 Err(e)=>status.set_text(&e.to_string()),

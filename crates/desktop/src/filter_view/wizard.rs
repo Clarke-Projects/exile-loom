@@ -2,7 +2,7 @@
 use super::{Active, MAX_BYTES};
 use crate::{heading, label, scrolled, vertical};
 use filters::{
-    controls::{Color, Shape},
+    controls::{AlertSound, Color, Shape},
     generator::{
         self, AudioTheme, Category, GeneratorConfig, Policy, ProgressionStage, Rgb, Strictness,
         TierStyle, VisualTheme,
@@ -147,6 +147,7 @@ struct Controls {
     strictness: gtk::DropDown,
     progression: gtk::DropDown,
     include_build: gtk::CheckButton,
+    build_scope: gtk::DropDown,
     protected: StyleControls,
     unique: StyleControls,
     highlight: StyleControls,
@@ -184,6 +185,11 @@ impl Controls {
             gtk::CheckButton::with_label("Highlight planned equipment base candidates");
         include_build.set_widget_name("wizard-build-targets");
         page.append(&include_build);
+        let build_scope = choose(&["I", "II", "Both"], "Both");
+        build_scope.set_widget_name("wizard-build-scope");
+        let scope_grid = grid();
+        grid_field(&scope_grid, 0, "Planned weapon set", &build_scope);
+        page.append(&scope_grid);
         page.append(&label("Unidentified items cannot be assumed to have exact planned affixes or unique identities. Candidate rules use verified base names and rarity; all unmatched items remain visible."));
         let category_grid = grid();
         for (i, text) in [
@@ -238,22 +244,42 @@ impl Controls {
             &defaults.theme.build_target,
         );
         let sounds = grid();
-        let protected_alert = spin(1., 6., f64::from(defaults.audio.protected_alert));
-        let unique_alert = spin(1., 6., f64::from(defaults.audio.unique_alert));
-        let highlight_alert = spin(1., 6., f64::from(defaults.audio.highlight_alert));
-        let target_alert = spin(1., 6., f64::from(defaults.audio.build_target_alert));
+        let protected_alert = spin(
+            f64::from(AlertSound::MIN_ID),
+            f64::from(AlertSound::MAX_ID),
+            f64::from(defaults.audio.protected_alert),
+        );
+        let unique_alert = spin(
+            f64::from(AlertSound::MIN_ID),
+            f64::from(AlertSound::MAX_ID),
+            f64::from(defaults.audio.unique_alert),
+        );
+        let highlight_alert = spin(
+            f64::from(AlertSound::MIN_ID),
+            f64::from(AlertSound::MAX_ID),
+            f64::from(defaults.audio.highlight_alert),
+        );
+        let target_alert = spin(
+            f64::from(AlertSound::MIN_ID),
+            f64::from(AlertSound::MAX_ID),
+            f64::from(defaults.audio.build_target_alert),
+        );
         target_alert.set_widget_name("wizard-target-alert");
-        let volume = spin(0., 300., f64::from(defaults.audio.volume));
+        let volume = spin(
+            0.,
+            f64::from(AlertSound::MAX_VOLUME),
+            f64::from(defaults.audio.volume),
+        );
         volume.set_widget_name("wizard-alert-volume");
-        grid_field(&sounds, 0, "Protected alert sound (1–6)", &protected_alert);
-        grid_field(&sounds, 1, "Unique alert sound (1–6)", &unique_alert);
+        grid_field(&sounds, 0, "Protected alert sound (1–16)", &protected_alert);
+        grid_field(&sounds, 1, "Unique alert sound (1–16)", &unique_alert);
         grid_field(
             &sounds,
             2,
-            "Highlighted alert sound (1–6)",
+            "Highlighted alert sound (1–16)",
             &highlight_alert,
         );
-        grid_field(&sounds, 3, "Planned equipment sound (1–6)", &target_alert);
+        grid_field(&sounds, 3, "Planned equipment sound (1–16)", &target_alert);
         grid_field(&sounds, 4, "Alert volume (0–300)", &volume);
         let silence = gtk::CheckButton::with_label("Silence hidden junk drops");
         silence.set_active(defaults.audio.silence_junk);
@@ -266,6 +292,7 @@ impl Controls {
             strictness,
             progression,
             include_build,
+            build_scope,
             protected,
             unique,
             highlight,
@@ -278,6 +305,12 @@ impl Controls {
             silence,
             categories,
         }
+    }
+    fn scope(&self) -> Result<app_core::filter_generator::PlannedScope, String> {
+        app_core::filter_generator::PlannedScope::ALL
+            .get(self.build_scope.selected() as usize)
+            .copied()
+            .ok_or_else(|| "Choose a planned weapon set".into())
     }
     fn value(&self) -> Result<GeneratorConfig, String> {
         let mut config = GeneratorConfig::new(self.name.text().as_str());
@@ -330,84 +363,16 @@ impl Controls {
 struct Reviewed {
     config: GeneratorConfig,
     build: Option<Value>,
+    scope: Option<app_core::filter_generator::PlannedScope>,
     source_before: String,
     text: String,
 }
 fn generate(
     release: &Path,
-    mut config: GeneratorConfig,
+    config: GeneratorConfig,
     build: Option<&Value>,
 ) -> Result<(String, String), String> {
-    let view =
-        app_core::filter_generator::build_catalog_view(release).map_err(|e| e.to_string())?;
-    let mut notes = Vec::new();
-    if let Some(model) = build {
-        let targets = app_core::filter_generator::planned_build_targets(release, model, &view)
-            .map_err(|e| e.to_string())?;
-        targets.apply_to(&mut config);
-        for t in targets.found {
-            notes.push(format!(
-                "{} · {} → {}{}",
-                t.slot,
-                t.item,
-                t.base,
-                if t.unique {
-                    " (unique-base candidate)"
-                } else {
-                    ""
-                }
-            ));
-        }
-        notes.extend(
-            targets
-                .held
-                .into_iter()
-                .map(|message| format!("Held: {message}")),
-        );
-    }
-    let text = generator::emit(&config, &view).map_err(|e| e.to_string())?;
-    if text.len() > MAX_BYTES {
-        return Err("Generated draft exceeds editor size limit.".into());
-    }
-    let report = generator::coverage(&config, &view);
-    let doc = filters::Document::parse(&text);
-    let diagnostics = doc.lint(|name| view.base_types.contains(name));
-    if diagnostics
-        .iter()
-        .any(|d| d.severity == filters::Severity::Error)
-    {
-        return Err("Generated filter has a local lint error.".into());
-    }
-    let mut summary = vec![format!(
-        "{} rules · {} local warnings · game reload still required.",
-        doc.blocks().len(),
-        diagnostics.len()
-    )];
-    summary.extend(
-        report
-            .categories
-            .iter()
-            .map(|x| format!("{}: {}", x.category.label(), x.emission)),
-    );
-    if !notes.is_empty() {
-        summary.push("Planned equipment targets:".into());
-        summary.extend(notes);
-    }
-    if !report.unmapped_catalog_classes.is_empty() {
-        summary.push(format!(
-            "Unmapped classes kept visible: {}",
-            report.unmapped_catalog_classes.join(", ")
-        ));
-    }
-    if !report.unmapped_domains.is_empty() {
-        summary.push(format!(
-            "Unmapped domains: {}",
-            report.unmapped_domains.join(", ")
-        ));
-    }
-    summary.extend(report.notes);
-    summary.push(app_core::filter_generator::GEM_VOCABULARY_NOTE.into());
-    Ok((text, summary.join("\n")))
+    app_core::filter_generator::generate_preview(release, config, build, MAX_BYTES)
 }
 
 pub(super) fn mount(
@@ -472,10 +437,15 @@ pub(super) fn mount(
             reviewed.take();confirm.set_sensitive(false);coverage.buffer().set_text("");preview.buffer().set_text("");
             let config=match controls.value(){Ok(config)=>config,Err(e)=>{status.set_text(&e);return;}};
             let model=controls.include_build.is_active().then(||active.borrow().clone());
+            let scope=if model.is_some(){match controls.scope(){Ok(s)=>Some(s),Err(e)=>{status.set_text(&e);return;}}}else{None};
+            let target=match (model.as_ref(),scope){
+                (Some(model),Some(scope))=> match model["_filter_planned_sets"].as_array().ok_or_else(||"No exact planned equipment sets available".to_owned()).and_then(|sets|app_core::filter_generator::planned_scope_model(sets,scope).map_err(|e|e.to_string())){Ok(t)=>Some(t),Err(e)=>{status.set_text(&e);return;}},
+                _=>None,
+            };
             let before=source();
             button.set_sensitive(false);status.set_text("Generating and checking catalog-confirmed rules…");
             let (tx,rx)=mpsc::sync_channel(1);
-            let (release,worker_config,worker_model)=(release.clone(),config.clone(),model.clone());
+            let (release,worker_config,worker_model)=(release.clone(),config.clone(),target);
             std::thread::spawn(move ||{let _=tx.send(generate(&release,worker_config,worker_model.as_ref()));});
             let (button,confirm,status,coverage,preview)=(button.downgrade(),confirm.downgrade(),status.downgrade(),coverage.downgrade(),preview.downgrade());
             let (reviewed,config,model,before)=(reviewed.clone(),config.clone(),model.clone(),before.clone());
@@ -489,7 +459,7 @@ pub(super) fn mount(
                     match result{
                         Ok((text,summary))=>{
                             coverage.buffer().set_text(&summary);preview.buffer().set_text(&text);
-                            reviewed.replace(Some(Reviewed{config:config.clone(),build:model.clone(),source_before:before.clone(),text}));
+                            reviewed.replace(Some(Reviewed{config:config.clone(),build:model.clone(),scope,source_before:before.clone(),text}));
                             confirm.set_sensitive(true);status.set_text("Preview ready. Review coverage and exact rules before loading.");
                         }
                         Err(e)=>status.set_text(&e),
@@ -510,6 +480,7 @@ pub(super) fn mount(
             }
             if controls.value().ok().as_ref()!=Some(&r.config)
                 || controls.include_build.is_active()!=r.build.is_some()
+                || (r.scope.is_some() && controls.scope().ok()!=r.scope)
                 || r.build.as_ref().is_some_and(|model|model!=&*active.borrow()){
                 status.set_text("Configuration or planned equipment changed. Generate a fresh preview.");return;
             }

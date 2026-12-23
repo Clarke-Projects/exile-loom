@@ -704,7 +704,13 @@ mod tests {
             .default_height(800)
             .build();
         crate::build_view::install_theme(&win);
-        let model = serde_json::json!({"items":[{"id":"Metadata/Items/Weapons/OneHandWeapons/Wands/FourWand2","slot":"main","rarity":"Rare"},{"id":"unique:110","slot":"boots","rarity":"Unique"}]});
+        let mut model = serde_json::json!({"items":[{"id":"Metadata/Items/Weapons/OneHandWeapons/Wands/FourWand2","slot":"main","rarity":"Rare"},{"id":"unique:110","slot":"boots","rarity":"Unique"}]});
+        let first = builds::reference_equipment::planned(&model);
+        let mut second = first.clone();
+        second["main"]["id"] =
+            serde_json::json!("Metadata/Items/Weapons/OneHandWeapons/Sceptres/FourSceptre8");
+        model["_filter_planned_sets"] = serde_json::json!([first, second]);
+        model["_filter_build_id"] = serde_json::json!(1);
         let active = Rc::new(RefCell::new(model.clone()));
         let view = page(&win, &catalog::default_release(), active.clone());
         win.set_child(Some(&view));
@@ -775,6 +781,23 @@ mod tests {
                 .contains("Planned unique-base candidate (identity unconfirmed): Lattice Sandals")
         );
         assert!(buffer_text(generated).contains("PlayAlertSound 5 222"));
+        assert!(buffer_text(generated).contains("Planned craft/base candidate: Clasped Sceptre"));
+        let scope = named("wizard-build-scope")
+            .downcast_ref::<gtk::DropDown>()
+            .unwrap();
+        scope.set_selected(0);
+        press("wizard-apply");
+        assert!(buffer_text(source).is_empty());
+        assert!(status.text().contains("changed"));
+        await_preview();
+        assert!(buffer_text(generated).contains("Planned craft/base candidate: Bone Wand"));
+        assert!(!buffer_text(generated).contains("Planned craft/base candidate: Clasped Sceptre"));
+        scope.set_selected(1);
+        await_preview();
+        assert!(!buffer_text(generated).contains("Planned craft/base candidate: Bone Wand"));
+        assert!(buffer_text(generated).contains("Planned craft/base candidate: Clasped Sceptre"));
+        scope.set_selected(2);
+        await_preview();
         source.buffer().set_text("Show\n    Rarity Rare\n");
         press("wizard-apply");
         assert_eq!(buffer_text(source), "Show\n    Rarity Rare\n");
@@ -1104,6 +1127,104 @@ mod tests {
         assert!(!text.contains("Bone Wand"));
         assert_eq!(rows(&list).len(), 3);
         assert!(text.starts_with("\nShow\n"));
+        win.close();
+    }
+
+    #[test]
+    #[ignore = "requires a local GTK display"]
+    fn native_loot_filter_rule_sound_updates_and_refuses_custom_conflict() {
+        gtk::init().unwrap();
+        fn widgets(w: &gtk::Widget) -> Vec<gtk::Widget> {
+            let mut out = vec![w.clone()];
+            let mut child = w.first_child();
+            while let Some(c) = child {
+                out.extend(widgets(&c));
+                child = c.next_sibling();
+            }
+            out
+        }
+        let win = gtk::ApplicationWindow::builder()
+            .default_width(1200)
+            .default_height(800)
+            .build();
+        crate::build_view::install_theme(&win);
+        let view = page(
+            &win,
+            &catalog::default_release(),
+            Rc::new(RefCell::new(Value::Null)),
+        );
+        win.set_child(Some(&view));
+        win.present();
+        let all = widgets(view.upcast_ref());
+        let named = |name| {
+            all.iter()
+                .find(|w| w.widget_name() == name)
+                .unwrap_or_else(|| panic!("missing widget {name}"))
+        };
+        let press = |name| {
+            all.iter()
+                .filter_map(|w| w.downcast_ref::<gtk::Button>())
+                .find(|b| b.label().as_deref() == Some(name))
+                .unwrap()
+                .emit_clicked()
+        };
+        let source = all
+            .iter()
+            .find_map(|w| w.downcast_ref::<gtk::TextView>())
+            .unwrap();
+        let input = "Show\n    PlayAlertSound 2 100 # note\n    Continue\nHide\n    CustomAlertSound \"custom.wav\"\n";
+        source.buffer().set_text(input);
+        press("Rule tools");
+        let mode = named("filter-alert-mode")
+            .downcast_ref::<gtk::DropDown>()
+            .unwrap();
+        let id = named("filter-alert-id")
+            .downcast_ref::<gtk::SpinButton>()
+            .unwrap();
+        let vol = named("filter-alert-volume")
+            .downcast_ref::<gtk::SpinButton>()
+            .unwrap();
+        let drop = named("filter-drop-sound-mode")
+            .downcast_ref::<gtk::DropDown>()
+            .unwrap();
+        let info = named("filter-sound-current")
+            .downcast_ref::<gtk::Label>()
+            .unwrap();
+        assert_eq!(id.value_as_int(), 2);
+        assert_eq!(vol.value_as_int(), 100);
+        mode.set_selected(1);
+        id.set_value(16.);
+        vol.set_value(222.);
+        drop.set_selected(1);
+        press("Apply rule appearance");
+        let expected = input
+            .replace("2 100 # note", "16 222 # note")
+            .replace("    Continue", "    DisableDropSound True\n    Continue");
+        assert_eq!(buffer_text(source), expected);
+        assert!(info.text().contains("Alert 16 · volume 222"));
+        assert_eq!(mode.selected(), 0);
+        assert_eq!(drop.selected(), 0);
+        let list = named("filter-rule-list")
+            .downcast_ref::<gtk::ListBox>()
+            .unwrap();
+        list.select_row(list.row_at_index(1).as_ref());
+        assert!(info.text().contains("CustomAlertSound"));
+        mode.set_selected(1);
+        press("Apply rule appearance");
+        assert_eq!(buffer_text(source), expected);
+        assert!(
+            named("filter-panel-status")
+                .downcast_ref::<gtk::Label>()
+                .unwrap()
+                .text()
+                .contains("positional/custom")
+        );
+        list.select_row(list.row_at_index(0).as_ref());
+        mode.set_selected(2);
+        drop.set_selected(2);
+        press("Apply rule appearance");
+        assert!(buffer_text(source).contains("    # note\n    Continue"));
+        assert!(buffer_text(source).contains("CustomAlertSound \"custom.wav\""));
         win.close();
     }
 
