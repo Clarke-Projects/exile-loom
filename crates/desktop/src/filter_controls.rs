@@ -93,6 +93,7 @@ pub fn panel(
     let tabs = gtk::Notebook::new();
     tabs.set_widget_name("filter-rule-editor-tabs");
     let status = note("");
+    status.set_widget_name("filter-panel-status");
     let shell = vertical(6);
     // LF2: structured rule list — order is priority, top wins.
     let list = gtk::ListBox::new();
@@ -1077,6 +1078,7 @@ pub fn panel(
         .max_length(160)
         .build();
     base.update_property(&[gtk::accessible::Property::Label("Exact item base name")]);
+    base.set_widget_name("filter-preview-base");
     checks.append(&base);
     let group = gtk::Box::new(gtk::Orientation::Horizontal, 7);
     let min = gtk::CheckButton::with_label("Set minimum item level on new rule");
@@ -1094,12 +1096,16 @@ pub fn panel(
     rarity.set_selected(1);
     let lv = spin(1., 100., 60.);
     lv.update_property(&[gtk::accessible::Property::Label("Preview item level")]);
+    let area = spin(1., 100., 65.);
+    area.set_widget_name("filter-preview-arealevel");
+    area.update_property(&[gtk::accessible::Property::Label("Preview area level")]);
     let corrupt = gtk::CheckButton::with_label("Corrupted");
     let mirror = gtk::CheckButton::with_label("Mirrored");
     let identify = gtk::CheckButton::with_label("Identified");
     for w in [
         rarity.upcast_ref::<gtk::Widget>(),
         lv.upcast_ref(),
+        area.upcast_ref(),
         corrupt.upcast_ref(),
         mirror.upcast_ref(),
         identify.upcast_ref(),
@@ -1136,9 +1142,11 @@ pub fn panel(
             let name=base.text();
             if !names.contains(name.trim()){status.set_text("Enter a verified exact base name first.");return;}
             lv.update();
+            area.update();
             let rarity=[Rarity::Normal,Rarity::Magic,Rarity::Rare,Rarity::Unique].get(rarity.selected() as usize).copied();
             let d=Document::parse(&source());
             let item=Item{name:name.trim(),rarity,item_level:Some(lv.value_as_int() as u16),
+                area_level:Some(area.value_as_int() as u16),
                 corrupted:Some(corrupt.is_active()),mirrored:Some(mirror.is_active()),identified:Some(identify.is_active()),..Default::default()};
             match preview(&d,&item){
                 Decision::Matched{line,action}=>status.set_text(&format!("{} from rule at line {line}. Effective styles still need in-game verification.",action_title(action))),

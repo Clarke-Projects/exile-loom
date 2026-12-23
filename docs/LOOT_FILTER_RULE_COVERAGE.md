@@ -6,8 +6,7 @@ This is an inventory of what Exile Loom can edit, check, and preview, not a comp
 
 | Coverage in this implementation | Directives |
 | --- | --- |
-| Typed rule editor, syntax lint, and offline visibility evaluation with supplied fields | `BaseType`, `Class`, `ItemLevel`, `DropLevel`, `Sockets`, `Quality`, `Rarity`, `Corrupted`, `Mirrored`, `Identified` |
-| Typed editor and syntax lint; visibility not evaluated | `AreaLevel` |
+| Typed rule editor, syntax lint, and offline visibility evaluation with supplied fields | `BaseType`, `Class`, `ItemLevel`, `DropLevel`, `Sockets`, `AreaLevel`, `Quality`, `Rarity`, `Corrupted`, `Mirrored`, `Identified` |
 | Syntax lint, source preservation; no typed edit or visibility evaluation | `GemLevel`, `StackSize`, `WaystoneTier`, `UnidentifiedItemTier`, `Width`, `Height`, `BaseArmour`, `BaseEvasion`, `BaseEnergyShield`, `TwiceCorrupted`, `AnyEnchantment`, `AlwaysShow`, `IsVaalUnique`, `HasVaalUniqueMod` |
 
 `Show`/`Hide` are rule actions, not conditions. The editor can set either action. The evaluator handles the `Continue` marker; the typed rule editor can also set or clear it ("Continue" / "Stop here"), reflected from the selected rule, with removal byte-exact. Offline evaluation is about visibility only. A matching rule with insufficient input or unmodeled conditions may make the result indeterminate, not false. The Desktop sample form and MCP may expose different subsets of the engine's inputs. Exact `BaseType ==` names missing from the installed catalog generate warnings, not proof of game illegality. Numeric lint checks syntax; it is not an authoritative game-side range table.

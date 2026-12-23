@@ -1289,6 +1289,81 @@ mod tests {
 
     #[test]
     #[ignore = "requires a local GTK display"]
+    fn native_loot_filter_preview_evaluates_area_level_visibility() {
+        gtk::init().unwrap();
+        fn named(all: &[gtk::Widget], name: &str) -> gtk::Widget {
+            all.iter()
+                .find(|w| w.widget_name() == name)
+                .unwrap_or_else(|| panic!("missing widget {name}"))
+                .clone()
+        }
+        fn widgets(w: &gtk::Widget) -> Vec<gtk::Widget> {
+            let mut out = vec![w.clone()];
+            let mut child = w.first_child();
+            while let Some(c) = child {
+                out.extend(widgets(&c));
+                child = c.next_sibling();
+            }
+            out
+        }
+        fn button(all: &[gtk::Widget], label: &str) -> gtk::Button {
+            all.iter()
+                .filter_map(|w| w.downcast_ref::<gtk::Button>())
+                .find(|b| b.label().as_deref() == Some(label))
+                .unwrap_or_else(|| panic!("missing button {label}"))
+                .clone()
+        }
+        let win = gtk::ApplicationWindow::builder()
+            .default_width(1076)
+            .default_height(766)
+            .build();
+        let view = page(
+            &win,
+            &catalog::default_release(),
+            Rc::new(RefCell::new(Value::Null)),
+        );
+        win.set_child(Some(&view));
+        win.present();
+        let all = widgets(view.upcast_ref());
+        let source = all
+            .iter()
+            .filter_map(|w| w.downcast_ref::<gtk::TextView>())
+            .next()
+            .unwrap()
+            .clone();
+        source
+            .buffer()
+            .set_text("Show\n    BaseType == \"Clasped Sceptre\"\n    AreaLevel >= 65\n");
+        let base = named(&all, "filter-preview-base")
+            .downcast::<gtk::Entry>()
+            .unwrap();
+        base.set_text("Clasped Sceptre");
+        let area = named(&all, "filter-preview-arealevel")
+            .downcast::<gtk::SpinButton>()
+            .unwrap();
+        let status = named(&all, "filter-panel-status")
+            .downcast::<gtk::Label>()
+            .unwrap();
+        // The supplied area level decides the verdict; nothing is guessed.
+        area.set_value(70.);
+        button(&all, "Preview this item").emit_clicked();
+        assert!(
+            status.text().contains("Show from rule at line 1"),
+            "unexpected status: {:?}",
+            status.text()
+        );
+        area.set_value(60.);
+        button(&all, "Preview this item").emit_clicked();
+        assert!(
+            status.text().contains("No modeled rule matched"),
+            "unexpected status: {:?}",
+            status.text()
+        );
+        win.close();
+    }
+
+    #[test]
+    #[ignore = "requires a local GTK display"]
     fn native_review_build_overlay_applies_only_after_review_and_can_remove_it() {
         gtk::init().unwrap();
         fn widgets(w: &gtk::Widget) -> Vec<gtk::Widget> {

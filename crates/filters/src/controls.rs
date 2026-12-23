@@ -303,6 +303,7 @@ pub struct Item<'a> {
     pub class: Option<&'a str>,
     pub item_level: Option<u16>,
     pub drop_level: Option<u16>,
+    pub area_level: Option<u16>,
     pub quality: Option<u16>,
     pub sockets: Option<u16>,
     pub identified: Option<bool>,
@@ -365,6 +366,7 @@ fn test(item: &Item<'_>, d: &Directive) -> Option<bool> {
         }
         "ItemLevel" => number(item.item_level?),
         "DropLevel" => number(item.drop_level?),
+        "AreaLevel" => number(item.area_level?),
         "Quality" => number(item.quality?),
         "Sockets" => number(item.sockets?),
         "Identified" => boolean(item.identified?),
@@ -891,6 +893,35 @@ mod tests {
         let duplicated = duplicate_rule(start, 1).unwrap();
         assert_eq!(duplicated, format!("{start}\r\nHide\r\n    Rarity Normal"));
         assert_eq!(Document::parse(&duplicated).blocks().len(), 3);
+    }
+
+    #[test]
+    fn area_level_visibility_is_supplied_and_fails_closed() {
+        let d = Document::parse("Show\n    AreaLevel >= 65\n");
+        let hit = Item {
+            name: "Clasped Sceptre",
+            area_level: Some(70),
+            ..Default::default()
+        };
+        assert_eq!(
+            preview(&d, &hit),
+            Decision::Matched {
+                line: 1,
+                action: Action::Show
+            }
+        );
+        let miss = Item {
+            name: "Clasped Sceptre",
+            area_level: Some(60),
+            ..Default::default()
+        };
+        assert_eq!(preview(&d, &miss), Decision::NoMatch);
+        // Without a supplied area level the verdict stays indeterminate.
+        let unknown = Item {
+            name: "Clasped Sceptre",
+            ..Default::default()
+        };
+        assert_eq!(preview(&d, &unknown), Decision::Indeterminate);
     }
 
     #[test]
