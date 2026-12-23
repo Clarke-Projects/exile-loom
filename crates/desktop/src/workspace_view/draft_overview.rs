@@ -369,6 +369,16 @@ pub(super) fn known_sheet(build: &Build, ctrl: &Controller) -> gtk::Box {
             recoup.as_ref().ok(),
         ),
     ));
+    let conditions = ctrl.ordinary().and_then(|route| {
+        app_core::condition_report::workspace(
+            &workspace,
+            ctrl.release(),
+            &build.class,
+            &build.ascendancy,
+            Some(&route.to_json()),
+        )
+    });
+    b.append(&crate::condition_view::panel(conditions));
     b
 }
 
@@ -1307,6 +1317,7 @@ mod stats_layout_tests {
             "Available Spirit",
             "Reservation and recovery sources",
             "Passive effects not included",
+            "Ailments and conditions",
         ];
         assert_eq!(structure(&reference), expected);
         assert_eq!(structure(&custom), expected);

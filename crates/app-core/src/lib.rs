@@ -13,3 +13,5 @@ pub mod spirit_budget;
 pub mod stat_explanation;
 
 pub mod workspace_equipment;
+
+pub mod condition_report;

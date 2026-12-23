@@ -1,0 +1,533 @@
+//! Shared native condition report, using the same scoped gear, allocation,
+//! catalog links and modeled damage inputs as the skill calculator.
+use calc::{
+    conditions::{self, ActorEffects, Effects},
+    damage::{Actor, Basis, SkillReport},
+};
+use serde_json::{Value, json};
+use std::path::Path;
+
+pub const SCOPE: &str = "Verified outgoing modifier subtotals and pre-mitigation hit damage types. No target threshold, proc uptime, ailment DPS, application order or simultaneous skills assumed. Unresolved rules are not zero.";
+
+#[derive(Clone, Debug)]
+pub struct Group {
+    pub id: String,
+    pub name: String,
+    pub actor: &'static str,
+    pub effects: Effects,
+    pub hits: Vec<Hit>,
+    pub notes: Vec<String>,
+    pub actions: Vec<Action>,
+}
+#[derive(Clone, Debug)]
+pub struct Action {
+    pub id: String,
+    pub name: String,
+    pub component: String,
+    pub effects: Effects,
+    pub merged: bool,
+}
+impl Action {
+    pub fn json(&self) -> Value {
+        json!({"action_id":self.id,"name":self.name,"component":self.component,"effects":self.effects.json(),"includes_group_modifiers":self.merged})
+    }
+}
+#[derive(Clone, Debug)]
+pub struct Hit {
+    pub action: String,
+    pub types: Vec<(String, [f64; 2])>,
+    pub rate: Option<f64>,
+    pub count: Option<u64>,
+    /// Non-critical cold hit weighted by the verified external freeze
+    /// modifiers. Not a percentage of the enemy's threshold.
+    pub freeze_cold_input: Option<[f64; 2]>,
+    pub roster_freeze_cold_input_per_second: Option<[f64; 2]>,
+}
+impl Group {
+    pub fn json(&self) -> Value {
+        json!({"skill_id":self.id,"name":self.name,"actor":self.actor,"effects":self.effects.json(),
+            "hits":self.hits.iter().map(|h|json!({"action":h.action,"damage_types":h.types.iter().map(|(kind,bounds)|json!({"type":kind,"hit_range":bounds})).collect::<Vec<_>>(),"action_rate":h.rate,"minion_count":h.count,"freeze_cold_input":h.freeze_cold_input,"roster_freeze_cold_input_per_second":h.roster_freeze_cold_input_per_second})).collect::<Vec<_>>(),"notes":self.notes,"action_conditions":self.actions.iter().map(Action::json).collect::<Vec<_>>()})
+    }
+}
+#[derive(Default, Debug)]
+pub struct Report {
+    pub global: ActorEffects,
+    pub groups: Vec<Group>,
+    pub notes: Vec<String>,
+}
+impl Report {
+    pub fn json(&self) -> Value {
+        json!({"scope":SCOPE,"player":self.global.player.json(),"minions":self.global.minion.json(),"groups":self.groups.iter().map(Group::json).collect::<Vec<_>>(),"notes":self.notes})
+    }
+}
+struct GroupInput {
+    id: String,
+    name: String,
+    detail: Value,
+    rank: u64,
+    links: Option<Vec<String>>,
+}
+fn group(
+    c: &builds::drafts::Catalog<'_>,
+    id: &str,
+    rank: u64,
+    links: Option<Vec<String>>,
+) -> Option<GroupInput> {
+    Some(GroupInput {
+        id: id.into(),
+        name: c.gem_label(id, false)?,
+        detail: c.skill_detail(id)?,
+        rank,
+        links,
+    })
+}
+fn effects(c: &builds::drafts::Catalog<'_>, g: &GroupInput) -> Effects {
+    let mut effects = Effects::default();
+    let Some(links) = &g.links else {
+        effects
+            .unresolved
+            .push("Support group could not be verified.".into());
+        return effects;
+    };
+    for id in links {
+        let Some(detail) = c.support_detail(id) else {
+            continue;
+        }; // linked skill, not support
+        if detail["state"] != "released" {
+            effects
+                .unresolved
+                .push(format!("{id}: released support metadata unavailable."));
+            continue;
+        }
+        let name = c.gem_label(id, true).unwrap_or_else(|| id.clone());
+        for effect in detail["effects"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|e| e["supportRules"].is_object())
+        {
+            for line in effect["always"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_str)
+            {
+                conditions::support(
+                    &mut effects,
+                    &name,
+                    &crate::game_text::clean_game_text(line),
+                );
+            }
+        }
+    }
+    effects
+}
+fn skill_actions(detail: &Value, rank: u64, group: &Effects, player: bool) -> Vec<Action> {
+    let Ok(data) = calc::catalog_skill::evaluate(detail, rank) else {
+        return vec![];
+    };
+    let mut result = Vec::new();
+    for action in data.actions {
+        if !action.has_exact_level {
+            continue;
+        }
+        let mut common = Effects::default();
+        for line in &action.always {
+            conditions::intrinsic(
+                &mut common,
+                &action.name,
+                &crate::game_text::clean_game_text(line),
+            );
+        }
+        let direct = player
+            && (action.is_direct_player_spell()
+                || action.activity == calc::catalog_skill::Activity::Attack
+                    && !action.has_type("Minion"));
+        let components = if action.components.is_empty() {
+            vec![("Always", &[][..])]
+        } else {
+            action
+                .components
+                .iter()
+                .map(|c| (c.label.as_str(), c.lines.as_slice()))
+                .collect()
+        };
+        for (component, lines) in components {
+            let mut intrinsic = common.clone();
+            for line in lines {
+                conditions::intrinsic(
+                    &mut intrinsic,
+                    &action.name,
+                    &crate::game_text::clean_game_text(line),
+                );
+            }
+            if intrinsic.is_empty() {
+                continue;
+            }
+            if direct {
+                intrinsic.merge(group);
+            }
+            intrinsic.finish();
+            result.push(Action {
+                id: action.id.clone(),
+                name: action.name.clone(),
+                component: component.into(),
+                effects: intrinsic,
+                merged: direct,
+            });
+        }
+    }
+    result
+}
+fn assemble(
+    report: &mut Report,
+    c: &builds::drafts::Catalog<'_>,
+    groups: Vec<GroupInput>,
+    damage: &[SkillReport],
+) {
+    for g in groups {
+        let minion = g.detail["tags"]
+            .as_array()
+            .is_some_and(|tags| tags.iter().any(|v| v == "minion"));
+        let linked = effects(c, &g);
+        let matching = damage
+            .iter()
+            .filter(|r| r.group_id == g.id)
+            .collect::<Vec<_>>();
+        let mut group_rows = Vec::new();
+        if matching.is_empty() {
+            let actor = if minion { "minion" } else { "player / skill" };
+            let mut effects = if minion {
+                report.global.minion.clone()
+            } else if calc::catalog_skill::evaluate(&g.detail, g.rank)
+                .is_ok_and(|d| d.actions.iter().any(|a| a.has_type("Hit")))
+            {
+                report.global.player.clone()
+            } else {
+                Effects::default()
+            };
+            effects.merge(&linked);
+            let actions = skill_actions(&g.detail, g.rank, &effects, !minion);
+            effects.finish();
+            group_rows.push(Group {
+                id: g.id.clone(),
+                name: g.name.clone(),
+                actor,
+                effects,
+                hits: vec![],
+                actions,
+                notes: vec![
+                    "No independently verified per-action hit damage for this group.".into(),
+                ],
+            });
+        } else {
+            for r in matching {
+                let (actor, mut effects) = match r.actor {
+                    Actor::Player => ("player", report.global.player.clone()),
+                    Actor::Minion => ("minion", report.global.minion.clone()),
+                    Actor::DemonMagus => ("demon magus", report.global.minion.clone()),
+                    Actor::ProxyAction => ("proxy", Effects::default()),
+                    Actor::TriggeredAction => ("triggered", Effects::default()),
+                    Actor::CatalogEffect => ("catalog effect", Effects::default()),
+                };
+                let mut notes = Vec::new();
+                // Only attach a validated group's support modifiers to its
+                // ordinary player or minion action. Nested, proxy and trigger
+                // ownership needs exact action-link proof, not parent guessing.
+                if matches!(r.actor, Actor::Player | Actor::Minion) {
+                    effects.merge(&linked);
+                } else if !linked.is_empty() {
+                    notes.push("Action-specific support inheritance not verified; parent support totals not copied.".into());
+                }
+                let actions = if r.actor == Actor::DemonMagus {
+                    vec![]
+                } else {
+                    skill_actions(
+                        &g.detail,
+                        r.effective_level,
+                        &effects,
+                        r.actor == Actor::Player,
+                    )
+                };
+                effects.finish();
+                let hits = r
+                    .parts
+                    .iter()
+                    .filter(|p| {
+                        p.kind != Basis::BaseReference
+                            && !p.typed_damage.is_empty()
+                            && p.timed_dot.is_none()
+                    })
+                    .map(|p| {
+                        use calc::conditions::{Condition, Metric};
+                        // A group-level comparison only: when an intrinsic
+                        // stat-set has its own condition modifiers, do not
+                        // pretend an action label identifies that exact set.
+                        let cold = p
+                            .typed_damage
+                            .iter()
+                            .find(|t| t.kind == calc::skill_modifiers::DamageType::Cold)
+                            .map(|t| t.bounds);
+                        let freeze_cold_input = (actions.is_empty()
+                            && matches!(r.actor, Actor::Player | Actor::Minion)
+                            && !effects.disabled.contains(&Condition::Freeze))
+                        .then(|| {
+                            cold.map(|range| {
+                                range.map(|x| {
+                                    x * effects
+                                        .modifier(Condition::Freeze, Metric::Buildup)
+                                        .map_or(1., |m| m.multiplier())
+                                })
+                            })
+                        })
+                        .flatten();
+                        let roster_freeze_cold_input_per_second = if r.actor == Actor::Minion
+                            && p.dps_kind == Some(calc::damage::DpsKind::PerMinionAction)
+                        {
+                            freeze_cold_input
+                                .zip(p.rate)
+                                .zip(r.count)
+                                .map(|((v, rate), count)| v.map(|x| x * rate * count as f64))
+                        } else {
+                            None
+                        };
+                        Hit {
+                            action: p.name.clone(),
+                            types: p
+                                .typed_damage
+                                .iter()
+                                .map(|t| (t.kind.label().into(), t.bounds))
+                                .collect(),
+                            rate: p.rate,
+                            count: r.count,
+                            freeze_cold_input,
+                            roster_freeze_cold_input_per_second,
+                        }
+                    })
+                    .collect();
+                group_rows.push(Group {
+                    id: g.id.clone(),
+                    name: r.name.clone(),
+                    actor,
+                    effects,
+                    hits,
+                    notes,
+                    actions,
+                });
+            }
+        }
+        report.groups.extend(group_rows);
+    }
+}
+pub fn snapshot(data: &Value, release: &Path) -> Result<Report, Box<dyn std::error::Error>> {
+    let fixture = builds::socket_projection::evaluate(data)?.fixture;
+    snapshot_projected(&fixture, release)
+}
+pub fn snapshot_projected(
+    fixture: &Value,
+    release: &Path,
+) -> Result<Report, Box<dyn std::error::Error>> {
+    let c = builds::drafts::Catalog::new(release);
+    let mut report = Report::default();
+    let items = crate::skills::planned_snapshot_skill_equipment(fixture)?;
+    conditions::equipment(&mut report.global, &items);
+    let mut seen = std::collections::BTreeSet::new();
+    for row in fixture["tree"]
+        .as_array()
+        .ok_or("Missing exact allocated tree")?
+    {
+        let id = row["id"].as_str().ok_or("Missing passive ID")?;
+        if !seen.insert(id) {
+            return Err("Duplicate passive ID in snapshot".into());
+        }
+        let name = format!("{} · #{}", row["name"].as_str().unwrap_or(id), id);
+        for l in row["stats"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+        {
+            conditions::passive(
+                &mut report.global,
+                &name,
+                &crate::game_text::clean_game_text(l),
+            );
+        }
+    }
+    let mut groups = Vec::new();
+    for row in fixture["gems"].as_array().ok_or("Missing skill groups")? {
+        let (Some(id), Some(level)) = (row["id"].as_str(), row["lv"].as_u64()) else {
+            continue;
+        };
+        let links = row["links"].as_array().and_then(|links| {
+            links
+                .iter()
+                .filter(|v| !v.is_null())
+                .map(|v| v["id"].as_str().map(str::to_owned))
+                .collect::<Option<Vec<_>>>()
+        });
+        let verified = links.filter(|ids| {
+            loadout::Draft::from_json(
+                &json!({"schema":1,"gear":{},"skills":[{"gem":id,"supports":ids}]}),
+                &c,
+            )
+            .ok()
+            .and_then(|d| d.validate(&c).ok())
+            .is_some_and(|d| d.is_empty())
+        });
+        if let Some(g) = group(&c, id, level, verified) {
+            groups.push(g);
+        }
+    }
+    let reports = crate::skills::evaluate_snapshot_groups(fixture, release, Default::default());
+    assemble(&mut report, &c, groups, &reports);
+    Ok(report)
+}
+pub fn workspace(
+    w: &builds::drafts::Workspace,
+    release: &Path,
+    class: &str,
+    ascendancy: &str,
+    route: Option<&Value>,
+) -> Result<Report, Box<dyn std::error::Error>> {
+    use builds::drafts::{Catalog, skill_slots::SlotState};
+    let c = Catalog::new(release);
+    let tree = catalog::tree_for(release, class, Some(ascendancy))?;
+    let graph =
+        passives::RouteGraph::with_ascendancy(&tree, class, ascendancy).map_err(|e| e.note())?;
+    let saved = route
+        .map(passives::RouteState::from_json)
+        .transpose()?
+        .unwrap_or_default();
+    graph.validate(&saved).map_err(|e| e.note())?;
+    let weapon_graph = w
+        .weapon_scope
+        .as_ref()
+        .map(|_| passives::weapon_sets::WeaponGraph::new(&tree, class))
+        .transpose()?;
+    let active = crate::saved_calculation::active_passives(w, &saved, weapon_graph.as_ref())?;
+    let gear = crate::workspace_equipment::project(w, release, &tree, &active)?;
+    let mut report = Report::default();
+    conditions::equipment(&mut report.global, gear.wearer_rows());
+    if let Some(note) = gear.ownership_note() {
+        report.notes.push(note.into());
+    }
+    for node in tree.nodes.iter().filter(|n| active.contains(&n.id)) {
+        let raw: Value = serde_json::from_str(&node.raw)?;
+        for l in raw["stats"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+        {
+            conditions::passive(
+                &mut report.global,
+                &format!("{} · #{}", node.name, node.id),
+                &crate::game_text::clean_game_text(l),
+            );
+        }
+    }
+    for effect in crate::saved_calculation::radius_passive_inputs(
+        w,
+        release,
+        weapon_graph.as_ref(),
+        &active,
+        None,
+    )? {
+        for line in effect.source.stats {
+            conditions::passive(&mut report.global, &effect.source.name, &line);
+        }
+    }
+    let diagnostics = w.loadout.validate(&c)?;
+    let slots = w.skill_slots(&c);
+    let mut groups = Vec::new();
+    for (i, g) in w.loadout.groups().iter().enumerate() {
+        if slots.rows.get(i) != Some(&SlotState::Equipped) {
+            continue;
+        }
+        let Some(level) = g
+            .level()
+            .filter(|n| c.planned_gem_minimum(g.gem()).is_none_or(|m| *n >= m))
+        else {
+            report
+                .notes
+                .push(format!("{}: no verified saved gem level.", g.gem()));
+            continue;
+        };
+        let verified = (!diagnostics.iter().any(|e| e.group == i)).then(|| g.supports().to_vec());
+        if let Some(g) = group(&c, g.gem(), u64::from(level), verified) {
+            groups.push(g);
+        }
+    }
+    let reports = crate::skills::evaluate_workspace_groups(w, release, class, ascendancy, route)?;
+    assemble(&mut report, &c, groups, &reports);
+    Ok(report)
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use calc::conditions::{Condition, Metric};
+    #[test]
+    fn native_planned_freeze_and_draft_supports_share_rules() {
+        let root = catalog::default_release();
+        let model = calc::planned();
+        let r = snapshot(&model, &root).unwrap();
+        let entangle = r
+            .groups
+            .iter()
+            .find(|r| r.actor == "player" && r.name == "Entangle")
+            .unwrap();
+        let freeze = entangle
+            .effects
+            .modifiers()
+            .find(|m| m.condition == Condition::Freeze && m.metric == Metric::Buildup)
+            .unwrap();
+        assert_eq!(freeze.multiplier(), 2.625);
+        let mut w = builds::drafts::Workspace::default();
+        let c = builds::drafts::Catalog::new(&root);
+        let id = "Metadata/Items/Gem/SkillGemEntangle";
+        w.place_skill(0, id, &c).unwrap();
+        w.set_planned_gem_level(0, Some(20), &c).unwrap();
+        // Exercise the same checked catalog support metadata across builds.
+        let mut e = Effects::default();
+        let input = group(
+            &c,
+            id,
+            20,
+            Some(vec!["Metadata/Items/Gems/SupportGemGlaciation".into()]),
+        )
+        .unwrap();
+        e.merge(&effects(&c, &input));
+        assert_eq!(e.modifiers().next().unwrap().multiplier(), 1.5);
+        let r = workspace(&w, &root, "Sorceress", "", None).unwrap();
+        assert!(r.groups.iter().any(|r| r.name == "Entangle"));
+    }
+    #[test]
+    fn exact_rank_conditions_for_unrelated_catalog_skills() {
+        let root = catalog::default_release();
+        let c = builds::drafts::Catalog::new(&root);
+        let mut w = builds::drafts::Workspace::default();
+        for (i, id) in [
+            "Metadata/Items/Gems/SkillGemIceNova",
+            "Metadata/Items/Gem/SkillGemStormcallerArrow",
+        ]
+        .iter()
+        .enumerate()
+        {
+            assert!(c.skill_detail(id).is_some());
+            w.place_skill(i, id, &c).unwrap();
+            w.set_planned_gem_level(i, Some(20), &c).unwrap();
+        }
+        let r = workspace(&w, &root, "Sorceress", "", None).unwrap();
+        let ice = r
+            .groups
+            .iter()
+            .find(|g| g.name == "Ice Nova")
+            .expect("Ice Nova exact identity");
+        assert!(ice.actions.iter().any(|a| {
+            a.effects
+                .modifier(Condition::Freeze, Metric::Buildup)
+                .is_some_and(|m| m.multiplier() >= 2.)
+        }));
+    }
+}

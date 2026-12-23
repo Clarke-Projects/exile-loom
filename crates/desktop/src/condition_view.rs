@@ -1,0 +1,270 @@
+//! One Character Stats section, shared by Overview and Equipment.
+use app_core::condition_report::{Report, SCOPE};
+use calc::conditions::Effects;
+use gtk::prelude::*;
+use gtk4 as gtk;
+
+fn sources(parent: &gtk::Box, title: &str, lines: &[String]) {
+    if lines.is_empty() {
+        return;
+    }
+    let content = crate::vertical(3);
+    for line in lines {
+        content.append(&crate::label(line));
+    }
+    let exp = gtk::Expander::new(Some(title));
+    exp.set_child(Some(&content));
+    parent.append(&exp);
+}
+fn effect_rows(parent: &gtk::Box, e: &Effects) {
+    for m in e.modifiers() {
+        use calc::conditions::Metric;
+        let value = match m.metric {
+            Metric::Chance => format!("{:+.1} pp · ×{:.2}", m.added, m.multiplier()),
+            Metric::PhysicalDamageAsArmourBreak
+            | Metric::FireDamageAsArmourBreak
+            | Metric::PoisonDamageAsArmourBreak => format!("{:.1}%", m.added),
+            Metric::FasterDamage => format!("{:+.1}%", m.increased),
+            Metric::MaxStacks => format!("{:+.0}", m.added),
+            _ => format!("×{:.3}", m.multiplier()),
+        };
+        let mut lines = vec![m.description()];
+        lines.extend(m.sources.clone());
+        parent.append(&crate::build_view::sourced_stat(
+            &format!("{} · {}", m.condition.label(), m.metric.label()),
+            &value,
+            None,
+            "",
+            &lines,
+        ));
+    }
+    for c in &e.disabled {
+        parent.append(&crate::label(&format!(
+            "{} disabled by linked modifier",
+            c.label()
+        )));
+    }
+    sources(parent, "Skill / condition rules", &e.rules);
+    sources(parent, "Conditional or not yet evaluated", &e.unresolved);
+}
+pub fn panel(result: Result<Report, Box<dyn std::error::Error>>) -> gtk::Box {
+    let b = crate::vertical(6);
+    b.set_widget_name("character-conditions");
+    // The top-level title/expander structure is identical for every build;
+    // individual sources and skill roles depend exclusively on the inputs.
+    let content = crate::vertical(6);
+    content.append(&crate::label(SCOPE));
+    match result {
+        Err(err) => content.append(&crate::label(&format!(
+            "Condition calculations unavailable: {err}"
+        ))),
+        Ok(r) => {
+            for (name, e) in [
+                ("PLAYER · GLOBAL", &r.global.player),
+                ("MINIONS · GLOBAL", &r.global.minion),
+            ] {
+                let t = crate::label(name);
+                t.add_css_class("kicker");
+                content.append(&t);
+                if e.is_empty() {
+                    content.append(&crate::label(
+                        "No verified outgoing condition modifiers recorded.",
+                    ));
+                }
+                effect_rows(&content, e);
+            }
+            for g in r.groups {
+                let body = crate::vertical(4);
+                effect_rows(&body, &g.effects);
+                for h in &g.hits {
+                    let types = h
+                        .types
+                        .iter()
+                        .map(|(kind, [a, z])| format!("{kind} {a:.1}–{z:.1}"))
+                        .collect::<Vec<_>>()
+                        .join(" · ");
+                    let rate = h
+                        .rate
+                        .map_or(String::new(), |r| format!(" · {r:.2} actions/s"));
+                    let count = h
+                        .count
+                        .map_or(String::new(), |n| format!(" · {n} planned minions"));
+                    body.append(&crate::label(&format!(
+                        "{} · {types}{rate}{count}",
+                        h.action
+                    )));
+                    if let Some([a, z]) = h.freeze_cold_input {
+                        body.append(&crate::label(&format!("Freeze · weighted cold hit {a:.1}–{z:.1} before target threshold (non-critical, group modifiers).")));
+                    }
+                    if let Some([a, z]) = h.roster_freeze_cold_input_per_second {
+                        body.append(&crate::label(&format!("Planned minion roster · weighted cold input {a:.1}–{z:.1}/s (if all basic actions hit).")));
+                    }
+                }
+                for action in &g.actions {
+                    let detail = crate::vertical(4);
+                    effect_rows(&detail, &action.effects);
+                    detail.append(&crate::label(if action.merged {
+                        "Includes verified group modifiers."
+                    } else {
+                        "Intrinsic action only; actor inheritance not assumed."
+                    }));
+                    let action_exp = gtk::Expander::new(Some(&format!(
+                        "{} · {}",
+                        action.name, action.component
+                    )));
+                    action_exp.set_child(Some(&detail));
+                    body.append(&action_exp);
+                }
+                for n in g.notes {
+                    body.append(&crate::label(&n));
+                }
+                if g.effects.is_empty() && g.hits.is_empty() {
+                    body.append(&crate::label(
+                        "No verified condition effects for this action.",
+                    ));
+                }
+                let exp = gtk::Expander::new(Some(&format!("{} · {}", g.name, g.actor)));
+                exp.set_child(Some(&body));
+                // Important skill-specific modifiers are visible immediately,
+                // without expanding every action's evidence or damage rows.
+                content.append(&exp);
+                {
+                    let mut summary = g
+                        .effects
+                        .modifiers()
+                        .map(|m| {
+                            format!(
+                                "{} {}: {}",
+                                m.condition.label(),
+                                m.metric.label(),
+                                m.description()
+                            )
+                        })
+                        .collect::<Vec<_>>();
+                    for h in &g.hits {
+                        if let Some([a, z]) = h.freeze_cold_input {
+                            summary.push(format!("{} · Freeze input {a:.0}–{z:.0}", h.action));
+                        }
+                    }
+                    for c in &g.effects.disabled {
+                        summary.push(format!("{} disabled", c.label()));
+                    }
+                    if !summary.is_empty() {
+                        let l = crate::label(&summary.join(" · "));
+                        l.set_margin_start(12);
+                        content.append(&l);
+                    }
+                }
+            }
+            for n in r.notes {
+                content.append(&crate::label(&n));
+            }
+        }
+    }
+    let exp = gtk::Expander::new(Some("Ailments and conditions"));
+    exp.set_expanded(true);
+    exp.set_child(Some(&content));
+    b.append(&exp);
+    b
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::{
+        path::PathBuf,
+        time::{Duration, Instant},
+    };
+    #[test]
+    #[ignore = "requires isolated Wayland/GTK display"]
+    fn native_condition_panel_snapshot_and_workspace_parity() {
+        gtk::init().unwrap();
+        let release = catalog::default_release();
+        let store = builds::Store::memory().unwrap();
+        let model = if let Some(path) = std::env::var_os("EXILE_CONDITIONS_QA_BACKUP") {
+            let input = std::fs::read(path).unwrap();
+            let imported = store.import_backup_at(&input, &release).unwrap();
+            store.actual_read(imported.id, &release).unwrap().model
+        } else {
+            calc::planned()
+        };
+        let r = app_core::condition_report::snapshot(&model, &release).unwrap();
+        use calc::conditions::{Condition, Metric};
+        let player = r
+            .groups
+            .iter()
+            .find(|r| r.name == "Entangle" && r.actor == "player")
+            .expect("player plant action");
+        assert_eq!(
+            player
+                .effects
+                .modifier(Condition::Freeze, Metric::Buildup)
+                .unwrap()
+                .multiplier(),
+            2.625
+        );
+        assert!(player.hits.iter().any(|h| h.freeze_cold_input.is_some()));
+        let mage = r
+            .groups
+            .iter()
+            .find(|r| r.name == "Skeletal Frost Mage" && r.actor == "minion")
+            .unwrap();
+        assert_ne!(
+            mage.effects
+                .modifier(Condition::Freeze, Metric::Buildup)
+                .map(|m| m.multiplier()),
+            Some(2.625)
+        );
+        assert!(mage.hits.iter().any(|h| h.freeze_cold_input.is_some()));
+        if let Some(path) = std::env::var_os("EXILE_CONDITIONS_QA_JSON") {
+            std::fs::write(path, serde_json::to_string_pretty(&r.json()).unwrap()).unwrap();
+        }
+        let panel = panel(Ok(r));
+        let exp = panel
+            .first_child()
+            .unwrap()
+            .downcast::<gtk::Expander>()
+            .unwrap();
+        assert!(exp.is_expanded());
+        assert_eq!(exp.label().as_deref(), Some("Ailments and conditions"));
+        let scroller = gtk::ScrolledWindow::builder()
+            .child(&panel)
+            .hscrollbar_policy(gtk::PolicyType::Never)
+            .build();
+        let window = gtk::Window::builder()
+            .title("Exile Loom · Character Stats · Conditions QA")
+            .default_width(850)
+            .default_height(920)
+            .child(&scroller)
+            .build();
+        crate::build_view::install_theme(&window);
+        window.present();
+        let start = Instant::now();
+        while start.elapsed() < Duration::from_millis(700) {
+            while gtk::glib::MainContext::default().iteration(false) {}
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(panel.is_mapped());
+        assert!(panel.width() <= window.width());
+        if let Some(path) = std::env::var_os("EXILE_CONDITIONS_QA_PNG") {
+            let paint = gtk::WidgetPaintable::new(Some(&window));
+            let snap = gtk::Snapshot::new();
+            paint.snapshot(&snap, f64::from(window.width()), f64::from(window.height()));
+            let node = snap.to_node().unwrap();
+            window
+                .renderer()
+                .unwrap()
+                .render_texture(&node, None)
+                .save_to_png(PathBuf::from(path))
+                .unwrap();
+        }
+        window.close();
+        // Same renderer backed by a different class/draft, not a stored
+        // example's initial gear or passive allocation.
+        let w = builds::drafts::Workspace::default();
+        let p = super::panel(app_core::condition_report::workspace(
+            &w, &release, "Warrior", "", None,
+        ));
+        assert_eq!(p.widget_name(), "character-conditions");
+    }
+}

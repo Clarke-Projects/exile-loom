@@ -24,7 +24,7 @@ directory, not untrusted files downloaded from elsewhere.
 
 - `planned_profile`: the fixed bundled planned equipment, skills, passive allocation
   and instill. Not the current character, editable profile library, or live game.
-- `planned_calculations`: one section at a time: `entangle`, `skill_damage`, `recovery`, `minions`,
+- `planned_calculations`: one section at a time: `entangle`, `skill_damage`, `conditions`, `recovery`, `minions`,
   `requirements`, `defences`, `freeze`, `thrashing_vines`, or `thunderstorm`. The endpoint uses the same native evaluators; Magus is per hit/cast
   only. The tool does not infer a campaign penalty or gem unlocks. With a
   verified catalog, `skill_damage` uses the native action projection and reports
@@ -204,7 +204,7 @@ workspace, route and campaign revisions and pinned catalog identity.
 `calculate_build` returns one bounded section: attributes, resources,
 defences, resistances, or spirit. `explain_stat` returns one typed row
 with the native evidence scope and bounded source/limit lists. A stale
-pin never returns fresh values under an old revision. The legacy workspace tools do not infer snapshots or captured values. For actual native snapshots use `get_build_state` and `calculate_saved_build` with the returned `expected` pin. The latter provides `skill_damage`, `attributes`, `resources`, `defences`, `resistances`, `spirit` and `requirements` where verified. `explain_saved_stat` labels native section-level evidence; `compare_saved_builds` compares exact sources/sets or two full planned builds. `get_build_state` includes equipment, skills, passive/campaign, exact approved regex and compatible support/socket/equipment/Spectre/tree choices with pagination. No missing value is substituted with zero or a bundled build.
+pin never returns fresh values under an old revision. The legacy workspace tools do not infer snapshots or captured values. For actual native snapshots use `get_build_state` and `calculate_saved_build` with the returned `expected` pin. The latter provides `skill_damage`, `conditions`, `attributes`, `resources`, `defences`, `resistances`, `spirit` and `requirements` where verified. `explain_saved_stat` labels native section-level evidence; `compare_saved_builds` compares exact sources/sets or two full planned builds. `get_build_state` includes equipment, skills, passive/campaign, exact approved regex and compatible support/socket/equipment/Spectre/tree choices with pagination. No missing value is substituted with zero or a bundled build.
 
 With the same opt-in, `compare_gear` takes `from` and `to` objects
 (each with `build_id` and the full `expected` calculation pins), and one
@@ -234,3 +234,6 @@ request takes two exact snapshot IDs: `from_snapshot` and `to_snapshot`.
 It never accepts paths from a client. The result reports changed canonical
 rows and bounded examples for the exact verified pair, not a reconstruction
 of full patch history. No build, filter, catalog, or updater settings change.
+
+### Outgoing conditions
+Use `calculate_saved_build` or `preview_build_calculations` with `section: "conditions"` and the selected planned weapon set. Global player and minion modifiers are separate; paginated groups expose added chance, additive increases, multiplicative more/less, explicit disabling and stun-to-pin conversion, condition duration/magnitude, armour-break coefficients, and exact intrinsic action/stat-set effects. Hits list pre-critical pre-mitigation damage types and, where the direct cold contribution is known, a weighted cold input for comparing freeze builds. This is not a percentage of the target threshold. A known minion roster count and basic action rate allow a conditional weighted cold-input rate. Conditional or unmodeled rules remain attributable, not zero. No enemy threshold, final ailment DPS, proc uptime, or simultaneous skill rotation is inferred.

@@ -7,6 +7,7 @@ mod catalog_art;
 mod chrome;
 mod class_layout_view;
 mod codex_view;
+mod condition_view;
 mod crafting_view;
 mod data_audit_view;
 mod equipment;

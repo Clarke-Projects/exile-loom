@@ -1477,6 +1477,9 @@ pub(super) fn planned_reference_sheet(data: &Value) -> gtk::Box {
         recoup.as_ref().ok(),
     ));
     append_periodic_life_recovery(&c, data);
+    c.append(&crate::condition_view::panel(
+        app_core::condition_report::snapshot(data, &overview_release()),
+    ));
     c.append(&note_line("Calculated from the selected planned gear and available verified inputs. Campaign bonuses are not assumed."));
     c
 }
@@ -1770,6 +1773,9 @@ pub fn overview_campaign(
         recoup.as_ref().ok(),
     ));
     append_periodic_life_recovery(&sheet, data);
+    sheet.append(&crate::condition_view::panel(
+        app_core::condition_report::snapshot_projected(data, &overview_release()),
+    ));
     if is_magus && data["workspace_id"].as_i64() == Some(0) {
         if let Ok(v) = &verified
             && let Some(s) = character_sheet_evidence(v, defences.as_ref(), resources.as_ref().ok())
@@ -1803,7 +1809,22 @@ pub fn overview_campaign(
     alternate_board.append(&mode_buttons(&planned_sets, &set_modes, "II"));
     let alt_stats = vertical(6);
     alt_stats.append(&note_line(
-        "Planned gear · Set II. Open Equipment to view this set's calculated stats.",
+        "Planned gear · Set II. Open Equipment to view this set's other calculated stats.",
+    ));
+    let mut alternate_model = data.clone();
+    alternate_model["items"] = Value::Array(
+        alternate
+            .as_object()
+            .into_iter()
+            .flat_map(|m| m.values())
+            .cloned()
+            .collect(),
+    );
+    builds::socket_projection::retain_placements(&mut alternate_model, |p| {
+        p["slot"] != "main" && p["slot"] != "off"
+    });
+    alt_stats.append(&crate::condition_view::panel(
+        app_core::condition_report::snapshot(&alternate_model, &overview_release()),
     ));
     let (alt_inventory, alt_inspector) =
         reference_inventory(&alternate, &alt_stats, stack, "planned", 2);

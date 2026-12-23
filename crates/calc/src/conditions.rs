@@ -1,0 +1,732 @@
+//! Outgoing conditions: exact, actor-scoped modifier subtotals. Damage type,
+//! proc chance, buildup, magnitude and duration are deliberately distinct.
+//! No target threshold, resistance, uptime, or simultaneous skill use is assumed.
+use serde::Serialize;
+use serde_json::Value;
+use std::collections::BTreeMap;
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Condition {
+    Freeze,
+    Chill,
+    Stun,
+    Pin,
+    Shock,
+    Electrocute,
+    Poison,
+    Bleeding,
+    Ignite,
+    Daze,
+    ArmourBreak,
+    Flammability,
+}
+impl Condition {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Freeze => "Freeze",
+            Self::Chill => "Chill",
+            Self::Stun => "Stun",
+            Self::Pin => "Pin",
+            Self::Shock => "Shock",
+            Self::Electrocute => "Electrocution",
+            Self::Poison => "Poison",
+            Self::Bleeding => "Bleeding",
+            Self::Ignite => "Ignite",
+            Self::Daze => "Daze",
+            Self::ArmourBreak => "Armour Break",
+            Self::Flammability => "Flammability",
+        }
+    }
+}
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Metric {
+    Buildup,
+    Chance,
+    Magnitude,
+    Duration,
+    FasterDamage,
+    PhysicalDamageAsArmourBreak,
+    FireDamageAsArmourBreak,
+    PoisonDamageAsArmourBreak,
+    MaxStacks,
+}
+impl Metric {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Buildup => "Buildup",
+            Self::Chance => "Chance",
+            Self::Magnitude => "Magnitude",
+            Self::Duration => "Duration",
+            Self::FasterDamage => "Damage faster",
+            Self::PhysicalDamageAsArmourBreak => "Physical damage as armour break",
+            Self::FireDamageAsArmourBreak => "Fire damage as armour break",
+            Self::PoisonDamageAsArmourBreak => "Poison damage as armour break",
+            Self::MaxStacks => "Additional stacks",
+        }
+    }
+}
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct Modifier {
+    pub condition: Condition,
+    pub metric: Metric,
+    pub increased: f64,
+    pub more: f64,
+    pub added: f64,
+    pub sources: Vec<String>,
+}
+impl Modifier {
+    pub fn multiplier(&self) -> f64 {
+        (1. + self.increased / 100.).max(0.) * self.more
+    }
+    pub fn description(&self) -> String {
+        match self.metric {
+            Metric::Chance => format!(
+                "{:+.1} percentage points added · {:.3}× chance modifier",
+                self.added,
+                self.multiplier()
+            ),
+            Metric::PhysicalDamageAsArmourBreak
+            | Metric::FireDamageAsArmourBreak
+            | Metric::PoisonDamageAsArmourBreak => {
+                format!("{:.1}% of qualifying damage dealt", self.added)
+            }
+            Metric::MaxStacks => format!("{:+.0}", self.added),
+            Metric::FasterDamage => format!("{:+.1}%", self.increased),
+            _ => format!(
+                "{:.3}× ({:+.1}% increased, {:+.1}% more)",
+                self.multiplier(),
+                self.increased,
+                (self.more - 1.) * 100.
+            ),
+        }
+    }
+}
+#[derive(Clone, Copy, Debug)]
+enum Operation {
+    Increased,
+    More,
+    Added,
+}
+#[derive(Clone, Debug, Default, PartialEq, Serialize)]
+pub struct Effects {
+    #[serde(skip)]
+    totals: BTreeMap<(Condition, Metric), Modifier>,
+    pub disabled: Vec<Condition>,
+    pub rules: Vec<String>,
+    pub unresolved: Vec<String>,
+    #[serde(skip)]
+    redirect_stun: bool,
+}
+impl Effects {
+    pub fn modifiers(&self) -> impl Iterator<Item = &Modifier> {
+        self.totals.values()
+    }
+    pub fn modifier(&self, c: Condition, m: Metric) -> Option<&Modifier> {
+        self.totals.get(&(c, m))
+    }
+    pub fn is_empty(&self) -> bool {
+        self.totals.is_empty()
+            && self.disabled.is_empty()
+            && self.rules.is_empty()
+            && self.unresolved.is_empty()
+    }
+    fn add(&mut self, c: Condition, m: Metric, op: Operation, n: f64, source: String) {
+        if !n.is_finite() || n.abs() > 10_000. {
+            return;
+        }
+        let row = self.totals.entry((c, m)).or_insert(Modifier {
+            condition: c,
+            metric: m,
+            increased: 0.,
+            more: 1.,
+            added: 0.,
+            sources: vec![],
+        });
+        match op {
+            Operation::Increased => row.increased += n,
+            Operation::More => row.more *= (1. + n / 100.).max(0.),
+            Operation::Added => row.added += n,
+        }
+        row.sources.push(source);
+    }
+    pub fn merge(&mut self, other: &Self) {
+        for ((c, m), x) in &other.totals {
+            let row = self.totals.entry((*c, *m)).or_insert(Modifier {
+                condition: *c,
+                metric: *m,
+                increased: 0.,
+                more: 1.,
+                added: 0.,
+                sources: vec![],
+            });
+            row.increased += x.increased;
+            row.more *= x.more;
+            row.added += x.added;
+            row.sources.extend(x.sources.clone());
+        }
+        for c in &other.disabled {
+            if !self.disabled.contains(c) {
+                self.disabled.push(*c);
+            }
+        }
+        self.rules.extend(other.rules.clone());
+        self.unresolved.extend(other.unresolved.clone());
+        self.redirect_stun |= other.redirect_stun;
+    }
+    pub fn finish(&mut self) {
+        if self.redirect_stun {
+            if let Some(mut r) = self.totals.remove(&(Condition::Stun, Metric::Buildup)) {
+                r.condition = Condition::Pin;
+                let mut redirected = Self::default();
+                redirected
+                    .totals
+                    .insert((Condition::Pin, Metric::Buildup), r);
+                self.merge(&redirected);
+            }
+            if !self.disabled.contains(&Condition::Stun) {
+                self.disabled.push(Condition::Stun);
+            }
+            self.redirect_stun = false;
+        }
+    }
+    pub fn json(&self) -> Value {
+        serde_json::json!({"modifiers":self.modifiers().map(|m|serde_json::json!({
+            "condition":m.condition,"metric":m.metric,"increased":m.increased,"more_multiplier":m.more,
+            "added":m.added,"multiplier":m.multiplier(),"sources":m.sources
+        })).collect::<Vec<_>>(),"disabled":self.disabled,"rules":self.rules,"unresolved":self.unresolved})
+    }
+}
+#[derive(Default, Clone, Debug)]
+pub struct ActorEffects {
+    pub player: Effects,
+    pub minion: Effects,
+}
+
+fn relevant(s: &str) -> bool {
+    let l = s.to_ascii_lowercase();
+    if [
+        "stun threshold",
+        "freeze threshold",
+        "ailment threshold",
+        "stun recovery",
+        "on you",
+        "taken",
+        "being frozen",
+        "chance to avoid",
+    ]
+    .iter()
+    .any(|term| l.contains(term))
+    {
+        return false;
+    }
+    [
+        "freeze",
+        "frozen",
+        "chill",
+        "stun",
+        "pin buildup",
+        "pin duration",
+        "pinned",
+        "shock",
+        "poison",
+        "bleed",
+        "ignite",
+        "flammability",
+        "electrocut",
+        "daze",
+        "armour break",
+        "break armour",
+        "breaks armour",
+    ]
+    .iter()
+    .any(|key| l.contains(key))
+        && !l.contains("aftershock")
+}
+fn numeric(s: &str) -> Option<(f64, &str)> {
+    let (a, b) = s.split_once("% ")?;
+    let n = a.parse::<f64>().ok()?;
+    (n.is_finite() && n.abs() <= 10000.).then_some((n, b))
+}
+fn modifier_term(term: &str) -> Option<(Condition, Metric)> {
+    use Condition::*;
+    use Metric::*;
+    Some(match term {
+        "freeze buildup" => (Freeze, Buildup),
+        "stun buildup" => (Stun, Buildup),
+        "pin buildup" => (Pin, Buildup),
+        "electrocute buildup" | "electrocution buildup" => (Electrocute, Buildup),
+        "chance to shock" => (Shock, Chance),
+        "chance to poison" | "chance to poison on hit" => (Poison, Chance),
+        "chance to inflict bleeding" => (Bleeding, Chance),
+        "chance to ignite" => (Ignite, Chance),
+        "magnitude of chill you inflict" | "chill magnitude" => (Chill, Magnitude),
+        "magnitude of shock you inflict" | "shock magnitude" => (Shock, Magnitude),
+        "magnitude of poison you inflict" | "poison magnitude" => (Poison, Magnitude),
+        "magnitude of bleeding you inflict" | "bleeding magnitude" => (Bleeding, Magnitude),
+        "ignite magnitude" | "magnitude of ignite you inflict" => (Ignite, Magnitude),
+        "flammability magnitude" => (Flammability, Magnitude),
+        "magnitude of daze" | "daze magnitude" => (Daze, Magnitude),
+        "freeze duration on enemies" | "freeze duration" => (Freeze, Duration),
+        "chill duration on enemies" | "chill duration" => (Chill, Duration),
+        "stun duration on enemies" | "stun duration" => (Stun, Duration),
+        "pin duration" => (Pin, Duration),
+        "shock duration" | "shock duration on enemies" => (Shock, Duration),
+        "electrocution duration" => (Electrocute, Duration),
+        "poison duration" => (Poison, Duration),
+        "bleeding duration" => (Bleeding, Duration),
+        "ignite duration on enemies" | "ignite duration" => (Ignite, Duration),
+        "armour break duration" => (ArmourBreak, Duration),
+        _ => return None,
+    })
+}
+fn parse_numeric(out: &mut Effects, line: &str, source: &str) -> bool {
+    use Condition::*;
+    use Metric::*;
+    use Operation::*;
+    let Some((n, term)) = numeric(line) else {
+        return false;
+    };
+    let (n, op, term) = if let Some(s) = term.strip_prefix("increased ") {
+        (n, Increased, s)
+    } else if let Some(s) = term.strip_prefix("reduced ") {
+        (-n, Increased, s)
+    } else if let Some(s) = term.strip_prefix("more ") {
+        (n, More, s)
+    } else if let Some(s) = term.strip_prefix("less ") {
+        (-n, More, s)
+    } else {
+        (n, Added, term)
+    };
+    if let Some((c, m)) = modifier_term(term) {
+        if matches!(op, Added) && m != Chance {
+            return false;
+        }
+        out.add(c, m, op, n, source.into());
+        return true;
+    }
+    // Two exact multi-effect descriptions in the pinned passive catalogue.
+    if matches!(op, Increased | More) {
+        let cs: &[Condition] = match term {
+            "duration of ignite, shock and chill on enemies" => &[Ignite, Shock, Chill],
+            "chill and freeze duration on enemies" => &[Chill, Freeze],
+            _ => &[],
+        };
+        if !cs.is_empty() {
+            for c in cs {
+                out.add(*c, Duration, op, n, source.into());
+            }
+            return true;
+        }
+    }
+    false
+}
+fn add_unresolved(out: &mut Effects, line: &str, source: &str) {
+    if relevant(line) && !out.unresolved.iter().any(|s| s == source) {
+        out.unresolved.push(source.into());
+    }
+}
+/// Exact allocated passive text, with player vs minion owner kept separate.
+pub fn passive(out: &mut ActorEffects, name: &str, line: &str) {
+    let l = line.trim().to_ascii_lowercase();
+    let src = format!("{name}: {line}");
+    let (effects, term) = if let Some(s) = l
+        .strip_prefix("minions cause ")
+        .or_else(|| l.strip_prefix("minions have "))
+    {
+        (&mut out.minion, s)
+    } else {
+        (&mut out.player, l.as_str())
+    };
+    if parse_numeric(effects, term, &src) {
+        return;
+    }
+    if let Some(t) = term.strip_prefix("break armour equal to ")
+        && let Some((n, kind)) = numeric(t)
+    {
+        let metric = match kind {
+            "of physical damage dealt" => Some(Metric::PhysicalDamageAsArmourBreak),
+            "of fire damage dealt" => Some(Metric::FireDamageAsArmourBreak),
+            _ => None,
+        };
+        if let Some(m) = metric {
+            effects.add(Condition::ArmourBreak, m, Operation::Added, n, src);
+            return;
+        }
+    }
+    for (prefix, c) in [
+        ("poisons you inflict deal damage ", Condition::Poison),
+        ("bleeding you inflict deals damage ", Condition::Bleeding),
+        ("ignites you inflict deal damage ", Condition::Ignite),
+    ] {
+        if let Some((n, "faster")) = term.strip_prefix(prefix).and_then(numeric) {
+            effects.add(c, Metric::FasterDamage, Operation::Increased, n, src);
+            return;
+        }
+    }
+    if term == "targets can be affected by +1 of your poisons at the same time" {
+        effects.add(
+            Condition::Poison,
+            Metric::MaxStacks,
+            Operation::Added,
+            1.,
+            src,
+        );
+        return;
+    }
+    if let Some(t) = l.strip_prefix("minions break armour equal to ")
+        && let Some((n, "of physical damage dealt")) = numeric(t)
+    {
+        out.minion.add(
+            Condition::ArmourBreak,
+            Metric::PhysicalDamageAsArmourBreak,
+            Operation::Added,
+            n,
+            src,
+        );
+        return;
+    }
+    let effects = if l.starts_with("minions ") {
+        &mut out.minion
+    } else {
+        &mut out.player
+    };
+    add_unresolved(effects, line, &src);
+}
+/// Exact global stat IDs from the pinned native affix/augment tables. Local
+/// weapon, conditional, enemy and recipient-specific effects never match.
+pub fn equipment(out: &mut ActorEffects, rows: &[Value]) {
+    use Condition::*;
+    use Metric::*;
+    use Operation::*;
+    for row in rows {
+        if row["catalog_base_units"] != true {
+            continue;
+        }
+        let name = row["name"].as_str().unwrap_or("Equipped item");
+        for field in ["fixed_implicit_stats", "craft_stats", "socket_stats"] {
+            if field == "craft_stats" && row["craft_exact"] != true {
+                continue;
+            }
+            for stat in row[field].as_array().into_iter().flatten() {
+                let (Some(id), Some(n)) = (stat[0].as_str(), stat[1].as_f64()) else {
+                    continue;
+                };
+                let source = format!("{name}: {} ({id}, {n})", stat[2].as_str().unwrap_or(id));
+                let (c, m, op, minion) = match id {
+                    "hit_damage_freeze_multiplier_+%" => (Freeze, Buildup, Increased, false),
+                    "hit_damage_stun_multiplier_+%" => (Stun, Buildup, Increased, false),
+                    "hit_damage_pin_multiplier_+%" => (Pin, Buildup, Increased, false),
+                    "hit_damage_electrocute_multiplier_+%" => {
+                        (Electrocute, Buildup, Increased, false)
+                    }
+                    "minion_hit_damage_stun_multiplier_+%" => (Stun, Buildup, Increased, true),
+                    "base_chance_to_poison_on_hit_%" => (Poison, Chance, Added, false),
+                    "minions_chance_to_poison_on_hit_%" => (Poison, Chance, Added, true),
+                    "base_chance_to_inflict_bleeding_%" => (Bleeding, Chance, Added, false),
+                    "base_chance_to_daze_%" => (Daze, Chance, Added, false),
+                    "shock_chance_+%" => (Shock, Chance, Increased, false),
+                    "poison_chance_+%" => (Poison, Chance, Increased, false),
+                    "bleed_chance_+%" => (Bleeding, Chance, Increased, false),
+                    "base_bleeding_effect_+%" => (Bleeding, Magnitude, Increased, false),
+                    "base_poison_effect_+%" => (Poison, Magnitude, Increased, false),
+                    "base_ignite_effect_+%" => (Ignite, Magnitude, Increased, false),
+                    "chill_effect_+%" => (Chill, Magnitude, Increased, false),
+                    "shock_effect_+%" => (Shock, Magnitude, Increased, false),
+                    "faster_bleed_%" => (Bleeding, FasterDamage, Increased, false),
+                    "base_bleed_duration_+%" => (Bleeding, Duration, Increased, false),
+                    "base_poison_duration_+%" => (Poison, Duration, Increased, false),
+                    "chill_duration_+%" => (Chill, Duration, Increased, false),
+                    "freeze_duration_+%" => (Freeze, Duration, Increased, false),
+                    "base_stun_duration_+%" => (Stun, Duration, Increased, false),
+                    "pin_duration_+%" => (Pin, Duration, Increased, false),
+                    "shock_duration_+%" => (Shock, Duration, Increased, false),
+                    "ignite_duration_+%" => (Ignite, Duration, Increased, false),
+                    "electrocute_duration_+%" => (Electrocute, Duration, Increased, false),
+                    "armour_break_and_sundered_armour_duration_+%" => {
+                        (ArmourBreak, Duration, Increased, false)
+                    }
+                    "armour_break_physical_damage_%_dealt_as_armour_break" => {
+                        (ArmourBreak, PhysicalDamageAsArmourBreak, Added, false)
+                    }
+                    "armour_break_fire_damage_%_dealt_as_armour_break" => {
+                        (ArmourBreak, FireDamageAsArmourBreak, Added, false)
+                    }
+                    "minion_armour_break_physical_damage_%_dealt_as_armour_break" => {
+                        (ArmourBreak, PhysicalDamageAsArmourBreak, Added, true)
+                    }
+                    _ => {
+                        if id == "chill_and_freeze_duration_+%" {
+                            for c in [Chill, Freeze] {
+                                out.player.add(c, Duration, Increased, n, source.clone());
+                            }
+                        } else if id == "ignite_shock_chill_duration_+%" {
+                            for c in [Ignite, Shock, Chill] {
+                                out.player.add(c, Duration, Increased, n, source.clone());
+                            }
+                        } else {
+                            let effects = if id.starts_with("minion") {
+                                &mut out.minion
+                            } else {
+                                &mut out.player
+                            };
+                            add_unresolved(effects, &source, &source);
+                        }
+                        continue;
+                    }
+                };
+                let effects = if minion {
+                    &mut out.minion
+                } else {
+                    &mut out.player
+                };
+                effects.add(c, m, op, n, source);
+            }
+        }
+    }
+}
+/// Catalog-verified support's primary modifier lines, never its triggered
+/// child action. The caller must attest that the exact link group is legal.
+pub fn support(out: &mut Effects, name: &str, line: &str) {
+    use Condition::*;
+    use Metric::*;
+    use Operation::*;
+    let normalized = line
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .to_ascii_lowercase();
+    let src = format!("{name}: {line}");
+    if !relevant(&normalized) {
+        return;
+    }
+    let l = normalized.as_str();
+    if let Some(t) = l
+        .strip_prefix("supported skills cause ")
+        .or_else(|| l.strip_prefix("supported skills have "))
+        .or_else(|| l.strip_prefix("hits with supported skills cause "))
+        && parse_numeric(out, t, &src)
+    {
+        return;
+    }
+    if let Some(t) = l.strip_prefix("supported skills cannot ") {
+        let cs: &[Condition] = match t {
+            "cause freeze buildup" | "freeze" => &[Freeze],
+            "cause stun buildup" => &[Stun],
+            "cause pin buildup" => &[Pin],
+            "ignite" | "inflict ignite" => &[Ignite],
+            "inflict shock" => &[Shock],
+            "inflict bleeding" => &[Bleeding],
+            "inflict daze" => &[Daze],
+            "break armour" => &[ArmourBreak],
+            "inflict freeze, shock or ignite" => &[Freeze, Shock, Ignite],
+            _ => &[],
+        };
+        if !cs.is_empty() {
+            for c in cs {
+                if !out.disabled.contains(c) {
+                    out.disabled.push(*c);
+                }
+            }
+            out.rules.push(src);
+            return;
+        }
+    }
+    if l == "modifiers to stun buildup for supported skills instead apply to pin buildup supported skills cannot cause stun buildup"
+    {
+        out.redirect_stun = true;
+        out.rules.push(src);
+        return;
+    }
+    if l == "physical damage from supported skill is pinning"
+        || l == "lightning damage from supported skills contributes to electrocution buildup"
+        || l == "physical damage from hits also contributes to freeze buildup"
+    {
+        out.rules.push(src);
+        return;
+    }
+    if l == "poison applied by supported skills also breaks armour equal to 30% of poison damage" {
+        out.add(ArmourBreak, PoisonDamageAsArmourBreak, Added, 30., src);
+        return;
+    }
+    if let Some((n, "more duration")) = l
+        .strip_prefix("pin caused by supported skills has ")
+        .and_then(numeric)
+    {
+        out.add(Pin, Duration, More, n, src);
+        return;
+    }
+    if let Some((n, t)) = numeric(l) {
+        for (c, target) in [
+            (Poison, "poison"),
+            (Bleeding, "bleeding"),
+            (Ignite, "ignite"),
+        ] {
+            if t == format!("more magnitude of {target} inflicted with supported skills") {
+                out.add(c, Magnitude, More, n, src);
+                return;
+            }
+        }
+        if t == "increased magnitude of shocks inflicted with supported skills" {
+            out.add(Shock, Magnitude, Increased, n, src);
+            return;
+        }
+    }
+    for (prefix, c) in [
+        ("ignites from supported skills deal damage ", Ignite),
+        ("poisons from supported skills deal damage ", Poison),
+        ("bleeding from supported skills deals damage ", Bleeding),
+    ] {
+        if let Some((n, "faster")) = l.strip_prefix(prefix).and_then(numeric) {
+            out.add(c, FasterDamage, Increased, n, src);
+            return;
+        }
+    }
+    add_unresolved(out, line, &src);
+}
+/// Exact intrinsic action/stat-set modifiers. Caller keeps each stat set
+/// separate; a conditional line never silently becomes a global modifier.
+pub fn intrinsic(out: &mut Effects, source: &str, line: &str) {
+    let l = line
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .to_ascii_lowercase();
+    let src = format!("{source}: {line}");
+    if parse_numeric(out, &l, &src) {
+        return;
+    }
+    if let Some(t) = l.strip_suffix(" from hits with this skill")
+        && parse_numeric(out, t, &src)
+    {
+        return;
+    }
+    if let Some(t) = l.strip_prefix("break armour equal to ")
+        && let Some((n, kind)) = numeric(t)
+    {
+        let metric = match kind {
+            "of physical damage dealt" => Some(Metric::PhysicalDamageAsArmourBreak),
+            "of fire damage dealt" => Some(Metric::FireDamageAsArmourBreak),
+            _ => None,
+        };
+        if let Some(m) = metric {
+            out.add(Condition::ArmourBreak, m, Operation::Added, n, src);
+            return;
+        }
+    }
+    let ds: &[Condition] = match l.as_str() {
+        "cannot cause freeze buildup" => &[Condition::Freeze],
+        "cannot cause freeze buildup or inflict chill" => &[Condition::Freeze, Condition::Chill],
+        "cannot cause stun buildup" => &[Condition::Stun],
+        "cannot cause pin buildup" => &[Condition::Pin],
+        "cannot inflict bleeding" => &[Condition::Bleeding],
+        "cannot ignite" => &[Condition::Ignite],
+        _ => &[],
+    };
+    if !ds.is_empty() {
+        for c in ds {
+            if !out.disabled.contains(c) {
+                out.disabled.push(*c);
+            }
+        }
+        out.rules.push(src);
+        return;
+    }
+    if relevant(&l) {
+        out.rules.push(src);
+    }
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn player_minion_and_support_modifiers_do_not_leak() {
+        let mut a = ActorEffects::default();
+        passive(&mut a, "Shattering", "75% increased Freeze Buildup");
+        passive(
+            &mut a,
+            "Minion node",
+            "Minions cause 15% increased Stun Buildup",
+        );
+        let mut player = a.player.clone();
+        support(
+            &mut player,
+            "Freeze",
+            "Supported Skills cause 50% more Freeze Buildup",
+        );
+        let mut minion = a.minion.clone();
+        support(
+            &mut minion,
+            "Freeze",
+            "Supported Skills cause 50% more Freeze Buildup",
+        );
+        assert_eq!(
+            player.totals[&(Condition::Freeze, Metric::Buildup)].multiplier(),
+            2.625
+        );
+        assert_eq!(
+            minion.totals[&(Condition::Freeze, Metric::Buildup)].multiplier(),
+            1.5
+        );
+        assert!(
+            !player
+                .totals
+                .contains_key(&(Condition::Stun, Metric::Buildup))
+        );
+        assert_eq!(
+            minion.totals[&(Condition::Stun, Metric::Buildup)].multiplier(),
+            1.15
+        );
+    }
+    #[test]
+    fn conversion_chance_and_conditional_armour_break_are_distinct() {
+        let mut a = ActorEffects::default();
+        passive(&mut a, "Stun", "30% increased Stun Buildup");
+        passive(&mut a, "Pin", "20% increased Pin Buildup");
+        support(
+            &mut a.player,
+            "Pin",
+            "Modifiers to Stun Buildup for Supported Skills instead apply to Pin Buildup\nSupported Skills cannot cause Stun Buildup",
+        );
+        support(
+            &mut a.player,
+            "Pin III",
+            "Hits with Supported Skills cause 60% less Pin buildup",
+        );
+        support(
+            &mut a.player,
+            "Poison II",
+            "Supported Skills have 60% chance to Poison on Hit",
+        );
+        support(
+            &mut a.player,
+            "Corrosion",
+            "Poison applied by supported Skills also\nBreaks Armour equal to 30% of Poison damage",
+        );
+        support(
+            &mut a.player,
+            "Chance",
+            "Supported Skills have 100% more chance to Shock against frozen enemies",
+        );
+        a.player.finish();
+        assert!(
+            (a.player.totals[&(Condition::Pin, Metric::Buildup)].multiplier() - 0.6).abs() < 1e-12
+        );
+        assert!(a.player.disabled.contains(&Condition::Stun));
+        assert_eq!(
+            a.player.totals[&(Condition::Poison, Metric::Chance)].added,
+            60.
+        );
+        assert_eq!(
+            a.player.totals[&(Condition::ArmourBreak, Metric::PoisonDamageAsArmourBreak)].added,
+            30.
+        );
+        assert!(
+            !a.player
+                .totals
+                .contains_key(&(Condition::Shock, Metric::Chance))
+        );
+        assert_eq!(a.player.unresolved.len(), 1);
+    }
+}

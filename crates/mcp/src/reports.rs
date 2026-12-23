@@ -3,6 +3,7 @@ type R = Result<Value, &'static str>;
 pub const SECTIONS: &[&str] = &[
     "entangle",
     "skill_damage",
+    "conditions",
     "recovery",
     "minions",
     "requirements",
@@ -38,6 +39,12 @@ pub fn calculations(
     let v = bundled_plan();
     let result = match section {
         "skill_damage" => skill_damage(&v, native_catalog, target),
+        "conditions" => app_core::condition_report::snapshot(
+            &v,
+            native_catalog.ok_or("Native catalog required for conditions.")?,
+        )
+        .map_err(|_| "Condition inputs unavailable.")?
+        .json(),
         "entangle" => {
             let r = calc::evaluate(&v)?;
             json!({"effectiveLevel":r.effective,"fissureTooltipDps":r.dps,
