@@ -1462,6 +1462,91 @@ mod tests {
 
     #[test]
     #[ignore = "requires a local GTK display"]
+    fn native_loot_filter_rule_numeric_conditions_above_100_reflect_and_write_back() {
+        gtk::init().unwrap();
+        fn widgets(w: &gtk::Widget) -> Vec<gtk::Widget> {
+            let mut out = vec![w.clone()];
+            let mut child = w.first_child();
+            while let Some(c) = child {
+                out.extend(widgets(&c));
+                child = c.next_sibling();
+            }
+            out
+        }
+        fn named(all: &[gtk::Widget], name: &str) -> gtk::Widget {
+            all.iter()
+                .find(|w| w.widget_name() == name)
+                .unwrap_or_else(|| panic!("missing widget {name}"))
+                .clone()
+        }
+        fn button(all: &[gtk::Widget], label: &str) -> gtk::Button {
+            all.iter()
+                .filter_map(|w| w.downcast_ref::<gtk::Button>())
+                .find(|b| b.label().as_deref() == Some(label))
+                .unwrap_or_else(|| panic!("missing button {label}"))
+                .clone()
+        }
+        let win = gtk::ApplicationWindow::builder()
+            .default_width(1076)
+            .default_height(766)
+            .build();
+        let view = page(
+            &win,
+            &catalog::default_release(),
+            Rc::new(RefCell::new(Value::Null)),
+        );
+        win.set_child(Some(&view));
+        win.present();
+        let all = widgets(view.upcast_ref());
+        let source = all
+            .iter()
+            .filter_map(|w| w.downcast_ref::<gtk::TextView>())
+            .next()
+            .unwrap()
+            .clone();
+        // StackSize (0..1000) and the defensive stats (0..65535) carry values
+        // above the old hardcoded reflect cap of 100. They must reflect into the
+        // widgets' real adjustment bounds and write back exactly.
+        source
+            .buffer()
+            .set_text("Show\n    StackSize >= 250\n    BaseArmour >= 1200\n");
+        button(&all, "Rule tools").emit_clicked();
+        let ss_mode = named(&all, "filter-rule-stacksize-mode")
+            .downcast::<gtk::DropDown>()
+            .unwrap();
+        assert_eq!(
+            ss_mode.selected(),
+            1,
+            "StackSize >= 250 must reflect as Set, not be capped at the old 100 limit"
+        );
+        let ss_value = named(&all, "filter-rule-stacksize")
+            .downcast::<gtk::SpinButton>()
+            .unwrap();
+        assert_eq!(ss_value.value_as_int(), 250);
+        let ba_mode = named(&all, "filter-rule-basearmour-mode")
+            .downcast::<gtk::DropDown>()
+            .unwrap();
+        assert_eq!(ba_mode.selected(), 1);
+        let ba_value = named(&all, "filter-rule-basearmour")
+            .downcast::<gtk::SpinButton>()
+            .unwrap();
+        assert_eq!(ba_value.value_as_int(), 1200);
+        // Applying writes the exact values back into the source.
+        button(&all, "Apply rule conditions").emit_clicked();
+        let text = buffer_text(&source);
+        assert!(
+            text.contains("StackSize >= 250"),
+            "unexpected source: {text:?}"
+        );
+        assert!(
+            text.contains("BaseArmour >= 1200"),
+            "unexpected source: {text:?}"
+        );
+        win.close();
+    }
+
+    #[test]
+    #[ignore = "requires a local GTK display"]
     fn native_review_build_overlay_applies_only_after_review_and_can_remove_it() {
         gtk::init().unwrap();
         fn widgets(w: &gtk::Widget) -> Vec<gtk::Widget> {

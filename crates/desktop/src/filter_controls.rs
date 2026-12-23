@@ -1261,7 +1261,12 @@ pub fn panel(
                 if let (Some(o), [v]) = (parsed, vals)
                     && matches!(o, ">=" | "=" | "<=")
                     && let Ok(n) = v.parse::<i32>()
-                    && (minimum..=100).contains(&n)
+                    // Reflect against the widget's real adjustment bounds, not a
+                    // hardcoded cap: StackSize (0..1000) and the defensive stats
+                    // (0..65535) carry values above 100 that must reflect and write
+                    // back exactly. Out-of-range values stay untouched (Keep), and
+                    // unsupported operators/syntax never reach this branch.
+                    && (minimum..=value.adjustment().upper() as i32).contains(&n)
                 {
                     mode.set_selected(1);
                     op_widget.set_selected(match o {
