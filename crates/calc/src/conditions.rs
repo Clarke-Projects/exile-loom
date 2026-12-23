@@ -36,7 +36,7 @@ impl Condition {
             Self::Ignite => "Ignite",
             Self::Daze => "Daze",
             Self::ArmourBreak => "Armour Break",
-            Self::ArmourReduction => "Curse Armour Reduction",
+            Self::ArmourReduction => "Curse flat armour reduction",
             Self::Flammability => "Flammability",
         }
     }
@@ -139,7 +139,12 @@ impl Effects {
             && self.unresolved.is_empty()
     }
     fn add(&mut self, c: Condition, m: Metric, op: Operation, n: f64, source: String) {
-        if !n.is_finite() || n.abs() > 10_000. {
+        let bound = if m == Metric::FlatArmourReduction {
+            1e9
+        } else {
+            10_000.
+        };
+        if !n.is_finite() || n.abs() > bound {
             return;
         }
         let row = self.totals.entry((c, m)).or_insert(Modifier {
@@ -635,7 +640,7 @@ pub fn intrinsic(out: &mut Effects, source: &str, line: &str) {
             src.clone(),
         );
         out.rules
-            .push("Conditional curse; separate from armour break. No uptime assumed.".into());
+            .push("Rank-specific curse armour effect; separate from armour break. Curse magnitude, stacking and uptime are not assumed.".into());
         return;
     }
     if parse_numeric(out, &l, &src) {
@@ -997,6 +1002,36 @@ mod reference_tests {
         assert!(
             !r.iter()
                 .any(|r| r.condition == Condition::Pin || r.condition == Condition::Electrocute)
+        );
+    }
+    #[test]
+    fn large_ranked_curse_armour_and_presence_threshold_do_not_disappear() {
+        let mut e = Effects::default();
+        intrinsic(
+            &mut e,
+            "Vulnerability",
+            "Curse inflicts -19210 to Total Armour",
+        );
+        intrinsic(
+            &mut e,
+            "Heart of Ice",
+            "Enemies in your Presence have 16% less Freeze Threshold",
+        );
+        assert_eq!(
+            e.modifier(Condition::ArmourReduction, Metric::FlatArmourReduction)
+                .unwrap()
+                .added,
+            -19210.
+        );
+        assert_eq!(
+            e.modifier(Condition::Freeze, Metric::EnemyThreshold)
+                .unwrap()
+                .multiplier(),
+            0.84
+        );
+        assert!(
+            e.modifier(Condition::ArmourBreak, Metric::PhysicalDamageAsArmourBreak)
+                .is_none()
         );
     }
 }

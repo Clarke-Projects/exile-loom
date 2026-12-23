@@ -149,8 +149,8 @@ pub fn panel(result: Result<Report, Box<dyn std::error::Error>>) -> gtk::Box {
                         "Intrinsic action only; actor inheritance not assumed."
                     }));
                     let action_exp = gtk::Expander::new(Some(&format!(
-                        "{} · {}",
-                        action.name, action.component
+                        "{} · {} · Level {}",
+                        action.name, action.component, action.rank
                     )));
                     action_exp.set_child(Some(&detail));
                     body.append(&action_exp);

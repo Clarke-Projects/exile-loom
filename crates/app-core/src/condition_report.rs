@@ -27,10 +27,11 @@ pub struct Action {
     pub effects: Effects,
     pub merged: bool,
     pub changes_hit_conditions: bool,
+    pub rank: u64,
 }
 impl Action {
     pub fn json(&self) -> Value {
-        json!({"action_id":self.id,"name":self.name,"component":self.component,"effects":self.effects.json(),"includes_group_modifiers":self.merged,"changes_hit_conditions":self.changes_hit_conditions})
+        json!({"action_id":self.id,"name":self.name,"component":self.component,"effects":self.effects.json(),"includes_group_modifiers":self.merged,"changes_hit_conditions":self.changes_hit_conditions,"effective_rank":self.rank})
     }
 }
 #[derive(Clone, Debug)]
@@ -85,6 +86,47 @@ fn group(
         rank,
         links,
     })
+}
+fn player_rank(
+    g: &mut GroupInput,
+    c: &builds::drafts::Catalog<'_>,
+    gear: calc::skill_system::GearContext<'_>,
+) {
+    if g.detail["tier"].as_u64().is_none_or(|t| t == 0)
+        || g.detail["tags"]
+            .as_array()
+            .is_some_and(|tags| tags.iter().any(|t| t == "minion"))
+    {
+        return;
+    }
+    let exact = g.links.as_ref().map(|ids| {
+        ids.iter()
+            .map(|id| {
+                (
+                    id,
+                    c.gem_label(id, true).unwrap_or_else(|| id.clone()),
+                    c.support_detail(id),
+                )
+            })
+            .collect::<Vec<_>>()
+    });
+    let links = exact.as_ref().map(|rows| {
+        rows.iter()
+            .map(|(id, name, detail)| calc::skill_resources::Support {
+                id,
+                name,
+                detail: detail.as_ref(),
+            })
+            .collect::<Vec<_>>()
+    });
+    g.rank = calc::skill_system::rank(&calc::skill_system::Input {
+        detail: &g.detail,
+        base: g.rank,
+        equipment: gear,
+        links: links.as_deref(),
+        passives: &Default::default(),
+    })
+    .effective;
 }
 fn effects(c: &builds::drafts::Catalog<'_>, g: &GroupInput) -> Effects {
     let mut effects = Effects::default();
@@ -189,6 +231,7 @@ fn skill_actions(detail: &Value, rank: u64, group: &Effects, player: bool) -> Ve
                 effects: intrinsic,
                 merged: direct,
                 changes_hit_conditions,
+                rank,
             });
         }
     }
@@ -416,7 +459,12 @@ pub fn snapshot_projected(
             .and_then(|d| d.validate(&c).ok())
             .is_some_and(|d| d.is_empty())
         });
-        if let Some(g) = group(&c, id, level, verified) {
+        if let Some(mut g) = group(&c, id, level, verified) {
+            player_rank(
+                &mut g,
+                &c,
+                calc::skill_system::GearContext::from_recorded(&items),
+            );
             groups.push(g);
         }
     }
@@ -496,7 +544,8 @@ pub fn workspace(
             continue;
         };
         let verified = (!diagnostics.iter().any(|e| e.group == i)).then(|| g.supports().to_vec());
-        if let Some(g) = group(&c, g.gem(), u64::from(level), verified) {
+        if let Some(mut g) = group(&c, g.gem(), u64::from(level), verified) {
+            player_rank(&mut g, &c, gear.context());
             groups.push(g);
         }
     }
