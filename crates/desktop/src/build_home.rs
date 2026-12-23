@@ -155,22 +155,28 @@ fn pob_import(
     }
     body.append(&actions);
     window.set_child(Some(&body));
-    type AcceptPob = dyn Fn(Vec<u8>, String, Option<imports::maxroll::ShareLink>);
+    type AcceptPob =
+        dyn Fn(Vec<u8>, String, Option<imports::maxroll::ShareLink>, Option<std::path::PathBuf>);
     let accept: Rc<AcceptPob> = {
         let w = window.downgrade();
         let release = release.to_owned();
         let note = note.clone();
-        Rc::new(move |bytes, name, origin| {
-            let result = if let Some(link) = origin.as_ref() {
-                crate::import_reference::import_pob_reference(
+        Rc::new(move |bytes, name, origin, source_file| {
+            // A plain paste has neither a share origin nor a source file and
+            // goes through the byte-import wrapper; anything else carries its
+            // provenance explicitly.
+            let result = match (origin.as_ref(), source_file.as_deref()) {
+                (None, None) => {
+                    crate::import_reference::import_pob(&release, &bytes, &name, &store)
+                }
+                _ => crate::import_reference::import_pob_reference(
                     &release,
                     &bytes,
                     &name,
                     &store,
-                    Some(link),
-                )
-            } else {
-                crate::import_reference::import_pob(&release, &bytes, &name, &store)
+                    origin.as_ref(),
+                    source_file.as_deref(),
+                ),
             };
             match result {
                 Ok(result) => {
@@ -211,7 +217,12 @@ fn pob_import(
         paste.connect_clicked(move |_| {
             let b = editor.buffer();
             let text = b.text(&b.start_iter(), &b.end_iter(), true);
-            accept(text.as_bytes().to_vec(), "PoB 2 reference".into(), None);
+            accept(
+                text.as_bytes().to_vec(),
+                "PoB 2 reference".into(),
+                None,
+                None,
+            );
         });
     }
     {
@@ -267,9 +278,12 @@ fn pob_import(
                     button.set_sensitive(true);
                 }
                 match result {
-                    Ok(bytes) => {
-                        accept(bytes, "Maxroll PoB 2 reference".into(), Some(link.clone()))
-                    }
+                    Ok(bytes) => accept(
+                        bytes,
+                        "Maxroll PoB 2 reference".into(),
+                        Some(link.clone()),
+                        None,
+                    ),
                     Err(e) => note.set_text(&e),
                 }
                 gtk::glib::ControlFlow::Break
@@ -302,14 +316,14 @@ fn pob_import(
                         .ok_or_else(|| "Select a local file.".into())
                         .and_then(|p| crate::import_reference::read_pob_file(&p).map(|v| (p, v)))
                     {
-                        Ok((p, data)) => accept(
-                            data,
-                            p.file_stem()
+                        Ok((p, data)) => {
+                            let stem = p
+                                .file_stem()
                                 .and_then(|e| e.to_str())
                                 .unwrap_or("PoB 2 reference")
-                                .into(),
-                            None,
-                        ),
+                                .to_owned();
+                            accept(data, stem, None, Some(p));
+                        }
                         Err(e) => note.set_text(&e.to_string()),
                     },
                     Err(e) if e.matches(gtk::DialogError::Dismissed) => {}
