@@ -372,8 +372,7 @@ fn simulate_filter_typed_preview_fields_over_stdio() {
             "item": {"name": "Bone Wand", "area_level": 70, "gem_level": 25}}),
     );
     assert_eq!(
-        partial["result"]["structuredContent"]["decision"]["status"],
-        "indeterminate",
+        partial["result"]["structuredContent"]["decision"]["status"], "indeterminate",
         "{partial}"
     );
     // An unmodeled item field is rejected by the strict decoder.
