@@ -10,7 +10,7 @@ use sha2::{Digest, Sha256};
 use std::sync::OnceLock;
 
 const SOURCE: &str = include_str!("scaling_proofs.json");
-const SHA: &str = "a1bdffb566e73ec50fe1b59aca1ad0a434c4a944d73763724b6d47ee3338b4ac";
+const SHA: &str = "e5bd316418f77a6b10f9c8b508159fccad0138beca422b722962b13ef1d411b1";
 static PROOFS: OnceLock<Result<Value, String>> = OnceLock::new();
 
 fn proofs() -> Result<&'static Value, String> {
@@ -126,6 +126,21 @@ mod tests {
         assert!(scale_lines("Witch", "10192", &sorceress, 120).is_err());
     }
 
+    #[test]
+    fn current_cap_and_pierce_wording_do_not_scale_literal_limits() {
+        let pin = ["10% increased Critical Damage Bonus for each Enemy you've Pinned in the past 8 seconds".to_string()];
+        assert_eq!(
+            scale_lines("Witch", "5284", &pin, 120).unwrap(),
+            [
+                "12% increased Critical Damage Bonus for each Enemy you've Pinned in the past 8 seconds, up to 50%"
+            ]
+        );
+        let pierce = ["15% chance to Pierce an Enemy".to_string()];
+        assert_eq!(
+            scale_lines("Witch", "31918", &pierce, 120).unwrap(),
+            ["+18% Surpassing chance to Pierce a target"]
+        );
+    }
     #[test]
     fn exact_minion_effect_and_changed_text_refusal() {
         let lines = ["Minions deal 10% increased Damage".to_string()];
