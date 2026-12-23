@@ -3361,6 +3361,91 @@ mod gtk_tests {
         out
     }
     #[test]
+    #[ignore = "requires an isolated native Wayland GTK display and pinned catalog"]
+    fn native_scaled_radius_effects_show_in_both_passive_inspectors() {
+        use serde_json::json;
+        gtk::init().unwrap();
+        let db = catalog::default_release();
+        let store = Rc::new(builds::Store::memory().unwrap());
+        let build = store
+            .create("Scaled native jewel", "Witch", "Infernalist", false)
+            .unwrap();
+        let ctrl =
+            crate::workspace_view::Controller::open(&build, &db, store.clone(), Rc::new(|_| {}))
+                .unwrap();
+        ctrl.edit(|w,_| {
+            w.weapon_scope=Some(json!({"schema":1,"class":"Witch","sharedPool":15,"perSetCap":1,
+                "shared":["44871","56216","9485","60685","1826","39037","57710","40783","15358","10320","14548","3443","55180","28544"],
+                "set1":["63545"],"set2":["41905"]}));
+            w.jewels=Some(json!({"schema":1,"catalog":catalog::DATASET,"socketed":{"28544":{
+                "id":"Metadata/Items/Jewels/JewelRadiusInt","rarity":"Rare","mods":[
+                    {"id":"JewelRadiusMinionDamage","roll":2},{"id":"JewelRadiusSmallNodeEffect","roll":20}
+                ]}}}));
+            Ok(())
+        }).unwrap();
+        for (number, set, id) in [
+            (1, passives::weapon_sets::Set::I, "63545"),
+            (2, passives::weapon_sets::Set::II, "3443"),
+        ] {
+            ctrl.edit(|w, _| {
+                w.weapon_view = number;
+                Ok(())
+            })
+            .unwrap();
+            let state = ctrl.snapshot();
+            let graph = ctrl.weapon_graph().unwrap();
+            let route = passives::weapon_sets::WeaponRoutes::from_json(
+                state.weapon_scope.as_ref().unwrap(),
+                &graph,
+            )
+            .unwrap();
+            let mut doc =
+                crate::weapon_view::projection(&build.model(calc::planned()), &route, set);
+            doc["_effective_passive_views"] = ctrl.effective_passive_views(&state).unwrap();
+            for inline in [false, true] {
+                let view = if inline {
+                    overview_preview(&db, &doc, None)
+                } else {
+                    with_scoped_points(&db, &doc, &route, set, None, Default::default())
+                };
+                let window = gtk::Window::builder()
+                    .child(&view)
+                    .default_width(1230)
+                    .default_height(800)
+                    .build();
+                crate::build_view::install_theme(&window);
+                window.present();
+                let search = widgets(view.upcast_ref())
+                    .into_iter()
+                    .find(|widget| widget.widget_name() == "passive-node-search")
+                    .unwrap()
+                    .downcast::<gtk::SearchEntry>()
+                    .unwrap();
+                search.set_text(id);
+                search.emit_by_name::<()>("search-changed", &[]);
+                search.emit_by_name::<()>("activate", &[]);
+                for _ in 0..4 {
+                    gtk::glib::MainContext::default().iteration(false);
+                }
+                assert!(
+                    widgets(view.upcast_ref())
+                        .into_iter()
+                        .filter_map(|w| w.downcast::<gtk::Label>().ok())
+                        .any(|l| {
+                            let s = l.text();
+                            s.contains("Effective passive · 120% effect")
+                                && s.contains("Minions deal 12% increased Damage")
+                                && s.contains("Minions deal 2% increased Damage")
+                                && s.contains("Base passive:")
+                        }),
+                    "set {number} inline {inline}"
+                );
+                window.close();
+            }
+        }
+    }
+
+    #[test]
     #[ignore = "requires a local GTK display"]
     fn native_class_hub_portraits_and_fresh_overview_framing() {
         gtk::init().unwrap();
