@@ -188,6 +188,7 @@ pub(super) fn percentage(bps: u64) -> String {
 pub(super) struct AttackScaling {
     pub untyped: f64,
     pub typed: [f64; 5],
+    pub gains: crate::skill_modifiers::GainMatrix,
 }
 
 impl AttackScaling {
@@ -205,6 +206,7 @@ impl AttackScaling {
         let mut elemental = 0.;
         let mut typed = [0.; 5];
         let mut notes = scoped_sources.to_vec();
+        let mut gains = passives.gains();
         for item in equipment
             .iter()
             .filter(|item| item["catalog_base_units"] == true && active_equip_part(&item["slot"]))
@@ -220,6 +222,21 @@ impl AttackScaling {
                     ) else {
                         continue;
                     };
+                    let gain_destination = match key {
+                        "non_skill_base_all_damage_%_to_gain_as_cold" => Some(Cold),
+                        "non_skill_base_all_damage_%_to_gain_as_physical" => Some(Physical),
+                        _ => None,
+                    };
+                    if let Some(destination) = gain_destination {
+                        if n >= 0. {
+                            gains.add(None, destination, n);
+                            notes.push(format!(
+                                "{}: {key} {n} · exact global extra-damage input.",
+                                item["name"].as_str().unwrap_or("Equipment")
+                            ));
+                        }
+                        continue;
+                    }
                     let dest = match key {
                         "attack_damage_+%" | "damage_+%" => &mut wide,
                         "elemental_damage_+%" | "elemental_damage_with_attack_skills_+%" => {
@@ -252,6 +269,7 @@ impl AttackScaling {
             Self {
                 untyped: passives.attack_wide_multiplier_with(wide),
                 typed,
+                gains,
             },
             notes,
         )
@@ -261,11 +279,12 @@ impl AttackScaling {
         Self {
             untyped,
             typed: [physical, untyped, untyped, untyped, untyped],
+            gains: Default::default(),
         }
     }
 
     pub(super) fn modified(self) -> bool {
-        self.untyped != 1. || self.typed.into_iter().any(|n| n != 1.)
+        self.untyped != 1. || self.typed.into_iter().any(|n| n != 1.) || self.gains.nonzero()
     }
 }
 
@@ -484,7 +503,8 @@ fn evaluate_with_rank_and_stage(
             continue;
         };
         let conversion = source["converts_damage"].as_bool().unwrap_or(true);
-        let split = conversion_shares(source);
+        let split = conversion_shares(source)
+            .or_else(|| (!conversion && scaling.gains.nonzero()).then_some([10_000, 0, 0, 0, 0]));
         let multiplier = if conversion {
             scaling.untyped
         } else {
@@ -507,10 +527,10 @@ fn evaluate_with_rank_and_stage(
             |base: f64| base * bps as f64 / 10000. * penalty_bps as f64 / 10000. * stage_multiplier;
         let mut add_part = |hand, [lo, hi]: [f64; 2]| {
             let scored = split.map(|shares| {
+                let converted = shares.map(|n| n as f64 / 10000.);
+                let fractions = scaling.gains.after_conversion(converted);
                 std::array::from_fn::<_, 5, _>(|i| {
-                    [lo, hi].map(|base| {
-                        round(base_hit(base) * shares[i] as f64 / 10000. * scaling.typed[i])
-                    })
+                    [lo, hi].map(|base| round(base_hit(base) * fractions[i] * scaling.typed[i]))
                 })
             });
             let [low, high] = scored.map_or_else(
@@ -538,10 +558,10 @@ fn evaluate_with_rank_and_stage(
             };
             let scope = if let Some((shares, ranges)) = split.zip(scored) {
                 part.typed_damage = (0..5)
-                    .filter(|i| shares[*i] > 0)
+                    .filter(|i| shares[*i] > 0 || ranges[*i][1] > 0.)
                     .map(|i| super::TypedDamage {
                         kind: DamageType::ALL[i],
-                        share_bps: Some(shares[i]),
+                        share_bps: (shares[i] > 0).then_some(shares[i]),
                         bounds: ranges[i],
                     })
                     .collect();
@@ -551,7 +571,9 @@ fn evaluate_with_rank_and_stage(
                     .map(|d| {
                         format!(
                             "{} {} ({}–{})",
-                            percentage(d.share_bps.unwrap_or_default()),
+                            d.share_bps
+                                .map(percentage)
+                                .unwrap_or_else(|| "gained".into()),
                             d.kind.label(),
                             d.bounds[0],
                             d.bounds[1]
@@ -559,10 +581,20 @@ fn evaluate_with_rank_and_stage(
                     })
                     .collect::<Vec<_>>()
                     .join(", ");
-                format!("; verified intrinsic type split: {contributions}")
+                if scaling.gains.nonzero() {
+                    format!(
+                        "; intrinsic base shares and hit ranges including verified gains from converted base: {contributions}"
+                    )
+                } else {
+                    format!("; verified intrinsic type split: {contributions}")
+                }
             } else if conversion {
-                " before any unverified type conversion; only untyped/Attack increases applied"
-                    .into()
+                if scaling.gains.nonzero() {
+                    " before unverified conversion; only untyped/Attack increases applied; gain-as-extra unresolved without converted base shares".into()
+                } else {
+                    " before any unverified type conversion; only untyped/Attack increases applied"
+                        .into()
+                }
             } else {
                 part.typed_damage = vec![super::TypedDamage {
                     kind: DamageType::Physical,
@@ -986,6 +1018,49 @@ mod tests {
         );
         assert_eq!(breakdown.iter().map(|d| d.bounds[0]).sum::<f64>(), expected);
         assert!(!note.contains("Cold"));
+    }
+
+    #[test]
+    fn gained_chaos_reads_only_retained_physical_and_scales_destination() {
+        let p = crate::skill_modifiers::HitModifiers::from_passives(&[(
+            "Madness in the Bones".into(),
+            vec![
+                "Gain 8% of Physical Damage as extra Chaos Damage".into(),
+                "100% increased Physical Damage".into(),
+                "50% increased Chaos Damage".into(),
+            ],
+        )]);
+        let (scaling, _) = AttackScaling::from_inputs(&p, &[], false);
+        let row = DATA["rows"]
+            .as_object()
+            .unwrap()
+            .values()
+            .find(|r| r["name"] == "Shattering Spite")
+            .unwrap();
+        let main = serde_json::json!({"slot":"main","category":row["weapon_categories"][0],"catalog_base_units":true,"properties":{"physical_damage_min":100,"physical_damage_max":100}});
+        let report =
+            evaluate_with_rank(row, 20, vec![], &[], &[], Some(&main), &[], scaling).unwrap();
+        let unconverted = row["parts"][0]["levels_bps"][19].as_f64().unwrap() / 100.;
+        let part = &report.parts[0];
+        let chaos = part
+            .typed_damage
+            .iter()
+            .find(|d| d.kind == DamageType::Chaos)
+            .unwrap();
+        assert_eq!(chaos.bounds, [(unconverted * 0.2 * 0.08 * 1.5).round(); 2]);
+        let physical = part
+            .typed_damage
+            .iter()
+            .find(|d| d.kind == DamageType::Physical)
+            .unwrap();
+        assert_eq!(physical.bounds, [(unconverted * 0.2 * 2.).round(); 2]);
+        assert_eq!(chaos.share_bps, None);
+        assert!(
+            part.note
+                .as_ref()
+                .unwrap()
+                .contains("verified gains from converted base")
+        );
     }
 
     #[test]

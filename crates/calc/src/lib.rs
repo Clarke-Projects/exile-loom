@@ -60,6 +60,7 @@ pub struct Report {
     pub spirit: f64,
     pub low: f64,
     pub high: f64,
+    pub typed_damage: Vec<damage::TypedDamage>,
     pub crit: f64,
     pub crit_bonus: f64,
     pub average: f64,
@@ -122,6 +123,10 @@ pub(crate) fn evaluate_entangle(b: &Value, fissure: bool) -> Result<Report, &'st
     let mut cold = 0.;
     let mut cold_inc = 0.;
     let mut phys_gain = 0.;
+    let mut gains = skill_modifiers::GainMatrix::default();
+    let mut fire_inc = 0.;
+    let mut lightning_inc = 0.;
+    let mut chaos_inc = 0.;
     let mut cast = 0.;
     let mut crit = 0.;
     let mut crit_bonus = 100.;
@@ -152,6 +157,19 @@ pub(crate) fn evaluate_entangle(b: &Value, fissure: bool) -> Result<Report, &'st
                     cold_inc += n;
                     true
                 }
+                "fire_damage_+%" => {
+                    fire_inc += n;
+                    true
+                }
+                "lightning_damage_+%" => {
+                    lightning_inc += n;
+                    true
+                }
+                "chaos_damage_+%" => {
+                    chaos_inc += n;
+                    true
+                }
+
                 "base_cast_speed_+%" | "attack_and_cast_speed_+%" => {
                     cast += n;
                     true
@@ -215,6 +233,9 @@ pub(crate) fn evaluate_entangle(b: &Value, fissure: bool) -> Result<Report, &'st
             for (suffix, bucket) in [
                 ("Physical Damage", &mut phys),
                 ("Cold Damage", &mut cold_inc),
+                ("Fire Damage", &mut fire_inc),
+                ("Lightning Damage", &mut lightning_inc),
+                ("Chaos Damage", &mut chaos_inc),
                 ("Cast Speed", &mut cast),
                 ("Mana Cost Efficiency", &mut mana_eff),
             ] {
@@ -224,12 +245,8 @@ pub(crate) fn evaluate_entangle(b: &Value, fissure: bool) -> Result<Report, &'st
                     break;
                 }
             }
-            if let Some(n) = l
-                .strip_prefix("Gain ")
-                .and_then(|s| s.strip_suffix("% of Damage as Extra Physical Damage"))
-                .and_then(|s| s.parse::<f64>().ok())
-            {
-                phys_gain += n;
+            if let Some((source, destination, pct)) = skill_modifiers::gain_line(l) {
+                gains.add(source, destination, pct);
                 used = true;
             }
             if node["id"] == "49363"
@@ -316,9 +333,21 @@ pub(crate) fn evaluate_entangle(b: &Value, fissure: bool) -> Result<Report, &'st
         }
         .hit(base)
     };
-    let [a, physical_high] = component(1. + phys_gain / 100., inc + phys);
-    let [c, d] = component(cold / 100., inc + cold_inc);
-    let (low, high) = (a + c, physical_high + d);
+    use skill_modifiers::DamageType;
+    gains.add(None, DamageType::Physical, phys_gain);
+    gains.add(None, DamageType::Cold, cold);
+    let shares = gains.after_conversion([1., 0., 0., 0., 0.]);
+    let increased = [phys, fire_inc, cold_inc, lightning_inc, chaos_inc];
+    let typed_damage = DamageType::ALL
+        .into_iter()
+        .filter(|ty| shares[*ty as usize] > 0.)
+        .map(|ty| damage::TypedDamage {
+            kind: ty,
+            share_bps: None,
+            bounds: component(shares[ty as usize], inc + increased[ty as usize]),
+        })
+        .collect::<Vec<_>>();
+    let [low, high] = damage::total_typed(&typed_damage);
     let rate = (1000.
         / part["tooltip"]["castMs"]
             .as_f64()
@@ -343,6 +372,7 @@ pub(crate) fn evaluate_entangle(b: &Value, fissure: bool) -> Result<Report, &'st
         spirit,
         low,
         high,
+        typed_damage,
         crit,
         crit_bonus,
         average,

@@ -944,6 +944,11 @@ struct SpellHitScale<'a> {
 impl SpellHitScale<'_> {
     fn breakdown(&self, primary: DamageType, base: [f64; 2]) -> Vec<TypedDamage> {
         let mut typed = Vec::new();
+        let mut gain = self.passives.gains();
+        gain.add(None, DamageType::Physical, self.gear.extra_physical);
+        gain.add(None, DamageType::Cold, self.extra_cold);
+        let converted = DamageType::ALL.map(|ty| f64::from(primary == ty));
+        let shares = gain.after_conversion(converted);
         for ty in [
             DamageType::Physical,
             DamageType::Fire,
@@ -951,14 +956,7 @@ impl SpellHitScale<'_> {
             DamageType::Lightning,
             DamageType::Chaos,
         ] {
-            let share = f64::from(primary == ty)
-                + match ty {
-                    DamageType::Physical => {
-                        (self.gear.extra_physical + self.passives.extra_physical()) / 100.
-                    }
-                    DamageType::Cold => self.extra_cold / 100.,
-                    _ => 0.,
-                };
+            let share = shares[ty as usize];
             if share == 0. {
                 continue;
             }
@@ -1200,7 +1198,7 @@ fn draft_calculation(
                 equipment,
                 scaling,
             )
-        } else if verified_melee_area {
+        } else if verified_melee_area || scaling.gains.nonzero() {
             let (rank, sources, mastery) =
                 weapon_attacks::effective_level(attack, level, supports, equipment)?;
             weapon_attacks::evaluate_with_rank(
@@ -1705,6 +1703,7 @@ pub fn evaluate(b: &Value, options: minions::MinionOptions) -> Vec<SkillReport> 
     out.extend(evaluate_actor_groups(b, options));
     if let Ok(r) = crate::evaluate(b) {
         let mut p = hit("Fissure".into(), r.low, r.high, Some(r.average));
+        p.typed_damage = r.typed_damage;
         p.dps = Some(r.dps);
         p.dps_kind = Some(DpsKind::Tooltip);
         p.rate = Some(r.cast_rate);
@@ -1719,6 +1718,7 @@ pub fn evaluate(b: &Value, options: minions::MinionOptions) -> Vec<SkillReport> 
         let mut parts = vec![p];
         if let Ok(vine) = crate::evaluate_entangle(b, false) {
             let mut p = hit("Vine".into(), vine.low, vine.high, None);
+            p.typed_damage = vine.typed_damage;
             p.note = Some("Non-area vine hit. No verified Vine crit or per-target hit rate in the pinned curve.".into());
             parts.push(p);
         }
@@ -1757,6 +1757,16 @@ fn legacy_player_spell_reports(b: &Value) -> Vec<SkillReport> {
         if let Ok(r) = spell_parts::evaluate(b, skill) {
             let project = |name, h: &spell_parts::Hit| {
                 let mut p = hit(name, h.total.low, h.total.high, Some(h.expected_average));
+                p.typed_damage = DamageType::ALL
+                    .into_iter()
+                    .zip([h.physical, h.fire, h.cold, h.lightning, h.chaos])
+                    .filter(|(_, r)| r.high > 0.)
+                    .map(|(kind, r)| TypedDamage {
+                        kind,
+                        share_bps: None,
+                        bounds: [r.low, r.high],
+                    })
+                    .collect();
                 p.mana_per_use = Some(r.mana_per_use as f64);
                 p.crit_chance = Some(r.crit_chance);
                 p.crit_bonus = Some(r.crit_damage_bonus);

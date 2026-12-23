@@ -359,6 +359,15 @@ pub(super) fn render_part(out: &gtk::Box, p: &PartReport) {
         nums.push(format!("{n:.2} mana/use"));
     }
     b.append(&label(&nums.join(" · ")));
+    for damage in &p.typed_damage {
+        let row = minor(&format!(
+            "{} · {} damage / hit",
+            damage.kind.label(),
+            low_high(damage.bounds[0], damage.bounds[1])
+        ));
+        row.set_widget_name("skill-typed-hit-component");
+        b.append(&row);
+    }
     if matches!(p.kind, Basis::BaseReference) {
         b.append(&minor(
             "Base reference only. Gear, supports and passives are not included.",

@@ -94,7 +94,7 @@ pub fn calculations(
             let two = |range: spell_parts::Range| json!([range.low, range.high]);
             let summary = |h: &spell_parts::Hit| {
                 json!({
-                    "hitRange":two(h.total),"physical":two(h.physical),"cold":two(h.cold),"lightning":two(h.lightning),
+                    "hitRange":two(h.total),"physical":two(h.physical),"fire":two(h.fire),"cold":two(h.cold),"lightning":two(h.lightning),"chaos":two(h.chaos),
                     "averageHitWithCriticals":h.expected_average,"averageHitWithoutCriticals":h.crit_free_average
                 })
             };

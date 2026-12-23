@@ -1683,6 +1683,49 @@ mod shared_calculation_tests {
     }
 
     #[test]
+    fn pinned_madness_in_bones_adds_chaos_in_snapshot_shared_spell_without_minion_leak() {
+        use calc::skill_modifiers::DamageType;
+        let root = catalog::default_release();
+        let tree = catalog::tree_for(&root, "Witch", Some("Infernalist")).unwrap();
+        let node = tree.nodes.iter().find(|n| n.id == "23738").unwrap();
+        let raw: Value = serde_json::from_str(&node.raw).unwrap();
+        let lines: Vec<String> = raw["stats"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|l| crate::game_text::clean_game_text(l.as_str().unwrap()))
+            .collect();
+        assert_eq!(lines, ["Gain 8% of Physical Damage as extra Chaos Damage"]);
+        let mut model = calc::planned();
+        let before = evaluate_snapshot_groups(&model, &root, Default::default());
+        let index = "Metadata/Items/Gem/SkillGemEntangle";
+        let spell = |rows: &[SkillReport]| {
+            rows.iter().find(|r| r.group_id == index).unwrap().parts[0].minimum
+        };
+        model["tree"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"id":node.id,"name":node.name,"stats":lines}));
+        let after = evaluate_snapshot_groups(&model, &root, Default::default());
+        let result = after.iter().find(|r| r.group_id == index).unwrap();
+        let chaos = result.parts[0]
+            .typed_damage
+            .iter()
+            .find(|d| d.kind == DamageType::Chaos)
+            .unwrap();
+        assert!(chaos.bounds[0] > 0.);
+        assert_eq!(result.parts[0].minimum - spell(&before), chaos.bounds[0]);
+        assert_eq!(spell(&after), calc::evaluate(&model).unwrap().low);
+        let minions = |rows: &[SkillReport]| {
+            rows.iter()
+                .filter(|r| r.actor == calc::damage::Actor::Minion)
+                .map(|r| (r.group_id.clone(), r.parts[0].minimum, r.parts[0].maximum))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(minions(&before), minions(&after));
+    }
+
+    #[test]
     fn exact_snapshot_replays_the_advanced_spell_through_the_shared_group() {
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../../data/poe2-1.0.0.4-native-seed-v1");

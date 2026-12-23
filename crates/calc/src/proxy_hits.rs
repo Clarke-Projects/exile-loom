@@ -251,7 +251,7 @@ pub(super) fn linked_mace_hit(
         curve, rank,
         vec!["Grinding Gear Games: Ancestral Warrior Totem uses the equipped weapon; only the checked socketed mace attack's base-rank and local Physical weapon contribution are used. https://www.pathofexile.com/forum/view-thread/3826682".into()],
         &[], &[], rows.iter().find(|row| row["slot"] == "main"), rows,
-        weapon_attacks::AttackScaling { untyped: 1.0, typed: [1.0; 5] },
+        weapon_attacks::AttackScaling { untyped: 1.0, typed: [1.0; 5], gains:Default::default() },
     )?;
     report.group_id = id.to_owned();
     report.actor = Actor::ProxyAction;

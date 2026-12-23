@@ -3729,6 +3729,55 @@ mod tests {
 
     #[test]
     #[ignore = "requires a local GTK display"]
+    fn native_pinned_gain_node_shows_chaos_on_both_shared_skill_boards() {
+        gtk::init().unwrap();
+        let db = Rc::new(Store::memory().unwrap());
+        let release = catalog::default_release();
+        let build = db
+            .create("Gain fixture", "Witch", "Infernalist", false)
+            .unwrap();
+        let ctrl = Controller::open(&build, &release, db.clone(), Rc::new(|_| {})).unwrap();
+        ctrl.edit(|w, c| {
+            w.level = Some(90);
+            w.place_skill(0, "Metadata/Items/Gem/SkillGemEntangle", c)?;
+            w.set_planned_gem_level(0, Some(20), c)?;
+            Ok(())
+        })
+        .unwrap();
+        let graph = ctrl.route_graph().unwrap();
+        let initial = graph
+            .set_budget(&passives::RouteState::default(), 120)
+            .unwrap();
+        let path = graph.shortest_route(&initial, "23738").unwrap().unwrap();
+        let route = graph.apply_route(&initial, &path).unwrap();
+        db.save_route(build.id, 0, &route.to_json()).unwrap();
+        for board in [gem_board(ctrl.clone()), gem_board(ctrl.clone())] {
+            fn typed_text(w: &gtk::Widget, rows: &mut Vec<String>) {
+                if w.widget_name() == "skill-typed-hit-component"
+                    && let Some(l) = w.downcast_ref::<gtk::Label>()
+                {
+                    rows.push(l.text().to_string());
+                }
+                let mut child = w.first_child();
+                while let Some(c) = child {
+                    typed_text(&c, rows);
+                    child = c.next_sibling();
+                }
+            }
+            let mut rows = vec![];
+            typed_text(board.upcast_ref(), &mut rows);
+            assert!(
+                rows.iter()
+                    .any(|text| text.contains("Chaos") && text.contains("damage / hit")),
+                "{rows:?}"
+            );
+        }
+        let stored = ctrl.snapshot();
+        assert_eq!(stored.loadout.groups().len(), 1);
+    }
+
+    #[test]
+    #[ignore = "requires a local GTK display"]
     fn native_hound_grant_shares_both_boards_without_a_gem_slot() {
         gtk::init().unwrap();
         let db = Rc::new(Store::memory().unwrap());

@@ -21,7 +21,7 @@ pub struct HitModifiers {
     critical_chance: f64,
     critical_bonus: f64,
     mana_efficiency: f64,
-    extra_physical: f64,
+    gains: GainMatrix,
     wildsurge: bool,
     sources: Vec<String>,
     dot_sources: Vec<String>,
@@ -58,6 +58,95 @@ impl DamageType {
     }
 }
 
+/// Additive gain-as-extra fractions, indexed by source and destination.
+/// PoB2 v0.26.0 CalcOffence.lua 150–164 and 4194–4205: gains read
+/// the retained and converted base damage, not previously gained damage.
+/// Destination-specific increases and more multipliers apply afterwards.
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct GainMatrix([[f64; 5]; 5]);
+impl GainMatrix {
+    pub(crate) fn add(&mut self, source: Option<DamageType>, destination: DamageType, pct: f64) {
+        if !pct.is_finite() || !(0. ..=10000.).contains(&pct) {
+            return;
+        }
+        for ty in DamageType::ALL {
+            if source.is_none_or(|src| src == ty) {
+                self.0[ty as usize][destination as usize] += pct / 100.;
+            }
+        }
+    }
+    pub(crate) fn nonzero(self) -> bool {
+        self.0.iter().flatten().any(|&v| v > 0.)
+    }
+    pub(crate) fn gained(self, converted: [f64; 5]) -> [f64; 5] {
+        std::array::from_fn(|to| {
+            converted
+                .iter()
+                .enumerate()
+                .map(|(from, base)| base * self.0[from][to])
+                .sum()
+        })
+    }
+    pub(crate) fn after_conversion(self, converted: [f64; 5]) -> [f64; 5] {
+        let gained = self.gained(converted);
+        std::array::from_fn(|i| converted[i] + gained[i])
+    }
+}
+
+/// Recognize only the full unconditional gained-damage line, never any
+/// suffix-bearing condition (e.g. against Pinned Enemies).
+pub(crate) fn gain_line(line: &str) -> Option<(Option<DamageType>, DamageType, f64)> {
+    let (number, text) = line.strip_prefix("Gain ")?.split_once("% of ")?;
+    let pct = number
+        .parse::<f64>()
+        .ok()
+        .filter(|n| (0. ..=100.).contains(n))?;
+    let (source, dest) = text.split_once(" as ")?;
+    let ty = |text: &str| {
+        DamageType::ALL
+            .into_iter()
+            .find(|ty| text == format!("{} Damage", ty.label()))
+    };
+    let source = if source == "Damage" {
+        None
+    } else {
+        Some(ty(source)?)
+    };
+    let destination = ty(dest
+        .strip_prefix("Extra ")
+        .or_else(|| dest.strip_prefix("extra "))?)?;
+    Some((source, destination, pct))
+}
+
+#[cfg(test)]
+mod gain_tests {
+    use super::*;
+    #[test]
+    fn one_pass_gain_matrix_never_reconverts_or_chains_and_refuses_conditions() {
+        let mut gains = GainMatrix::default();
+        for line in [
+            "Gain 8% of Physical Damage as extra Chaos Damage",
+            "Gain 15% of Damage as Extra Physical Damage",
+        ] {
+            let (src, dst, pct) = gain_line(line).unwrap();
+            gains.add(src, dst, pct);
+        }
+        let base = [20., 40., 0., 40., 0.];
+        assert_eq!(gains.after_conversion(base), [35., 40., 0., 40., 1.6]);
+        // Converted-away physical is gone; newly gained physical cannot
+        // feed another gain on the same hit.
+        assert_eq!(
+            gains.after_conversion([0., 100., 0., 0., 0.]),
+            [15., 100., 0., 0., 0.]
+        );
+        assert!(
+            gain_line("Gain 15% of Damage as Extra Physical Damage against Pinned Enemies")
+                .is_none()
+        );
+        assert!(gain_line("Minions Gain 8% of Physical Damage as extra Chaos Damage").is_none());
+    }
+}
+
 impl HitModifiers {
     pub fn from_passives(rows: &[(String, Vec<String>)]) -> Self {
         Self::from_allocated(
@@ -85,14 +174,11 @@ impl HitModifiers {
                         .push(format!("{name}: {}", line.replace('\n', " ")));
                     continue;
                 }
-                if let Some(n) = line
-                    .strip_prefix("Gain ")
-                    .and_then(|s| s.strip_suffix("% of Damage as Extra Physical Damage"))
-                    .and_then(|s| s.parse::<f64>().ok())
-                    .filter(|n| (0. ..=100.).contains(n))
-                {
-                    out.extra_physical += n;
-                    out.sources.push(format!("{name}: {line}"));
+                if let Some((source, destination, pct)) = gain_line(line) {
+                    out.gains.add(source, destination, pct);
+                    out.sources.push(format!(
+                        "{name}: {line} (converted base only; no gain chaining)"
+                    ));
                     continue;
                 }
                 let Some((number, effect)) = line.trim().split_once("% ") else {
@@ -229,8 +315,8 @@ impl HitModifiers {
         self.mana_efficiency
     }
 
-    pub(crate) fn extra_physical(&self) -> f64 {
-        self.extra_physical
+    pub(crate) fn gains(&self) -> GainMatrix {
+        self.gains
     }
 
     pub(crate) fn dot_sources(&self) -> &[String] {

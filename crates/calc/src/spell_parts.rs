@@ -20,6 +20,8 @@ pub struct Range {
 pub struct Hit {
     /// Individually rounded display-style endpoints, before crit or mitigation.
     pub physical: Range,
+    pub fire: Range,
+    pub chaos: Range,
     pub cold: Range,
     pub lightning: Range,
     pub total: Range,
@@ -51,6 +53,9 @@ struct Mods {
     lightning: f64,
     extra_physical: f64,
     extra_cold: f64,
+    gains: crate::skill_modifiers::GainMatrix,
+    fire: f64,
+    chaos: f64,
     levels: u64,
     crit_inc: f64,
     crit_bonus: f64,
@@ -157,6 +162,8 @@ pub fn evaluate(b: &Value, spell: PlayerSpell) -> Result<SpellReport, &'static s
                 "spell_physical_damage_+%" | "physical_damage_+%" => m.physical += v,
                 "cold_damage_+%" => m.cold += v,
                 "lightning_damage_+%" => m.lightning += v,
+                "fire_damage_+%" => m.fire += v,
+                "chaos_damage_+%" => m.chaos += v,
                 "non_skill_base_all_damage_%_to_gain_as_physical" => m.extra_physical += v,
                 "non_skill_base_all_damage_%_to_gain_as_cold" => m.extra_cold += v,
                 key if crate::skill_system::stat_applies(key, |tag| {
@@ -214,6 +221,10 @@ pub fn evaluate(b: &Value, spell: PlayerSpell) -> Result<SpellReport, &'static s
                 m.cold += v;
             } else if let Some(v) = increase(text, "Lightning Damage") {
                 m.lightning += v;
+            } else if let Some(v) = increase(text, "Fire Damage") {
+                m.fire += v;
+            } else if let Some(v) = increase(text, "Chaos Damage") {
+                m.chaos += v;
             } else if let Some(v) = increase(text, "Mana Cost Efficiency") {
                 m.mana_eff += v;
             } else if let Some(v) = increase(text, "Critical Hit Chance")
@@ -224,12 +235,9 @@ pub fn evaluate(b: &Value, spell: PlayerSpell) -> Result<SpellReport, &'static s
                 .or_else(|| increase(text, "Critical Spell Damage Bonus"))
             {
                 m.crit_bonus += v;
-            } else if let Some(v) = text
-                .strip_prefix("Gain ")
-                .and_then(|s| s.strip_suffix("% of Damage as Extra Physical Damage"))
-                .and_then(|s| s.parse::<f64>().ok())
+            } else if let Some((source, destination, pct)) = crate::skill_modifiers::gain_line(text)
             {
-                m.extra_physical += v;
+                m.gains.add(source, destination, pct);
             } else if node["id"] == "49363"
                 && text.contains("deal 50% more damage")
                 && text.contains("cost 50% less")
@@ -319,20 +327,26 @@ pub fn evaluate(b: &Value, spell: PlayerSpell) -> Result<SpellReport, &'static s
             .hit([base.low, base.high]);
             Range { low, high }
         };
-        let physical = range(
-            f64::from(is_vines) + m.extra_physical / 100.0,
-            m.physical,
-            if heft { 1.3 } else { 1.0 },
-        );
-        let cold = range(m.extra_cold / 100.0, m.cold, 1.0);
-        let lightning = range(f64::from(!is_vines), m.lightning, 1.0);
+        use crate::skill_modifiers::DamageType;
+        let mut gains = m.gains;
+        gains.add(None, DamageType::Physical, m.extra_physical);
+        gains.add(None, DamageType::Cold, m.extra_cold);
+        let shares =
+            gains.after_conversion([f64::from(is_vines), 0., 0., f64::from(!is_vines), 0.]);
+        let physical = range(shares[0], m.physical, if heft { 1.3 } else { 1. });
+        let fire = range(shares[1], m.fire, 1.);
+        let cold = range(shares[2], m.cold, 1.);
+        let lightning = range(shares[3], m.lightning, 1.);
+        let chaos = range(shares[4], m.chaos, 1.);
         let total = Range {
-            low: physical.low + cold.low + lightning.low,
-            high: physical.high + cold.high + lightning.high,
+            low: physical.low + fire.low + cold.low + lightning.low + chaos.low,
+            high: physical.high + fire.high + cold.high + lightning.high + chaos.high,
         };
         let crit_free_average = (total.low + total.high) * 0.5;
         Hit {
             physical,
+            fire,
+            chaos,
             cold,
             lightning,
             total,

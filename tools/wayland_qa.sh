@@ -82,6 +82,8 @@ env GDK_DISABLE=vulkan cargo test --locked --offline -p desktop native_condition
 grep -q "1 passed" "$1/condition-panel.log" || exit 16
 env GDK_DISABLE=vulkan cargo test --locked --offline -p desktop native_hound_grant_shares_both_boards_without_a_gem_slot -- --ignored > "$1/hound-grant.log" 2>&1 || exit 17
 grep -q "1 passed" "$1/hound-grant.log" || exit 17
+env GDK_DISABLE=vulkan cargo test --locked --offline -p desktop native_pinned_gain_node_shows_chaos_on_both_shared_skill_boards -- --ignored > "$1/gain-matrix.log" 2>&1 || exit 18
+grep -q "1 passed" "$1/gain-matrix.log" || exit 18
 env GDK_DISABLE=vulkan cargo test --locked --offline -p desktop native_action_timing_evidence_never_claims_hit_frequency -- --ignored > "$1/action-timing.log" 2>&1 || exit 14
 grep -q "1 passed" "$1/action-timing.log" || exit 14
 env GDK_DISABLE=vulkan cargo test --locked --offline -p desktop native_meta_skill_editor_validates_persists_and_removes_child -- --ignored > "$1/meta-sockets.log" 2>&1 || exit 15
@@ -91,7 +93,7 @@ for scale in 1 2; do
     grep -q "1 passed" "$1/socket-geometry-$scale.log" || exit 11
 done
 ' _ "$out" > "$out/wayland.log" 2>&1; then
-    cat "$out/default.log" "$out/controller-opt-in.log" "$out/titlebar.log" "$out/passive-viewport.log" "$out/skill-gems.log" "$out/shared-skills.log" "$out/skill-parity.log" "$out/bind-spectre.log" "$out/minion-conditions.log" "$out/target-preview.log" "$out/condition-panel.log" "$out/hound-grant.log" "$out/action-timing.log" "$out/meta-sockets.log" "$out/socket-geometry-1.log" "$out/socket-geometry-2.log" "$out/wayland.log" 2>/dev/null || true
+    cat "$out/default.log" "$out/controller-opt-in.log" "$out/titlebar.log" "$out/passive-viewport.log" "$out/skill-gems.log" "$out/shared-skills.log" "$out/skill-parity.log" "$out/bind-spectre.log" "$out/minion-conditions.log" "$out/target-preview.log" "$out/condition-panel.log" "$out/hound-grant.log" "$out/gain-matrix.log" "$out/action-timing.log" "$out/meta-sockets.log" "$out/socket-geometry-1.log" "$out/socket-geometry-2.log" "$out/wayland.log" 2>/dev/null || true
     exit 1
 fi
 echo 'Wayland: all ten pages launched on default settings; optional controller startup and native window actions passed.'
