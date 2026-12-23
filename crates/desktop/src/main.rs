@@ -2409,6 +2409,15 @@ mod session_tests {
         let pull = button("Pull patch notes");
         let apply = button("Apply");
         assert!(!apply.is_sensitive());
+        find(&panel.clone().upcast(), |w| {
+            w.downcast_ref::<gtk::Expander>()
+                .is_some_and(|e| e.label().as_deref() == Some("Pull options and details"))
+        })
+        .unwrap()
+        .downcast::<gtk::Expander>()
+        .unwrap()
+        .set_expanded(true);
+        settle();
         let full = find(&panel.clone().upcast(), |w| {
             w.downcast_ref::<gtk::CheckButton>()
                 .is_some_and(|c| c.label().as_deref() == Some("Include full Early Access history"))
