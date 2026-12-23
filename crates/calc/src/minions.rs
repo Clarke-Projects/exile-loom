@@ -766,6 +766,37 @@ fn basic(
         sources: m.sources,
     })
 }
+/// Recover the exact child gem from a checked Magus report and validated
+/// socket group. The damage adapter constructs the report name and part
+/// order from this same pinned model, never from localized build labels.
+/// Duplicate model matches and unowned/missing links are refused.
+pub fn magus_child_id<'a>(
+    links: &'a [String],
+    report: &crate::damage::SkillReport,
+) -> Option<&'a str> {
+    if report.actor != crate::damage::Actor::DemonMagus
+        || report.group_id != TABLES["magus"]["id"].as_str()?
+    {
+        return None;
+    }
+    let mut matched = links.iter().filter(|id| {
+        let source = native_lookup(&TABLES["spells"], id);
+        source["name"] == report.name
+            && source["parts"].as_array().is_some_and(|parts| {
+                parts.len() == report.parts.len()
+                    && parts
+                        .iter()
+                        .zip(&report.parts)
+                        .all(|(p, r)| p["label"] == r.name)
+            })
+    });
+    let id = matched.next()?;
+    if matched.next().is_some() {
+        return None;
+    }
+    Some(id.as_str())
+}
+
 fn mana_in_one_cast(curve: &Value, lv: u64, supports: &[&Value], less: f64) -> Option<f64> {
     let base = curve[&lv.to_string()].as_f64()?;
     let mult = supports
