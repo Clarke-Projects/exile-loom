@@ -188,6 +188,8 @@ pub struct Report {
     pub subtotal_sources: Vec<String>,
     pub action_timing: Vec<catalog_skill::ActionTiming>,
     pub repeatable: Option<crate::repeatable_player::Output>,
+    /// Exact linked curse-support source evidence; never a guessed child rank.
+    pub curse_trigger_sources: Option<crate::curse_triggers::LinkedCurseEvidence>,
 }
 
 pub(crate) fn stat_applies(key: &str, has: impl Fn(&str) -> bool) -> bool {
@@ -705,6 +707,7 @@ fn evaluate_for_id(id: Option<&str>, input: Input<'_>) -> Report {
         subtotal_sources,
         action_timing,
         repeatable: None,
+        curse_trigger_sources: crate::curse_triggers::linked_curse_evidence(&input),
     }
 }
 

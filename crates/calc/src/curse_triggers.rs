@@ -6,6 +6,238 @@ use serde::Serialize;
 
 pub const SOURCE: &str = "PoB2 PR #2923, curse removal and Cursed Ground source rates";
 
+pub const IMMINENT_DOOM: &str = "Metadata/Items/Gems/SupportGemImpendingDoomTwo";
+pub const DOEDRES_UNDOING: &str = "Metadata/Items/Gem/SupportGemDoedresUndoing";
+const CURSED_GROUND: &str = "Metadata/Items/Gem/SupportGemCursedGround";
+
+/// Exact source evidence for one validated ordinary attached support. A
+/// child rank or scaled hit is deliberately absent: the upstream support
+/// grant inherits the parent effect level *minus corruption* and then applies
+/// its own modifiers (v0.27.0 CalcActiveSkill.lua lines 464–485, 831–860).
+/// The current recorded base rank does not distinguish corruption, and must
+/// not be silently reused as the final rank of a granted spell.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct LinkedCurseEvidence {
+    pub parent_action: String,
+    pub parent_rank: u64,
+    pub base_cast_ms: f64,
+    pub base_duration_seconds: f64,
+    pub base_application_delay_seconds: f64,
+    pub curse_zone: bool,
+    pub effects: Vec<LinkedEffect>,
+}
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(tag = "mechanic", rename_all = "snake_case")]
+pub enum LinkedEffect {
+    CurseRemoval {
+        support_id: &'static str,
+        child_action_id: &'static str,
+        less_curse_duration_pct: u32,
+        max_trigger_delay_ms: u32,
+    },
+    GroundSpawn {
+        support_id: &'static str,
+        child_action_id: &'static str,
+        base_ground_area_limit: u32,
+        displayed_toads_per_area_limit: u32,
+        spawn_interval_ms: u32,
+    },
+}
+
+fn exact_seconds(line: &str, prefix: &str, suffix: &str) -> Option<f64> {
+    line.strip_prefix(prefix)?
+        .strip_suffix(suffix)?
+        .parse::<f64>()
+        .ok()
+        .filter(|x| positive(*x))
+}
+fn one_number<'a>(lines: impl Iterator<Item = &'a str>, prefix: &str, suffix: &str) -> Option<f64> {
+    let mut found = lines.filter_map(|line| exact_seconds(line, prefix, suffix));
+    let value = found.next()?;
+    found.next().is_none().then_some(value)
+}
+
+fn exact_support<'a>(
+    support: &'a crate::skill_resources::Support<'_>,
+    wrapper: &str,
+    child: &str,
+    required_lines: &[&str],
+) -> Option<&'a serde_json::Value> {
+    let detail = support.detail.filter(|d| d["state"] == "released")?;
+    let effect = crate::skill_resources::support_effect(support)?;
+    if effect["id"] != wrapper
+        || !effect["supportRules"]["allowed_types"]
+            .as_array()?
+            .iter()
+            .any(|t| t == "AppliesCurse")
+    {
+        return None;
+    }
+    let always = effect["always"].as_array()?;
+    if !required_lines
+        .iter()
+        .all(|text| always.iter().any(|line| line == *text))
+    {
+        return None;
+    }
+    let mut children = detail["effects"]
+        .as_array()?
+        .iter()
+        .filter(|e| e["id"] == child);
+    let action = children.next()?;
+    if children.next().is_some()
+        || ![
+            "Triggered",
+            "InbuiltTrigger",
+            "SkillGrantedBySupport",
+            "Spell",
+            "Hit",
+            "Chaos",
+        ]
+        .iter()
+        .all(|t| {
+            action["types"]
+                .as_array()
+                .is_some_and(|x| x.iter().any(|a| a == *t))
+        })
+    {
+        return None;
+    }
+    Some(action)
+}
+
+/// Validate the exact support instance and direct curse owner against the
+/// supplied group, not another same-named gem or a different socket group.
+/// Absent link evidence is unverified and does not create an action.
+pub fn linked_curse_evidence(
+    input: &crate::skill_system::Input<'_>,
+) -> Option<LinkedCurseEvidence> {
+    use crate::catalog_skill;
+    let links = input.links?;
+    if !links
+        .iter()
+        .any(|l| matches!(l.id, IMMINENT_DOOM | DOEDRES_UNDOING))
+    {
+        return None;
+    }
+    if input.detail["state"] != "released" {
+        return None;
+    }
+    let rank = crate::skill_system::rank(input).effective;
+    let catalog = catalog_skill::evaluate(input.detail, rank).ok()?;
+    let [parent] = catalog.actions.as_slice() else {
+        return None;
+    };
+    if !parent.has_exact_level
+        || !parent.is_direct_player_spell()
+        || !parent.has_type("AppliesCurse")
+        || ["Persistent", "Aura", "UsedByProxy", "Triggered"]
+            .iter()
+            .any(|t| parent.has_type(t))
+    {
+        return None;
+    }
+    let duration = one_number(
+        parent
+            .components
+            .iter()
+            .flat_map(|x| x.lines.iter().map(String::as_str)),
+        "Curse duration is ",
+        " seconds",
+    )?;
+    let delay = one_number(
+        parent.always.iter().map(String::as_str),
+        "Curse applies after ",
+        " seconds delay",
+    )?;
+    let mut effects = vec![];
+    let mut curse_zone = false;
+    let mut seen = std::collections::BTreeSet::new();
+    for support in links {
+        let effect = crate::skill_resources::support_effect(support)?;
+        if !seen.insert(support.id) {
+            return None;
+        }
+        if effect["supportRules"]["added_types"]
+            .as_array()
+            .is_some_and(|a| {
+                a.iter().any(|t| {
+                    matches!(
+                        t.as_str(),
+                        Some(
+                            "Persistent"
+                                | "Aura"
+                                | "UsedByProxy"
+                                | "Triggered"
+                                | "UsedByTotem"
+                                | "TriggeredByTrap"
+                        )
+                    )
+                })
+            })
+        {
+            return None;
+        }
+        match support.id {
+            IMMINENT_DOOM => {
+                exact_support(
+                    support,
+                    "SupportImpendingDoomTwoPlayer",
+                    "DoomBlastPlayerTwo",
+                    &[
+                        "Supported Skills have 60% less Curse Duration",
+                        "Trigger Doom Blast when Curses from Supported Skills are removed",
+                        "Doom Blast Trigger has up to 0.4 seconds delay",
+                    ],
+                )?;
+                effects.push(LinkedEffect::CurseRemoval {
+                    support_id: IMMINENT_DOOM,
+                    child_action_id: "DoomBlastPlayerTwo",
+                    less_curse_duration_pct: 60,
+                    max_trigger_delay_ms: 400,
+                });
+            }
+            DOEDRES_UNDOING => {
+                exact_support(
+                    support,
+                    "SupportDoedresUndoingPlayer",
+                    "ChaosFrogExplosionPlayer",
+                    &[
+                        "Supported Skills create Cursed Ground\nEnemies on the Cursed Ground from a Supported Skill are Cursed while within it",
+                        "Each Cursed Ground area from Supported Skills spawns a Witchtoad every 0.25 seconds, up to a Limit of 4",
+                        "Limit 2 areas of Cursed Ground",
+                    ],
+                )?;
+                curse_zone = true;
+                effects.push(LinkedEffect::GroundSpawn {
+                    support_id: DOEDRES_UNDOING,
+                    child_action_id: "ChaosFrogExplosionPlayer",
+                    base_ground_area_limit: 2,
+                    displayed_toads_per_area_limit: 4,
+                    spawn_interval_ms: 250,
+                });
+            }
+            CURSED_GROUND => {
+                if effect["id"] != "SupportCursedGroundPlayer" || !effect["always"].as_array()?.iter().any(|s|s=="Supported Skills create Cursed Ground\nEnemies on the Cursed Ground from a Supported Skill are Cursed while within it") {return None;}
+                curse_zone = true;
+            }
+            _ => {}
+        }
+    }
+    if effects.is_empty() {
+        return None;
+    }
+    Some(LinkedCurseEvidence {
+        parent_action: parent.id.clone(),
+        parent_rank: rank,
+        base_cast_ms: parent.listed_cast_ms?,
+        base_duration_seconds: duration,
+        base_application_delay_seconds: delay,
+        curse_zone,
+        effects,
+    })
+}
+
 /// The caller must know how the curse was removed. Cursed Ground replacement
 /// is distinct: overlapping cascade areas do not remove the curse again.
 #[derive(Debug, Clone, Copy, PartialEq)]
