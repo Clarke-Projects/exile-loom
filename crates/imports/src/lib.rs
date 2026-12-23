@@ -342,14 +342,28 @@ pub fn parse_ggg(bytes: &[u8], resolver: &impl Resolver) -> Result<ReferenceBuil
         })
     })?;
     let passives = list(o, "passives", "$", 4096, |v, p| {
-        let v = object(v, p)?;
-        let source_id = required(v, "id", p, MAX_ID)?;
+        // Official spec: a passive entry is a PassiveSkills id string OR a
+        // BuildPassive object (developer docs, Build->passives).
+        let (source_id, level_interval, additional_text) = if v.is_string() {
+            let id = bounded(v, p, MAX_ID)?;
+            if id.trim().is_empty() {
+                return Err(fail(p, "missing nonempty passive ID"));
+            }
+            (id, None, None)
+        } else {
+            let o = object(v, p)?;
+            (
+                required(o, "id", p, MAX_ID)?,
+                interval(o, p)?,
+                opt_str(o, "additional_text", p, MAX_STRING)?,
+            )
+        };
         let node_id = resolved(resolver.passive_ids(&source_id));
         Ok(Passive {
             source_id,
             node_id,
-            level_interval: interval(v, p)?,
-            additional_text: opt_str(v, "additional_text", p, MAX_STRING)?,
+            level_interval,
+            additional_text,
         })
     })?;
     Ok(ReferenceBuild {
@@ -492,6 +506,7 @@ impl ReferenceBuild {
     }
 }
 
+mod ggg_export;
 mod pob;
 pub use pob::{MAX_POB_XML_BYTES, PobBuild, parse_pob};
 

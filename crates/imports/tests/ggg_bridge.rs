@@ -1,0 +1,226 @@
+//! P1 .build bridge tests — GGG developer docs (updated 18/12/2026).
+//!
+//! Fixture: the OFFICIAL "Titan Warrior" example from the owner-provided GGG
+//! developer-docs printout (source pinned at coordination/
+//! next-workstreams-20261224/ggg-devdocs-integration/PLAN_SOURCE_game-docs.odt,
+//! SHA c926bb62…), extracted programmatically from content.xml — NOT synthetic.
+use imports::{Resolution, Resolver, parse_ggg};
+use serde_json::Value;
+
+const TITAN: &[u8] = include_bytes!("fixtures/ggg-official-titan-warrior-v1.build");
+
+/// PassiveSkills id -> tree-node hash, extracted 2026-12-24 from the pinned
+/// seed tree-graph.sqlite (`nodes.raw` `$.id`, dataset poe2-1.0.0.4-native-seed-v1).
+/// The official example resolves 34/34 uniquely against that seed. Update ONLY
+/// by re-extraction from the pinned seed, never by hand.
+fn seed_passive_map() -> std::collections::BTreeMap<String, u32> {
+    let mut m = std::collections::BTreeMap::new();
+    for (k, v) in [
+        ("melee17", 3936u32),
+        ("melee18", 46325),
+        ("melee25", 33556),
+        ("melee44", 55473),
+        ("melee46", 43164),
+        ("marauder_brute_notable1", 5710),
+        ("strength17", 38323),
+        ("strength16", 6015),
+        ("strength89", 35426),
+        ("attributes65", 48631),
+        ("duration_spells5", 59006),
+        ("duration_spells1", 37956),
+        ("duration_spells6", 35581),
+        ("area_attacks24", 53443),
+        ("area_attacks32", 59767),
+        ("area_attacks25_", 20645),
+        ("melee19", 64284),
+        ("strength19", 27373),
+        ("fire10", 51369),
+        ("fire16", 56061),
+        ("fire38", 6544),
+        ("strength21", 16725),
+        ("strength15", 54811),
+        ("attributes32", 57703),
+        ("warcries19_", 38130),
+        ("warcries20", 53194),
+        ("warcries21", 35876),
+        ("slams4", 19674),
+        ("slams1", 41493),
+        ("slams5", 50253),
+        ("jewel_slot1956", 26725),
+        ("strength68", 63114),
+        ("AscendancyWarrior1Small3", 13715),
+        ("AscendancyWarrior1Notable4", 59372),
+    ] {
+        m.insert(k.to_owned(), v);
+    }
+    m
+}
+
+/// Mirrors the 2026-12-24 seed probe: skill-gems.sqlite carries the 4 main
+/// gems, support-gems.sqlite 6 of the 7 example supports. The doc example's
+/// "Metadata/Items/Gems/SupportGemRagingCry" is NOT in the seed (the catalog
+/// stores the singular "Metadata/Items/Gem/…" shape) and must stay Missing.
+struct SeedResolver(std::collections::BTreeMap<String, u32>);
+impl Resolver for SeedResolver {
+    fn passive_ids(&self, id: &str) -> Vec<u32> {
+        self.0.get(id).copied().into_iter().collect()
+    }
+    fn gem_ids(&self, id: &str, support: bool) -> Vec<String> {
+        const SKILLS: [&str; 4] = [
+            "Metadata/Items/Gems/SkillGemEarthquake",
+            "Metadata/Items/Gems/SkillGemBoneshatter",
+            "Metadata/Items/Gems/SkillGemShockwaveTotem",
+            "Metadata/Items/Gems/SkillGemInfernalCry",
+        ];
+        const SUPPORTS: [&str; 6] = [
+            "Metadata/Items/Gems/SupportGemFastForward",
+            "Metadata/Items/Gems/SupportGemAftershock",
+            "Metadata/Items/Gems/SupportGemImpactShockwave",
+            "Metadata/Items/Gems/SupportGemMagnifiedEffect",
+            "Metadata/Items/Gems/SupportGemBrutalityTwo",
+            "Metadata/Items/Gem/SupportGemTireless",
+        ];
+        let pool: &[&str] = if support { &SUPPORTS } else { &SKILLS };
+        pool.iter()
+            .filter(|g| **g == id)
+            .map(|s| (*s).to_owned())
+            .collect()
+    }
+}
+
+#[test]
+fn official_titan_warrior_example_parses() {
+    let b = parse_ggg(TITAN, &()).unwrap();
+    assert_eq!(b.name, "Titan Warrior");
+    assert_eq!(b.author.as_deref(), Some("Grinding Gear Games"));
+    assert_eq!(b.ascendancy_id.as_deref(), Some("Warrior1"));
+    // class comes from the prefix rule; the DISPLAY mapping for Warrior1 is
+    // unverified and stays None (fail-closed, warning emitted by to_json).
+    assert_eq!(b.class, Some("Warrior"));
+    assert_eq!(b.ascendancy, None);
+    let ps = b.passives.unwrap();
+    assert_eq!(ps.len(), 34);
+    // bare string entries parse with no interval/text and stay unresolved
+    let bare = ps.iter().find(|p| p.source_id == "melee17").unwrap();
+    assert_eq!(bare.node_id, Resolution::Missing);
+    assert!(bare.level_interval.is_none() && bare.additional_text.is_none());
+    // object entries keep their markup verbatim
+    let s17 = ps.iter().find(|p| p.source_id == "strength17").unwrap();
+    assert!(
+        s17.additional_text
+            .as_ref()
+            .unwrap()
+            .contains("Strength +5 is recommended")
+    );
+    let skills = b.skills.unwrap();
+    assert_eq!(skills.len(), 4);
+    assert_eq!(
+        skills[0].gem.source_id,
+        "Metadata/Items/Gems/SkillGemEarthquake"
+    );
+    assert_eq!(skills[0].supports.as_ref().unwrap().len(), 2);
+    // the doc example's singular "Gem/SupportGemTireless" path is preserved verbatim
+    let tireless = skills[3]
+        .supports
+        .as_ref()
+        .unwrap()
+        .iter()
+        .find(|g| g.source_id.contains("Tireless"))
+        .unwrap();
+    assert_eq!(tireless.source_id, "Metadata/Items/Gem/SupportGemTireless");
+    let eq = b.equipment.unwrap();
+    assert_eq!(eq.len(), 9);
+    assert_eq!(eq[0].inventory_id, "Weapon1");
+    assert!(
+        eq[1]
+            .additional_text
+            .as_ref()
+            .unwrap()
+            .contains("Armour (Str Base)")
+    );
+}
+
+#[test]
+fn seed_resolver_resolves_34_passives_and_fail_closes_the_missing_gem() {
+    let r = SeedResolver(seed_passive_map());
+    let b = parse_ggg(TITAN, &r).unwrap();
+    let ps = b.passives.unwrap();
+    assert!(ps.iter().all(|p| matches!(p.node_id, Resolution::Exact(_))));
+    assert_eq!(
+        ps.iter()
+            .find(|p| p.source_id == "strength89")
+            .unwrap()
+            .node_id,
+        Resolution::Exact(35426)
+    );
+    let skills = b.skills.unwrap();
+    assert!(matches!(skills[0].gem.catalog_id, Resolution::Exact(_)));
+    let sups: Vec<_> = skills
+        .iter()
+        .flat_map(|s| s.supports.clone().unwrap())
+        .collect();
+    assert_eq!(sups.len(), 8);
+    // 7 exact (MagnifiedEffect appears under two parents), RagingCry Missing
+    assert_eq!(
+        sups.iter()
+            .filter(|g| matches!(g.catalog_id, Resolution::Exact(_)))
+            .count(),
+        7
+    );
+    let raging = sups
+        .iter()
+        .find(|g| g.source_id.ends_with("SupportGemRagingCry"))
+        .unwrap();
+    assert_eq!(raging.catalog_id, Resolution::Missing);
+}
+
+#[test]
+fn official_example_round_trips_through_export() {
+    let r = SeedResolver(seed_passive_map());
+    let b1 = parse_ggg(TITAN, &r).unwrap();
+    let bytes = serde_json::to_vec(&b1.to_ggg_json()).unwrap();
+    let b2 = parse_ggg(&bytes, &r).unwrap();
+    // Structural round-trip: identical parsed builds under the same resolver.
+    assert_eq!(b1, b2);
+}
+
+#[test]
+fn export_uses_official_shape_and_source_ids_only() {
+    let b = parse_ggg(TITAN, &()).unwrap();
+    let out = b.to_ggg_json();
+    let o = out.as_object().unwrap();
+    for forbidden in [
+        "class",
+        "warnings",
+        "resolution",
+        "candidate_ids",
+        "unresolved_nodes",
+        "unresolved_gems",
+    ] {
+        assert!(
+            o.get(forbidden).is_none(),
+            "export leaked reference-persistence field {forbidden}"
+        );
+    }
+    assert_eq!(o["name"], "Titan Warrior");
+    assert_eq!(o["ascendancy"], "Warrior1");
+    let ps = o["passives"].as_array().unwrap();
+    assert_eq!(ps.len(), 34);
+    assert_eq!(ps[0], "melee17"); // bare id stays a bare string
+    let s17 = ps
+        .iter()
+        .find(|v| v.get("id").and_then(Value::as_str) == Some("strength17"))
+        .unwrap();
+    assert!(
+        s17["additional_text"]
+            .as_str()
+            .unwrap()
+            .contains("Strength +5")
+    );
+    let sk = o["skills"].as_array().unwrap();
+    assert_eq!(sk[0]["id"], "Metadata/Items/Gems/SkillGemEarthquake");
+    assert_eq!(sk[0]["support_skills"].as_array().unwrap().len(), 2);
+    let slots = o["inventory_slots"].as_array().unwrap();
+    assert_eq!(slots.len(), 9);
+    assert_eq!(slots[0]["inventory_id"], "Weapon1");
+}
