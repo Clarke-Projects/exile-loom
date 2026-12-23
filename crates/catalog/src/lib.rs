@@ -892,6 +892,14 @@ pub fn exact(release: &Path, module: Module, id: &str) -> Result<Option<Entry>> 
     )
     .optional()?)
 }
+/// Exact released base item identities which grant this skill. This queries
+/// the pinned catalog's grant IDs, not the item's display name or tooltip.
+pub fn skill_grant_bases(release: &Path, skill_id: &str) -> Result<Vec<String>> {
+    let c = read_only(&release.join(Module::Bases.file()))?;
+    let mut q=c.prepare("SELECT e.id FROM entries e WHERE json_extract(e.detail_json,'$.state')='released' AND EXISTS (SELECT 1 FROM json_each(e.detail_json,'$.grants') g WHERE g.value=?1) ORDER BY e.id")?;
+    Ok(q.query_map([skill_id], |r| r.get(0))?
+        .collect::<rusqlite::Result<_>>()?)
+}
 pub fn named(release: &Path, module: Module, name: &str) -> Result<Vec<Entry>> {
     let c = read_only(&release.join(module.file()))?;
     let mut q=c.prepare("SELECT id,name,category,detail_json FROM entries WHERE name=?1 COLLATE BINARY ORDER BY id LIMIT 2")?;

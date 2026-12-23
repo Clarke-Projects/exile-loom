@@ -43,6 +43,7 @@ pub struct GearContext<'a> {
     rows: &'a [Value],
     scope: GearScope,
     recipient: Option<&'a crate::ownership_redirect::RecipientMods>,
+    recorded_item_rank: bool,
 }
 
 impl<'a> GearContext<'a> {
@@ -55,6 +56,7 @@ impl<'a> GearContext<'a> {
             rows,
             scope,
             recipient: None,
+            recorded_item_rank: false,
         }
     }
 
@@ -97,6 +99,7 @@ impl<'a> GearContext<'a> {
             rows,
             scope: GearScope::Recorded,
             recipient: None,
+            recorded_item_rank: false,
         }
     }
 
@@ -118,6 +121,18 @@ impl<'a> GearContext<'a> {
             .map_or(&[], crate::ownership_redirect::RecipientMods::rows)
     }
 
+    /// The caller has proved a selected item owns the recorded grant. The
+    /// supplied rank is the recording, not an ordinary base gem rank. Never
+    /// apply level modifiers twice to it.
+    pub fn with_recorded_item_rank(mut self) -> Self {
+        self.recorded_item_rank = true;
+        self
+    }
+    pub fn item_identities(self) -> impl Iterator<Item = (&'a str, &'a str)> {
+        self.rows
+            .iter()
+            .filter_map(|row| Some((row["slot"].as_str()?, row["id"].as_str()?)))
+    }
     pub fn scope(self) -> GearScope {
         self.scope
     }
@@ -245,6 +260,13 @@ fn mastery(link: &Support<'_>, has: impl Fn(&str) -> bool) -> Option<String> {
 }
 
 pub fn rank(input: &Input<'_>) -> SkillRank {
+    if input.equipment.recorded_item_rank {
+        return SkillRank {
+            effective: input.base,
+            sources: vec!["Recorded item-granted skill rank; no inferred bonus levels.".into()],
+            applied_supports: Vec::new(),
+        };
+    }
     let tags = input.detail["tags"].as_array();
     let has = |tag: &str| tags.is_some_and(|tags| tags.iter().any(|t| t == tag));
     let mut ext = 0u64;

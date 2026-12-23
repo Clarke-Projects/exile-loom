@@ -902,6 +902,13 @@ fn snapshot_with_equipment(
     }
     let mut groups = Vec::new();
     for row in fixture["gems"].as_array().ok_or("Missing skill groups")? {
+        if crate::skills::snapshot_grant_ownership(row, release, gear)
+            == crate::skills::GrantOwnership::Unresolved
+        {
+            report.notes.push(format!("{}: item-granted skill ownership or recorded rank for this equipment set is unverified.",row["name"].as_str().unwrap_or("Skill")));
+            continue;
+        }
+
         let (Some(id), Some(level)) = (row["id"].as_str(), row["lv"].as_u64()) else {
             continue;
         };
@@ -1032,6 +1039,23 @@ pub fn workspace(
                 g.bound_spectre = w.bound_spectre().map(str::to_owned);
             }
             groups.push(g);
+        }
+    }
+    for grant in w.item_grant_views(w.weapon_view, &c) {
+        if let Some(rank) = grant.rank.filter(|_| grant.unique_action) {
+            if let Some(g) = group(
+                &c,
+                &grant.owner.skill_id,
+                u64::from(rank),
+                Some(grant.supports.clone()),
+            ) {
+                groups.push(g);
+            }
+        } else {
+            report.notes.push(format!(
+                "{} / {}: no unique recorded item-grant rank in the selected weapon set.",
+                grant.item_name, grant.skill_name
+            ));
         }
     }
     let reports = crate::skills::evaluate_workspace_groups(w, release, class, ascendancy, route)?;
