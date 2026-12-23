@@ -29,6 +29,7 @@ impl Default for Settings {
 pub struct Endpoint {
     command: PathBuf,
     catalog: PathBuf,
+    baseline: Option<PathBuf>,
 }
 fn executable(path: &Path) -> bool {
     use std::os::unix::fs::PermissionsExt;
@@ -36,7 +37,7 @@ fn executable(path: &Path) -> bool {
         .is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
 }
 impl Endpoint {
-    pub fn from_exe(exe: &Path, catalog: &Path) -> Option<Self> {
+    pub fn from_exe(exe: &Path, catalog: &Path, baseline: Option<&Path>) -> Option<Self> {
         let dir = exe.parent()?;
         let dir = if dir.file_name().is_some_and(|n| n == "deps") {
             dir.parent()?
@@ -47,6 +48,7 @@ impl Endpoint {
         executable(&command).then(|| Self {
             command,
             catalog: catalog.to_owned(),
+            baseline: baseline.map(Path::to_path_buf),
         })
     }
     fn args(&self, settings: Settings) -> Vec<std::ffi::OsString> {
@@ -62,14 +64,12 @@ impl Endpoint {
             a.extend(["--release".into(), self.catalog.as_os_str().to_owned()]);
             // Operator-owned pinned release directory only. Never accept a
             // patch path from a client or silently use the same snapshot twice.
-            if (catalog::verify_supported_100c(&self.catalog).is_ok()
-                || catalog::verify_supported_100c_v3(&self.catalog).is_ok())
-                && let Some(parent) = self.catalog.parent()
+            // The child verifies both compiled catalog identities before it
+            // listens; don't hash every database on the GTK signal thread.
+            if let Some(baseline) = &self.baseline
+                && baseline != &self.catalog
             {
-                let baseline = parent.join(catalog::DATASET);
-                if baseline != self.catalog && catalog::verify_base(&baseline).is_ok() {
-                    a.extend(["--patch-baseline".into(), baseline.into_os_string()]);
-                }
+                a.extend(["--patch-baseline".into(), baseline.as_os_str().to_owned()]);
             }
 
             // The proposal tools validate against the pinned tree and the

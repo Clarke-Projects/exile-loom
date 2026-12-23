@@ -756,7 +756,11 @@ fn planner_window(app: &gtk::Application) -> gtk::ApplicationWindow {
     let target = win.downgrade();
     options.connect_clicked(move |_| {
         if let Some(win) = target.upgrade() {
-            options_view::show(&win, &build_view::overview_release());
+            options_view::show(
+                &win,
+                &build_view::overview_release(),
+                build_view::overview_baseline().as_deref(),
+            );
         }
     });
     header.pack_start(&options);
@@ -771,19 +775,49 @@ fn window(
     gamepad_enabled: bool,
 ) {
     let active = if smoke_mode {
-        baseline.into()
+        Ok(baseline.into())
     } else {
         patch_recipe::active_for(baseline)
     };
-    render_window(
-        &planner_window(app),
-        &active,
-        baseline,
-        smoke_mode,
-        preview_page,
-        gamepad_enabled,
-        None,
-    );
+    let win = planner_window(app);
+    match active {
+        Ok(active) => render_window(
+            &win,
+            &active,
+            baseline,
+            smoke_mode,
+            preview_page,
+            gamepad_enabled,
+            None,
+        ),
+        Err(reason) => {
+            // No other catalog is loaded without owner selection. Recovery
+            // remains available even when the persisted target is corrupt.
+            options_view::begin_catalog_transition();
+            let baseline = baseline.to_path_buf();
+            let weak = win.downgrade();
+            let recovery_base = baseline.clone();
+            let panel = patch_view::selection_recovery(
+                &reason,
+                &baseline,
+                Rc::new(move |installed| {
+                    if let Some(win) = weak.upgrade() {
+                        render_window(
+                            &win,
+                            &installed,
+                            &recovery_base,
+                            false,
+                            Some("patch-archive"),
+                            gamepad_enabled,
+                            None,
+                        );
+                    }
+                }),
+            );
+            win.set_child(Some(&scrolled(&panel)));
+            win.present();
+        }
+    }
 }
 #[cfg(test)]
 fn window_session(
@@ -842,7 +876,7 @@ fn render_window(
     existing_store: Option<Rc<builds::Store>>,
 ) {
     let compose_phase = startup_timing::phase("compose_window");
-    build_view::set_overview_release(p);
+    build_view::set_overview_release(p, baseline);
     let outer = vertical(0);
     let stack = gtk::Stack::builder()
         .vexpand(true)
@@ -1664,6 +1698,8 @@ fn render_window(
                                         gamepad_enabled,
                                         store,
                                     );
+                                } else {
+                                    options_view::finish_catalog_transition();
                                 }
                             });
                         })
@@ -1745,6 +1781,7 @@ fn render_window(
         stack.set_visible_child_name(page);
     }
     win.set_child(Some(&outer));
+    options_view::finish_catalog_transition();
     drop(compose_phase);
     startup_timing::window(win, &stack);
     win.present();
@@ -2354,7 +2391,7 @@ mod session_tests {
         assert!(shown(&widget, "Crimson Leather → Sanguar Thread"));
         assert!(!shown(&widget, "Applied changes"));
         assert_eq!(app.windows().len(), 1);
-        assert_eq!(crate::patch_recipe::active_for(&pin), pin);
+        assert_eq!(crate::patch_recipe::active_for(&pin).unwrap(), pin);
         let archive_db = patches::store::Store::open(&archive).unwrap();
         assert_eq!(archive_db.publications().unwrap().len(), 4);
         assert!(
@@ -2371,7 +2408,7 @@ mod session_tests {
         });
         assert_eq!(app.windows().len(), 1);
         let active = applied.borrow().clone().unwrap();
-        assert_eq!(crate::patch_recipe::active_for(&pin), active);
+        assert_eq!(crate::patch_recipe::active_for(&pin).unwrap(), active);
         assert!(catalog::verify_base(&active).is_err());
         let root = win.child().unwrap();
         for text in [
@@ -2611,6 +2648,192 @@ mod session_tests {
                 .changed
         );
         assert!(!data.join("demon-magus/builds-v1.sqlite").exists());
+        win.close();
+    }
+
+    #[test]
+    #[ignore = "requires a local GTK display and disposable XDG_DATA_HOME"]
+    fn native_patch_selection_rolls_back_and_reactivates_without_rewrite() {
+        use crate::patch_recipe::SelectionTarget;
+        gtk::init().unwrap();
+        let data =
+            PathBuf::from(std::env::var_os("XDG_DATA_HOME").expect("disposable XDG_DATA_HOME"));
+        assert!(data.starts_with(std::env::temp_dir()));
+        assert!(!patches::store::path().unwrap().exists());
+        let pin = catalog::default_release();
+        catalog::verify_base(&pin).unwrap();
+        let prepared =
+            crate::patch_recipe::prepare_official(&crate::patch_recipe::tests::pulled_fixture())
+                .unwrap();
+        let installed = crate::patch_recipe::install(prepared, &pin).unwrap().path;
+        let receipt = crate::patch_recipe::applied_receipt(&pin, &installed).unwrap();
+        let app = gtk::Application::builder()
+            .application_id("io.github.demonmagus.PatchSelectionQA")
+            .flags(gtk::gio::ApplicationFlags::NON_UNIQUE)
+            .build();
+        app.register(None::<&gtk::gio::Cancellable>).unwrap();
+        let db = Rc::new(builds::Store::memory().unwrap());
+        let profile = db
+            .create("Patch selection fixture", "Witch", "Infernalist", false)
+            .unwrap();
+        db.select(profile.id).unwrap();
+        let before = db.export_backup(profile.id).unwrap();
+        let win = planner_window(&app);
+        render_window(
+            &win,
+            &installed,
+            &pin,
+            false,
+            Some("patch-archive"),
+            false,
+            Some(db.clone()),
+        );
+        win.present();
+        let await_until = |stage: &str, f: &dyn Fn() -> bool| {
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(120);
+            while !f() {
+                settle();
+                assert!(
+                    std::time::Instant::now() < deadline,
+                    "native patch selection timed out: {stage}"
+                );
+            }
+        };
+        let buttons = |text: &str| {
+            find(&win.child().unwrap(), |w| {
+                w.downcast_ref::<gtk::Button>()
+                    .is_some_and(|b| b.label().as_deref() == Some(text))
+            })
+            .unwrap()
+            .downcast::<gtk::Button>()
+            .unwrap()
+        };
+        let switch_to = |target: SelectionTarget, expected: &Path| {
+            let check = buttons("Check installed versions");
+            check.emit_clicked();
+            let list = find(&win.child().unwrap(), |w| {
+                w.widget_name() == "patch-snapshot-selection"
+            })
+            .unwrap()
+            .downcast::<gtk::DropDown>()
+            .unwrap();
+            await_until("verify installed versions", &|| {
+                list.is_sensitive() && check.is_sensitive()
+            });
+            let model = list.model().unwrap().downcast::<gtk::StringList>().unwrap();
+            let pos = (0..model.n_items())
+                .find(|i| model.string(*i).as_deref() == Some(target.label()))
+                .expect("exact verified snapshot choice");
+            assert_eq!(
+                list.selected(),
+                0,
+                "selection should be explicitly unchosen"
+            );
+            assert!(pos > 0, "first row is a non-actionable placeholder");
+            let switch = buttons("Switch game-data version");
+            assert!(!switch.is_sensitive());
+            list.set_selected(pos);
+            await_until("select verified target", &|| switch.is_sensitive());
+            let before_root = win.child().unwrap();
+            switch.emit_clicked();
+            await_until("reload selected catalog", &|| {
+                win.child().is_some_and(|root| root != before_root)
+            });
+            assert_eq!(crate::patch_recipe::active_for(&pin).unwrap(), expected);
+            assert_eq!(db.export_backup(profile.id).unwrap(), before);
+            assert_eq!(
+                crate::patch_recipe::applied_receipt(&pin, &installed).unwrap(),
+                receipt
+            );
+            assert_eq!(app.windows().len(), 1);
+            assert!(
+                installed.exists(),
+                "selection must never delete immutable snapshots"
+            );
+        };
+        // A real managed MCP server must advertise the diff even though its
+        // packaged baseline is in a separate directory from the active snapshot.
+        let start_mcp = |patch_diff: bool| {
+            find(&win.titlebar().unwrap(), |w| {
+                w.widget_name() == "open-planner-options"
+            })
+            .unwrap()
+            .downcast::<gtk::Button>()
+            .unwrap()
+            .emit_clicked();
+            let dialog = gtk::Window::list_toplevels()
+                .into_iter()
+                .find(|w| w.widget_name() == "planner-options")
+                .unwrap()
+                .downcast::<gtk::Window>()
+                .unwrap();
+            let root = dialog.child().unwrap();
+            let port = std::net::TcpListener::bind("127.0.0.1:0")
+                .unwrap()
+                .local_addr()
+                .unwrap()
+                .port();
+            find(&root, |w| w.widget_name() == "mcp-http-port")
+                .unwrap()
+                .downcast::<gtk::SpinButton>()
+                .unwrap()
+                .set_value(f64::from(port));
+            find(&root, |w| w.widget_name() == "mcp-start-server")
+                .unwrap()
+                .downcast::<gtk::Button>()
+                .unwrap()
+                .emit_clicked();
+            let status = find(&root, |w| w.widget_name() == "mcp-service-status")
+                .unwrap()
+                .downcast::<gtk::Label>()
+                .unwrap();
+            let notice = find(&root, |w| w.widget_name() == "mcp-settings-notice")
+                .unwrap()
+                .downcast::<gtk::Label>()
+                .unwrap();
+            await_until("MCP startup and handshake", &|| {
+                let message = status.text();
+                assert!(
+                    !message.starts_with("Server error"),
+                    "MCP startup: {message}"
+                );
+                assert!(
+                    !notice.text().starts_with("Not applied"),
+                    "MCP settings: {}",
+                    notice.text()
+                );
+                find(&root, |w| w.widget_name() == "mcp-tool-planned_profile").is_some()
+            });
+            assert_eq!(
+                find(&root, |w| w.widget_name() == "mcp-tool-get_patch_diff").is_some(),
+                patch_diff
+            );
+            dialog.close();
+            settle();
+            port
+        };
+        assert!(!data.join("demon-magus/builds-v1.sqlite").exists());
+        let patched_port = start_mcp(true);
+        switch_to(SelectionTarget::Baseline, &pin);
+        assert!(std::net::TcpStream::connect(("127.0.0.1", patched_port)).is_err());
+        let base_port = start_mcp(false);
+        assert!(
+            catalog::search(&pin, catalog::Module::Bases, "Sanguar Thread")
+                .unwrap()
+                .is_empty()
+        );
+        switch_to(SelectionTarget::Supported100cV3, &installed);
+        assert!(std::net::TcpStream::connect(("127.0.0.1", base_port)).is_err());
+        let final_port = start_mcp(true);
+        options_view::stop_managed_server();
+        assert!(std::net::TcpStream::connect(("127.0.0.1", final_port)).is_err());
+        assert_eq!(
+            catalog::search(&installed, catalog::Module::Bases, "Sanguar Thread")
+                .unwrap()
+                .len(),
+            1
+        );
+        assert_eq!(db.export_backup(profile.id).unwrap(), before);
         win.close();
     }
 

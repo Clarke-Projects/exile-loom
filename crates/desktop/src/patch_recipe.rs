@@ -11,6 +11,9 @@ use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
+/// Local alias for the owner-selection API: refusals are plain, actionable
+/// strings (the module-level `Result` alias stays the boxed-error one).
+type ApiResult<T> = std::result::Result<T, String>;
 
 const CHANGES: [(&str, &str, &str); 3] = [
     (
@@ -772,21 +775,45 @@ fn active_at(baseline: &Path, parent: &Path) -> Result<Option<PathBuf>> {
         Ok(None)
     }
 }
-pub fn active_for(baseline: &Path) -> PathBuf {
-    let Ok(parent) = install_parent() else {
-        return baseline.into();
-    };
-    match active_at(baseline, &parent) {
-        Ok(Some(path)) => path,
-        Ok(None) => baseline.into(),
-        Err(e) => {
-            eprintln!("Installed patch data not loaded; using packaged catalog: {e}");
-            baseline.into()
-        }
-    }
+pub fn active_for(baseline: &Path) -> ApiResult<PathBuf> {
+    let parent = install_parent().map_err(|e| e.to_string())?;
+    resolve_active(baseline, &parent)
 }
 pub fn install(prepared: PreparedPatch, baseline: &Path) -> Result<InstallResult> {
-    install_at(prepared, baseline, &install_parent()?)
+    let parent = install_parent()?;
+    install_and_select(prepared, baseline, &parent)
+}
+fn install_and_select(
+    prepared: PreparedPatch,
+    baseline: &Path,
+    parent: &Path,
+) -> Result<InstallResult> {
+    // Pin the currently verified version before staging. Even a failed or
+    // interrupted installation cannot activate a newer directory implicitly.
+    let old = resolve_active(baseline, parent)?;
+    let previous = if old == baseline {
+        SelectionTarget::Baseline
+    } else {
+        old.file_name()
+            .and_then(|n| n.to_str())
+            .and_then(SelectionTarget::parse_id)
+            .ok_or("Current snapshot is not an exact selectable version.")?
+    };
+    if read_pointer(parent)? != Some(previous) {
+        select_snapshot(baseline, parent, previous)?;
+    }
+    let mut result = install_at(prepared, baseline, parent)?;
+    let chosen = result
+        .path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .and_then(SelectionTarget::parse_id)
+        .ok_or("Installed snapshot is not an exact selectable version.")?;
+    if chosen != previous {
+        select_snapshot(baseline, parent, chosen)?;
+        result.changed = true;
+    }
+    Ok(result)
 }
 fn install_at(prepared: PreparedPatch, baseline: &Path, parent: &Path) -> Result<InstallResult> {
     let install = match prepared.rows.len() {
@@ -796,6 +823,320 @@ fn install_at(prepared: PreparedPatch, baseline: &Path, parent: &Path) -> Result
     };
     let (path, changed) = install(baseline, parent, &prepared.provenance, &prepared.rows)?;
     Ok(InstallResult { path, changed })
+}
+
+// ---- Owner snapshot selection (1.0.1 patch lane; HAL's rollback API) ----
+//
+// The owner explicitly chooses which verified dataset is active. The choice
+// is a single atomic pointer file inside the install parent — the only
+// persisted state, so resolution is identical after a restart. Selecting,
+// resolving or clearing never deletes or modifies a snapshot directory; the
+// old test-side "rollback" that removed a snapshot is exactly the gap this
+// replaces. Verification rules match the implicit preference resolution.
+
+/// The owner's explicit choice of active dataset. Snapshot variants map
+/// 1:1 onto the immutable snapshot directory names.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SelectionTarget {
+    /// The packaged, pinned 1.0.0.4 release.
+    Baseline,
+    Supported100cV3,
+    Supported100cV2,
+    Legacy100cV1,
+}
+
+impl SelectionTarget {
+    pub const ALL: [Self; 4] = [
+        Self::Baseline,
+        Self::Supported100cV3,
+        Self::Supported100cV2,
+        Self::Legacy100cV1,
+    ];
+    /// Human label for controls and receipts.
+    #[allow(dead_code)] // owner-rollback API; HAL's native controls consume it (board claim 18:58 CET)
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Baseline => "Packaged 1.0.0.4 baseline",
+            Self::Supported100cV3 => "1.0.0c · 16 supported catalog changes",
+            Self::Supported100cV2 => "1.0.0c · 9 supported catalog changes",
+            Self::Legacy100cV1 => "Legacy 1.0.0c snapshot (v1)",
+        }
+    }
+    /// Stable pointer id: "baseline" or the immutable snapshot directory name.
+    pub fn id(self) -> &'static str {
+        match self {
+            Self::Baseline => "baseline",
+            Self::Supported100cV3 => catalog::PATCH_100C_V3_SNAPSHOT,
+            Self::Supported100cV2 => catalog::PATCH_100C_SNAPSHOT,
+            Self::Legacy100cV1 => catalog::LEGACY_PATCH_100C_SNAPSHOT,
+        }
+    }
+    fn parse_id(id: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|t| t.id() == id)
+    }
+}
+
+/// Pointer file name inside the install parent directory.
+pub const SELECTION_FILE: &str = "active-selection.json";
+
+/// What a selection changed and verified.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[allow(dead_code)] // owner-rollback API; HAL's native controls consume it (board claim 18:58 CET)
+pub struct SelectionReceipt {
+    /// The pointer's previous target (None = implicit preference).
+    pub previous: Option<SelectionTarget>,
+    pub selected: SelectionTarget,
+    /// Human verification note for the selected target.
+    pub verified: String,
+    /// Exact verified path to use for all catalog readers.
+    pub path: PathBuf,
+}
+
+/// Honest UI state: what the pointer holds, what resolution actually
+/// returns, and why an explicit selection was refused.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[allow(dead_code)] // owner-rollback API; HAL's native controls consume it (board claim 18:58 CET)
+pub struct SelectionStatus {
+    pub explicit: Option<SelectionTarget>,
+    pub refused: Option<String>,
+    pub active: Option<PathBuf>,
+    pub explicit_active: bool,
+}
+
+fn require_dir(path: &Path, target: SelectionTarget) -> ApiResult<()> {
+    if std::fs::symlink_metadata(path).is_ok_and(|m| m.is_dir()) {
+        Ok(())
+    } else {
+        Err(format!(
+            "Snapshot {} does not exist as a real directory in the install parent.",
+            target.id()
+        ))
+    }
+}
+
+/// Verify a target right now, with the same rules as implicit resolution.
+/// Pure verification: never installs, migrates, or modifies anything.
+fn verify_target(baseline: &Path, parent: &Path, target: SelectionTarget) -> ApiResult<PathBuf> {
+    catalog::verify_base(baseline)
+        .map_err(|e| format!("Packaged baseline verification failed: {e}"))?;
+    let path = match target {
+        SelectionTarget::Baseline => return Ok(baseline.to_path_buf()),
+        SelectionTarget::Supported100cV3 => {
+            let p = parent.join(catalog::PATCH_100C_V3_SNAPSHOT);
+            require_dir(&p, target)?;
+            catalog::verify_supported_100c_v3(&p).map_err(|e| {
+                format!(
+                    "Snapshot {} is not a verified 1.0.0c-v3 catalog: {e}",
+                    target.id()
+                )
+            })?;
+            p
+        }
+        SelectionTarget::Supported100cV2 => {
+            let p = parent.join(catalog::PATCH_100C_SNAPSHOT);
+            require_dir(&p, target)?;
+            catalog::verify_supported_100c(&p).map_err(|e| {
+                format!(
+                    "Snapshot {} is not a verified 1.0.0c-v2 catalog: {e}",
+                    target.id()
+                )
+            })?;
+            p
+        }
+        SelectionTarget::Legacy100cV1 => {
+            return Err("Legacy v1 is a migration source, not a compatible active catalog. Select a verified current snapshot instead.".into());
+        }
+    };
+    Ok(path)
+}
+
+const POINTER_KIND: &str = "exile-loom-active-selection/1";
+const POINTER_LIMIT: u64 = 512;
+
+fn read_pointer(parent: &Path) -> ApiResult<Option<SelectionTarget>> {
+    use std::io::Read;
+    let path = parent.join(SELECTION_FILE);
+    let meta = match std::fs::symlink_metadata(&path) {
+        Ok(meta) => meta,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(format!("Cannot inspect {SELECTION_FILE}: {e}")),
+    };
+    if !meta.file_type().is_file() || meta.len() > POINTER_LIMIT {
+        return Err(format!("{SELECTION_FILE} is not a bounded regular file."));
+    }
+    let mut bytes = Vec::new();
+    std::fs::File::open(&path)
+        .map_err(|e| e.to_string())?
+        .take(POINTER_LIMIT + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|e| e.to_string())?;
+    if bytes.len() as u64 > POINTER_LIMIT {
+        return Err(format!("{SELECTION_FILE} is too large."));
+    }
+    let value: Value =
+        serde_json::from_slice(&bytes).map_err(|e| format!("{SELECTION_FILE} is corrupt: {e}"))?;
+    if value["kind"] != POINTER_KIND || value.as_object().is_none_or(|o| o.len() != 2) {
+        return Err(format!("{SELECTION_FILE} has an unsupported schema."));
+    }
+    let id = value["target"]
+        .as_str()
+        .ok_or_else(|| format!("{SELECTION_FILE} names no target."))?;
+    SelectionTarget::parse_id(id)
+        .map(Some)
+        .ok_or_else(|| format!("{SELECTION_FILE} names an unknown target {id:?}."))
+}
+
+fn write_pointer(parent: &Path, target: SelectionTarget) -> ApiResult<()> {
+    use std::{
+        io::Write,
+        os::unix::fs::OpenOptionsExt,
+        sync::atomic::{AtomicU64, Ordering},
+    };
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    std::fs::create_dir_all(parent)
+        .map_err(|e| format!("Cannot create game-data directory: {e}"))?;
+    if !std::fs::symlink_metadata(parent)
+        .map_err(|e| e.to_string())?
+        .is_dir()
+    {
+        return Err("Game-data directory must be a real directory.".into());
+    }
+    let body = serde_json::to_vec_pretty(&json!({"kind": POINTER_KIND, "target": target.id()}))
+        .map_err(|e| format!("Cannot serialize the selection: {e}"))?;
+    let tmp = parent.join(format!(
+        ".{SELECTION_FILE}.tmp.{}.{}",
+        std::process::id(),
+        NEXT.fetch_add(1, Ordering::Relaxed)
+    ));
+    let mut file = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(&tmp)
+        .map_err(|e| format!("Cannot create the selection: {e}"))?;
+    let result = (|| -> std::io::Result<()> {
+        file.write_all(&body)?;
+        file.sync_all()?;
+        drop(file);
+        // Replacing a symlink at this exact pointer path unlinks only the
+        // directory entry, never opens or changes its target.
+        std::fs::rename(&tmp, parent.join(SELECTION_FILE))?;
+        std::fs::File::open(parent)?.sync_all()?;
+        Ok(())
+    })();
+    if let Err(e) = result {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(format!("Cannot finalize the selection: {e}"));
+    }
+    Ok(())
+}
+
+/// Persist the owner's explicit selection. The target is verified first; a
+/// missing or corrupt target is refused with a reason and nothing is
+/// written. Snapshot directories are never deleted or modified.
+#[allow(dead_code)] // owner-rollback API; HAL's native controls consume it (board claim 18:58 CET)
+pub fn select_snapshot(
+    baseline: &Path,
+    parent: &Path,
+    target: SelectionTarget,
+) -> ApiResult<SelectionReceipt> {
+    // An explicit choice can replace an invalid pointer, but only after its
+    // requested target passes full verification. Never follow the old file.
+    let previous = read_pointer(parent).ok().flatten();
+    let path = verify_target(baseline, parent, target)?;
+    let receipt = SelectionReceipt {
+        previous,
+        selected: target,
+        verified: format!("{} verified at {}", target.label(), path.display()),
+        path,
+    };
+    write_pointer(parent, target)?;
+    Ok(receipt)
+}
+
+/// Remove the pointer file only (snapshots untouched). Idempotent; a
+/// corrupt pointer is still clearable.
+#[allow(dead_code)] // owner-rollback API; HAL's native controls consume it (board claim 18:58 CET)
+pub fn clear_selection(parent: &Path) -> ApiResult<Option<SelectionTarget>> {
+    let previous = read_pointer(parent).ok().flatten();
+    let path = parent.join(SELECTION_FILE);
+    if path.is_file() {
+        std::fs::remove_file(&path).map_err(|e| format!("Cannot remove {SELECTION_FILE}: {e}"))?;
+    }
+    Ok(previous)
+}
+
+/// Resolve the active dataset. An explicit stale or corrupt choice is
+/// refused; callers must show recovery controls instead of loading another
+/// version without the owner's action.
+pub fn resolve_active(baseline: &Path, parent: &Path) -> ApiResult<PathBuf> {
+    if let Some(target) = read_pointer(parent)? {
+        return verify_target(baseline, parent, target);
+    }
+    catalog::verify_base(baseline)
+        .map_err(|e| format!("Packaged baseline verification failed: {e}"))?;
+    Ok(active_at(baseline, parent)
+        .map_err(|e| format!("Installed patch data could not be resolved: {e}"))?
+        .unwrap_or_else(|| baseline.to_path_buf()))
+}
+
+/// Honest status for controls: pointer content, refusal reason, and what
+/// resolution actually returns (degrading to the packaged baseline).
+#[allow(dead_code)] // owner-rollback API; HAL's native controls consume it (board claim 18:58 CET)
+pub fn selection_status(baseline: &Path, parent: &Path) -> SelectionStatus {
+    let explicit = read_pointer(parent).ok().flatten();
+    let mut refused = None;
+    let active = match resolve_active(baseline, parent) {
+        Ok(path) => Some(path),
+        Err(e) => {
+            refused = Some(e);
+            None
+        }
+    };
+    let explicit_active = explicit.is_some() && refused.is_none();
+    SelectionStatus {
+        explicit,
+        refused,
+        active,
+        explicit_active,
+    }
+}
+
+/// Convenience for native controls: select within the app's own install
+/// parent. Returns the receipt or a refusal reason.
+#[allow(dead_code)] // owner-rollback API; HAL's native controls consume it (board claim 18:58 CET)
+pub fn select_active_snapshot(
+    baseline: &Path,
+    target: SelectionTarget,
+) -> ApiResult<SelectionReceipt> {
+    let parent = install_parent().map_err(|e| e.to_string())?;
+    select_snapshot(baseline, &parent, target)
+}
+
+pub fn available_active_targets(baseline: &Path) -> Vec<(SelectionTarget, ApiResult<()>)> {
+    let parent = install_parent().map_err(|e| e.to_string());
+    SelectionTarget::ALL
+        .into_iter()
+        .map(|target| {
+            let verified = parent
+                .as_ref()
+                .map_err(Clone::clone)
+                .and_then(|parent| verify_target(baseline, parent, target).map(|_| ()));
+            (target, verified)
+        })
+        .collect()
+}
+
+pub fn active_selection_status(baseline: &Path) -> SelectionStatus {
+    let Ok(parent) = install_parent() else {
+        return SelectionStatus {
+            explicit: None,
+            refused: Some("No local game-data directory available.".into()),
+            active: None,
+            explicit_active: false,
+        };
+    };
+    selection_status(baseline, &parent)
 }
 
 #[cfg(test)]
@@ -1384,6 +1725,193 @@ pub(crate) mod tests {
         }
         println!(
             "Verified real official notes 683, 2941, 8442, 12865, pulled in reverse and mapped in explicit deployment order."
+        );
+    }
+
+    #[test]
+    fn owner_selection_is_explicit_persistent_and_preserves_every_snapshot() {
+        let run = MigrationTestDir::create();
+        let base = catalog::default_release();
+        catalog::verify_base(&base).unwrap();
+        // Install both supported snapshots: v2 (9 rows) first, then v3 (16).
+        let mut previous = prepare_official(&pulled_fixture()).unwrap();
+        previous.rows.retain(|row| {
+            !matches!(
+                row,
+                PatchRow::CurrentUniqueTemplateLine { .. } | PatchRow::SkillEvidence { .. }
+            )
+        });
+        let v2 = install_at(previous, &base, &run.0).unwrap().path;
+        let v3 = install_at(prepare_official(&pulled_fixture()).unwrap(), &base, &run.0)
+            .unwrap()
+            .path;
+        assert_eq!(v2, run.0.join(catalog::PATCH_100C_SNAPSHOT));
+        assert_eq!(v3, run.0.join(catalog::PATCH_100C_V3_SNAPSHOT));
+        // Implicit preference: v3 wins while no selection exists.
+        assert_eq!(active_at(&base, &run.0).unwrap(), Some(v3.clone()));
+        assert_eq!(resolve_active(&base, &run.0).unwrap(), v3);
+        let base_bytes = directory_bytes(&base);
+        let v2_bytes = directory_bytes(&v2);
+        let v3_bytes = directory_bytes(&v3);
+
+        // Owner rollback: explicitly select the previous snapshot.
+        let receipt = select_snapshot(&base, &run.0, SelectionTarget::Supported100cV2).unwrap();
+        assert_eq!(receipt.previous, None, "no pointer existed before");
+        assert_eq!(receipt.selected, SelectionTarget::Supported100cV2);
+        assert!(receipt.verified.contains("verified at"));
+        assert!(run.0.join(SELECTION_FILE).is_file());
+
+        // Restart semantics: the pointer file is the only state — a fresh
+        // resolution (no in-memory cache anywhere) honours the selection.
+        assert_eq!(resolve_active(&base, &run.0).unwrap(), v2);
+
+        // Snapshot immutability: selection changed nothing but the pointer.
+        assert_eq!(directory_bytes(&base), base_bytes);
+        assert_eq!(directory_bytes(&v2), v2_bytes);
+        assert_eq!(directory_bytes(&v3), v3_bytes);
+
+        // Status reports the explicit, verified selection truthfully.
+        let status = selection_status(&base, &run.0);
+        assert_eq!(status.explicit, Some(SelectionTarget::Supported100cV2));
+        assert_eq!(status.active, Some(v2.clone()));
+        assert!(status.explicit_active);
+        assert_eq!(status.refused, None);
+
+        // Re-selecting records the previous target in the receipt.
+        let receipt2 = select_snapshot(&base, &run.0, SelectionTarget::Baseline).unwrap();
+        assert_eq!(receipt2.previous, Some(SelectionTarget::Supported100cV2));
+        assert_eq!(resolve_active(&base, &run.0).unwrap(), base);
+
+        // A new explicit Apply after rollback must reactivate the installed
+        // snapshot even if no database bytes need to change.
+        let reapplied =
+            install_and_select(prepare_official(&pulled_fixture()).unwrap(), &base, &run.0)
+                .unwrap();
+        assert!(reapplied.changed);
+        assert_eq!(reapplied.path, v3);
+        assert_eq!(resolve_active(&base, &run.0).unwrap(), v3);
+        assert!(
+            !install_and_select(prepare_official(&pulled_fixture()).unwrap(), &base, &run.0)
+                .unwrap()
+                .changed
+        );
+        select_snapshot(&base, &run.0, SelectionTarget::Baseline).unwrap();
+        // Clearing removes only the pointer; the implicit preference returns.
+        let cleared = clear_selection(&run.0).unwrap();
+        assert_eq!(cleared, Some(SelectionTarget::Baseline));
+        assert!(!run.0.join(SELECTION_FILE).exists());
+        assert_eq!(resolve_active(&base, &run.0).unwrap(), v3);
+        // Clearing again is idempotent.
+        assert_eq!(clear_selection(&run.0).unwrap(), None);
+
+        // An interrupted pointer write leaves a stray tmp; resolution
+        // ignores it and reads only the exact pointer file.
+        std::fs::write(
+            run.0.join(format!(".{SELECTION_FILE}.tmp.999999")),
+            b"partial write",
+        )
+        .unwrap();
+        assert_eq!(resolve_active(&base, &run.0).unwrap(), v3);
+        // Every snapshot and the baseline survived the whole cycle byte-identical.
+        assert_eq!(directory_bytes(&base), base_bytes);
+        assert_eq!(directory_bytes(&v2), v2_bytes);
+        assert_eq!(directory_bytes(&v3), v3_bytes);
+    }
+
+    #[test]
+    fn stale_corrupt_and_missing_selection_targets_are_refused() {
+        let run = MigrationTestDir::create();
+        let base = catalog::default_release();
+        let mut previous = prepare_official(&pulled_fixture()).unwrap();
+        previous.rows.retain(|row| {
+            !matches!(
+                row,
+                PatchRow::CurrentUniqueTemplateLine { .. } | PatchRow::SkillEvidence { .. }
+            )
+        });
+        let v2 = install_at(previous, &base, &run.0).unwrap().path;
+        let v2_bytes = directory_bytes(&v2);
+
+        // Missing target: refused at selection time, nothing written.
+        let err = select_snapshot(&base, &run.0, SelectionTarget::Supported100cV3).unwrap_err();
+        assert!(err.contains("does not exist"), "{err}");
+        assert!(!run.0.join(SELECTION_FILE).exists());
+
+        // Select the present snapshot, then corrupt it behind the API's back.
+        select_snapshot(&base, &run.0, SelectionTarget::Supported100cV2).unwrap();
+        assert_eq!(resolve_active(&base, &run.0).unwrap(), v2);
+        let manifest = v2.join("manifest.json");
+        let original = std::fs::read(&manifest).unwrap();
+        std::fs::write(&manifest, b"corrupted behind the API").unwrap();
+
+        // Stale/corrupt selection: refused at resolution, never used silently.
+        let err = resolve_active(&base, &run.0).unwrap_err();
+        assert!(err.contains("not a verified"), "{err}");
+        let status = selection_status(&base, &run.0);
+        assert_eq!(status.explicit, Some(SelectionTarget::Supported100cV2));
+        assert!(status.refused.is_some());
+        assert!(!status.explicit_active);
+        assert_eq!(
+            status.active, None,
+            "a rejected choice has no active catalog"
+        );
+
+        // Repairing the snapshot makes the same selection resolve again.
+        std::fs::write(&manifest, original).unwrap();
+        assert_eq!(resolve_active(&base, &run.0).unwrap(), v2);
+        assert_eq!(directory_bytes(&v2), v2_bytes);
+
+        // A corrupt pointer file is refused too — and still clearable.
+        std::fs::write(run.0.join(SELECTION_FILE), b"not json").unwrap();
+        assert!(resolve_active(&base, &run.0).is_err());
+        let status = selection_status(&base, &run.0);
+        assert!(status.refused.is_some());
+        assert!(!status.explicit_active);
+        assert_eq!(
+            clear_selection(&run.0).unwrap(),
+            None,
+            "corrupt pointer reports no target"
+        );
+        assert_eq!(
+            resolve_active(&base, &run.0).unwrap(),
+            v2,
+            "implicit preference after clearing"
+        );
+    }
+
+    #[test]
+    fn first_explicit_baseline_selection_validates_pointer_schema_and_recovers_invalid_pointer() {
+        use std::os::unix::fs::symlink;
+        let run = MigrationTestDir::create();
+        let parent = run.0.join("new-data-parent");
+        let base = catalog::default_release();
+        assert!(!parent.exists());
+        let receipt = select_snapshot(&base, &parent, SelectionTarget::Baseline).unwrap();
+        assert_eq!(receipt.path, base);
+        assert_eq!(resolve_active(&base, &parent).unwrap(), base);
+        let pointer = parent.join(SELECTION_FILE);
+        std::fs::write(&pointer, br#"{"kind":"wrong","target":"baseline"}"#).unwrap();
+        assert!(
+            resolve_active(&base, &parent)
+                .unwrap_err()
+                .contains("schema")
+        );
+        assert!(selection_status(&base, &parent).active.is_none());
+        let unrelated = run.0.join("unrelated");
+        std::fs::write(&unrelated, b"preserve").unwrap();
+        std::fs::remove_file(&pointer).unwrap();
+        symlink(&unrelated, &pointer).unwrap();
+        assert!(resolve_active(&base, &parent).is_err());
+        assert_eq!(std::fs::read(&unrelated).unwrap(), b"preserve");
+        let receipt = select_snapshot(&base, &parent, SelectionTarget::Baseline).unwrap();
+        assert_eq!(receipt.path, base);
+        assert_eq!(std::fs::read(&unrelated).unwrap(), b"preserve");
+        assert!(std::fs::symlink_metadata(&pointer).unwrap().is_file());
+        assert_eq!(resolve_active(&base, &parent).unwrap(), base);
+        assert!(
+            verify_target(&base, &parent, SelectionTarget::Legacy100cV1)
+                .unwrap_err()
+                .contains("migration source")
         );
     }
 }

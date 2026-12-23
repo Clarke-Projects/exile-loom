@@ -1529,9 +1529,14 @@ fn mount_overview_tree(
 
 thread_local! {
     static OVERVIEW_RELEASE: std::cell::RefCell<Option<std::path::PathBuf>> = const { std::cell::RefCell::new(None) };
+    static OVERVIEW_BASELINE: std::cell::RefCell<Option<std::path::PathBuf>> = const { std::cell::RefCell::new(None) };
 }
-pub(crate) fn set_overview_release(path: &Path) {
+pub(crate) fn set_overview_release(path: &Path, baseline: &Path) {
     OVERVIEW_RELEASE.with(|p| p.replace(Some(path.into())));
+    OVERVIEW_BASELINE.with(|p| p.replace(Some(baseline.into())));
+}
+pub(crate) fn overview_baseline() -> Option<std::path::PathBuf> {
+    OVERVIEW_BASELINE.with(|p| p.borrow().clone())
 }
 pub(crate) fn overview_release() -> std::path::PathBuf {
     if let Some(path) = OVERVIEW_RELEASE.with(|p| p.borrow().clone()) {
