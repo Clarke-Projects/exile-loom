@@ -375,6 +375,292 @@ fn show_receipt(panel: &gtk::Box, title: &str, receipt: crate::patch_recipe::Rec
     panel.set_visible(true);
 }
 
+/// Refused startup selection: do not show calculations from another version.
+pub(crate) fn selection_recovery(
+    reason: &str,
+    baseline: &Path,
+    activated: Rc<dyn Fn(PathBuf)>,
+) -> gtk::Box {
+    let root = content();
+    root.append(&heading("Game-data version unavailable"));
+    let status = note_label(reason);
+    status.set_selectable(true);
+    root.append(&status);
+    root.append(&note_label("No catalog or MCP server is active. Choose the verified packaged baseline to recover without altering your saves or installed snapshots."));
+    let recover = gtk::Button::with_label("Select verified packaged baseline");
+    root.append(&recover);
+    let baseline = baseline.to_path_buf();
+    let label = status.downgrade();
+    recover.connect_clicked(move |button| {
+        button.set_sensitive(false);
+        let baseline = baseline.clone();
+        let activated = activated.clone();
+        let status = label.clone();
+        let weak = button.downgrade();
+        work(
+            move || {
+                crate::patch_recipe::select_active_snapshot(
+                    &baseline,
+                    crate::patch_recipe::SelectionTarget::Baseline,
+                )
+            },
+            move |result| match result {
+                Ok(Ok(receipt)) => activated(receipt.path),
+                other => {
+                    if let Some(button) = weak.upgrade() {
+                        button.set_sensitive(true);
+                    }
+                    if let Some(status) = status.upgrade() {
+                        status.set_text(&match other {
+                            Ok(Err(reason)) => format!("Baseline selection refused: {reason}"),
+                            _ => "Verification worker stopped unexpectedly.".to_owned(),
+                        });
+                    }
+                }
+            },
+        );
+    });
+    root
+}
+
+/// Select an already verified local release without deleting snapshots. The
+/// worker re-verifies the target at selection time; discovery is not approval.
+fn connect_snapshot_selection(
+    container: &gtk::Box,
+    baseline: &Path,
+    activated: Rc<dyn Fn(PathBuf)>,
+    pull: &gtk::Button,
+    apply: &gtk::Button,
+    full: &gtk::CheckButton,
+    ready: Rc<RefCell<Option<crate::patch_recipe::PreparedPatch>>>,
+) {
+    use crate::patch_recipe::{
+        SelectionTarget, active_selection_status, available_active_targets, select_active_snapshot,
+    };
+    container.append(&heading("Installed game-data versions"));
+    container.append(&note_label(
+        "Choose a verified local version to roll back or re-activate. Saved builds, archived notes and existing snapshots are not deleted. Version changes stop the local MCP server; reopen Options to start it on the selected version.",
+    ));
+    let row = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+    let check = gtk::Button::with_label("Check installed versions");
+    let list = gtk::DropDown::from_strings(&[]);
+    list.set_widget_name("patch-snapshot-selection");
+    list.update_property(&[gtk::accessible::Property::Label(
+        "Verified installed game-data version",
+    )]);
+    list.set_hexpand(true);
+    list.set_sensitive(false);
+    let switch = gtk::Button::with_label("Switch game-data version");
+    switch.set_sensitive(false);
+    row.append(&check);
+    row.append(&list);
+    row.append(&switch);
+    container.append(&row);
+    let status = note_label("Check installed versions to review available snapshots.");
+    status.set_selectable(true);
+    container.append(&status);
+    let targets = Rc::new(RefCell::new(Vec::<SelectionTarget>::new()));
+    {
+        let switch = switch.downgrade();
+        let targets = targets.clone();
+        list.connect_selected_notify(move |list| {
+            if let Some(switch) = switch.upgrade() {
+                switch.set_sensitive(targets.borrow().get(list.selected() as usize).is_some());
+            }
+        });
+    }
+    {
+        let (pull, apply, full, list, switch, status) = (
+            pull.downgrade(),
+            apply.downgrade(),
+            full.downgrade(),
+            list.downgrade(),
+            switch.downgrade(),
+            status.downgrade(),
+        );
+        let targets = targets.clone();
+        let baseline = baseline.to_path_buf();
+        check.connect_clicked(move |button| {
+            let (Some(pull), Some(apply), Some(full), Some(list), Some(switch), Some(status)) = (
+                pull.upgrade(),
+                apply.upgrade(),
+                full.upgrade(),
+                list.upgrade(),
+                switch.upgrade(),
+                status.upgrade(),
+            ) else {
+                return;
+            };
+            let was_ready = apply.is_sensitive();
+            pull.set_sensitive(false);
+            apply.set_sensitive(false);
+            full.set_sensitive(false);
+            button.set_sensitive(false);
+            list.set_sensitive(false);
+            switch.set_sensitive(false);
+            targets.borrow_mut().clear();
+            status.set_text("Verifying installed snapshots…");
+            let (p, a, f, c, l, s, t) = (
+                pull.downgrade(),
+                apply.downgrade(),
+                full.downgrade(),
+                button.downgrade(),
+                list.downgrade(),
+                switch.downgrade(),
+                status.downgrade(),
+            );
+            let baseline = baseline.clone();
+            let targets = targets.clone();
+            work(
+                move || {
+                    (
+                        available_active_targets(&baseline),
+                        active_selection_status(&baseline),
+                    )
+                },
+                move |response| {
+                    let (Some(p), Some(a), Some(f), Some(c), Some(l), Some(s), Some(t)) = (
+                        p.upgrade(),
+                        a.upgrade(),
+                        f.upgrade(),
+                        c.upgrade(),
+                        l.upgrade(),
+                        s.upgrade(),
+                        t.upgrade(),
+                    ) else {
+                        return;
+                    };
+                    p.set_sensitive(true);
+                    a.set_sensitive(was_ready);
+                    f.set_sensitive(true);
+                    c.set_sensitive(true);
+                    let Ok((choices, current)) = response else {
+                        t.set_text(
+                            "Snapshot verification stopped unexpectedly. Nothing was changed.",
+                        );
+                        return;
+                    };
+                    let mut labels = Vec::new();
+                    let mut notes = Vec::new();
+                    for (target, result) in choices {
+                        match result {
+                            Ok(()) => {
+                                labels.push(target.label());
+                                targets.borrow_mut().push(target);
+                            }
+                            Err(reason) => notes.push(format!("{}: {reason}", target.label())),
+                        }
+                    }
+                    l.set_model(Some(&gtk::StringList::new(&labels)));
+                    l.set_selected(gtk::INVALID_LIST_POSITION);
+                    l.set_sensitive(!labels.is_empty());
+                    s.set_sensitive(false);
+                    let mut message = format!(
+                        "Loaded version: {}.",
+                        current
+                            .active
+                            .as_deref()
+                            .and_then(Path::file_name)
+                            .and_then(|v| v.to_str())
+                            .unwrap_or("no verified active version")
+                    );
+                    if let Some(reason) = current.refused {
+                        message.push_str(&format!(" Selection refused: {reason}"));
+                    } else if let Some(target) = current.explicit {
+                        message.push_str(&format!(" Explicit selection: {}.", target.label()));
+                    }
+                    if !notes.is_empty() {
+                        message.push_str(&format!("\nUnavailable versions:\n{}", notes.join("\n")));
+                    }
+                    t.set_text(&message);
+                },
+            );
+        });
+    }
+    {
+        let (pull, apply, full, check, list, status) = (
+            pull.downgrade(),
+            apply.downgrade(),
+            full.downgrade(),
+            check.downgrade(),
+            list.downgrade(),
+            status.downgrade(),
+        );
+        let baseline = baseline.to_path_buf();
+        switch.connect_clicked(move |button| {
+            let (Some(pull), Some(apply), Some(full), Some(check), Some(list), Some(status)) = (
+                pull.upgrade(),
+                apply.upgrade(),
+                full.upgrade(),
+                check.upgrade(),
+                list.upgrade(),
+                status.upgrade(),
+            ) else {
+                return;
+            };
+            let Some(target) = targets.borrow().get(list.selected() as usize).copied() else {
+                return;
+            };
+            let was_ready = apply.is_sensitive();
+            pull.set_sensitive(false);
+            apply.set_sensitive(false);
+            full.set_sensitive(false);
+            check.set_sensitive(false);
+            list.set_sensitive(false);
+            button.set_sensitive(false);
+            crate::options_view::begin_catalog_transition();
+            status.set_text("Re-verifying and switching the selected version…");
+            let baseline = baseline.clone();
+            let activated = activated.clone();
+            let ready = ready.clone();
+            let (p, a, f, c, l, s, t) = (
+                pull.downgrade(),
+                apply.downgrade(),
+                full.downgrade(),
+                check.downgrade(),
+                list.downgrade(),
+                button.downgrade(),
+                status.downgrade(),
+            );
+            work(
+                move || select_active_snapshot(&baseline, target),
+                move |response| {
+                    if let Ok(Ok(receipt)) = &response {
+                        ready.take();
+                        if let Some(t) = t.upgrade() {
+                            t.set_text("Verified version selected. Reloading game-data views…");
+                        }
+                        activated(receipt.path.clone());
+                        return;
+                    }
+                    crate::options_view::finish_catalog_transition();
+                    if let (Some(p), Some(a), Some(f), Some(c), Some(l), Some(s), Some(t)) = (
+                        p.upgrade(),
+                        a.upgrade(),
+                        f.upgrade(),
+                        c.upgrade(),
+                        l.upgrade(),
+                        s.upgrade(),
+                        t.upgrade(),
+                    ) {
+                        p.set_sensitive(true);
+                        a.set_sensitive(was_ready);
+                        f.set_sensitive(true);
+                        c.set_sensitive(true);
+                        l.set_sensitive(true);
+                        s.set_sensitive(true);
+                        let reason = match response {
+                            Ok(Err(reason)) => reason,
+                            _ => "The snapshot worker stopped unexpectedly.".to_owned(),
+                        };
+                        t.set_text(&format!("Version switch refused: {reason}"));
+                    }
+                },
+            );
+        });
+    }
+}
+
 impl PatchUpdate {
     fn new(data: &Path, baseline: &Path) -> Self {
         let active = data != baseline;
@@ -470,6 +756,8 @@ impl PatchUpdate {
         inner.append(&report_scroll);
         details.set_child(Some(&inner));
         root.append(&details);
+        let selection = vertical(8);
+        root.append(&selection);
         Self {
             root,
             pull,
@@ -479,6 +767,7 @@ impl PatchUpdate {
             full,
             report,
             receipt,
+            selection,
             active_at_open: crate::patch_recipe::current_snapshot(data),
             artwork_release: active.then(|| data.to_path_buf()),
         }
@@ -503,6 +792,7 @@ impl PatchUpdate {
             full,
             report,
             receipt,
+            selection,
             active_at_open,
             artwork_release,
         } = self;
@@ -530,6 +820,15 @@ impl PatchUpdate {
             });
         }
         let ready = Rc::new(RefCell::new(None::<PreparedPatch>));
+        connect_snapshot_selection(
+            &selection,
+            &baseline,
+            activated.clone(),
+            &pull,
+            &apply,
+            &full,
+            ready.clone(),
+        );
         {
             let (apply, cancel, status, full, report, receipt, ready) = (
                 apply.downgrade(),
@@ -542,6 +841,7 @@ impl PatchUpdate {
             );
             let artwork = artwork.clone();
             let activated = activated.clone();
+            let selection = selection.downgrade();
             pull.connect_clicked(move |b| {
                 let (Some(a), Some(c), Some(s), Some(f), Some(t)) =
                     (apply.upgrade(), cancel.upgrade(), status.upgrade(), full.upgrade(), report.upgrade())
@@ -553,6 +853,8 @@ impl PatchUpdate {
                     panel.set_visible(false);
                 }
                 stop.store(false, Ordering::Relaxed);
+                if let Some(selection) = selection.upgrade() { selection.set_sensitive(false); }
+                let selection = selection.clone();
                 b.set_sensitive(false);
                 a.set_sensitive(false);
                 f.set_sensitive(false);
@@ -599,6 +901,7 @@ impl PatchUpdate {
                             else { return };
                         b.set_sensitive(true);
                         f.set_sensitive(true);
+                        if let Some(selection) = selection.upgrade() { selection.set_sensitive(true); }
                         c.set_visible(false);
                         let Ok((report, prepared, art, canceled)) = response else {
                             s.set_text("The patch pull stopped unexpectedly. Nothing was archived or applied.");
@@ -677,6 +980,7 @@ impl PatchUpdate {
         }
         {
             let (pull, status, full) = (pull.downgrade(), status.downgrade(), full.downgrade());
+            let selection = selection.downgrade();
             apply.connect_clicked(move |button| {
                 let (Some(pull_button), Some(s), Some(f)) =
                     (pull.upgrade(), status.upgrade(), full.upgrade())
@@ -684,9 +988,12 @@ impl PatchUpdate {
                     return;
                 };
                 let Some(prepared) = ready.take() else { return };
+                if let Some(selection) = selection.upgrade() { selection.set_sensitive(false); }
+                let selection = selection.clone();
                 button.set_sensitive(false);
                 pull_button.set_sensitive(false);
                 f.set_sensitive(false);
+                crate::options_view::begin_catalog_transition();
                 s.set_text("Applying the verified changes, then checking replacement artwork…");
                 let (baseline, activated, artwork) = (baseline.clone(), activated.clone(), artwork.clone());
                 let (p, s, f) = (pull_button.downgrade(), s.downgrade(), f.downgrade());
@@ -698,6 +1005,7 @@ impl PatchUpdate {
                     move |response| {
                         if let Some(p) = p.upgrade() { p.set_sensitive(true); }
                         if let Some(f) = f.upgrade() { f.set_sensitive(true); }
+                        if let Some(selection) = selection.upgrade() { selection.set_sensitive(true); }
                         let status = s.upgrade();
                         match response {
                             Ok(Ok((outcome, art))) if outcome.changed || !active_at_open || art.downloaded > 0 => {
@@ -708,11 +1016,14 @@ impl PatchUpdate {
                                 // window should still reload the installed data.
                                 activated(outcome.path);
                             }
-                            other => if let Some(s) = status {
+                            other => {
+                                crate::options_view::finish_catalog_transition();
+                                if let Some(s) = status {
                                 match other {
                                     Ok(Ok((_, art))) => s.set_text(&format!("The supported catalog update is already active. {}", art.summary())),
                                     Ok(Err(e)) => s.set_text(&format!("Nothing was applied: {e}. Pull again to retry.")),
                                     Err(()) => s.set_text("The patch worker stopped without a result. Pull again to retry."),
+                                }
                                 }
                             },
                         }
@@ -732,6 +1043,7 @@ struct PatchUpdate {
     full: gtk::CheckButton,
     report: gtk::TextView,
     receipt: gtk::Box,
+    selection: gtk::Box,
     active_at_open: bool,
     artwork_release: Option<PathBuf>,
 }

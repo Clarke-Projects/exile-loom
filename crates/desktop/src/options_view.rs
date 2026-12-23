@@ -20,6 +20,29 @@ pub(super) fn stop_managed_server() {
     service(|mut s| s.stop());
 }
 
+// The owned MCP process is pinned to the release passed at its launch.
+// Stop stale servers and prevent old Options dialogs from restarting them.
+thread_local! {
+    static CATALOG_TRANSITION: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    static CATALOG_EPOCH: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+pub(super) fn begin_catalog_transition() {
+    CATALOG_TRANSITION.set(true);
+    CATALOG_EPOCH.set(CATALOG_EPOCH.get().wrapping_add(1));
+    service(|mut s| {
+        if matches!(s.phase, Phase::Starting | Phase::Running) {
+            s.stop();
+            s.detail = "Stopped for a game-data version change. Reopen Options to start with the selected version.".into();
+        }
+    });
+}
+pub(super) fn finish_catalog_transition() {
+    CATALOG_TRANSITION.set(false);
+}
+fn catalog_endpoint_current(epoch: u64) -> bool {
+    !CATALOG_TRANSITION.get() && CATALOG_EPOCH.get() == epoch
+}
+
 fn options_path() -> Option<PathBuf> {
     std::env::var_os("XDG_CONFIG_HOME")
         .map(PathBuf::from)
@@ -122,10 +145,10 @@ fn save(path: &Path, prefs: Settings) -> Result<(), String> {
     result.map_err(|e| e.to_string())
 }
 
-pub(super) fn show(win: &gtk::ApplicationWindow, release: &Path) {
+pub(super) fn show(win: &gtk::ApplicationWindow, release: &Path, baseline: Option<&Path>) {
     let endpoint = std::env::current_exe()
         .ok()
-        .and_then(|p| Endpoint::from_exe(&p, release));
+        .and_then(|p| Endpoint::from_exe(&p, release, baseline));
     let dialog = gtk::Window::builder()
         .title("Options · MCP Server")
         .transient_for(win)
@@ -333,11 +356,16 @@ fn content(ep: Option<Endpoint>, path: Option<PathBuf>) -> gtk::Box {
         });
     }
     let valid = ep.is_some() && loaded.is_ok();
+    let catalog_epoch = CATALOG_EPOCH.get();
     let invoke = {
         let ep = ep.clone();
         let notice = issue.clone();
         let (p, c, d, aa) = (port, calc, catalog, auto_approve);
         Rc::new(move || {
+            if !catalog_endpoint_current(catalog_epoch) {
+                notice.set_text("Game-data version changing or changed. Close and reopen Options.");
+                return;
+            }
             let Some(ep) = ep.as_ref() else {
                 return;
             };
@@ -416,10 +444,13 @@ fn content(ep: Option<Endpoint>, path: Option<PathBuf>) -> gtk::Box {
                 if url.text() != location {
                     url.set_text(&location);
                 }
-                start.set_sensitive(valid && matches!(phase, Phase::Stopped | Phase::Failed));
+                let current_catalog = catalog_endpoint_current(catalog_epoch);
+                start.set_sensitive(
+                    valid && current_catalog && matches!(phase, Phase::Stopped | Phase::Failed),
+                );
                 stop.set_sensitive(matches!(phase, Phase::Running | Phase::Starting));
                 test.set_sensitive(phase == Phase::Running && !s.test_running);
-                apply.set_sensitive(valid && phase != Phase::Starting);
+                apply.set_sensitive(valid && current_catalog && phase != Phase::Starting);
                 let current = (phase, s.tools.clone());
                 if last.borrow().as_ref() != Some(&current) {
                     tool_lines(&shown, &current.1, phase == Phase::Running);
@@ -502,6 +533,7 @@ mod tests {
         let ep = Endpoint::from_exe(
             &std::env::current_exe().unwrap(),
             &catalog::default_release(),
+            None,
         )
         .expect("build the MCP binary first");
         let page = content(Some(ep), Some(path.clone()));
@@ -603,6 +635,40 @@ mod tests {
         assert!(service(|s| s.url()).is_none());
         assert!(std::net::TcpStream::connect(("127.0.0.1", other_port)).is_ok());
         drop(occupied);
+
+        // A catalog transition stops the actual managed process before data
+        // changes, and even a synthetic click cannot restart an old endpoint.
+        let transition_port = spare();
+        port.set_value(f64::from(transition_port));
+        press("mcp-start-server");
+        timed(&|| service(|s| s.phase == Phase::Running));
+        begin_catalog_transition();
+        assert_eq!(service(|s| s.phase), Phase::Stopped);
+        assert!(std::net::TcpStream::connect(("127.0.0.1", transition_port)).is_err());
+        press("mcp-start-server");
+        assert_eq!(service(|s| s.phase), Phase::Stopped);
+        finish_catalog_transition();
+        timed(&|| !widget("mcp-start-server").is_sensitive());
+        press("mcp-start-server");
+        assert_eq!(service(|s| s.phase), Phase::Stopped);
+        assert_eq!(load(&path).unwrap().port, transition_port);
+        let fresh = content(
+            Endpoint::from_exe(
+                &std::env::current_exe().unwrap(),
+                &catalog::default_release(),
+                None,
+            ),
+            Some(path.clone()),
+        );
+        window.set_child(Some(&fresh));
+        let fresh_start = named(fresh.upcast_ref(), "mcp-start-server")
+            .unwrap()
+            .downcast::<gtk::Button>()
+            .unwrap();
+        timed(&|| fresh_start.is_sensitive());
+        fresh_start.emit_clicked();
+        timed(&|| service(|s| s.phase == Phase::Running && s.port == Some(transition_port)));
+        stop_managed_server();
         window.close();
         let _ = std::fs::remove_dir_all(&dir);
     }
