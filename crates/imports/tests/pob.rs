@@ -249,3 +249,26 @@ fn rejects_missing_or_duplicate_variant_choice_ids() {
         assert!(parse_pob(xml.as_bytes(), &()).is_err());
     }
 }
+
+#[test]
+fn attribute_limit_remains_bounded_after_xml_parser_upgrade() {
+    let xml = |n| {
+        let attrs = (0..n).map(|i| format!(" a{i}=\"v\"")).collect::<String>();
+        format!("<PathOfBuilding2><Build{attrs}/></PathOfBuilding2>")
+    };
+    assert!(parse_pob(xml(128).as_bytes(), &()).is_ok());
+    for count in [129, 10_000] {
+        let err = parse_pob(xml(count).as_bytes(), &()).unwrap_err();
+        assert!(
+            err.reason.contains("XML attribute exceeds limit"),
+            "{err:?}"
+        );
+    }
+    let repeated = xml(100).replace(" a99=", " a0=");
+    assert!(
+        parse_pob(repeated.as_bytes(), &())
+            .unwrap_err()
+            .reason
+            .contains("duplicate XML attribute")
+    );
+}
