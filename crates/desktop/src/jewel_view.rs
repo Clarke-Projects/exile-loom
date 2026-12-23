@@ -510,6 +510,45 @@ mod tests {
         let saved = db.load_workspace(build.id, &release).unwrap().unwrap().1;
         assert!(saved.jewels.is_none());
         assert_eq!(saved.weapon_view, 2);
+        let emerald = (0..model.n_items())
+            .find(|&i| {
+                model
+                    .item(i)
+                    .unwrap()
+                    .downcast::<gtk::StringObject>()
+                    .unwrap()
+                    .string()
+                    == "Emerald"
+            })
+            .unwrap();
+        base.set_selected(emerald);
+        assert!(rarity.is_sensitive());
+        toggle("JewelImpaleSurpassingExtract");
+        find_named("tree-jewel-roll-JewelImpaleSurpassingExtract")
+            .downcast::<gtk::SpinButton>()
+            .unwrap()
+            .set_value(10.);
+        click("tree-jewel-save");
+        let saved = ctrl.snapshot();
+        assert_eq!(
+            saved.jewels.as_ref().unwrap()["socketed"]["28544"]["mods"][0]["roll"],
+            10
+        );
+        let report =
+            app_core::condition_report::workspace(&saved, &release, "Witch", "Infernalist", None)
+                .unwrap();
+        use calc::conditions::{Condition, Metric};
+        assert_eq!(
+            report
+                .global
+                .player
+                .modifier(Condition::Impale, Metric::ImpaleSurpassingExtractionChance)
+                .unwrap()
+                .added,
+            10.
+        );
+        click("tree-jewel-remove");
+        assert!(ctrl.snapshot().jewels.is_none());
         window.close();
     }
 }
