@@ -703,6 +703,7 @@ mod tests {
             .default_width(1200)
             .default_height(800)
             .build();
+        crate::build_view::install_theme(&win);
         let model = serde_json::json!({"items":[{"id":"Metadata/Items/Weapons/OneHandWeapons/Wands/FourWand2","slot":"main","rarity":"Rare"},{"id":"unique:110","slot":"boots","rarity":"Unique"}]});
         let active = Rc::new(RefCell::new(model.clone()));
         let view = page(&win, &catalog::default_release(), active.clone());
