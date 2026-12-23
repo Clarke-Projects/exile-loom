@@ -30,6 +30,12 @@ fn effect_rows(parent: &gtk::Box, e: &Effects) {
             | Metric::ChaosDamageAsArmourBreak
             | Metric::DamageGainAsPhysical => format!("{:.1}%", m.added),
             Metric::CriticalDamageBonusPerPersonallyPinned => m.description(),
+            Metric::ImpalesPerHit
+            | Metric::ImpaleAdditionalExtraction
+            | Metric::ImpaleCannotExtract
+            | Metric::ImpaleCanExtract
+            | Metric::SpectralImpale
+            | Metric::ImpaleColdAsPhysical => m.description(),
             Metric::FasterDamage => format!("{:+.1}%", m.increased),
             Metric::MaxStacks
             | Metric::FlatArmourReduction
@@ -146,6 +152,29 @@ fn preview_text(
             .zip(v[1].as_f64())
             .map_or_else(|| "unknown".into(), |(a, b)| format!("{a:.2}–{b:.2}"))
     };
+    for (outcome, key) in [("Normal", "impale_normal"), ("Critical", "impale_critical")] {
+        let event = &v[key];
+        if event["unresolved"] == true {
+            lines.push(format!(
+                "{outcome} Impale event has unresolved modifiers or extraction order."
+            ));
+        }
+        let deposit = &event["deposit"];
+        if deposit.is_object() {
+            lines.push(format!("{outcome} Impale: {} stored per deposit · {} on success · {}% chance · source cap {}",range(&deposit["stored_per_impale"]),deposit["count_on_success"],deposit["chance_percent"],deposit["source_maximum"]));
+        }
+        let extract = &event["extraction"];
+        if extract.is_object()
+            && extract["consumed"]
+                .as_array()
+                .is_some_and(|a| !a.is_empty())
+        {
+            lines.push(format!("{outcome} extraction: +{} Physical / +{} Chaos unscalable per hit · remaining {} · poisoned secondary Physical {} · spectral secondary Chaos {}",extract["physical_added"],extract["chaos_added"],extract["remaining"].as_array().map_or(0,Vec::len),extract["poisoned_secondary_physical"],extract["spectral_secondary_chaos"]));
+            if extract["spectral_poison_overlap_unresolved"] == true {
+                lines.push("Spectral + poisoned extraction overlap is not inferred.".into());
+            }
+        }
+    }
     if let Some(chance) = v["critical_weakness_adjusted_chance"].as_f64() {
         lines.push(format!(
             "Total crit chance including explicit Critical Weakness stacks: {chance:.1}%"
@@ -401,6 +430,29 @@ pub fn panel(result: Result<Report, Box<dyn std::error::Error>>) -> gtk::Box {
     weakness_row.append(&weakness);
     details.append(&weakness_row);
     target_controls.push(weakness);
+    let impale_entry = gtk::Entry::new();
+    impale_entry.set_widget_name("condition-prior-impales");
+    impale_entry.set_placeholder_text(Some("physical:1000, spectral:800"));
+    impale_entry.set_max_length(4096);
+    details.append(&crate::label(
+        "Existing Impales (actual stored damage; blank unknown, [] none)",
+    ));
+    details.append(&impale_entry);
+    let impale_error = Rc::new(RefCell::new(None::<&'static str>));
+    let err = impale_error.clone();
+    let values = target_values.clone();
+    impale_entry.connect_changed(move |entry| {
+        match calc::conditions::impale::Pool::parse_user(&entry.text()) {
+            Ok(p) => {
+                values.borrow_mut().prior_impales = p;
+                *err.borrow_mut() = None;
+            }
+            Err(e) => {
+                values.borrow_mut().prior_impales = None;
+                *err.borrow_mut() = Some(e);
+            }
+        }
+    });
     let use_defences =
         gtk::CheckButton::with_label("Use explicit effective armour and resistances below");
     use_defences.set_widget_name("condition-use-defences");
@@ -604,8 +656,13 @@ pub fn panel(result: Result<Report, Box<dyn std::error::Error>>) -> gtk::Box {
                             let facts = facts.clone();
                             let values = target_values.clone();
                             let source_choices = pin_sources.clone();
+                            let impale_error = impale_error.clone();
                             move |t| {
                                 if let Some(l) = weak.upgrade() {
+                                    if let Some(err) = *impale_error.borrow() {
+                                        l.set_text(err);
+                                        return;
+                                    }
                                     l.set_text(&preview_text(
                                         &input,
                                         &facts.borrow(),
@@ -645,6 +702,13 @@ pub fn panel(result: Result<Report, Box<dyn std::error::Error>>) -> gtk::Box {
                         let callback = update.clone();
                         let weak = threshold.downgrade();
                         pin_selector.connect_selected_notify(move |_| {
+                            if let Some(t) = weak.upgrade() {
+                                callback(t.value());
+                            }
+                        });
+                        let callback = update.clone();
+                        let weak = threshold.downgrade();
+                        impale_entry.connect_changed(move |_| {
                             if let Some(t) = weak.upgrade() {
                                 callback(t.value());
                             }
@@ -754,6 +818,78 @@ mod tests {
         path::PathBuf,
         time::{Duration, Instant},
     };
+    #[test]
+    #[ignore = "requires isolated Wayland/GTK display"]
+    fn native_impale_pool_entry_recalculates_and_restores() {
+        gtk::init().unwrap();
+        let release = catalog::default_release();
+        let c = builds::drafts::Catalog::new(&release);
+        let mut w = builds::drafts::Workspace::default();
+        for (i, id) in [
+            "Metadata/Items/Gem/SkillGemBonestorm",
+            "Metadata/Items/Gems/SkillGemArmourBreaker",
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            w.place_skill(i, id, &c).unwrap();
+            w.set_planned_gem_level(i, Some(20), &c).unwrap();
+        }
+        w.equip_base(
+            loadout::Slot::MainHand,
+            Some("Metadata/Items/Weapons/TwoHandWeapons/TwoHandMaces/FourTwoHandMace2"),
+            &c,
+        )
+        .unwrap();
+        let report =
+            app_core::condition_report::workspace(&w, &release, "Witch", "Infernalist", None)
+                .unwrap();
+        let b = panel(Ok(report));
+        fn descend(w: &gtk::Widget, rows: &mut Vec<gtk::Widget>) {
+            if rows.contains(w) {
+                return;
+            }
+            rows.push(w.clone());
+            let mut child = w.first_child();
+            while let Some(c) = child {
+                child = c.next_sibling();
+                descend(&c, rows);
+            }
+            if let Some(exp) = w.downcast_ref::<gtk::Expander>()
+                && let Some(c) = exp.child()
+            {
+                descend(&c, rows);
+            }
+        }
+        let mut rows = vec![];
+        descend(b.upcast_ref(), &mut rows);
+        let entry = rows
+            .iter()
+            .find(|w| w.widget_name() == "condition-prior-impales")
+            .unwrap()
+            .downcast_ref::<gtk::Entry>()
+            .unwrap();
+        let result = || {
+            rows.iter()
+                .filter(|w| w.widget_name() == "condition-target-result")
+                .filter_map(|w| w.downcast_ref::<gtk::Label>())
+                .map(|l| l.text().to_string())
+                .collect::<Vec<_>>()
+        };
+        let before = result();
+        assert!(before.iter().any(|r| r.contains("Impale:")), "{before:?}");
+        entry.set_text("physical:300,physical:100");
+        assert!(
+            result().iter().any(|v| v.contains("extraction: +300")),
+            "{:?}",
+            result()
+        );
+        entry.set_text("not a value");
+        assert!(result().iter().any(|v| v.contains("Use physical")));
+        entry.set_text("");
+        assert_eq!(result(), before);
+    }
+
     #[test]
     #[ignore = "requires isolated Wayland/GTK display"]
     fn native_release_one_target_debuffs_toggle_and_restore() {

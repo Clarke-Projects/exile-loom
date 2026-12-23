@@ -157,6 +157,86 @@ pub(super) fn special(out: &mut Effects, name: &str, line: &str, source: &str) -
         true
     };
     match l.as_str() {
+        "supported skills impale on hit" | "impales on hit" => {
+            return add(Impale, Hit, None, Some(100.), None, vec![]);
+        }
+        _ => {}
+    }
+    let flag = match l.as_str() {
+        "cannot impale" => {
+            if !out.disabled.contains(&Impale) {
+                out.disabled.push(Impale);
+            }
+            return true;
+        }
+        "cannot inflict or extract impale" => {
+            if !out.disabled.contains(&Impale) {
+                out.disabled.push(Impale);
+            }
+            Some(ImpaleCannotExtract)
+        }
+        "cannot extract impale" | "supported skills cannot extract impale" => {
+            Some(ImpaleCannotExtract)
+        }
+        "can extract impale" => Some(ImpaleCanExtract),
+        "impales inflicted are spectral" => Some(SpectralImpale),
+        "treat cold damage as though it was physical for determining impale magnitude" => {
+            Some(ImpaleColdAsPhysical)
+        }
+        _ => None,
+    };
+    if let Some(metric) = flag {
+        out.add(Impale, metric, Added, 1., source.into());
+        return true;
+    }
+    for (prefix, suffix, metric) in [
+        ("impales ", " times on hit", ImpalesPerHit),
+        (
+            "supported skills extract ",
+            " additional impale on hit",
+            ImpaleAdditionalExtraction,
+        ),
+        (
+            "extracts up to ",
+            " additional impales on hit",
+            ImpaleAdditionalExtraction,
+        ),
+        (
+            "extracts an additional impale on hit",
+            "",
+            ImpaleAdditionalExtraction,
+        ),
+    ] {
+        if let Some(n) = l
+            .strip_prefix(prefix)
+            .and_then(|v| v.strip_suffix(suffix))
+            .and_then(|v| {
+                if v.is_empty() && suffix.is_empty() {
+                    Some(1.)
+                } else {
+                    v.parse::<f64>().ok()
+                }
+            })
+            .filter(|n| (1. ..=128.).contains(n) && n.fract() == 0.)
+        {
+            out.add(Impale, metric, Added, n, source.into());
+            return true;
+        }
+    }
+    // Recreate the push closure after the intervening mutable effects edits.
+    let mut add = |c, event, element, chance, duration, requires: Vec<Fact>| {
+        out.applications.push(Application {
+            condition: c,
+            event,
+            element,
+            chance_percent: chance,
+            duration_seconds: duration,
+            requires,
+            source: source.into(),
+        });
+        true
+    };
+    match l.as_str() {
         "supported attacks always maim on hit" => {
             return add(Maim, AttackHit, None, Some(100.), None, vec![]);
         }

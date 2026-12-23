@@ -399,6 +399,7 @@ pub(super) fn parse(out: &mut Effects, line: &str, source: &str) -> bool {
         (" against stunned enemies", &[EnemyStunned][..]),
         (" against slowed enemies", &[EnemySlowed][..]),
         (" against constructs", &[EnemyConstruct][..]),
+        (" inflicted with spells", &[Spell][..]),
         (" with critical hits", &[CriticalHit][..]),
         (" with empowered attacks", &[Attack, EmpoweredAttack][..]),
         (" with melee damage", &[Melee][..]),

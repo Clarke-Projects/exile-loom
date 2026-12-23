@@ -19,7 +19,8 @@ pub fn condition_target_schema() -> Value {
         "prior_flammability":{"type":"number","minimum":0,"maximum":1000000000},
         "player_recently_pinned_count":{"type":"integer","minimum":0,"maximum":1000,"description":"Enemies personally pinned by the player in the past 8 seconds; omit when unknown. No minion or enemy-state inference."},
         "breaking_pin_source":{"type":"integer","minimum":0,"description":"Select the source index from breaking_pin_sources in the same revision-pinned calculation report. Explicitly assumes that exact Pin is currently active."},
-        "critical_weakness_stacks":{"type":"integer","minimum":0,"maximum":10,"description":"Explicit surviving standard Critical Weakness stacks on the target. Each adds one point to total critical chance."}
+        "critical_weakness_stacks":{"type":"integer","minimum":0,"maximum":10,"description":"Explicit surviving standard Critical Weakness stacks on the target. Each adds one point to total critical chance."},
+        "prior_impales":{"type":"array","maxItems":128,"description":"Explicit surviving Impales on the hypothetical target; omit if unknown, [] if known empty. Extraction is read-only and independently previewed for normal/critical outcomes.","items":{"type":"object","additionalProperties":false,"required":["kind","magnitude"],"properties":{"kind":{"enum":["physical","spectral"]},"magnitude":{"type":"number","minimum":0,"maximum":1000000000000_u64}}}}
     }})
 }
 pub fn calc_schema() -> Value {

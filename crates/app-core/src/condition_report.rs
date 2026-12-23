@@ -356,6 +356,10 @@ fn skill_actions(detail: &Value, rank: u64, group: &Effects, player: bool) -> Ve
                 continue;
             }
             let changes_hit_conditions = intrinsic.modifiers().next().is_some()
+                || intrinsic
+                    .applications
+                    .iter()
+                    .any(|a| a.condition == conditions::Condition::Impale)
                 || !intrinsic.disabled.is_empty()
                 || !intrinsic.eligibility.is_empty()
                 || !intrinsic.conditional.is_empty()
@@ -635,7 +639,9 @@ fn assemble(
                                 .is_some_and(|(_, id, _, _)| id == "FrostBoltSkeletonMageMinion")
                             {
                                 facts.extend([Fact::Spell, Fact::Projectile]);
-                            } else if melee {
+                            } else if melee
+                                || basic.is_some_and(|(_, id, _, _)| id == "MinionMeleeBow")
+                            {
                                 facts.push(Fact::Attack);
                             }
                         }
@@ -1378,6 +1384,78 @@ mod tests {
                 .any(|r| r.condition == Condition::Stun)
         );
         assert!(group.hits[0].rate.is_none());
+    }
+    #[test]
+    fn exact_bonestorm_deposits_and_other_attack_extracts_without_double_scaling() {
+        use conditions::{conditional::Fact, scenario::Target};
+        let root = catalog::default_release();
+        let c = builds::drafts::Catalog::new(&root);
+        let mut w = builds::drafts::Workspace::default();
+        for (i, id) in [
+            "Metadata/Items/Gem/SkillGemBonestorm",
+            "Metadata/Items/Gems/SkillGemArmourBreaker",
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            w.place_skill(i, id, &c).unwrap();
+            w.set_planned_gem_level(i, Some(20), &c).unwrap();
+        }
+        w.equip_base(
+            loadout::Slot::MainHand,
+            Some("Metadata/Items/Weapons/TwoHandWeapons/TwoHandMaces/FourTwoHandMace2"),
+            &c,
+        )
+        .unwrap();
+        let r = workspace(&w, &root, "Witch", "Infernalist", None).unwrap();
+        let b = r
+            .groups
+            .iter()
+            .find(|g| g.name == "Bonestorm" && g.actor == "player")
+            .unwrap();
+        let target = Target {
+            prior_impales: conditions::impale::Pool::parse_user("physical:300,physical:100")
+                .unwrap(),
+            ..Default::default()
+        };
+        let result = b.json_with_target(None, &[], target);
+        let deposit = result["hits"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|h| h["condition_scenario"]["impale_normal"]["deposit"].is_object())
+            .unwrap_or_else(|| panic!("{result}"));
+        let hit = deposit["damage_types"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|d| d["type"] == "Physical")
+            .unwrap()["hit_range"][0]
+            .as_f64()
+            .unwrap();
+        assert!(
+            (deposit["condition_scenario"]["impale_normal"]["deposit"]["stored_per_impale"][0]
+                .as_f64()
+                .unwrap()
+                - hit * 0.9)
+                .abs()
+                < 1e-8
+        );
+        assert!(deposit["condition_scenario"]["impale_normal"]["extraction"].is_null());
+        let a = r
+            .groups
+            .iter()
+            .find(|g| g.name == "Armour Breaker" && g.actor == "player")
+            .unwrap();
+        let result = a.json_with_target(None, &[Fact::EnemyPoisoned], target);
+        assert!(
+            result["hits"].as_array().unwrap().iter().any(
+                |h| h["condition_scenario"]["impale_normal"]["extraction"]["physical_added"]
+                    == 300.
+            ),
+            "{result}"
+        );
+        assert!(result["hits"].as_array().unwrap().iter().any(|h|h["condition_scenario"]["impale_normal"]["extraction"]["poisoned_secondary_physical"]==60.));
     }
     #[test]
     fn breaking_pin_selects_exact_supported_action_and_reaches_other_actors() {

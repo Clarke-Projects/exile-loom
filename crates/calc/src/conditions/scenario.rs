@@ -35,6 +35,8 @@ pub struct Target {
     pub breaking_pin_source: Option<u32>,
     /// Explicit standard surviving Critical Weakness stacks on the target.
     pub critical_weakness_stacks: Option<u32>,
+    /// Existing stored Impales across actors on this hypothetical target.
+    pub prior_impales: Option<super::impale::Pool>,
 }
 impl Target {
     pub fn validate(self) -> Result<Self, &'static str> {
@@ -203,16 +205,6 @@ impl HitInput {
                     .with_extra_physical(&self.parts, pct)
             });
         let gain_unresolved = (gain.is_some() || crit_gain.is_some()) && gained.is_none();
-        let normal_parts = gained.as_deref().unwrap_or(&self.parts);
-        let nrefs = hit_references(&normal, normal_parts, self.minion, self.melee);
-        let defended_normal = target
-            .defences
-            .map(|d| defended(normal_parts, d, physical_taken));
-        let effective_normal = match &defended_normal {
-            Some(Ok(parts)) => Some(parts.as_slice()),
-            Some(Err(_)) => None,
-            None => Some(normal_parts),
-        };
         // Unsupported conditional changes must never be treated as a fully
         // recalculated hit. Baseline references remain distinct.
         let hit_changes = |e: &Effects| {
@@ -227,6 +219,24 @@ impl HitInput {
                             | Metric::CriticalDamageBonus
                     )
                 })
+        };
+        let ordinary_parts = gained.as_deref().unwrap_or(&self.parts);
+        let mut impale_normal =
+            super::impale::preview(&normal, &normal_facts, ordinary_parts, target.prior_impales);
+        if hit_changes(&normal) && impale_normal.deposit.is_some() {
+            impale_normal.deposit = None;
+            impale_normal.unresolved = true;
+        }
+        let normal_with_extracted = super::impale::with_extracted(ordinary_parts, &impale_normal);
+        let normal_parts = normal_with_extracted.as_slice();
+        let nrefs = hit_references(&normal, normal_parts, self.minion, self.melee);
+        let defended_normal = target
+            .defences
+            .map(|d| defended(normal_parts, d, physical_taken));
+        let effective_normal = match &defended_normal {
+            Some(Ok(parts)) => Some(parts.as_slice()),
+            Some(Err(_)) => None,
+            None => Some(normal_parts),
         };
         let per_pin = normal
             .modifier(
@@ -274,8 +284,8 @@ impl HitInput {
                     && !hit_changes(&normal)
                     && !hit_changes(&critical)
             });
-        let crit_parts = crit.map(|(_, b)| {
-            normal_parts
+        let ordinary_crit = crit.map(|(_, b)| {
+            ordinary_parts
                 .iter()
                 .map(|p| TypedDamage {
                     bounds: p.bounds.map(|v| v * (1. + b / 100.)),
@@ -283,6 +293,13 @@ impl HitInput {
                 })
                 .collect::<Vec<_>>()
         });
+        let impale_critical = ordinary_crit
+            .as_ref()
+            .map(|parts| super::impale::preview(&critical, &facts, parts, target.prior_impales));
+        let crit_parts = ordinary_crit
+            .as_ref()
+            .zip(impale_critical.as_ref())
+            .map(|(parts, event)| super::impale::with_extracted(parts, event));
         let crefs = crit_parts
             .as_ref()
             .map(|p| hit_references(&critical, p, self.minion, self.melee));
@@ -587,13 +604,56 @@ impl HitInput {
             }
         }
         Ok(
-            json!({"scope":"Hypothetical reference from verified baseline damage; explicit effective target defences apply to poise/shock/chill and hit-based armour break only. Damaging ailments use pre-mitigation source damage and are unmitigated application references. Verified gain-as-extra damage and counted personal-Pin critical bonus are recomputed; other conditional hit changes remain unresolved. No monster defaults, proc uptime or automatic enemy debuffs.","target":target,"critical_weakness_adjusted_chance":adjusted_chance,"critical_weakness_unresolved":weakness_unresolved,"standard_physical_taken_multiplier":physical_taken,"active_breaking_pin":pin,"conditional_gain_hit":gained.as_ref().map(|p| crate::damage::total_typed(p)),"personally_pinned_crit_bonus":pin_bonus,"personally_pinned_count_unresolved":count_unresolved,"effective_normal_hit":target.defences.and(effective_normal).map(crate::damage::total_typed),"effective_critical_hit":target.defences.and(effective_critical).map(crate::damage::total_typed),"mitigation_unavailable":defended_normal.as_ref().and_then(|v|v.as_ref().err()).or_else(||defended_critical.as_ref().and_then(|v|v.as_ref().err())),"armour_break_per_hit":armour_break,"facts":user,"action_facts":self.action_facts,"normal_modifiers":normal.json(),"critical_modifiers":critical.json(),"normal_hit_references":nrefs,"critical_hit_references":crefs,"poise_by_outcome":poise,"damaging_applications":damaging,"chance_references":chance_refs,"crit_chance":crit.map(|(p,_)|p),"conditional_hit_damage_requires_recalculation":weakness_unresolved||count_unresolved||hit_changes(&normal)||hit_changes(&critical)}),
+            json!({"scope":"Hypothetical reference from verified baseline damage; explicit effective target defences apply to poise/shock/chill and hit-based armour break only. Damaging ailments use pre-mitigation source damage and are unmitigated application references. Verified gain-as-extra damage and counted personal-Pin critical bonus are recomputed; other conditional hit changes remain unresolved. No monster defaults, proc uptime or automatic enemy debuffs.","target":target,"impale_normal":impale_normal,"impale_critical":impale_critical,"critical_weakness_adjusted_chance":adjusted_chance,"critical_weakness_unresolved":weakness_unresolved,"standard_physical_taken_multiplier":physical_taken,"active_breaking_pin":pin,"conditional_gain_hit":gained.as_ref().map(|p| crate::damage::total_typed(p)),"personally_pinned_crit_bonus":pin_bonus,"personally_pinned_count_unresolved":count_unresolved,"effective_normal_hit":target.defences.and(effective_normal).map(crate::damage::total_typed),"effective_critical_hit":target.defences.and(effective_critical).map(crate::damage::total_typed),"mitigation_unavailable":defended_normal.as_ref().and_then(|v|v.as_ref().err()).or_else(||defended_critical.as_ref().and_then(|v|v.as_ref().err())),"armour_break_per_hit":armour_break,"facts":user,"action_facts":self.action_facts,"normal_modifiers":normal.json(),"critical_modifiers":critical.json(),"normal_hit_references":nrefs,"critical_hit_references":crefs,"poise_by_outcome":poise,"damaging_applications":damaging,"chance_references":chance_refs,"crit_chance":crit.map(|(p,_)|p),"conditional_hit_damage_requires_recalculation":weakness_unresolved||count_unresolved||hit_changes(&normal)||hit_changes(&critical)}),
         )
     }
 }
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn impale_extraction_is_unscalable_and_not_multiplied_by_extracting_crit() {
+        let h = HitInput {
+            parts: vec![TypedDamage {
+                kind: DamageType::Physical,
+                bounds: [100., 100.],
+                share_bps: None,
+            }],
+            hit_basis: None,
+            effects: Effects::default(),
+            action_facts: vec![Fact::Attack],
+            minion: false,
+            melee: false,
+            crit_chance: Some(10.),
+            crit_bonus: Some(100.),
+            repeatable: None,
+        };
+        let target = Target {
+            defences: Some(crate::target_hit::Defences {
+                armour: Some(0),
+                ..Default::default()
+            }),
+            prior_impales: super::super::impale::Pool::parse_user("physical:300,physical:100")
+                .unwrap(),
+            ..Default::default()
+        };
+        let r = h
+            .preview_target(&[Fact::EnemyPoisoned], None, target)
+            .unwrap();
+        assert_eq!(r["effective_normal_hit"], json!([400., 400.]));
+        assert_eq!(r["effective_critical_hit"], json!([500., 500.]));
+        assert_eq!(
+            r["impale_normal"]["extraction"]["poisoned_secondary_physical"],
+            60.
+        );
+        assert_eq!(
+            r["impale_normal"]["extraction"]["remaining"]
+                .as_array()
+                .unwrap()
+                .len(),
+            1
+        );
+    }
     #[test]
     fn release_one_critical_weakness_and_broken_armour_are_explicit_target_inputs() {
         let h = HitInput {

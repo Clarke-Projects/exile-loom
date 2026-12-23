@@ -7,6 +7,7 @@ use std::collections::BTreeMap;
 pub mod application;
 pub mod conditional;
 pub mod eligibility;
+pub mod impale;
 pub mod scenario;
 pub mod target;
 
@@ -102,6 +103,12 @@ pub enum Metric {
     CriticalDamageBonus,
     DamageGainAsPhysical,
     CriticalDamageBonusPerPersonallyPinned,
+    ImpalesPerHit,
+    ImpaleAdditionalExtraction,
+    ImpaleCannotExtract,
+    ImpaleCanExtract,
+    SpectralImpale,
+    ImpaleColdAsPhysical,
     AdditionalResistanceReduction,
     ChaosDamageAsArmourBreak,
     OwnThreshold,
@@ -135,6 +142,12 @@ impl Metric {
             Self::Damage => "Conditional damage",
             Self::CriticalChance => "Conditional critical chance",
             Self::CriticalDamageBonus => "Conditional critical damage bonus",
+            Self::ImpalesPerHit => "Impales per inflicting hit",
+            Self::ImpaleAdditionalExtraction => "Additional Impales extracted per hit",
+            Self::ImpaleCannotExtract => "Cannot extract Impale",
+            Self::ImpaleCanExtract => "Can extract Impale",
+            Self::SpectralImpale => "Spectral Impales",
+            Self::ImpaleColdAsPhysical => "Cold contributes to Impale magnitude",
             Self::DamageGainAsPhysical => "Damage gained as extra Physical",
             Self::CriticalDamageBonusPerPersonallyPinned => {
                 "Increased critical damage bonus per enemy personally pinned in the last 8s"
@@ -181,6 +194,12 @@ impl Modifier {
             Metric::DamageGainAsPhysical => format!("{:.1}% of converted base damage", self.added),
             Metric::CriticalDamageBonusPerPersonallyPinned => {
                 format!("{:.1}% increased per personally pinned enemy", self.added)
+            }
+            Metric::ImpalesPerHit | Metric::ImpaleAdditionalExtraction => {
+                format!("{:.0}", self.added)
+            }
+            Metric::ImpaleCannotExtract | Metric::ImpaleCanExtract | Metric::SpectralImpale => {
+                "Yes".into()
             }
             Metric::MaxStacks => format!(
                 "{:+.0} additional · ×{:.2} limit multiplier",
@@ -430,6 +449,7 @@ fn modifier_term(term: &str) -> Option<(Condition, Metric)> {
         "magnitude of poison you inflict" | "poison magnitude" => (Poison, Magnitude),
         "magnitude of bleeding you inflict" | "bleeding magnitude" => (Bleeding, Magnitude),
         "ignite magnitude" | "magnitude of ignite you inflict" => (Ignite, Magnitude),
+        "impale magnitude" | "magnitude of impales" => (Impale, Magnitude),
         "flammability magnitude" => (Flammability, Magnitude),
         "magnitude of daze" | "daze magnitude" => (Daze, Magnitude),
         "freeze duration on enemies" | "freeze duration" => (Freeze, Duration),
@@ -535,6 +555,21 @@ pub fn passive(out: &mut ActorEffects, name: &str, line: &str) {
         return;
     }
 
+    if let Some(n) = l
+        .strip_prefix("you can apply +")
+        .and_then(|v| v.strip_suffix(" maximum impales on targets"))
+        .and_then(|v| v.parse::<f64>().ok())
+        .filter(|n| (0. ..=128.).contains(n) && n.fract() == 0.)
+    {
+        out.player.add(
+            Condition::Impale,
+            Metric::MaxStacks,
+            Operation::Added,
+            n,
+            src,
+        );
+        return;
+    }
     if application::defense(&mut out.player, line, &src) {
         return;
     }
@@ -639,6 +674,12 @@ pub fn equipment(out: &mut ActorEffects, rows: &[Value]) {
                     "minions_chance_to_poison_on_hit_%" => (Poison, Chance, Added, true),
                     "base_chance_to_inflict_bleeding_%" => (Bleeding, Chance, Added, false),
                     "exposure_effect_+%" => (Exposure, Magnitude, Increased, false),
+                    "impale_magnitude_+%" => (Impale, Magnitude, Increased, false),
+                    "number_of_additional_maximum_impale_stacks" => {
+                        (Impale, MaxStacks, Added, false)
+                    }
+                    "base_cold_damage_can_impale" => (Impale, ImpaleColdAsPhysical, Added, false),
+
                     "withered_magnitude_+%" => (Wither, Magnitude, Increased, false),
                     "blind_effect_+%" => (Blind, Magnitude, Increased, false),
                     "curse_effect_+%" => (Curse, Magnitude, Increased, false),

@@ -1043,6 +1043,91 @@ fn native_free_hound_grant_is_visible_over_stdio_without_a_gem_slot() {
 
 #[test]
 #[ignore = "requires pinned dataset"]
+fn native_impale_deposit_and_extract_are_separate_over_stdio() {
+    let release = catalog::default_release();
+    let db = Wire::temp_db("impale-events");
+    let store = builds::Store::open(&db).unwrap();
+    let build = store
+        .create("Impale fixture", "Witch", "Infernalist", false)
+        .unwrap();
+    let c = builds::drafts::Catalog::new(&release);
+    let mut w = builds::drafts::Workspace::default();
+    for (i, id) in [
+        "Metadata/Items/Gem/SkillGemBonestorm",
+        "Metadata/Items/Gems/SkillGemArmourBreaker",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        w.place_skill(i, id, &c).unwrap();
+        w.set_planned_gem_level(i, Some(20), &c).unwrap();
+    }
+    for set in [1, 2] {
+        w.weapon_view = set;
+        w.equip_base(
+            loadout::Slot::MainHand,
+            Some("Metadata/Items/Weapons/TwoHandWeapons/TwoHandMaces/FourTwoHandMace2"),
+            &c,
+        )
+        .unwrap();
+    }
+    w.weapon_view = 1;
+    store.save_workspace(build.id, 0, &w, &release).unwrap();
+    let before = store.export_backup(build.id).unwrap();
+    let mut wire = Wire::launch(&[
+        "--builds-db",
+        db.to_str().unwrap(),
+        "--with-saved-calculations",
+    ]);
+    wire.session("native-impale-events");
+    for set in ["I", "II"] {
+        let meta = wire.call(
+            2,
+            "get_build_state",
+            json!({"build_id":build.id,"source":"planned","weapon_set":set,"section":"metadata"}),
+        );
+        let expected = meta["result"]["structuredContent"]["expected"].clone();
+        let mut args = json!({"build_id":build.id,"source":"planned","weapon_set":set,"section":"conditions","expected":expected,"condition_facts":["enemy_poisoned"],"condition_target":{"prior_impales":[{"kind":"physical","magnitude":300},{"kind":"physical","magnitude":100}]}});
+        let r = wire.call(3, "calculate_saved_build", args.clone());
+        let rows = r["result"]["structuredContent"]["output"]["groups"]["rows"]
+            .as_array()
+            .unwrap();
+        let dep = rows
+            .iter()
+            .filter(|g| g["name"] == "Bonestorm")
+            .flat_map(|g| g["hits"].as_array().unwrap())
+            .find(|h| h["condition_scenario"]["impale_normal"]["deposit"].is_object())
+            .unwrap_or_else(|| panic!("{r}"));
+        assert!(dep["condition_scenario"]["impale_normal"]["extraction"].is_null());
+        let ext = rows
+            .iter()
+            .filter(|g| g["name"] == "Armour Breaker")
+            .flat_map(|g| g["hits"].as_array().unwrap())
+            .find(|h| h["condition_scenario"]["impale_normal"]["extraction"].is_object())
+            .unwrap_or_else(|| panic!("{r}"));
+        assert_eq!(
+            ext["condition_scenario"]["impale_normal"]["extraction"]["physical_added"],
+            300.
+        );
+        assert_eq!(
+            ext["condition_scenario"]["impale_normal"]["extraction"]["poisoned_secondary_physical"],
+            60.
+        );
+        args["condition_target"] = json!({"prior_impales":[{"kind":"unknown","magnitude":300}]});
+        let bad = wire.call(4, "calculate_saved_build", args);
+        assert!(
+            bad["result"]["isError"] == true || bad["error"].is_object(),
+            "{bad}"
+        );
+    }
+    assert_eq!(store.export_backup(build.id).unwrap(), before);
+    drop(wire);
+    drop(store);
+    std::fs::remove_dir_all(db.parent().unwrap()).unwrap();
+}
+
+#[test]
+#[ignore = "requires pinned dataset"]
 fn native_release_one_target_debuffs_apply_to_exact_saved_hit() {
     let release = catalog::default_release();
     let db = Wire::temp_db("release-one-target");
