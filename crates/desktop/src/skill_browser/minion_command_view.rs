@@ -51,6 +51,9 @@ pub(crate) fn append(
     if let Some(note) = &part.note {
         body.append(&minor(note));
     }
+    body.append(&minor(
+        "Separate from the minion’s basic attack; this reference is not included in basic attack DPS.",
+    ));
     let sources = gtk::Expander::new(Some("Command calculation sources"));
     let rows = gtk::Box::new(gtk::Orientation::Vertical, 4);
     for source in report.hit.sources {

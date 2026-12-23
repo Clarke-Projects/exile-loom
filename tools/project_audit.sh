@@ -58,6 +58,7 @@ workspace_clippy() {
 }
 source_integrity() {
     git fsck --full --no-dangling &&
+    python3 tools/check_native_qa_registry.py &&
     cargo xtask verify &&
     cargo xtask verify-layouts "$PWD/data/layouts-73854d1d-v1" &&
     python3 tools/export_gem_picker.py --check &&

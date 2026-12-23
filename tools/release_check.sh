@@ -15,6 +15,7 @@ EXILE_AUDIT_RUST_TESTS_IN_NATIVE_QA=1 tools/project_audit.sh "$out/project-audit
 tests=(tools/native_qa.sh "$out/native")
 "${tests[@]}" | tee "$out/native.log"
 tools/wayland_qa.sh "$out/wayland" | tee "$out/wayland.log"
+tools/wayland_extended_qa.sh "$out/wayland-extended" | tee "$out/wayland-extended.log"
 tools/passive_perf_gate.sh | tee "$out/tree-1080p.log"
 PASSIVE_QA_WINDOW_HEIGHT=883 PASSIVE_QA_WIDE_ZOOM=1 tools/passive_perf_gate.sh | tee "$out/tree-wide-zoom.log"
 if [[ "${EXILE_RUN_HTML_PARITY:-0}" == 1 ]]; then

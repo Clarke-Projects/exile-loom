@@ -1,0 +1,9 @@
+# The ordinary extended gate must not invoke network or foreign input harnesses.
+# Each test is explicitly assigned to its required separate acceptance surface.
+native_loot_filter_portal_roundtrip # tools/filter_portal_qa.sh: private D-Bus and actual file chooser
+native_maxroll_link_is_explicit_and_never_activates_or_equips # Explicit public Maxroll PoB2 share URL required
+native_passive_canvas_keyboard_pan_zoom_and_search_leave_build_unchanged # tools/native_canvas_wayland.sh: isolated Wayland input fixture
+native_passive_perf # tools/passive_perf_gate.sh: PASSIVE_PERF=1 and performance acceptance
+official_pull_installs_supported_active_catalog # Anonymous live GGG feed with disposable output
+real_ggg_notes_replay_end_to_end # Anonymous live GGG archive pull, in-memory evidence
+verified_legacy_snapshot_migrates_without_repulled_notes_and_preserves_rollback # Actual prior installed v1 fixture in disposable path
