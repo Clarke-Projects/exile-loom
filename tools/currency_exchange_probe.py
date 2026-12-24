@@ -31,6 +31,7 @@ Modes:
   (default)            live fetch (poe2), human summary + optional --json PATH
 """
 import argparse
+import http.client
 import json
 import sys
 import urllib.request
@@ -163,10 +164,10 @@ def main():
     try:
         doc = fetch(args.id)
         parsed = parse_response(doc)
-    except SchemaError as e:
+    except (SchemaError, json.JSONDecodeError, UnicodeDecodeError) as e:
         print(f"SCHEMA VIOLATION: {e}", file=sys.stderr)
         return 2
-    except Exception as e:  # network/HTTP errors are operational, not schema
+    except (OSError, http.client.HTTPException) as e:  # transport failures
         print(f"fetch failed: {e}", file=sys.stderr)
         return 3
     print(summarize(parsed))
