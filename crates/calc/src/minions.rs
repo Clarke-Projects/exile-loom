@@ -240,6 +240,9 @@ pub struct MinionOptions {
     pub command_ally: Option<crate::minion_commands::CommandAlly>,
     /// Explicit base-Rage reference for source-verified minions, excluding unknown quality and other Rage-effect modifiers.
     pub minion_base_rage: Option<u16>,
+    /// Explicit one eligible Ice Armour recipient's incoming hit after other
+    /// mitigation, before Ice Armour; never treated as changing the roster.
+    pub ice_armour_recipient_hit: Option<f64>,
     /// Internally derived selected character sheet attributes, never caller scenario inputs.
     pub character_attributes: Option<[i64; 3]>,
 }
@@ -1819,6 +1822,7 @@ mod tests {
             recent_damaging_skills: None,
             command_ally: None,
             minion_base_rage: None,
+            ice_armour_recipient_hit: None,
             character_attributes: None,
         };
         let r = evaluate(&b, o).unwrap();

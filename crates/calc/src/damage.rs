@@ -2818,6 +2818,7 @@ mod tests {
                 recent_damaging_skills: None,
                 command_ally: None,
                 minion_base_rage: None,
+                ice_armour_recipient_hit: None,
                 character_attributes: None,
             },
         );

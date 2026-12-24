@@ -507,7 +507,7 @@ fn summary(
                             );
                         }
                         damage = ui::damage_headline(&report);
-                        ui::minion_condition_preview(&card, None, move |out, options| {
+                        ui::minion_condition_preview(&card, None, false, move |out, options| {
                             if let Ok(report) = spectral(options) {
                                 let result = vertical(4);
                                 result.set_widget_name(&format!("draft-gem-calculation-{i}"));
@@ -571,9 +571,13 @@ fn summary(
                 {
                     let passives = passives.clone();
                     let items = items.clone();
+                    // The command must follow the same live scenario as its owning minion.
+                    // Do not leave a second, baseline-only command panel outside the preview.
+                    current_command = None;
                     ui::minion_condition_preview(
                         &calc,
                         calc::minions::minion_base_rage_cap(&detail),
+                        detail["sourceMinionIceArmour"]["schema"] == 1,
                         move |out, options| {
                             let links = exact
                                 .iter()
@@ -598,6 +602,7 @@ fn summary(
                                 roster.attach(report);
                             }
                             let prefer = fresh.prefers_catalog();
+                            let command = fresh.minion_command.take();
                             out.append(&skill_result(
                                 i,
                                 &detail,
@@ -606,6 +611,11 @@ fn summary(
                                 &fresh.catalog,
                                 prefer,
                             ));
+                            if let Some(command) = command {
+                                out.append(&ui::minion_command_view::current_command_body(
+                                    &command,
+                                ));
+                            }
                         },
                     );
                 } else {
@@ -4693,6 +4703,112 @@ mod tests {
             labels.contains("Physical 85.0–157.0") && labels.contains("2 Rage"),
             "{labels}"
         );
+        assert_eq!(db.export_backup(build.id).unwrap(), before);
+        win.close();
+    }
+
+    #[test]
+    #[ignore = "requires actual v16 source and disposable Wayland display"]
+    fn native_frost_mage_ice_armour_shared_recipient_reference() {
+        gtk::init().unwrap();
+        let db = Rc::new(Store::memory().unwrap());
+        let release =
+            std::path::PathBuf::from(std::env::var_os("EXILE_QA_SOURCE_RELEASE").unwrap());
+        catalog::verify_rule_catalog(&release).unwrap();
+        let build = db
+            .create("Frost Mage fixture", "Witch", "Infernalist", false)
+            .unwrap();
+        let ctrl = Controller::open(&build, &release, db.clone(), Rc::new(|_| {})).unwrap();
+        ctrl.edit(|w, c| {
+            w.level = Some(90);
+            w.place_skill(0, "Metadata/Items/Gems/SkillGemSkeletalFrostMage", c)?;
+            w.set_planned_gem_level(0, Some(20), c)?;
+            Ok(())
+        })
+        .unwrap();
+        let before = db.export_backup(build.id).unwrap();
+        fn text(w: &gtk::Widget) -> String {
+            if let Some(l) = w.downcast_ref::<gtk::Label>() {
+                return l.text().to_string();
+            }
+            let mut rows = Vec::new();
+            let mut child = w.first_child();
+            while let Some(c) = child {
+                rows.push(text(&c));
+                child = c.next_sibling();
+            }
+            rows.join(" ")
+        }
+        let win = gtk::Window::builder()
+            .default_width(1030)
+            .default_height(720)
+            .build();
+        win.add_css_class("planner-app");
+        crate::build_view::install_theme(&win);
+        let roster = super::super::minions(ctrl.clone());
+        win.set_child(Some(&roster));
+        win.present();
+        let context = gtk::glib::MainContext::default();
+        while context.iteration(false) {}
+        let baseline = text(roster.upcast_ref());
+        assert!(
+            baseline.contains("Reactive Cold base reference 107–160")
+                && baseline.contains("40% less damage taken from Hits"),
+            "{baseline}"
+        );
+        let spin = find(roster.upcast_ref(), "ice-armour-recipient-hit")
+            .unwrap()
+            .downcast::<gtk::SpinButton>()
+            .unwrap();
+        spin.set_value(1000.);
+        while context.iteration(false) {}
+        let values = "1000.0 before Ice Armour → 600.0 after Ice Armour";
+        let scoped = text(roster.upcast_ref());
+        assert!(scoped.contains(values), "{scoped}");
+        spin.set_value(-1.);
+        assert!(!text(roster.upcast_ref()).contains(values));
+        let board = gem_board(ctrl.clone());
+        win.set_child(Some(&super::super::scrolled(&board)));
+        while context.iteration(false) {}
+        find(board.upcast_ref(), "ice-armour-recipient-hit")
+            .unwrap()
+            .downcast::<gtk::SpinButton>()
+            .unwrap()
+            .set_value(1000.);
+        while context.iteration(false) {}
+        let labels = text(board.upcast_ref());
+        assert!(labels.contains(values), "{labels}");
+        let stats = super::super::draft_overview::known_sheet(&build, &ctrl);
+        win.set_child(Some(&super::super::scrolled(&stats)));
+        while context.iteration(false) {}
+        find(stats.upcast_ref(), "condition-minion-scenario")
+            .unwrap()
+            .downcast::<gtk::Expander>()
+            .unwrap()
+            .set_expanded(true);
+        while context.iteration(false) {}
+        find(stats.upcast_ref(), "ice-armour-recipient-hit")
+            .unwrap()
+            .downcast::<gtk::SpinButton>()
+            .unwrap()
+            .set_value(1000.);
+        find(stats.upcast_ref(), "condition-minion-scenario-apply")
+            .unwrap()
+            .downcast::<gtk::Button>()
+            .unwrap()
+            .emit_clicked();
+        while context.iteration(false) {}
+        let group = find(
+            stats.upcast_ref(),
+            "condition-group-Metadata/Items/Gems/SkillGemSkeletalFrostMage",
+        )
+        .unwrap()
+        .downcast::<gtk::Expander>()
+        .unwrap();
+        group.set_expanded(true);
+        while context.iteration(false) {}
+        let labels = text(group.upcast_ref());
+        assert!(labels.contains(values), "{labels}");
         assert_eq!(db.export_backup(build.id).unwrap(), before);
         win.close();
     }

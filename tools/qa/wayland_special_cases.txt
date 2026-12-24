@@ -16,3 +16,4 @@ native_granted_command_shares_both_boards_and_owner_rank # Actual verified sourc
 
 native_weapon_commands_share_cards_and_ally_scenario # Actual verified source v14 fixture via EXILE_QA_SOURCE_RELEASE; isolated native Wayland
 native_reaver_rage_shared_roster_and_gem_card # Actual verified source v15 fixture via EXILE_QA_SOURCE_RELEASE; isolated native Wayland
+native_frost_mage_ice_armour_shared_recipient_reference # Actual verified source v16 fixture via EXILE_QA_SOURCE_RELEASE; isolated native Wayland

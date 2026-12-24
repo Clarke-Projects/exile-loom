@@ -24,6 +24,26 @@ pub fn source_minion_rage_cap(release: &std::path::Path) -> Option<u16> {
     )
 }
 
+pub fn source_ice_armour_available(release: &std::path::Path) -> bool {
+    let c = builds::drafts::Catalog::new(release);
+    c.skill_detail("Metadata/Items/Gems/SkillGemSkeletalFrostMage")
+        .is_some_and(|d| d["sourceMinionIceArmour"]["schema"] == 1)
+}
+pub fn validate_ice_armour_reference(
+    release: &std::path::Path,
+    hit: Option<f64>,
+) -> Result<(), String> {
+    if let Some(hit) = hit {
+        if !hit.is_finite() || !(0. ..=1e9).contains(&hit) {
+            return Err("Invalid explicit Ice Armour hit reference.".into());
+        }
+        if !source_ice_armour_available(release) {
+            return Err("The selected source has no verified Ice Armour reference.".into());
+        }
+    }
+    Ok(())
+}
+
 pub fn validate_minion_rage(release: &std::path::Path, value: Option<u16>) -> Result<(), String> {
     if let Some(value) = value {
         let cap = source_minion_rage_cap(release)
@@ -180,6 +200,7 @@ pub fn evaluate_workspace_groups_with_campaign(
     mut minion_options: calc::minions::MinionOptions,
 ) -> Result<Vec<SkillReport>, Box<dyn std::error::Error>> {
     validate_minion_rage(release, minion_options.minion_base_rage)?;
+    validate_ice_armour_reference(release, minion_options.ice_armour_recipient_hit)?;
     minion_options.character_attributes =
         workspace_command_attributes(workspace, release, class, ascendancy, route, campaign);
     use builds::drafts::{Catalog, skill_slots::SlotState};
@@ -2948,6 +2969,7 @@ mod shared_calculation_tests {
                     recent_damaging_skills: None,
                     command_ally: None,
                     minion_base_rage: None,
+                    ice_armour_recipient_hit: None,
                     character_attributes: None,
                 },
             )
@@ -4818,4 +4840,51 @@ fn current_reaver_explicit_rage_and_utility_are_shared() {
     assert_eq!(command.child_cooldown_ms, Some(4000.));
     assert!(command.parts.is_empty());
     assert!(command.actor_effects.iter().any(|s| s.contains("2 Rage")));
+}
+
+#[test]
+#[ignore = "requires actual independently activated source v16"]
+fn current_frost_mage_ice_armour_separate_recipient_reference() {
+    let release = std::path::PathBuf::from(std::env::var_os("EXILE_QA_SOURCE_RELEASE").unwrap());
+    catalog::verify_rule_catalog(&release).unwrap();
+    let c = builds::drafts::Catalog::new(&release);
+    let mut w = builds::drafts::Workspace::default();
+    w.level = Some(90);
+    let mage = "Metadata/Items/Gems/SkillGemSkeletalFrostMage";
+    w.place_skill(0, mage, &c).unwrap();
+    w.set_planned_gem_level(0, Some(20), &c).unwrap();
+    let read = |hit| {
+        evaluate_workspace_groups_with_options(
+            &w,
+            &release,
+            "Witch",
+            "Infernalist",
+            None,
+            calc::minions::MinionOptions {
+                ice_armour_recipient_hit: hit,
+                ..Default::default()
+            },
+        )
+        .unwrap()
+        .into_iter()
+        .find(|r| r.group_id == mage)
+        .unwrap()
+    };
+    let base = read(None);
+    let scoped = read(Some(1000.));
+    assert_eq!(base.parts[0].dps, scoped.parts[0].dps);
+    assert_eq!(base.parts[0].minimum, scoped.parts[0].minimum);
+    let cmd = base.minion_command.unwrap();
+    assert!(cmd.parts.is_empty());
+    assert_eq!(cmd.base_mana, Some(173.));
+    assert_eq!(cmd.mana_after_links, Some(173.));
+    assert_eq!(cmd.child_cooldown_ms, Some(6000.));
+    let ice = cmd.ice_armour.unwrap();
+    assert_eq!(ice.reactive_cold_base, [107., 160.]);
+    assert_eq!(ice.explicit_recipient_hit_after_ice_armour, None);
+    let cmd = scoped.minion_command.unwrap();
+    let ice = cmd.ice_armour.unwrap();
+    assert_eq!(ice.explicit_recipient_hit_before_ice_armour, Some(1000.));
+    assert_eq!(ice.explicit_recipient_hit_after_ice_armour, Some(600.));
+    assert!(ice.recipient_counts_as_frozen);
 }

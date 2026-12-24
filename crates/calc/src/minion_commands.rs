@@ -72,7 +72,23 @@ pub struct CurrentCommand {
     pub parts: Vec<CurrentCommandPart>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub weapon_context: Option<WeaponCommandContext>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ice_armour: Option<IceArmourContext>,
 }
+/// Exact utility data and a separate, optional one-recipient hit reference.
+/// The reactive base amount is not a Frost Mage attack or spell DPS component.
+#[derive(Clone, Debug, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct IceArmourContext {
+    pub radius_metres: f64,
+    pub duration_seconds: f64,
+    pub less_hit_damage_percent: f64,
+    pub reactive_cold_base: [f64; 2],
+    pub recipient_counts_as_frozen: bool,
+    pub explicit_recipient_hit_before_ice_armour: Option<f64>,
+    pub explicit_recipient_hit_after_ice_armour: Option<f64>,
+}
+
 /// Verified conditional data belongs to the command rather than base DPS.
 #[derive(Clone, Debug, Default, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -155,6 +171,9 @@ pub fn current_command(detail: &Value, rank: u64) -> Option<CurrentCommand> {
         return None;
     }
     let row = &detail["sourceMinionCommands"];
+    if detail["sourceMinionIceArmour"]["schema"] == 1 {
+        return ice_armour_utility_command(detail, rank);
+    }
     if detail["sourceMinionRage"]["schema"] == 1 {
         return rage_utility_command(detail, rank);
     }
@@ -169,6 +188,92 @@ pub fn current_command(detail: &Value, rank: u64) -> Option<CurrentCommand> {
         );
     }
     command_from_row(detail, detail, row, rank, rank, false)
+}
+
+fn ice_armour_utility_command(detail: &Value, rank: u64) -> Option<CurrentCommand> {
+    let row = &detail["sourceMinionIceArmour"];
+    let actor = row["actor"].as_str()?;
+    let grant = row["grant"].as_str()?;
+    let command = row["command"].as_str()?;
+    let action = row["action"].as_str()?;
+    let owner = &detail["sourceMinionActors"]["actors"][actor];
+    if owner["grant"] != grant || detail["sourceMinionBasic"]["actor"] != actor {
+        return None;
+    }
+    let mut actions = owner["source"]["actions"]
+        .as_array()?
+        .iter()
+        .filter(|a| a["id"] == action);
+    let child = actions.next()?;
+    if actions.next().is_some()
+        || !child["types"].as_array()?.iter().any(|t| t == "Buff")
+        || child["types"].as_array()?.iter().any(|t| t == "Hit")
+    {
+        return None;
+    }
+    let skills = catalog_skill::evaluate(detail, rank).ok()?;
+    skills
+        .actions
+        .iter()
+        .find(|a| a.id == grant && a.has_type("CreatesMinion"))?;
+    let wrapper = skills.actions.iter().find(|a| {
+        a.id == command
+            && a.activity == catalog_skill::Activity::MinionCommand
+            && !a.has_type("Hit")
+            && a.has_exact_level
+    })?;
+    let radius = row["radiusDecimetres"]
+        .as_f64()
+        .filter(|v| v.is_finite() && *v > 0.)?
+        / 10.;
+    let duration = row["durationMs"]
+        .as_f64()
+        .filter(|v| v.is_finite() && *v > 0.)?
+        / 1000.;
+    let less = -row["hitDamageTakenFinalPct"]
+        .as_f64()
+        .filter(|v| (-100. ..=0.).contains(v))?;
+    let values = &row["reactiveColdBase"][rank.to_string()];
+    let bounds = [values[0].as_f64()?, values[1].as_f64()?];
+    if !bounds.iter().all(|n| n.is_finite() && *n >= 0.) || bounds[0] > bounds[1] {
+        return None;
+    }
+    Some(CurrentCommand {
+        actor_id: actor.into(),
+        command_id: command.into(),
+        action_id: action.into(),
+        name: row["name"].as_str()?.into(),
+        description: row["description"].as_str()?.into(),
+        effective_rank: rank,
+        actor_effective_rank: None,
+        actor_effects: vec![
+            format!(
+                "Eligible allied minions in {radius:.1}m receive Ice Armour for {duration:.1}s: {less:.0}% less damage taken from Hits and count as Frozen for other effects. No recipient, range or uptime assumed."
+            ),
+            format!(
+                "Reactive Cold base reference {:.0}–{:.0} per incoming hit. Recipient/trigger damage ownership and hit cadence are not inferred; this does not add to ordinary hit or DPS.",
+                bounds[0], bounds[1]
+            ),
+        ],
+        base_mana: wrapper.costs.get("Mana").copied(),
+        base_mana_per_minute: wrapper.costs.get("ManaPerMinute").copied(),
+        mana_after_links: None,
+        command_action_ms: wrapper.timing()?.listed_action_ms?,
+        child_action_ms: row["actionMs"].as_f64()?,
+        child_cooldown_ms: row["cooldownMs"].as_f64(),
+        child_stored_uses: row["storedUses"].as_u64(),
+        parts: vec![],
+        weapon_context: None,
+        ice_armour: Some(IceArmourContext {
+            radius_metres: radius,
+            duration_seconds: duration,
+            less_hit_damage_percent: less,
+            reactive_cold_base: bounds,
+            recipient_counts_as_frozen: true,
+            explicit_recipient_hit_before_ice_armour: None,
+            explicit_recipient_hit_after_ice_armour: None,
+        }),
+    })
 }
 
 // Utility action: no fake damage component or assumed sustained Rage.
@@ -245,6 +350,7 @@ fn rage_utility_command(detail: &Value, rank: u64) -> Option<CurrentCommand> {
         child_stored_uses: row["storedUses"].as_u64(),
         parts: vec![],
         weapon_context: None,
+        ice_armour: None,
     })
 }
 
@@ -377,6 +483,7 @@ fn command_from_row(
         child_stored_uses: row["storedUses"].as_u64(),
         parts,
         weapon_context: None,
+        ice_armour: None,
     })
 }
 
@@ -506,6 +613,7 @@ fn weapon_command_from_row(
         child_stored_uses: row["storedUses"].as_u64(),
         parts: vec![part],
         weapon_context: Some(weapon_context),
+        ice_armour: None,
     })
 }
 /// Explicit ally input affects only the command component. With no
@@ -579,6 +687,16 @@ pub(crate) fn current_command_with_inputs(
         .map(|v| v.as_str().map(str::to_owned))
         .collect::<Option<Vec<_>>>()?;
     apply_command_mana(&mut command, input, rank);
+    if let Some(ice) = &mut command.ice_armour
+        && let Some(hit) = options
+            .ice_armour_recipient_hit
+            .filter(|n| n.is_finite() && (0. ..=1e9).contains(n))
+    {
+        let after = hit * (1. - ice.less_hit_damage_percent / 100.);
+        ice.explicit_recipient_hit_before_ice_armour = Some(hit);
+        ice.explicit_recipient_hit_after_ice_armour = Some(after);
+        command.actor_effects.push(format!("Explicit Ice Armour recipient hit reference: {hit:.1} before Ice Armour → {after:.1} after Ice Armour. Other mitigation is already included in the input."));
+    }
     apply_command_ally(&mut command, options.command_ally);
     let extra = command
         .weapon_context

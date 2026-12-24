@@ -382,6 +382,7 @@ pub(super) fn known_sheet(build: &Build, ctrl: &Controller) -> gtk::Box {
     let (ctrl, build) = (ctrl.clone(), build.clone());
     b.append(&crate::condition_view::panel_with_scenario(
         app_core::skills::source_minion_rage_cap(ctrl.release()),
+        app_core::skills::source_ice_armour_available(ctrl.release()),
         move |options| {
             let route = ctrl.ordinary()?;
             let campaign = ctrl.store.load_campaign(build.id)?.map(|(_, v)| v);

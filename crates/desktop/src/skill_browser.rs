@@ -543,9 +543,21 @@ pub(crate) fn minion_base_rage_picker(cap: Option<u16>) -> (gtk::Box, gtk::SpinB
     (row, rage)
 }
 
+pub(crate) fn ice_armour_hit_picker(available: bool) -> (gtk::Box, gtk::SpinButton) {
+    let row = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+    let hit = gtk::SpinButton::with_range(-1., 1e9, 1.);
+    hit.set_numeric(true);
+    hit.set_value(-1.);
+    hit.set_widget_name("ice-armour-recipient-hit");
+    row.append(&minor("Ice Armour: one eligible recipient hit after other mitigation, before Ice Armour (-1 = unknown)"));
+    row.append(&hit);
+    row.set_visible(available);
+    (row, hit)
+}
 pub(crate) fn minion_condition_preview(
     out: &gtk::Box,
     rage_cap: Option<u16>,
+    ice_available: bool,
     render: impl Fn(&gtk::Box, MinionOptions) + 'static,
 ) {
     let recent = gtk::CheckButton::with_label("You hit recently");
@@ -559,6 +571,8 @@ pub(crate) fn minion_condition_preview(
     out.append(&recent_row);
     let (rage_row, rage) = minion_base_rage_picker(rage_cap);
     out.append(&rage_row);
+    let (ice_row, ice_hit) = ice_armour_hit_picker(ice_available);
+    out.append(&ice_row);
     let (ally_row, ally, eligible) = command_ally_picker();
     out.append(&ally_row);
     out.append(&minor(
@@ -575,6 +589,7 @@ pub(crate) fn minion_condition_preview(
     let weak_ally = ally.clone().map(|w| w.downgrade());
     let weak_eligible = eligible.downgrade();
     let weak_rage = rage.downgrade();
+    let weak_ice = ice_hit.downgrade();
     let draw = Rc::new(move || {
         if let (Some(r), Some(p), Some(h), Some(d)) =
             (r.upgrade(), p.upgrade(), h.upgrade(), d.upgrade())
@@ -582,8 +597,11 @@ pub(crate) fn minion_condition_preview(
             let [Some(max), Some(cur), Some(q)] = weak_ally.clone().map(|w| w.upgrade()) else {
                 return;
             };
-            let (Some(eligible), Some(rage)) = (weak_eligible.upgrade(), weak_rage.upgrade())
-            else {
+            let (Some(eligible), Some(rage), Some(ice)) = (
+                weak_eligible.upgrade(),
+                weak_rage.upgrade(),
+                weak_ice.upgrade(),
+            ) else {
                 return;
             };
             clear(&h);
@@ -595,6 +613,7 @@ pub(crate) fn minion_condition_preview(
                     recent_damaging_skills: u16::try_from(d.value_as_int()).ok(),
                     command_ally: read_command_ally(&[max, cur, q], eligible.is_active()),
                     minion_base_rage: u16::try_from(rage.value_as_int()).ok(),
+                    ice_armour_recipient_hit: (ice.value() >= 0.).then(|| ice.value()),
                     character_attributes: None,
                 },
             );
@@ -617,6 +636,10 @@ pub(crate) fn minion_condition_preview(
         move |_| draw()
     });
     rage.connect_value_changed({
+        let draw = draw.clone();
+        move |_| draw()
+    });
+    ice_hit.connect_value_changed({
         let draw = draw.clone();
         move |_| draw()
     });
@@ -832,6 +855,8 @@ fn report_panel(out: &gtk::Box, reports: &[SkillReport], g: &Value) {
         out.append(&minor("No supported damage model for this skill in this build. Gem data and requirements are still available below."));
         return;
     }
+    let mut commands = list.iter().filter_map(|r| r.minion_command.as_ref());
+    let command = commands.next().filter(|_| commands.next().is_none());
     for r in list {
         out.append(&style(
             &format!(
@@ -854,6 +879,9 @@ fn report_panel(out: &gtk::Box, reports: &[SkillReport], g: &Value) {
         render_minion_roster(out, r);
         target_reports(out, &r.parts);
         sources(out, &r.sources, "Calculation sources");
+    }
+    if let Some(command) = command {
+        out.append(&minion_command_view::current_command_body(command));
     }
 }
 struct InspectorContext<'a> {
@@ -1124,9 +1152,9 @@ fn chosen_inspector(
         } else {
             None
         };
-        if let Some(command) = scoped {
-            panel.append(&minion_command_view::current_command_body(command));
-        } else {
+        // Planned command details are rendered in report_panel, which is refreshed
+        // with the active minion scenario. Historical evidence remains separate.
+        if scoped.is_none() {
             let historical = builds::drafts::Catalog::new(&release)
                 .skill_detail(id)
                 .is_some_and(|d| d.get("sourceRequirements").is_none());
@@ -1199,20 +1227,21 @@ fn chosen_inspector(
         } else {
             "Skill damage"
         }));
-        let rage_cap = group["id"]
-            .as_str()
-            .and_then(|id| {
-                builds::drafts::Catalog::new(&crate::build_view::overview_release())
-                    .skill_detail(id)
-            })
+        let source_detail = group["id"].as_str().and_then(|id| {
+            builds::drafts::Catalog::new(&crate::build_view::overview_release()).skill_detail(id)
+        });
+        let rage_cap = source_detail
             .as_ref()
             .and_then(calc::minions::minion_base_rage_cap);
-        if modeled_minion || rage_cap.is_some() {
+        let ice_available = source_detail
+            .as_ref()
+            .is_some_and(|d| d["sourceMinionIceArmour"]["schema"] == 1);
+        if modeled_minion || rage_cap.is_some() || ice_available {
             if group_name(group) == "Demon Magus" {
                 calc.append(&minor("Per-hit and per-cast values only. Magus cadence and sustained DPS are not inferred."));
             }
             let (m, g) = (model.clone(), group.clone());
-            minion_condition_preview(&calc, rage_cap, move |out, options| {
+            minion_condition_preview(&calc, rage_cap, ice_available, move |out, options| {
                 let fresh = app_core::skills::evaluate_snapshot_groups(
                     &m,
                     &crate::build_view::overview_release(),
@@ -2709,7 +2738,7 @@ mod shared_calculation_tests {
         let box_ = vertical(4);
         let results = Rc::new(std::cell::RefCell::new(Vec::<(bool, f64)>::new()));
         let log = results.clone();
-        minion_condition_preview(&box_, None, move |out, options| {
+        minion_condition_preview(&box_, None, false, move |out, options| {
             let reports = app_core::skills::evaluate_snapshot_groups(&data, &root, options);
             let dps = reports
                 .iter()

@@ -3789,3 +3789,98 @@ fn current_reaver_rage_wire_read_only_and_cap() {
     drop(store);
     std::fs::remove_dir_all(db.parent().unwrap()).unwrap();
 }
+
+#[test]
+#[ignore = "requires independently activated current v16 source"]
+fn current_frost_mage_ice_armour_wire_separate_recipient_reference() {
+    let release = std::path::PathBuf::from(std::env::var_os("EXILE_QA_SOURCE_RELEASE").unwrap());
+    catalog::verify_rule_catalog(&release).unwrap();
+    let db = Wire::temp_db("ice-armour-v16");
+    let store = builds::Store::open(&db).unwrap();
+    let c = builds::drafts::Catalog::new(&release);
+    let build = store
+        .create("Frost Mage fixture", "Witch", "Infernalist", false)
+        .unwrap();
+    let mut w = builds::drafts::Workspace::default();
+    w.level = Some(90);
+    let mage = "Metadata/Items/Gems/SkillGemSkeletalFrostMage";
+    w.place_skill(0, mage, &c).unwrap();
+    w.set_planned_gem_level(0, Some(20), &c).unwrap();
+    store.save_workspace(build.id, 0, &w, &release).unwrap();
+    let before = store.export_backup(build.id).unwrap();
+    let mut wire = Wire::launch_release(
+        &release,
+        &[
+            "--builds-db",
+            db.to_str().unwrap(),
+            "--with-saved-calculations",
+        ],
+    );
+    wire.session("actual-current-ice-armour");
+    let read = |r: Value| {
+        assert!(
+            r["result"]["isError"] != true && r["error"].is_null(),
+            "{r}"
+        );
+        r["result"]["structuredContent"].clone()
+    };
+    let meta = read(wire.call(
+        2,
+        "get_build_state",
+        json!({"build_id":build.id,"source":"planned","weapon_set":"I","section":"metadata"}),
+    ));
+    let args = json!({"build_id":build.id,"source":"planned","weapon_set":"I","section":"skill_damage","expected":meta["expected"]});
+    let base = read(wire.call(3, "calculate_saved_build", args.clone()));
+    let row = |v: &Value| {
+        v["output"]["reports"]["rows"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|r| r["skillId"] == mage)
+            .unwrap()
+            .clone()
+    };
+    assert!(
+        row(&base)["minionCommand"]["parts"]
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
+    assert_eq!(
+        row(&base)["minionCommand"]["iceArmour"]["reactiveColdBase"],
+        json!([107., 160.])
+    );
+    assert_eq!(row(&base)["minionCommand"]["manaAfterLinks"], 173.);
+    let mut scenario = args.clone();
+    scenario["minion_scenario"] = json!({"ice_armour_recipient_hit":1000});
+    let scoped = read(wire.call(4, "calculate_saved_build", scenario.clone()));
+    assert_eq!(row(&base)["parts"], row(&scoped)["parts"]);
+    assert_eq!(
+        row(&scoped)["minionCommand"]["iceArmour"]["explicitRecipientHitAfterIceArmour"],
+        600.
+    );
+    scenario["section"] = json!("conditions");
+    let conditions = read(wire.call(5, "calculate_saved_build", scenario.clone()));
+    let g = conditions["output"]["groups"]["rows"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|g| g["skill_id"] == mage)
+        .unwrap();
+    assert!(
+        g["notes"].as_array().unwrap().iter().any(|n| n
+            .as_str()
+            .is_some_and(|s| s.contains("1000.0 before Ice Armour → 600.0 after Ice Armour"))),
+        "{g}"
+    );
+    scenario["minion_scenario"]["ice_armour_recipient_hit"] = json!(-1);
+    let refused = wire.call(6, "calculate_saved_build", scenario);
+    assert!(
+        refused["result"]["isError"] == true || !refused["error"].is_null(),
+        "{refused}"
+    );
+    assert_eq!(store.export_backup(build.id).unwrap(), before);
+    drop(wire);
+    drop(store);
+    std::fs::remove_dir_all(db.parent().unwrap()).unwrap();
+}

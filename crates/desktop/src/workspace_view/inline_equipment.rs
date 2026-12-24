@@ -994,6 +994,7 @@ impl Screen {
                 let selected = data.clone();
                 let release = self.gear().release().to_path_buf();
                 let rage_cap = app_core::skills::source_minion_rage_cap(&release);
+                let ice_available = app_core::skills::source_ice_armour_available(&release);
                 let conditions = move |options| {
                     app_core::condition_report::snapshot_selected_with_options(
                         &condition_model,
@@ -1013,7 +1014,10 @@ impl Screen {
                 replace(
                     &self.stats,
                     &build_view::planned_reference_sheet_with_conditions(
-                        &model, rage_cap, conditions,
+                        &model,
+                        rage_cap,
+                        ice_available,
+                        conditions,
                     ),
                 );
             } else {
