@@ -89,6 +89,7 @@ pub struct GrantBudget<'a> {
     pub unknown_direct: bool,
     pub hound_roster: Option<u64>,
     pub variants: &'a [VariantGrant],
+    pub class_commands: &'a [builds::drafts::granted_command::GrantedCommand],
 }
 
 pub fn draft_budget(
@@ -267,6 +268,52 @@ pub fn draft_budget(
             budget
                 .unresolved
                 .push("Infernal Hound: saved count exceeds current granted capacity.".into());
+        }
+    }
+    for grant in grants.class_commands {
+        let name = catalog
+            .gem_label(grant.gem(), false)
+            .unwrap_or_else(|| grant.gem().into());
+        let Some(index) = grant.group_index(draft).ok() else {
+            budget
+                .unresolved
+                .push(format!("{name}: duplicate saved grant link groups."));
+            continue;
+        };
+        let verified = index.is_none_or(|i| {
+            diagnostics
+                .as_ref()
+                .is_ok_and(|rows| !rows.iter().any(|r| r.group == i))
+        });
+        let ids = index.map_or(&[][..], |i| draft.loadout.groups()[i].supports());
+        let exact = ids
+            .iter()
+            .map(|id| {
+                (
+                    id,
+                    catalog.gem_label(id, true).unwrap_or_else(|| id.clone()),
+                    catalog.support_detail(id),
+                )
+            })
+            .collect::<Vec<_>>();
+        let links = exact
+            .iter()
+            .map(|(id, name, detail)| skill_resources::Support {
+                id,
+                name,
+                detail: detail.as_ref(),
+            })
+            .collect::<Vec<_>>();
+        if verified
+            && grant.free_base_reservation(&catalog)
+            && skill_resources::free_grant_links_are_free(&links)
+        {
+            budget.lines.push(format!(
+                "{name}: 0 Spirit reservation (exact allocated grant and checked links)."
+            ));
+            counted = true;
+        } else {
+            budget.unresolved.push(format!("{name}: base or linked Spirit reservation is not verified for this allocated grant."));
         }
     }
     if grants.unknown_direct {

@@ -522,7 +522,9 @@ pub fn evaluate_group_with_options(
         .flatten()
         .map(|link| link.id.to_owned())
         .collect::<Vec<_>>();
-    let mut damage = if crate::minion_commands::is_current_hound_grant(input.detail) {
+    let mut damage = if input.detail["sourceGrantedCommand"]["schema"] == 1 {
+        Err("Granted command requires the checked class allocation path.")
+    } else if crate::minion_commands::is_current_hound_grant(input.detail) {
         Err("Infernal Hound requires the checked class allocation path.")
     } else if input.detail.get("sourceRequirements").is_some() {
         // Selected-version weapon rows use exact source coefficients;
@@ -556,7 +558,9 @@ pub fn evaluate_group_with_options(
             },
         )
     };
-    let minion_command = if crate::minion_commands::is_current_hound_grant(input.detail) {
+    let minion_command = if input.detail["sourceGrantedCommand"]["schema"] == 1
+        || crate::minion_commands::is_current_hound_grant(input.detail)
+    {
         // A class grant needs the validated allocation path, not an ordinary
         // gem group. Its command is attached by checked_infernal_hound_basic.
         None

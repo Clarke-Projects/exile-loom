@@ -508,6 +508,14 @@ pub fn entry_count(release: &Path, module: Module) -> Result<usize> {
     let n: i64 = c.query_row("SELECT COUNT(*) FROM entries", [], |r| r.get(0))?;
     Ok(n as usize)
 }
+/// Exact class-granted command candidates from the selected versioned
+/// catalog. Legal passive allocation is checked by the saved-build layer.
+pub fn granted_command_gem_ids(release: &Path) -> Result<Vec<String>> {
+    let c = read_only(&release.join(Module::Skills.file()))?;
+    let mut q = c.prepare("SELECT id FROM entries WHERE json_extract(detail_json, '$.sourceGrantedCommand.schema') = 1 ORDER BY id")?;
+    Ok(q.query_map([], |r| r.get(0))?
+        .collect::<rusqlite::Result<_>>()?)
+}
 pub fn search(release: &Path, module: Module, query: &str) -> Result<Vec<Entry>> {
     let c = read_only(&release.join(module.file()))?;
     let mut sql=c.prepare("SELECT id,name,category,detail_json FROM entries WHERE instr(lower(name),lower(?1))>0 OR instr(lower(id),lower(?1))>0 ORDER BY name COLLATE NOCASE,id LIMIT 180")?;
@@ -1779,6 +1787,7 @@ pub mod source_actor_rules;
 pub mod source_actors;
 pub mod source_art;
 pub mod source_commands;
+pub mod source_granted_commands;
 pub mod source_skills;
 
 pub mod source_items;

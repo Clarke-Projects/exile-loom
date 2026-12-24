@@ -3366,3 +3366,131 @@ fn native_linked_curse_sources_stay_group_scoped_over_stdio() {
     drop(store);
     std::fs::remove_dir_all(db.parent().unwrap()).unwrap();
 }
+
+#[test]
+#[ignore = "requires actual independently activated current v13 source"]
+fn current_granted_command_edit_and_wire_parity() {
+    let release = std::path::PathBuf::from(std::env::var_os("EXILE_QA_SOURCE_RELEASE").unwrap());
+    catalog::verify_rule_catalog(&release).unwrap();
+    let db = Wire::temp_db("granted-command-v13");
+    let store = builds::Store::open(&db).unwrap();
+    let class = "Sorceress";
+    let asc = "Disciple of Varashta";
+    let build = store
+        .create("Command source QA", class, asc, false)
+        .unwrap();
+    let tree = catalog::tree_for(&release, class, Some(asc)).unwrap();
+    let graph = passives::RouteGraph::with_ascendancy(&tree, class, asc).unwrap();
+    let mut route = passives::RouteState::default();
+    for target in ["34207", "25683"] {
+        let path = graph.shortest_route(&route, target).unwrap().unwrap();
+        route = graph.apply_route(&route, &path).unwrap();
+    }
+    store.save_route(build.id, 0, &route.to_json()).unwrap();
+    let mut w = builds::drafts::Workspace::default();
+    w.level = Some(90);
+    store.save_workspace(build.id, 0, &w, &release).unwrap();
+    let before = store.export_backup(build.id).unwrap();
+    let mut wire = Wire::launch_release(
+        &release,
+        &[
+            "--builds-db",
+            db.to_str().unwrap(),
+            "--with-saved-calculations",
+        ],
+    );
+    wire.session("actual-current-granted-command");
+    let read = |r: Value| {
+        assert!(
+            r["result"]["isError"] != true && r["error"].is_null(),
+            "{r}"
+        );
+        r["result"]["structuredContent"].clone()
+    };
+    let meta = read(wire.call(
+        2,
+        "get_build_state",
+        json!({"build_id":build.id,"source":"planned","weapon_set":"I","section":"metadata"}),
+    ));
+    let pin = meta["expected"].clone();
+    let grants=read(wire.call(3,"get_build_state",json!({"build_id":build.id,"source":"planned","weapon_set":"I","section":"granted_skills","expected":pin})));
+    let meteor = "Metadata/Items/Gem/SkillGemAscendancyCommandFireDjinnMeteor";
+    let primary = "Metadata/Items/Gem/SkillGemAscendancySummonFireDjinn";
+    let row = grants["output"]["rows"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["id"] == meteor)
+        .expect("exact grant row");
+    assert_eq!(row["owner_gem_id"], primary);
+    assert_eq!(row["ordinary_slot"], false);
+    let damage=read(wire.call(4,"calculate_saved_build",json!({"build_id":build.id,"source":"planned","weapon_set":"I","section":"skill_damage","expected":pin})));
+    let row = damage["output"]["reports"]["rows"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["skillId"] == meteor)
+        .expect("exact command damage");
+    assert_eq!(
+        row["minionCommand"]["parts"][0]["hitRange"],
+        json!([444., 666.])
+    );
+    assert_eq!(row["minionCommand"]["actorEffectiveRank"], 20);
+    assert!(row["roster_dps"].is_null());
+    // Pick a support from the exact owner-checked choices, not a guessed ID.
+    let choices=read(wire.call(5,"get_build_state",json!({"build_id":build.id,"source":"planned","weapon_set":"I","section":"granted_support_choices","socket":0,"gem_id":primary,"query":"Minion Mastery","expected":pin})));
+    let support = choices["output"]["rows"]
+        .as_array()
+        .unwrap()
+        .first()
+        .and_then(|r| r["id"].as_str())
+        .expect("verified primary support");
+    let read_build = read(wire.call(6, "get_build", json!({"build_id":build.id})));
+    let expect = read_build["expect"].clone();
+    let proposal=read(wire.call(7,"propose_build_edits",json!({"build_id":build.id,"expected":expect,"ops":[{"op":"set_granted_support","source":"planned","gem_id":primary,"socket":0,"support_id":support}]})));
+    let p = &proposal["proposal"];
+    assert_eq!(p["status"], "pending", "{proposal}");
+    assert_eq!(store.export_backup(build.id).unwrap(), before);
+    let id = p["id"].as_str().unwrap();
+    builds::proposals::decide(&builds::proposals::inbox_dir(&db), id, true, None).unwrap();
+    builds::proposals::apply(&store, &db, &release, id).unwrap();
+    let (_, saved) = store.load_workspace(build.id, &release).unwrap().unwrap();
+    assert_eq!(
+        saved
+            .skill_slots(&builds::drafts::Catalog::new(&release))
+            .used,
+        0
+    );
+    assert_eq!(saved.loadout.groups()[0].supports(), &[support.to_owned()]);
+    let meta = read(wire.call(
+        8,
+        "get_build_state",
+        json!({"build_id":build.id,"source":"planned","weapon_set":"II","section":"metadata"}),
+    ));
+    let damage=read(wire.call(9,"calculate_saved_build",json!({"build_id":build.id,"source":"planned","weapon_set":"II","section":"skill_damage","expected":meta["expected"]})));
+    let row = damage["output"]["reports"]["rows"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["skillId"] == meteor)
+        .unwrap();
+    assert_eq!(row["minionCommand"]["actorEffectiveRank"], 21);
+    assert_eq!(row["minionCommand"]["effectiveRank"], 20);
+    let baseline = row["minionCommand"]["parts"][0]["scopedHit"]["hitRange"][0]
+        .as_f64()
+        .unwrap();
+    let scenario=read(wire.call(10,"calculate_saved_build",json!({"build_id":build.id,"source":"planned","weapon_set":"II","section":"skill_damage","expected":meta["expected"],"minion_scenario":{"recent_damaging_skills":3}})));
+    let row = scenario["output"]["reports"]["rows"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["skillId"] == meteor)
+        .unwrap();
+    let observed = row["minionCommand"]["parts"][0]["scopedHit"]["hitRange"][0]
+        .as_f64()
+        .unwrap();
+    assert!((observed - baseline * 1.3).abs() < 1e-8, "{scenario}");
+    drop(wire);
+    drop(store);
+    std::fs::remove_dir_all(db.parent().unwrap()).unwrap();
+}

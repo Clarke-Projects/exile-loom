@@ -81,12 +81,28 @@ pub(crate) fn current_command_body(report: &calc::minion_commands::CurrentComman
     let rank = minor(&format!("Command rank {}", report.effective_rank));
     rank.set_widget_name("minion-command-effective-rank");
     b.append(&rank);
+    if let Some(actor_rank) = report.actor_effective_rank {
+        b.append(&minor(&format!(
+            "Owning minion effective rank {actor_rank}"
+        )));
+    }
     b.append(&minor(&format!(
         "Player command: {} · {:.2} s listed cast time.",
-        report.base_mana.map_or_else(
-            || "Mana not recorded".into(),
-            |v| format!("{v:.0} base Mana before links")
-        ),
+        match (
+            report.base_mana,
+            report.base_mana_per_minute,
+            report.mana_after_links
+        ) {
+            (Some(base), _, Some(linked)) => format!(
+                "{base:.0} base Mana → {linked:.0} with verified links (before character modifiers)"
+            ),
+            (Some(base), _, None) => format!("{base:.0} base Mana before links"),
+            (None, Some(rate), _) => format!(
+                "{rate:.0} base Mana/min ({:.2}/s) before linked/character modifiers",
+                rate / 60.
+            ),
+            _ => "Mana not recorded".into(),
+        },
         report.command_action_ms / 1000.
     )));
     b.append(&minor(&format!(
@@ -116,6 +132,9 @@ pub(crate) fn current_command_body(report: &calc::minion_commands::CurrentComman
         }
         clean.push_str(tail);
         b.append(&minor(&clean));
+    }
+    for note in &report.actor_effects {
+        b.append(&minor(note));
     }
     for p in &report.parts {
         b.append(&minor(&format!(

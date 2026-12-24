@@ -108,13 +108,20 @@ pub fn infernal_hound_grant_level_for(detail: &Value, character_level: u64) -> O
     if detail.get("sourceRequirements").is_none() {
         return infernal_hound_grant_level(character_level);
     }
-    if !(1..=100).contains(&character_level)
-        || detail["state"] != "released"
-        || !detail["effects"]
-            .as_array()?
-            .iter()
-            .any(|e| e["id"] == "SummonInfernalHoundPlayer")
+    if !detail["effects"]
+        .as_array()?
+        .iter()
+        .any(|e| e["id"] == "SummonInfernalHoundPlayer")
     {
+        return None;
+    }
+    current_grant_level(detail, character_level)
+}
+
+/// Pure natural-rank lookup. The caller must independently verify an
+/// allocated grant owns this exact active-version rank track.
+pub fn current_grant_level(detail: &Value, character_level: u64) -> Option<u64> {
+    if !(1..=100).contains(&character_level) || detail["state"] != "released" {
         return None;
     }
     let max = detail["sourceMaxLevel"].as_u64()?;
@@ -206,6 +213,9 @@ pub(crate) fn infernal_hound_support_reservation(id: &str) -> Option<f64> {
 pub struct MinionOptions {
     pub recent_player_hit: bool,
     pub minions_in_presence: bool,
+    /// Explicit number of different damaging skills used recently. None
+    /// leaves the conditional Djinn multiplier outside the subtotal.
+    pub recent_damaging_skills: Option<u16>,
 }
 #[derive(Debug)]
 pub struct Hit {
@@ -1731,6 +1741,7 @@ mod tests {
         let o = MinionOptions {
             recent_player_hit: true,
             minions_in_presence: true,
+            recent_damaging_skills: None,
         };
         let r = evaluate(&b, o).unwrap();
         assert_eq!(

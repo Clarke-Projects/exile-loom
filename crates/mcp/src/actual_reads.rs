@@ -35,7 +35,7 @@ pub fn condition_target_schema() -> Value {
     }})
 }
 pub fn calc_schema() -> Value {
-    json!({"build_id":{"type":"integer","minimum":0},"source":{"type":"string","enum":["planned","in_game"]},"weapon_set":{"type":"string","enum":["I","II"]},"expected":{"type":"object"},"condition_target":condition_target_schema(),"condition_facts":{"type":"array","items":{"type":"string"},"description":"Explicit hypothetical target states, never action/critical tags; conditions section only."},"condition_threshold":{"type":"number","exclusiveMinimum":0,"maximum":1000000000,"description":"Common reference threshold; individual condition_target thresholds override it. Conditions section only."},"section":{"type":"string","enum":["skill_damage","conditions","attributes","resources","defences","resistances","spirit","requirements"]},"offset":{"type":"integer","minimum":0},"limit":{"type":"integer","minimum":1,"maximum":20}})
+    json!({"build_id":{"type":"integer","minimum":0},"source":{"type":"string","enum":["planned","in_game"]},"weapon_set":{"type":"string","enum":["I","II"]},"expected":{"type":"object"},"minion_scenario":{"type":"object","additionalProperties":false,"description":"Explicit hypothetical minion circumstances, planned skill_damage only. Omitted values remain baseline/unknown.","properties":{"recent_player_hit":{"type":"boolean"},"minions_in_presence":{"type":"boolean"},"recent_damaging_skills":{"type":"integer","minimum":0,"maximum":100,"description":"Number of different damaging skills used recently; explicit Ruzhan scenario."}}},"condition_target":condition_target_schema(),"condition_facts":{"type":"array","items":{"type":"string"},"description":"Explicit hypothetical target states, never action/critical tags; conditions section only."},"condition_threshold":{"type":"number","exclusiveMinimum":0,"maximum":1000000000,"description":"Common reference threshold; individual condition_target thresholds override it. Conditions section only."},"section":{"type":"string","enum":["skill_damage","conditions","attributes","resources","defences","resistances","spirit","requirements"]},"offset":{"type":"integer","minimum":0},"limit":{"type":"integer","minimum":1,"maximum":20}})
 }
 struct Scope {
     actual: ActualRead,
@@ -381,13 +381,24 @@ pub fn state(store: &Store, release: &Path, args: &Map<String, Value>) -> Result
             let tree=catalog::tree_for(release,&s.actual.build.class,Some(&s.actual.build.ascendancy)).map_err(|e|e.to_string())?;
             let proof=HoundGrant::from_saved_route(&tree,&s.actual.build.class,&s.actual.build.ascendancy,s.actual.route.as_ref(),&cat);
             let draft=&s.actual.workspace;
+            let class_grants=builds::drafts::granted_command::GrantedCommand::allocated_from_saved_route(&tree,&s.actual.build.class,&s.actual.build.ascendancy,s.actual.route.as_ref(),&cat)?;
             if s.section=="granted_skills" {
                 s.page(proof.into_iter().map(|p|{
                     let group=draft.hound_group_index().map(|i|&draft.loadout.groups()[i]);
                     let count=draft.reservation_count(s.set,HOUND_GEM);
                     json!({"id":HOUND_GEM,"name":"Summon Infernal Hound","capacity":p.capacity(),"base_level":draft.level.and_then(|n|calc::minions::infernal_hound_grant_level_for(&cat.skill_detail(HOUND_GEM)?,u64::from(n))),"active_count":count.filter(|n|u64::from(*n)<=p.capacity()),"saved_count":count,"supports":group.map_or(&[][..],|g|g.supports()),"ordinary_slot":false})
-                }).chain(draft.item_grant_views(s.set,&cat).into_iter().map(|r|json!({"origin":"item_granted","id":r.owner.skill_id,"name":r.skill_name,"slot":r.owner.slot.key(),"item_id":r.owner.item_id,"item_name":r.item_name,"scope":r.owner.set,"recorded_rank":r.rank,"supports":r.supports,"unique_action":r.unique_action,"ordinary_slot":false}))).collect())
+                }).chain(class_grants.iter().map(|p|{
+                    let group=p.group_index(draft).ok().flatten().map(|i|&draft.loadout.groups()[i]);
+                    json!({"origin":"ascendancy","id":p.gem(),"name":cat.gem_label(p.gem(),false),"owner_gem_id":p.owner_gem(),"node":p.node(),"owner_node":p.owner_node(),"base_level":draft.level.and_then(|n|p.base_rank(u64::from(n),&cat)),"supports":group.map_or(&[][..],|g|g.supports()),"ordinary_slot":false,"active_count":null})
+                })).chain(draft.item_grant_views(s.set,&cat).into_iter().map(|r|json!({"origin":"item_granted","id":r.owner.skill_id,"name":r.skill_name,"slot":r.owner.slot.key(),"item_id":r.owner.item_id,"item_name":r.item_name,"scope":r.owner.set,"recorded_rank":r.rank,"supports":r.supports,"unique_action":r.unique_action,"ordinary_slot":false}))).collect())
             }else{
+                if let Some(p)=class_grants.iter().find(|p|args.get("gem_id").and_then(Value::as_str)==Some(p.gem())) {
+                    if args.contains_key("slot") || args.contains_key("item_id") { return Err("Class grants cannot have an equipment owner.".into()); }
+                    let socket=lookup_pin(args,"socket")?;
+                    if socket>=loadout::MAX_LINKS_PER_GROUP{return Err("Invalid support position.".into())}
+                    let list=catalog::search_gems(release,catalog::Module::Supports,q).map_err(|e|e.to_string())?;
+                    return Ok(s.response(s.page(list.into_iter().filter(|x|p.set_support(&mut draft.clone(),socket,Some(&x.id),&cat).is_ok()).map(|x|json!({"id":x.id,"name":x.name})).collect())));
+                }
                 if args.get("gem_id").and_then(Value::as_str)!=Some(HOUND_GEM){
                     let selected_slot=slot(args)?;
                     let item_id=args.get("item_id").and_then(Value::as_str).ok_or("Exact granting item ID required.")?;
@@ -478,6 +489,41 @@ pub fn calculate(
     if s.stale(args) {
         return Ok(stale());
     }
+    let minion_options = if let Some(value) = args.get("minion_scenario") {
+        if s.section != "skill_damage" || !s.planned {
+            return Err("Minion scenario applies only to planned skill damage.".into());
+        }
+        let row = value.as_object().ok_or("Invalid minion scenario.")?;
+        if row.keys().any(|k| {
+            !matches!(
+                k.as_str(),
+                "recent_player_hit" | "minions_in_presence" | "recent_damaging_skills"
+            )
+        }) {
+            return Err("Unknown minion scenario field.".into());
+        }
+        let boolean = |key: &str| {
+            row.get(key)
+                .map(|v| v.as_bool().ok_or("Invalid minion scenario flag."))
+                .transpose()
+                .map(|n| n.unwrap_or(false))
+        };
+        calc::minions::MinionOptions {
+            recent_player_hit: boolean("recent_player_hit")?,
+            minions_in_presence: boolean("minions_in_presence")?,
+            recent_damaging_skills: row
+                .get("recent_damaging_skills")
+                .map(|v| {
+                    v.as_u64()
+                        .filter(|n| *n <= 100)
+                        .map(|n| n as u16)
+                        .ok_or("Invalid recent damaging skill count.")
+                })
+                .transpose()?,
+        }
+    } else {
+        Default::default()
+    };
     let condition_threshold = if let Some(value) = args.get("condition_threshold") {
         if s.section != "conditions" || !s.planned {
             return Err("Reference poise threshold applies only to planned conditions.".into());
@@ -591,15 +637,16 @@ pub fn calculate(
                 let fixture = builds::socket_projection::evaluate(&s.model())
                     .map_err(|e| e.to_string())?
                     .fixture;
-                app_core::skills::evaluate_snapshot_groups(&fixture, release, Default::default())
+                app_core::skills::evaluate_snapshot_groups(&fixture, release, minion_options)
             }
         } else {
-            app_core::skills::evaluate_workspace_groups(
+            app_core::skills::evaluate_workspace_groups_with_options(
                 &s.equipment_workspace(release),
                 release,
                 &s.actual.build.class,
                 &s.actual.build.ascendancy,
                 s.actual.route.as_ref(),
+                minion_options,
             )
             .map_err(|e| e.to_string())?
         };
@@ -610,7 +657,11 @@ pub fn calculate(
                     json!({"count":total.count,"per_minion":total.per_minion,"total":total.total});
             }
         }
-        json!({"reports":s.page(rows),"scope":"Native modeled per-part values only; no unsupported action, target uptime, or whole-build DPS inferred. Null is not zero."})
+        let mut result = json!({"reports":s.page(rows),"scope":"Native modeled per-part values only; no unsupported action, target uptime, or whole-build DPS inferred. Null is not zero."});
+        if let Some(scenario) = args.get("minion_scenario") {
+            result["minion_scenario"] = scenario.clone();
+        }
+        result
     } else if !s.actual.build.snapshot {
         if s.section == "requirements" {
             unavailable(

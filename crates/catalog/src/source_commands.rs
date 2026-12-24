@@ -173,6 +173,84 @@ fn exact_weapon(
     Some((element.into(), result))
 }
 
+/// Reuse the same source-checked component curve for an independently
+/// validated command owner. The caller must prove wrapper and child identity.
+pub(crate) fn project_command(
+    i: Inputs<'_>,
+    constant: f64,
+    owner: &Value,
+    basic: &Value,
+    actor: &str,
+    wrapper: &str,
+    id: &str,
+) -> Option<Value> {
+    let grant = owner["grant"].as_str()?;
+    let raw = &i.raw_skills[id];
+    let export = &i.actor_actions[id];
+    let types = &raw["active_skill"]["types"];
+    // Some explicitly described spell damage components are emitted
+    // by a ground effect, not a direct Hit-tagged action. They may
+    // contribute a base damage reference, never a hit/use rate.
+    if !has(types, "Hit") && !has(types, "Spell") {
+        return None;
+    }
+    let cast = finite(&raw["cast_time"])?;
+    if !near(cast / 1000., finite(&export["castTime"])?) {
+        return None;
+    }
+    let cd = finite(&raw["static"]["cooldown"]);
+    let uses = raw["static"]["stored_uses"].as_u64();
+    if cd.is_some_and(|v| v < 0.)
+        || uses == Some(0)
+        || !export["levels"].as_array()?.iter().all(|r| {
+            let matching_cd = match (finite(&r["cooldown"]), cd) {
+                (Some(a), Some(b)) => near(a, b / 1000.),
+                (None, None) => r["cooldown"].is_null(),
+                _ => false,
+            };
+            matching_cd
+                && r["storedUses"].as_u64() == uses
+                && (uses.is_some() || r["storedUses"].is_null())
+        })
+    {
+        return None;
+    }
+    let rank_bases = &owner["source"]["baseDefence"]["rankBases"];
+    let sets = raw["stat_sets"].as_array()?;
+    let exp_sets = export["statSets"].as_array()?;
+    if sets.len() != exp_sets.len() {
+        return None;
+    }
+    let mut parts = Vec::new();
+    for (s, e) in sets.iter().zip(exp_sets) {
+        let Some(stats) = s["static"]["stats"].as_array() else {
+            continue;
+        };
+        if !stat_has(stats, "is_commandable_skill")
+            || stat_has(stats, "display_statset_no_hit_damage")
+        {
+            continue;
+        }
+        let Some((element, levels)) = (if has(types, "Attack") {
+            exact_weapon(s, e, export, basic, actor)
+        } else {
+            exact_spell(s, e, rank_bases, constant)
+        }) else {
+            continue;
+        };
+        let label = s["label_text"]
+            .as_str()
+            .or_else(|| export["name"].as_str())?;
+        parts.push(json!({"id":s["id"],"name":label,"element":element,"levels":levels,"requiresFreeze":has(types,"SkillConsumesFreeze")}));
+    }
+    if parts.is_empty() {
+        return None;
+    }
+    Some(
+        json!({"schema":1,"grant":grant,"actor":actor,"command":wrapper,"action":id,"name":export["name"],"description":raw["active_skill"]["description"],"actionMs":cast,"cooldownMs":cd,"storedUses":uses,"parts":parts}),
+    )
+}
+
 /// Only a single released summon + a single command wrapper + a single
 /// commandable action from the exact owned actor can prove this association.
 /// Multiple possible actions (e.g. Djinn) require explicit ownership evidence.
@@ -195,7 +273,6 @@ pub fn apply(
                 return None;
             }
             let (actor, owner) = owners.iter().next()?;
-            let grant = owner["grant"].as_str()?;
             let effects = gem.detail["effects"].as_array()?;
             let wrappers = effects
                 .iter()
@@ -235,69 +312,14 @@ pub fn apply(
                 return None;
             };
             let id = action["id"].as_str()?;
-            let raw = &i.raw_skills[id];
-            let export = &i.actor_actions[id];
-            let types = &raw["active_skill"]["types"];
-            // Some explicitly described spell damage components are emitted
-            // by a ground effect, not a direct Hit-tagged action. They may
-            // contribute a base damage reference, never a hit/use rate.
-            if !has(types, "Hit") && !has(types, "Spell") {
-                return None;
-            }
-            let cast = finite(&raw["cast_time"])?;
-            if !near(cast / 1000., finite(&export["castTime"])?) {
-                return None;
-            }
-            let cd = finite(&raw["static"]["cooldown"]);
-            let uses = raw["static"]["stored_uses"].as_u64();
-            if cd.is_some_and(|v| v < 0.)
-                || uses == Some(0)
-                || !export["levels"].as_array()?.iter().all(|r| {
-                    let matching_cd = match (finite(&r["cooldown"]), cd) {
-                        (Some(a), Some(b)) => near(a, b / 1000.),
-                        (None, None) => r["cooldown"].is_null(),
-                        _ => false,
-                    };
-                    matching_cd
-                        && r["storedUses"].as_u64() == uses
-                        && (uses.is_some() || r["storedUses"].is_null())
-                })
-            {
-                return None;
-            }
-            let rank_bases = &owner["source"]["baseDefence"]["rankBases"];
-            let sets = raw["stat_sets"].as_array()?;
-            let exp_sets = export["statSets"].as_array()?;
-            if sets.len() != exp_sets.len() {
-                return None;
-            }
-            let mut parts = Vec::new();
-            for (s, e) in sets.iter().zip(exp_sets) {
-                let Some(stats) = s["static"]["stats"].as_array() else {
-                    continue;
-                };
-                if !stat_has(stats, "is_commandable_skill")
-                    || stat_has(stats, "display_statset_no_hit_damage")
-                {
-                    continue;
-                }
-                let Some((element, levels)) = (if has(types, "Attack") {
-                    exact_weapon(s, e, export, &gem.detail["sourceMinionBasic"], actor)
-                } else {
-                    exact_spell(s, e, rank_bases, constant)
-                }) else {
-                    continue;
-                };
-                let label = s["label_text"]
-                    .as_str()
-                    .or_else(|| export["name"].as_str())?;
-                parts.push(json!({"id":s["id"],"name":label,"element":element,"levels":levels,"requiresFreeze":has(types,"SkillConsumesFreeze")}));
-            }
-            if parts.is_empty() {
-                return None;
-            }
-            Some(
-                json!({"schema":1,"grant":grant,"actor":actor,"command":wrapper,"action":id,"name":export["name"],"description":raw["active_skill"]["description"],"actionMs":cast,"cooldownMs":cd,"storedUses":uses,"parts":parts}),
+            project_command(
+                i,
+                constant,
+                owner,
+                &gem.detail["sourceMinionBasic"],
+                actor,
+                wrapper,
+                id,
             )
         })();
         if let Some(row) = derive {

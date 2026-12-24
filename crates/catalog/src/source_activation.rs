@@ -17,13 +17,15 @@ const LEGACY_ENGINE: &str = "source-calculator-contract-v1";
 const PREVIOUS_ENGINE: &str = "source-calculator-contract-v2";
 const ACTOR_ENGINE: &str = "source-calculator-contract-v3";
 const COMMAND_ENGINE: &str = "source-calculator-contract-v4";
-const ENGINE: &str = "source-calculator-contract-v5";
+const SCALED_COMMAND_ENGINE: &str = "source-calculator-contract-v5";
+const ENGINE: &str = "source-calculator-contract-v6";
 fn engine_for(adapter: &Value) -> Option<&'static str> {
     match adapter.as_str()? {
         source_snapshot::LEGACY_ADAPTER_DIRECTORY => Some(LEGACY_ENGINE),
         source_snapshot::PREVIOUS_ADAPTER_DIRECTORY => Some(PREVIOUS_ENGINE),
         source_snapshot::ACTOR_ADAPTER_DIRECTORY => Some(ACTOR_ENGINE),
         source_snapshot::COMMAND_ADAPTER_DIRECTORY => Some(COMMAND_ENGINE),
+        source_snapshot::SCALED_COMMAND_ADAPTER_DIRECTORY => Some(SCALED_COMMAND_ENGINE),
         source_snapshot::ADAPTER_DIRECTORY => Some(ENGINE),
         _ => None,
     }
@@ -182,12 +184,20 @@ fn derive(root: &Path, ident: &Value) -> Result<Derived> {
             t("game_constants.min.json")?,
             t("monsters.min.json")?,
         )?,
-        Some(ENGINE) => crate::source_commands::apply_scaled_contract(
+        Some(SCALED_COMMAND_ENGINE) => crate::source_commands::apply_scaled_contract(
             &mut gems,
             inputs,
             t("game_constants.min.json")?,
             t("monsters.min.json")?,
             t("character_constants.min.json")?,
+        )?,
+        Some(ENGINE) => crate::source_granted_commands::apply_contract(
+            &mut gems,
+            inputs,
+            t("game_constants.min.json")?,
+            t("monsters.min.json")?,
+            t("character_constants.min.json")?,
+            t("passive_skill_trees/Default.min.json")?,
         )?,
         _ => return Err("Unknown source actor engine contract.".into()),
     };
@@ -667,7 +677,7 @@ mod tests {
         let t = |key: &str| &acquired.tables[key];
         let mut gems =
             source_skills::normalize_gems(t("skill_gems.min.json"), t("skills.min.json")).unwrap();
-        crate::source_commands::apply_scaled_contract(
+        crate::source_granted_commands::apply_contract(
             &mut gems,
             crate::source_actors::Inputs {
                 raw_skills: t("skills.min.json"),
@@ -680,6 +690,7 @@ mod tests {
             t("game_constants.min.json"),
             t("monsters.min.json"),
             t("character_constants.min.json"),
+            t("passive_skill_trees/Default.min.json"),
         )
         .unwrap();
         let mut items = source_items::normalize(source_items::Inputs {

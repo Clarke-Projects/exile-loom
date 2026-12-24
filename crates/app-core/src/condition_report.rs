@@ -187,6 +187,7 @@ struct GroupInput {
     rank: u64,
     links: Option<Vec<String>>,
     bound_spectre: Option<String>,
+    granted_owner: Option<(Value, u64)>,
 }
 fn group(
     c: &builds::drafts::Catalog<'_>,
@@ -201,6 +202,7 @@ fn group(
         rank,
         links,
         bound_spectre: None,
+        granted_owner: None,
     })
 }
 fn player_rank(
@@ -420,6 +422,23 @@ fn minion_special_actions(g: &GroupInput, rank: u64) -> Vec<Action> {
     // Current-source gems may not consult historical actor action values.
     // v8/v9 snapshots explicitly lack this projection; v10 carries exact
     // owned current raw stat sets, including separately scoped commands.
+    if g.detail["sourceGrantedCommand"]["schema"] == 1 {
+        let Some((actor, actor_rank)) = &g.granted_owner else {
+            return Vec::new();
+        };
+        // Only the selected, allocated child action is eligible. The primary
+        // summon does not implicitly grant every command in its actor list.
+        let mut actor = actor.clone();
+        let id = &g.detail["sourceGrantedCommand"]["action"];
+        let Some(actions) = actor["actions"].as_array_mut() else {
+            return Vec::new();
+        };
+        actions.retain(|a| &a["id"] == id);
+        return current_minion_special_actions(
+            &json!({"sourceMinionActors":{"actors":{"selected":{"source":actor}}}}),
+            *actor_rank,
+        );
+    }
     if g.detail.get("sourceRequirements").is_some() {
         return current_minion_special_actions(&g.detail, rank);
     }
@@ -675,6 +694,171 @@ fn basic_minion_action(
     Some((actor, action, melee, intrinsic))
 }
 
+/// Reuse the same selected owner rank and exact recorded support evidence
+/// for every allocated command, including non-damaging utility commands.
+fn granted_condition_group(
+    grant: &builds::drafts::granted_command::GrantedCommand,
+    character_level: u64,
+    catalog: &builds::drafts::Catalog<'_>,
+    gear: calc::skill_system::GearContext<'_>,
+    ids: &impl Fn(&str) -> Option<Vec<String>>,
+) -> Option<GroupInput> {
+    let base = grant.base_rank(character_level, catalog)?;
+    let owner_base = grant.owner_base_rank(character_level, catalog)?;
+    let mut group = group(catalog, grant.gem(), base, Some(ids(grant.gem())?))?;
+    let owner = catalog.skill_detail(grant.owner_gem())?;
+    let exact = ids(grant.owner_gem())?
+        .into_iter()
+        .map(|id| {
+            let name = catalog.gem_label(&id, true).unwrap_or_else(|| id.clone());
+            let detail = catalog.support_detail(&id);
+            (id, name, detail)
+        })
+        .collect::<Vec<_>>();
+    let links = exact
+        .iter()
+        .map(|(id, name, detail)| calc::skill_resources::Support {
+            id,
+            name,
+            detail: detail.as_ref(),
+        })
+        .collect::<Vec<_>>();
+    let owner_rank = calc::skill_system::rank(&calc::skill_system::Input {
+        detail: &owner,
+        base: owner_base,
+        equipment: gear,
+        links: Some(&links),
+        passives: &Default::default(),
+    })
+    .effective;
+    let actor = group.detail["sourceGrantedCommand"]["actor"].as_str()?;
+    group.granted_owner = Some((
+        owner["sourceMinionActors"]["actors"][actor]["source"]
+            .as_object()
+            .map(|v| Value::Object(v.clone()))?,
+        owner_rank,
+    ));
+    Some(group)
+}
+fn granted_command_condition_hits(
+    group: &GroupInput,
+    command: &calc::minion_commands::CurrentCommand,
+    effects: &Effects,
+) -> Vec<Hit> {
+    use calc::{
+        conditions::{Condition, Metric, conditional::Fact},
+        skill_modifiers::DamageType,
+    };
+    let Some((actor, rank)) = &group.granted_owner else {
+        return Vec::new();
+    };
+    if command.actor_effective_rank != Some(*rank) {
+        return Vec::new();
+    }
+    let Some(actor_level) =
+        actor["baseDefence"]["rankBases"][rank.to_string()]["actorLevel"].as_u64()
+    else {
+        return Vec::new();
+    };
+    let selected = &group.detail["sourceGrantedCommand"]["actionSource"];
+    if selected["id"] != command.action_id {
+        return Vec::new();
+    }
+    let tags = &selected["types"];
+    let has = |tag: &str| tags.as_array().is_some_and(|a| a.iter().any(|v| v == tag));
+    command
+        .parts
+        .iter()
+        .filter_map(|part| {
+            let scoped = part.scoped_hit.as_ref()?;
+            let typed = scoped
+                .damage_types
+                .iter()
+                .map(|(kind, bounds)| {
+                    let kind = DamageType::ALL
+                        .into_iter()
+                        .find(|t| t.label().eq_ignore_ascii_case(kind))?;
+                    Some(calc::damage::TypedDamage {
+                        kind,
+                        share_bps: None,
+                        bounds: *bounds,
+                    })
+                })
+                .collect::<Option<Vec<_>>>()?;
+            let mut sets = selected["statSets"]
+                .as_array()?
+                .iter()
+                .filter(|s| s["id"] == part.id);
+            let set = sets.next()?;
+            if sets.next().is_some() {
+                return None;
+            }
+            let mut local = effects.clone();
+            local.merge(&current_condition_component(
+                set,
+                actor_level,
+                &format!("Exact owned command {} · {}", command.action_id, part.id),
+            ));
+            local.finish();
+            let mut facts = Vec::new();
+            if has("Attack") {
+                facts.push(Fact::Attack)
+            }
+            if has("Spell") {
+                facts.push(Fact::Spell)
+            }
+            if has("Fire") {
+                facts.push(Fact::FireSkill)
+            }
+            if has("Projectile") {
+                facts.push(Fact::Projectile)
+            }
+            let melee = has("Melee");
+            if melee {
+                facts.push(Fact::Melee)
+            }
+            let normal = local.scenario(&facts).ok();
+            let freeze = normal
+                .as_ref()
+                .filter(|e| !e.disabled.contains(&Condition::Freeze))
+                .and_then(|e| {
+                    typed.iter().find(|p| p.kind == DamageType::Cold).map(|p| {
+                        p.bounds.map(|x| {
+                            x * e
+                                .modifier(Condition::Freeze, Metric::Buildup)
+                                .map_or(1., |m| m.multiplier())
+                        })
+                    })
+                });
+            Some(Hit {
+                action: format!("{} · {}", command.name, part.name),
+                types: typed
+                    .iter()
+                    .map(|p| (p.kind.label().into(), p.bounds))
+                    .collect(),
+                rate: None,
+                count: None,
+                freeze_cold_input: freeze,
+                roster_freeze_cold_input_per_second: None,
+                condition_references: normal
+                    .as_ref()
+                    .map(|e| conditions::hit_references(e, &typed, true, melee))
+                    .unwrap_or_default(),
+                scenario: Some(conditions::scenario::HitInput {
+                    parts: typed,
+                    hit_basis: None,
+                    effects: local,
+                    action_facts: facts,
+                    minion: true,
+                    melee,
+                    crit_chance: scoped.crit_chance,
+                    crit_bonus: scoped.crit_bonus,
+                    repeatable: None,
+                }),
+            })
+        })
+        .collect()
+}
 fn assemble(
     report: &mut Report,
     c: &builds::drafts::Catalog<'_>,
@@ -682,9 +866,10 @@ fn assemble(
     damage: &[SkillReport],
 ) {
     for g in groups {
-        let minion = g.detail["tags"]
-            .as_array()
-            .is_some_and(|tags| tags.iter().any(|v| v == "minion"));
+        let minion = g.granted_owner.is_some()
+            || g.detail["tags"]
+                .as_array()
+                .is_some_and(|tags| tags.iter().any(|v| v == "minion"));
         let linked = effects(c, &g, None);
         let matching = damage
             .iter()
@@ -818,7 +1003,7 @@ fn assemble(
                     notes.push("Exact socketed child action identified from the saved Demon Magus links; unverified parent condition-support inheritance is withheld.".into());
                 }
                 effects.finish();
-                let hits = r
+                let mut hits: Vec<Hit> = r
                     .parts
                     .iter()
                     .filter(|p| {
@@ -1015,6 +1200,13 @@ fn assemble(
                     .collect();
                 if r.actor == Actor::Minion {
                     actions.extend(minion_special_actions(&g, r.effective_level));
+                    if let Some(command) = &r.minion_command
+                        && g.granted_owner.is_some()
+                    {
+                        hits.extend(granted_command_condition_hits(&g, command, &effects));
+                        notes.extend(command.actor_effects.iter().cloned());
+                        notes.push("Separate allocated command hits: no automatic use rate, active count or target uptime inferred.".into());
+                    }
                 }
                 group_rows.push(Group {
                     id: g.id.clone(),
@@ -1166,6 +1358,10 @@ fn snapshot_with_equipment(
         let (Some(id), Some(level)) = (row["id"].as_str(), row["lv"].as_u64()) else {
             continue;
         };
+        if builds::drafts::granted_command::is_grant(id, &c) {
+            continue;
+        }
+
         let links = row["links"].as_array().and_then(|links| {
             links
                 .iter()
@@ -1210,6 +1406,34 @@ fn snapshot_with_equipment(
         if let Some(mut g) = group(&c, id, level, verified) {
             player_rank(&mut g, &c, gear);
             groups.push(g);
+        }
+    }
+    if let (Some(class), Some(asc), Some(level)) = (
+        fixture["character_class"].as_str(),
+        fixture["ascendancy"].as_str(),
+        fixture["level"].as_u64(),
+    ) && c.granted_command_gem_ids().is_ok_and(|ids| !ids.is_empty())
+        && let Ok(tree) = catalog::tree_for(release, class, Some(asc))
+        && let Ok(graph) = passives::RouteGraph::with_ascendancy(&tree, class, asc)
+        && let Ok(route) = graph.seed_snapshot(&fixture["tree"])
+    {
+        let ids = |id: &str| {
+            let mut rows = fixture["gems"].as_array()?.iter().filter(|g| g["id"] == id);
+            let Some(group) = rows.next() else {
+                return Some(Vec::new());
+            };
+            if rows.next().is_some() || group["origin"].as_str().is_some_and(|o| o != "ascendancy")
+            {
+                return None;
+            }
+            crate::skills::snapshot_support_ids(group, id, &c)
+        };
+        for grant in builds::drafts::granted_command::GrantedCommand::allocated_on_graph(
+            &tree, &graph, &route, &c,
+        ) {
+            if let Some(g) = granted_condition_group(&grant, level, &c, gear, &ids) {
+                groups.push(g)
+            }
         }
     }
     assemble(&mut report, &c, groups, reports);
@@ -1330,6 +1554,32 @@ pub fn workspace(
     {
         groups.push(granted);
     }
+    if let Some(level) = w.level {
+        let ids = |id: &str| {
+            let mut rows = w
+                .loadout
+                .groups()
+                .iter()
+                .enumerate()
+                .filter(|(_, g)| g.gem() == id);
+            let Some((index, g)) = rows.next() else {
+                return Some(Vec::new());
+            };
+            if rows.next().is_some() || diagnostics.iter().any(|d| d.group == index) {
+                return None;
+            }
+            Some(g.supports().to_vec())
+        };
+        for grant in builds::drafts::granted_command::GrantedCommand::allocated_on_graph(
+            &tree, &graph, &saved, &c,
+        ) {
+            if let Some(g) =
+                granted_condition_group(&grant, u64::from(level), &c, gear.context(), &ids)
+            {
+                groups.push(g)
+            }
+        }
+    }
     assemble(&mut report, &c, groups, &reports);
     Ok(report)
 }
@@ -1418,7 +1668,11 @@ mod tests {
             serde_json::from_slice(&std::fs::read(release.join("manifest.json")).unwrap()).unwrap();
         if matches!(
             manifest["engine_contract"].as_str(),
-            Some("source-calculator-contract-v4" | "source-calculator-contract-v5")
+            Some(
+                "source-calculator-contract-v4"
+                    | "source-calculator-contract-v5"
+                    | "source-calculator-contract-v6"
+            )
         ) {
             assert!(
                 c.skill_detail("Metadata/Items/Gems/SkillGemSkeletalBrute")
@@ -1487,7 +1741,10 @@ mod tests {
             let scoped = part.scoped_hit.as_ref().unwrap();
             assert!((scoped.hit_range[0] - 499.5).abs() < 1e-8);
             assert!((scoped.hit_range[1] - 750.6).abs() < 1e-8);
-            if manifest["engine_contract"] == "source-calculator-contract-v5" {
+            if matches!(
+                manifest["engine_contract"].as_str(),
+                Some("source-calculator-contract-v5" | "source-calculator-contract-v6")
+            ) {
                 assert_eq!(scoped.crit_bonus, Some(100.));
                 assert!((scoped.crit_weighted_average.unwrap() - 700.056).abs() < 1e-8);
             } else {
@@ -2326,4 +2583,106 @@ mod tests {
         assert!(alternate.groups.iter().any(|g| g.name == "Entangle"));
         assert!(snapshot_selected(&data, &alt, None, &root).is_err());
     }
+}
+
+#[test]
+#[ignore = "requires actual independently activated current v13 source"]
+fn current_allocated_granted_command_conditions_and_spirit() {
+    let release = std::path::PathBuf::from(std::env::var_os("EXILE_QA_SOURCE_RELEASE").unwrap());
+    catalog::verify_rule_catalog(&release).unwrap();
+    let class = "Sorceress";
+    let asc = "Disciple of Varashta";
+    let tree = catalog::tree_for(&release, class, Some(asc)).unwrap();
+    let graph = passives::RouteGraph::with_ascendancy(&tree, class, asc).unwrap();
+    let mut route = passives::RouteState::default();
+    for target in ["32705", "10561"] {
+        let path = graph.shortest_route(&route, target).unwrap().unwrap();
+        route = graph.apply_route(&route, &path).unwrap();
+    }
+    let mut w = builds::drafts::Workspace::default();
+    w.level = Some(90);
+    let primary = "Metadata/Items/Gem/SkillGemAscendancySummonWaterDjinn";
+    let fracture = "Metadata/Items/Gem/SkillGemAscendancyCommandWaterDjinnGroundBurst";
+    let report = workspace(&w, &release, class, asc, Some(&route.to_json())).unwrap();
+    let water = report
+        .groups
+        .iter()
+        .find(|r| r.id == primary)
+        .expect("allocated utility grant");
+    assert_eq!(water.actor, "minion");
+    assert!(water.hits.is_empty());
+    assert!(
+        water
+            .actions
+            .iter()
+            .all(|a| a.id != "ChilledGroundBurstWaterDjinn")
+    );
+    let f = report
+        .groups
+        .iter()
+        .find(|r| r.id == fracture)
+        .expect("allocated damaging grant");
+    assert_eq!(f.actor, "minion");
+    assert_eq!(f.hits.len(), 1);
+    assert_eq!(
+        f.hits[0].freeze_cold_input,
+        Some([6975., 10464.]),
+        "{:?}",
+        f.hits[0]
+    );
+    assert!(
+        f.hits[0].rate.is_none()
+            && f.hits[0].count.is_none()
+            && f.hits[0].roster_freeze_cold_input_per_second.is_none()
+    );
+    assert!(
+        f.actions
+            .iter()
+            .all(|a| a.id != "ESRechargeForceRestartWaterDjinn")
+    );
+    let (_, budget) = crate::saved_calculation::evaluate_saved_workspace(
+        &w,
+        &release,
+        class,
+        asc,
+        Some(&route.to_json()),
+        None,
+    )
+    .unwrap();
+    assert_eq!(budget.known_reserved, Some(0.), "{budget:?}");
+    assert!(
+        budget
+            .lines
+            .iter()
+            .any(|l| l.contains("Navira, the Last Mirage: 0 Spirit")),
+        "{budget:?}"
+    );
+    assert!(
+        budget
+            .lines
+            .iter()
+            .any(|l| l.contains("Navira's Fracturing: 0 Spirit")),
+        "{budget:?}"
+    );
+    assert!(
+        !budget
+            .unresolved
+            .iter()
+            .any(|v| v.contains("allocated passive grants a skill")),
+        "{budget:?}"
+    );
+    let rows = route
+        .all_allocated()
+        .iter()
+        .map(|id| json!({"id":id,"allocation":"asc"}))
+        .collect::<Vec<_>>();
+    let data = json!({"character_class":class,"ascendancy":asc,"level":90,"tree":rows,"gems":[],"items":[]});
+    // The test fixture has intentionally empty equipment. Use the exact
+    // selected-source adapter, not the reviewed reference-equipment loader.
+    let gear = calc::skill_system::GearContext::from_recorded(&[]);
+    let damage =
+        crate::skills::catalog_groups_projected(&data, vec![], &release, Default::default(), gear);
+    let observed = snapshot_with_equipment(&data, &release, &[], gear, &damage).unwrap();
+    let f2 = observed.groups.iter().find(|g| g.id == fracture).unwrap();
+    assert_eq!(f2.hits[0].freeze_cold_input, f.hits[0].freeze_cold_input);
 }

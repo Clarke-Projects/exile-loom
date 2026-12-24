@@ -383,11 +383,23 @@ pub fn evaluate_workspace(
         saved,
         &builds::drafts::Catalog::new(release),
     );
+    let class_commands = builds::drafts::granted_command::GrantedCommand::allocated_on_graph(
+        data,
+        graph,
+        saved,
+        &builds::drafts::Catalog::new(release),
+    );
     let unknown_grant = ordinary.iter().any(|node| {
         node.stats.iter().any(|line| {
             if hound_roster.is_some()
                 && node.id == crate::ascendancy_grants::HOUND_NODE
                 && line == crate::ascendancy_grants::HOUND_GRANT_STAT
+            {
+                return false;
+            }
+            if class_commands
+                .iter()
+                .any(|p| p.recognizes_grant_line(&node.id, line))
             {
                 return false;
             }
@@ -417,6 +429,7 @@ pub fn evaluate_workspace(
             unknown_direct: unknown_grant,
             hound_roster,
             variants: &variant_grants,
+            class_commands: &class_commands,
         },
     );
     Ok((result, budget))

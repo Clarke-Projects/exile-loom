@@ -221,10 +221,13 @@ pub fn parse(v: &Value) -> Result<Value> {
             );
         }
     }
-    if matches!(name, "set_granted_support" | "set_granted_count")
-        && (v["gem_id"] != crate::drafts::hound_grant::HOUND_GEM || v["source"] != "planned")
-    {
-        return Err("Select the exact planned class grant.".into());
+    if matches!(name, "set_granted_support" | "set_granted_count") {
+        text(&v["gem_id"])?;
+        if v["source"] != "planned"
+            || (name == "set_granted_count" && v["gem_id"] != crate::drafts::hound_grant::HOUND_GEM)
+        {
+            return Err("Select the exact planned class grant; only the Hound has the verified editable roster count.".into());
+        }
     }
     Ok(v.clone())
 }
@@ -291,6 +294,23 @@ pub fn replay(
             return Err("Use a native editable draft for class-grant links and roster.".into());
         }
         let tree = catalog::tree_for(release, &build.class, Some(&build.ascendancy))?;
+        if name == "set_granted_support" && op["gem_id"] != crate::drafts::hound_grant::HOUND_GEM {
+            let proof = crate::drafts::granted_command::GrantedCommand::checked(
+                &tree,
+                &build.class,
+                &build.ascendancy,
+                route,
+                &cat,
+                text(&op["gem_id"])?,
+            )
+            .ok_or("Allocate the exact command and its owning class grant first.")?;
+            return proof.set_support(
+                workspace,
+                op["socket"].as_u64().unwrap() as usize,
+                optional_text(&op["support_id"])?,
+                &cat,
+            );
+        }
         let grant = crate::drafts::hound_grant::HoundGrant::checked(
             &tree,
             &build.class,
@@ -493,12 +513,10 @@ pub fn replay(
     if matches!(
         name,
         "set_gem" | "set_gem_level" | "set_support" | "set_linked_skill"
-    ) && w
-        .loadout
-        .groups()
-        .get(group)
-        .is_some_and(|g| crate::drafts::hound_grant::is_hound(g.gem()))
-    {
+    ) && w.loadout.groups().get(group).is_some_and(|g| {
+        crate::drafts::hound_grant::is_hound(g.gem())
+            || crate::drafts::granted_command::is_grant(g.gem(), &cat)
+    }) {
         return Err("Use the allocated class-grant editor for this group.".into());
     }
     match name {

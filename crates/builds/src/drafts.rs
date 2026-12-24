@@ -8,6 +8,7 @@ use std::{
     path::Path,
 };
 
+pub mod granted_command;
 pub mod hound_grant;
 pub mod item_grants;
 pub mod item_sockets;
@@ -269,6 +270,10 @@ impl<'a> Catalog<'a> {
         self.skill_detail(id)
             .map(|detail| patched_skill::lines(id, &detail))
             .unwrap_or_default()
+    }
+
+    pub fn granted_command_gem_ids(&self) -> crate::Result<Vec<String>> {
+        catalog::granted_command_gem_ids(self.root)
     }
 
     pub fn skill_detail(&self, id: &str) -> Option<Value> {
@@ -1150,6 +1155,14 @@ impl Workspace {
         Ok(())
     }
     pub fn remove_skill(&mut self, index: usize, r: &Catalog<'_>) -> super::Result<()> {
+        if self
+            .loadout
+            .groups()
+            .get(index)
+            .is_some_and(|g| granted_command::is_grant(g.gem(), r))
+        {
+            return Err("Use the allocated class-grant editor.".into());
+        }
         self.loadout = self.loadout.remove_skill_group(index, r)?;
         self.clear_orphan_spectre();
         self.clear_orphan_reservations();

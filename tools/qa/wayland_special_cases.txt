@@ -11,3 +11,5 @@ verified_legacy_snapshot_migrates_without_repulled_notes_and_preserves_rollback 
 native_live_patch_pull_stages_verified_source_sqlite_modules # Live GGG/mirror source acquisition, disposable native display and data
 
 write_preview_build_artifact # Explicit EXILE_GGG_ARTIFACT output; no GUI; official .build sample
+
+native_granted_command_shares_both_boards_and_owner_rank # Actual verified source v13 fixture via EXILE_QA_SOURCE_RELEASE; isolated native Wayland

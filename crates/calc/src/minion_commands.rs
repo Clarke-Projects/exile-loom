@@ -56,7 +56,15 @@ pub struct CurrentCommand {
     pub name: String,
     pub description: String,
     pub effective_rank: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub actor_effective_rank: Option<u64>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub actor_effects: Vec<String>,
     pub base_mana: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub base_mana_per_minute: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mana_after_links: Option<f64>,
     pub command_action_ms: f64,
     pub child_action_ms: f64,
     pub child_cooldown_ms: Option<f64>,
@@ -109,6 +117,17 @@ pub fn current_command(detail: &Value, rank: u64) -> Option<CurrentCommand> {
         return None;
     }
     let row = &detail["sourceMinionCommands"];
+    command_from_row(detail, detail, row, rank, rank, false)
+}
+
+fn command_from_row(
+    detail: &Value,
+    owner_detail: &Value,
+    row: &Value,
+    rank: u64,
+    actor_rank: u64,
+    separate: bool,
+) -> Option<CurrentCommand> {
     if row["schema"] != 1 {
         return None;
     }
@@ -116,7 +135,7 @@ pub fn current_command(detail: &Value, rank: u64) -> Option<CurrentCommand> {
     let actor = row["actor"].as_str()?;
     let command = row["command"].as_str()?;
     let action = row["action"].as_str()?;
-    let owner = &detail["sourceMinionActors"]["actors"][actor];
+    let owner = &owner_detail["sourceMinionActors"]["actors"][actor];
     if owner["grant"] != grant {
         return None;
     }
@@ -128,11 +147,12 @@ pub fn current_command(detail: &Value, rank: u64) -> Option<CurrentCommand> {
     if actions.next().is_some() {
         return None;
     }
-    let skills = catalog_skill::evaluate(detail, rank).ok()?;
-    skills
+    let actor_skills = catalog_skill::evaluate(owner_detail, actor_rank).ok()?;
+    actor_skills
         .actions
         .iter()
         .find(|a| a.id == grant && a.has_type("CreatesMinion"))?;
+    let skills = catalog_skill::evaluate(detail, rank).ok()?;
     let wrapper = skills.actions.iter().find(|a| {
         a.id == command
             && a.activity == catalog_skill::Activity::MinionCommand
@@ -140,10 +160,11 @@ pub fn current_command(detail: &Value, rank: u64) -> Option<CurrentCommand> {
             && a.has_exact_level
     })?;
     let base_mana = wrapper.costs.get("Mana").copied();
+    let base_mana_per_minute = wrapper.costs.get("ManaPerMinute").copied();
     let command_action_ms = wrapper.timing()?.listed_action_ms?;
     let mut parts = Vec::new();
     for p in row["parts"].as_array()? {
-        let r = &p["levels"][rank.to_string()];
+        let r = &p["levels"][actor_rank.to_string()];
         let bounds = [r[0].as_f64()?, r[1].as_f64()?];
         if bounds[0] < 0. || bounds[1] < bounds[0] || !bounds.iter().all(|n| n.is_finite()) {
             return None;
@@ -183,10 +204,10 @@ pub fn current_command(detail: &Value, rank: u64) -> Option<CurrentCommand> {
         } else if let Some(crit) = raw_crit {
             (0. ..=10000.).contains(&crit).then_some(crit / 100.)
         } else if damage_scope == CommandDamageScope::Attack
-            && detail["sourceMinionBasic"]["actor"] == actor
-            && detail["sourceMinionBasic"]["attack"] == true
+            && owner_detail["sourceMinionBasic"]["actor"] == actor
+            && owner_detail["sourceMinionBasic"]["attack"] == true
         {
-            detail["sourceMinionBasic"]["crit"]
+            owner_detail["sourceMinionBasic"]["crit"]
                 .as_f64()
                 .filter(|n| (0. ..=100.).contains(n))
         } else {
@@ -200,7 +221,7 @@ pub fn current_command(detail: &Value, rank: u64) -> Option<CurrentCommand> {
             requires_freeze: p["requiresFreeze"].as_bool()?,
             damage_scope,
             base_crit_chance,
-            base_crit_bonus: detail["sourceMinionActors"]["baseCritBonus"]
+            base_crit_bonus: owner_detail["sourceMinionActors"]["baseCritBonus"]
                 .as_f64()
                 .filter(|n| n.is_finite() && (0. ..=10000.).contains(n)),
             scoped_hit: None,
@@ -216,7 +237,11 @@ pub fn current_command(detail: &Value, rank: u64) -> Option<CurrentCommand> {
         name: row["name"].as_str()?.into(),
         description: row["description"].as_str().unwrap_or("").into(),
         effective_rank: rank,
+        actor_effective_rank: separate.then_some(actor_rank),
+        actor_effects: Vec::new(),
         base_mana,
+        base_mana_per_minute,
+        mana_after_links: None,
         command_action_ms,
         child_action_ms: row["actionMs"].as_f64()?,
         child_cooldown_ms: row["cooldownMs"].as_f64(),
@@ -245,6 +270,175 @@ pub(crate) fn current_command_with_inputs(
         .collect::<Option<Vec<_>>>()?;
     for part in &mut command.parts {
         part.scoped_hit = crate::minions::command_hit_with_inputs(part, &types, input, options);
+    }
+    Some(command)
+}
+
+/// Calculate one independently allocated class command. The wrapper's
+/// resource rank and the summoned actor's rank are explicitly distinct.
+/// The caller must prove both allocated nodes and exact link ownership.
+/// Unknown hit components and utility skills never become fake zero hits.
+pub fn checked_granted_command(
+    input: &crate::skill_system::Input<'_>,
+    owner_input: &crate::skill_system::Input<'_>,
+    options: crate::minions::MinionOptions,
+) -> Option<CurrentCommand> {
+    let source = &input.detail["sourceGrantedCommand"];
+    let owner = &owner_input.detail["sourceGrantedCommand"];
+    if source["schema"] != 1
+        || owner["schema"] != 1
+        || owner["offset"] != 0
+        || source["ownerNode"] != owner["node"]
+        || source["ownerGem"] != owner["ownerGem"]
+        || source["actor"] != owner["actor"]
+        || source["ownerGrant"] != owner["ownerGrant"]
+        || source["command"] != source["hit"]["command"]
+        || source["action"] != source["hit"]["action"]
+        || source["actor"] != source["hit"]["actor"]
+        || input.equipment.scope() != owner_input.equipment.scope()
+    {
+        return None;
+    }
+    let rank = crate::skill_system::rank(input).effective;
+    let actor_rank = crate::skill_system::rank(owner_input).effective;
+    let mut command = command_from_row(
+        input.detail,
+        owner_input.detail,
+        &source["hit"],
+        rank,
+        actor_rank,
+        true,
+    )?;
+    let resources = crate::skill_resources::evaluate(input.detail, Some(rank), input.links);
+    if resources.unavailable_cost.is_empty() {
+        command.mana_after_links = resources
+            .actions
+            .iter()
+            .find(|a| a.id == command.command_id)
+            .and_then(|a| a.costs.iter().find(|c| c.key == "Mana"))
+            .and_then(|c| c.mana_with_supports);
+    }
+    let types = source["actionSource"]["types"]
+        .as_array()?
+        .iter()
+        .map(|v| v.as_str().map(str::to_owned))
+        .collect::<Option<Vec<_>>>()?;
+    let separate = source["node"] != source["ownerNode"];
+    // Read the exact owning summon stat set, not the separate command
+    // wrapper's tags. These are intrinsic actor effects in the live data.
+    let owner_action = catalog_skill::evaluate(owner_input.detail, actor_rank)
+        .ok()?
+        .actions
+        .into_iter()
+        .find(|a| {
+            a.id == source["ownerGrant"].as_str().unwrap_or_default() && a.has_type("CreatesMinion")
+        })?;
+    let component = owner_action
+        .components
+        .iter()
+        .find(|c| c.source_stat_set_id.as_deref() == source["ownerGrant"].as_str())?;
+    let stats = &component.source_stats;
+    let innate_bonus = stats
+        .get("base_critical_strike_multiplier_+")
+        .copied()
+        .unwrap_or(0) as f64;
+    let recent_pct = stats
+        .get("djinn_damage_+%_final_per_number_of_damaging_skills_my_parent_has_used_recently")
+        .copied()
+        .unwrap_or(0) as f64;
+    if !(0. ..=10000.).contains(&innate_bonus) || !(0. ..=1000.).contains(&recent_pct) {
+        return None;
+    }
+    if innate_bonus > 0. {
+        command.actor_effects.push(format!(
+            "Exact owning summon: +{innate_bonus:.0}% Critical Damage Bonus."
+        ));
+    }
+    if let Some(n) = stats
+        .get("apply_X_stacks_of_critical_weakness_on_hit")
+        .filter(|n| **n > 0)
+    {
+        command.actor_effects.push(format!("Applies {n} stack(s) of Critical Weakness on hit. Existing target stacks are a separate condition, not assumed."));
+    }
+    let mut multiplier = 1.;
+    if recent_pct > 0. {
+        if let Some(n) = options.recent_damaging_skills {
+            if n > 100 {
+                return None;
+            }
+            multiplier *= 1. + recent_pct * f64::from(n) / 100.;
+            command.actor_effects.push(format!("Explicit scenario: {n} different damaging skills used recently · {recent_pct:.0}% more damage each."));
+        } else {
+            command.actor_effects.push(format!("{recent_pct:.0}% more damage per different damaging Skill used Recently: count unknown, conditional multiplier excluded."));
+        }
+    }
+    // Only actor-wide, independently verified support stats on the owning
+    // summon inherit to an extra command. Direct supports remain scoped to
+    // their own action; unknown inheritance is explicit, never double-counted.
+    let mut inherited = Vec::new();
+    let mut omitted_owner = Vec::new();
+    if separate {
+        for link in owner_input.links? {
+            if link.id == "Metadata/Items/Gems/SupportGemMinionMastery" {
+                continue;
+            }
+            if input.links?.iter().any(|l| l.id == link.id) {
+                omitted_owner.push(format!(
+                    "Owner summon: {} (shared identity; no duplicate multiplier)",
+                    link.name
+                ));
+                continue;
+            }
+            let mut applied = false;
+            if link
+                .detail
+                .is_some_and(|d| d.get("sourceRequirements").is_some())
+                && let Some(effect) = crate::skill_resources::support_effect(link)
+                && let Some([statset]) = effect["levels"]["1"]["effects"]
+                    .as_array()
+                    .map(Vec::as_slice)
+                && let Some(stats) = statset["sourceStats"].as_object()
+            {
+                for id in [
+                    "feeding_frenzy_minion_damage_+%_final",
+                    "support_meat_shield_minion_damage_+%_final",
+                ] {
+                    if let Some(n) = stats
+                        .get(id)
+                        .and_then(|v| v.as_f64())
+                        .filter(|n| n.is_finite() && (-100. ..=10000.).contains(n))
+                    {
+                        multiplier *= 1. + n / 100.;
+                        inherited.push(format!(
+                            "Owning summon · {}: {n:+.0}% final actor damage ({id}).",
+                            link.name
+                        ));
+                        applied = true;
+                    }
+                }
+            }
+            if !applied {
+                omitted_owner.push(format!("Owner summon: {}", link.name));
+            }
+        }
+    }
+    for part in &mut command.parts {
+        part.base_crit_bonus = part.base_crit_bonus.map(|base| base + innate_bonus);
+        part.scoped_hit = crate::minions::command_hit_with_inputs(part, &types, input, options);
+        if let Some(scoped) = &mut part.scoped_hit {
+            scoped.sources.extend(inherited.iter().cloned());
+            scoped.sources.extend(command.actor_effects.iter().cloned());
+            scoped
+                .unevaluated_supports
+                .extend(omitted_owner.iter().cloned());
+            if multiplier != 1. {
+                for bounds in scoped.damage_types.values_mut() {
+                    *bounds = bounds.map(|n| n * multiplier);
+                }
+                scoped.hit_range = scoped.hit_range.map(|n| n * multiplier);
+                scoped.crit_weighted_average = scoped.crit_weighted_average.map(|n| n * multiplier);
+            }
+        }
     }
     Some(command)
 }

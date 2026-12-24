@@ -257,16 +257,25 @@ pub(crate) fn shared_page(
     let presence = gtk::CheckButton::with_label("Minions are in your Presence");
     choices.append(&recent);
     choices.append(&presence);
+    let (damaging_row, damaging) = crate::skill_browser::recent_damaging_skills_picker();
+    choices.append(&damaging_row);
     body.append(&choices);
     let report = vertical(8);
     body.append(&report);
     let refresh: Rc<dyn Fn()> = {
-        let (report, recent, presence) =
-            (report.downgrade(), recent.downgrade(), presence.downgrade());
+        let (report, recent, presence, damaging) = (
+            report.downgrade(),
+            recent.downgrade(),
+            presence.downgrade(),
+            damaging.downgrade(),
+        );
         Rc::new(move || {
-            let (Some(b), Some(recent), Some(presence)) =
-                (report.upgrade(), recent.upgrade(), presence.upgrade())
-            else {
+            let (Some(b), Some(recent), Some(presence), Some(damaging)) = (
+                report.upgrade(),
+                recent.upgrade(),
+                presence.upgrade(),
+                damaging.upgrade(),
+            ) else {
                 return;
             };
             if !b.is_mapped() {
@@ -278,6 +287,7 @@ pub(crate) fn shared_page(
             let options = calc::minions::MinionOptions {
                 recent_player_hit: recent.is_active(),
                 minions_in_presence: presence.is_active(),
+                recent_damaging_skills: u16::try_from(damaging.value_as_int()).ok(),
             };
             let reports = match compute(options) {
                 Ok(r) => r,
@@ -315,8 +325,14 @@ pub(crate) fn shared_page(
                 c.append(&label(&format!(
                     "Effective skill level {} · {}",
                     r.effective_level,
-                    r.count
-                        .map_or_else(|| "count not recorded".into(), |n| format!("{n} selected"))
+                    if r.parts.is_empty() && r.minion_command.is_some() {
+                        "separate command; no additional roster count".into()
+                    } else {
+                        r.count.map_or_else(
+                            || "count not recorded".into(),
+                            |n| format!("{n} selected"),
+                        )
+                    }
                 )));
                 for p in &r.parts {
                     c.append(&label(&format!(
@@ -373,6 +389,10 @@ pub(crate) fn shared_page(
     presence.connect_toggled({
         let update = refresh.clone();
         move |_| update()
+    });
+    damaging.connect_value_changed({
+        let refresh = refresh.clone();
+        move |_| refresh()
     });
     let notebook = gtk::Notebook::new();
     notebook.append_page(&scrolled(&body), Some(&gtk::Label::new(Some("Roster"))));
@@ -440,6 +460,7 @@ pub fn page(model: &Value) -> gtk::Notebook {
                     calc::minions::MinionOptions {
                         recent_player_hit: recent.is_active(),
                         minions_in_presence: presence.is_active(),
+                        recent_damaging_skills: None,
                     },
                 );
             }

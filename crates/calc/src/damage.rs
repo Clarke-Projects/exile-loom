@@ -2815,6 +2815,7 @@ mod tests {
             minions::MinionOptions {
                 recent_player_hit: true,
                 minions_in_presence: true,
+                recent_damaging_skills: None,
             },
         );
         let value = |reports: &[SkillReport], actor| {

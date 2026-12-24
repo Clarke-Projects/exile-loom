@@ -89,10 +89,10 @@ impl Workspace {
         catalog: &Catalog<'_>,
     ) -> crate::Result<()> {
         let groups = self.loadout.groups();
-        if groups
-            .get(index)
-            .is_some_and(|g| super::hound_grant::is_hound(g.gem()))
-        {
+        if groups.get(index).is_some_and(|g| {
+            super::hound_grant::is_hound(g.gem())
+                || super::granted_command::is_grant(g.gem(), catalog)
+        }) {
             return Err("Use the allocated class-grant editor.".into());
         }
         if groups.get(index).is_some_and(|g| g.gem() == id) {
@@ -142,7 +142,9 @@ impl Workspace {
             .groups()
             .get(index)
             .ok_or("Select a gem first.")?;
-        if super::hound_grant::is_hound(group.gem()) {
+        if super::hound_grant::is_hound(group.gem())
+            || super::granted_command::is_grant(group.gem(), catalog)
+        {
             return Err("Grant rank comes from character level.".into());
         }
         if let (Some(level), Some(min)) = (level, catalog.planned_gem_minimum(group.gem()))

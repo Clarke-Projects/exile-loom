@@ -247,6 +247,23 @@ pub fn evaluate_workspace_groups_with_options(
     {
         reports.push(damage);
     }
+    reports.extend(
+        workspace_granted_commands(
+            workspace,
+            &tree,
+            class,
+            ascendancy,
+            &route,
+            GrantedCommandContext {
+                catalog: &catalog,
+                equipment: items.context(),
+                passives: &mods,
+                options: minion_options,
+            },
+        )
+        .into_iter()
+        .filter_map(|view| view.damage),
+    );
     for grant in workspace.item_grant_views(workspace.weapon_view, &catalog) {
         if let Some(report) = workspace_item_grant_damage(&grant, &catalog, items.context(), &mods)
         {
@@ -309,6 +326,184 @@ pub fn workspace_item_grant_damage(
         grant.owner.slot.key()
     ));
     Some(r)
+}
+
+/// App-wide selected-source class command workbench view. Both UI entry
+/// points and saved-build reports consume the same verified scope.
+#[derive(Clone, Debug)]
+pub struct GrantedCommandView {
+    pub grant: builds::drafts::granted_command::GrantedCommand,
+    pub base: Option<u64>,
+    pub damage: Option<SkillReport>,
+}
+type CommandLink = (String, String, Option<Value>);
+fn command_links(ids: &[String], c: &builds::drafts::Catalog<'_>) -> Vec<CommandLink> {
+    ids.iter()
+        .map(|id| {
+            (
+                id.clone(),
+                c.gem_label(id, true).unwrap_or_else(|| id.clone()),
+                c.support_detail(id),
+            )
+        })
+        .collect()
+}
+fn command_supports(rows: &[CommandLink]) -> Vec<calc::skill_resources::Support<'_>> {
+    rows.iter()
+        .map(|(id, name, detail)| calc::skill_resources::Support {
+            id,
+            name,
+            detail: detail.as_ref(),
+        })
+        .collect()
+}
+#[derive(Clone, Copy)]
+pub struct GrantedCommandContext<'a> {
+    pub catalog: &'a builds::drafts::Catalog<'a>,
+    pub equipment: calc::skill_system::GearContext<'a>,
+    pub passives: &'a calc::skill_modifiers::HitModifiers,
+    pub options: calc::minions::MinionOptions,
+}
+fn project_granted_command(
+    grant: &builds::drafts::granted_command::GrantedCommand,
+    character_level: u64,
+    context: GrantedCommandContext<'_>,
+    link_ids: &impl Fn(&str) -> Option<Vec<String>>,
+) -> Option<SkillReport> {
+    let GrantedCommandContext {
+        catalog,
+        equipment,
+        passives,
+        options,
+    } = context;
+    let detail = catalog.skill_detail(grant.gem())?;
+    let owner = catalog.skill_detail(grant.owner_gem())?;
+    let base = grant.base_rank(character_level, catalog)?;
+    let owner_base = grant.owner_base_rank(character_level, catalog)?;
+    let links = command_links(&link_ids(grant.gem())?, catalog);
+    let owner_links = command_links(&link_ids(grant.owner_gem())?, catalog);
+    let links = command_supports(&links);
+    let owner_links = command_supports(&owner_links);
+    let input = calc::skill_system::Input {
+        detail: &detail,
+        base,
+        equipment,
+        links: Some(&links),
+        passives,
+    };
+    let owner_input = calc::skill_system::Input {
+        detail: &owner,
+        base: owner_base,
+        equipment,
+        links: Some(&owner_links),
+        passives,
+    };
+    let command = calc::minion_commands::checked_granted_command(&input, &owner_input, options)?;
+    Some(SkillReport {
+        minion_defences: None,
+        group_id: grant.gem().into(),
+        name: catalog.gem_label(grant.gem(), false)?,
+        actor: calc::damage::Actor::Minion,
+        effective_level: command.effective_rank,
+        count: None,
+        repeatable: None,
+        parts: Vec::new(),
+        minion_command: Some(command),
+        sources: vec![format!(
+            "Verified allocated command node {} and owning summon node {}; no additional minion or automatic use rate.",
+            grant.node(),
+            grant.owner_node()
+        )],
+    })
+}
+
+pub fn workspace_granted_commands(
+    workspace: &builds::drafts::Workspace,
+    tree: &catalog::Tree,
+    class: &str,
+    ascendancy: &str,
+    route: &passives::RouteState,
+    context: GrantedCommandContext<'_>,
+) -> Vec<GrantedCommandView> {
+    use builds::drafts::granted_command::GrantedCommand;
+    let catalog = context.catalog;
+    let Ok(diagnostics) = workspace.loadout.validate(catalog) else {
+        return Vec::new();
+    };
+    let ids = |id: &str| {
+        let mut rows = workspace
+            .loadout
+            .groups()
+            .iter()
+            .enumerate()
+            .filter(|(_, group)| group.gem() == id);
+        let Some((index, group)) = rows.next() else {
+            return Some(Vec::new());
+        };
+        if rows.next().is_some() || diagnostics.iter().any(|d| d.group == index) {
+            return None;
+        }
+        Some(group.supports().to_vec())
+    };
+    GrantedCommand::allocated(tree, class, ascendancy, route, catalog)
+        .into_iter()
+        .map(|grant| {
+            let base = workspace
+                .level
+                .and_then(|n| grant.base_rank(u64::from(n), catalog));
+            let damage = workspace
+                .level
+                .and_then(|n| project_granted_command(&grant, u64::from(n), context, &ids));
+            GrantedCommandView {
+                grant,
+                base,
+                damage,
+            }
+        })
+        .collect()
+}
+
+fn snapshot_granted_commands(
+    data: &Value,
+    root: &std::path::Path,
+    catalog: &builds::drafts::Catalog<'_>,
+    equipment: calc::skill_system::GearContext<'_>,
+    passives: &calc::skill_modifiers::HitModifiers,
+    options: calc::minions::MinionOptions,
+) -> Option<Vec<SkillReport>> {
+    use builds::drafts::granted_command::GrantedCommand;
+    let class = data["character_class"].as_str()?;
+    let ascendancy = data["ascendancy"].as_str()?;
+    let tree = catalog::tree_for(root, class, Some(ascendancy)).ok()?;
+    let graph = passives::RouteGraph::with_ascendancy(&tree, class, ascendancy).ok()?;
+    let route = graph.seed_snapshot(&data["tree"]).ok()?;
+    let level = data["level"].as_u64()?;
+    let context = GrantedCommandContext {
+        catalog,
+        equipment,
+        passives,
+        options,
+    };
+    let ids = |id: &str| {
+        let mut rows = array(&data["gems"]).iter().filter(|g| g["id"] == id);
+        let Some(group) = rows.next() else {
+            return Some(Vec::new());
+        };
+        if rows.next().is_some()
+            || group["origin"]
+                .as_str()
+                .is_some_and(|origin| origin != "ascendancy")
+        {
+            return None;
+        }
+        snapshot_support_ids(group, id, catalog)
+    };
+    Some(
+        GrantedCommand::allocated(&tree, class, ascendancy, &route, catalog)
+            .iter()
+            .filter_map(|grant| project_granted_command(grant, level, context, &ids))
+            .collect(),
+    )
 }
 
 /// An independently granted skill is not a main skill slot. Capacity is
@@ -910,7 +1105,7 @@ pub fn planned_snapshot_skill_equipment(data: &Value) -> Result<Vec<Value>, &'st
 
 /// Exact saved support links. Shared by snapshot calculation and rank display;
 /// captured/unknown links never turn into verified bonuses.
-fn snapshot_support_ids(
+pub(crate) fn snapshot_support_ids(
     group: &Value,
     id: &str,
     catalog: &builds::drafts::Catalog<'_>,
@@ -1426,7 +1621,10 @@ pub(crate) fn catalog_groups_projected(
         let Some(id) = group["id"].as_str() else {
             continue;
         };
-        if current_source(root) && builds::drafts::hound_grant::is_hound(id) {
+        if current_source(root)
+            && (builds::drafts::hound_grant::is_hound(id)
+                || builds::drafts::granted_command::is_grant(id, &catalog))
+        {
             // The grant is handled separately from ordinary socketable gems.
             continue;
         }
@@ -1508,6 +1706,12 @@ pub(crate) fn catalog_groups_projected(
             snapshot_current_hound(data, root, &catalog, equipment, &passives, options)
     {
         reports.push(hound);
+    }
+    if current_source(root)
+        && let Some(commands) =
+            snapshot_granted_commands(data, root, &catalog, equipment, &passives, options)
+    {
+        reports.extend(commands);
     }
     reports
 }
@@ -2621,6 +2825,7 @@ mod shared_calculation_tests {
                 calc::minions::MinionOptions {
                     recent_player_hit: recent,
                     minions_in_presence: false,
+                    recent_damaging_skills: None,
                 },
             )
             .damage
@@ -4000,4 +4205,193 @@ mod versioned_source_calculation_tests {
         );
         assert!(supported > 35);
     }
+}
+
+#[test]
+#[ignore = "requires actual independently activated current v13 source"]
+fn current_granted_command_snapshot_and_workspace_parity() {
+    let root = std::path::PathBuf::from(std::env::var_os("EXILE_QA_SOURCE_RELEASE").unwrap());
+    catalog::verify_rule_catalog(&root).unwrap();
+    let class = "Sorceress";
+    let asc = "Sorceress3";
+    let tree = catalog::tree_for(&root, class, Some(asc)).unwrap();
+    let graph = passives::RouteGraph::with_ascendancy(&tree, class, asc).unwrap();
+    let mut route = passives::RouteState::default();
+    for target in ["34207", "25683"] {
+        let path = graph.shortest_route(&route, target).unwrap().unwrap();
+        route = graph.apply_route(&route, &path).unwrap();
+    }
+    let mut w = builds::drafts::Workspace::default();
+    w.level = Some(90);
+    let primary = "Metadata/Items/Gem/SkillGemAscendancySummonFireDjinn";
+    let meteor = "Metadata/Items/Gem/SkillGemAscendancyCommandFireDjinnMeteor";
+    let reports = evaluate_workspace_groups(&w, &root, class, asc, Some(&route.to_json())).unwrap();
+    let fire = reports.iter().find(|r| r.group_id == primary).unwrap();
+    let m = reports.iter().find(|r| r.group_id == meteor).unwrap();
+    assert_eq!(
+        fire.minion_command.as_ref().unwrap().parts[0].hit_range,
+        [376., 564.]
+    );
+    let command = m.minion_command.as_ref().unwrap();
+    assert_eq!(command.parts[0].hit_range, [444., 666.]);
+    assert_eq!(command.parts[1].hit_range, [1527., 2291.]);
+    assert_eq!(command.effective_rank, 20);
+    assert_eq!(command.actor_effective_rank, Some(20));
+    assert_eq!(command.base_mana, Some(68.));
+    assert!(command.parts[0].scoped_hit.is_some());
+    assert!(m.count.is_none() && m.minion_roster_dps().is_none() && m.parts.is_empty());
+    assert_eq!(w.skill_slots(&builds::drafts::Catalog::new(&root)).used, 0);
+    let rows = route
+        .all_allocated()
+        .iter()
+        .map(|id| serde_json::json!({"id":id,"allocation":"asc"}))
+        .collect::<Vec<_>>();
+    let mut snapshot = serde_json::json!({"character_class":class,"ascendancy":asc,"level":90,"tree":rows,"gems":[]});
+    let captured = catalog_groups_projected(
+        &snapshot,
+        Vec::new(),
+        &root,
+        Default::default(),
+        calc::skill_system::GearContext::from_recorded(&[]),
+    );
+    let cm = captured.iter().find(|r| r.group_id == meteor).unwrap();
+    assert_eq!(
+        serde_json::to_value(cm.minion_command.as_ref().unwrap()).unwrap(),
+        serde_json::to_value(command).unwrap()
+    );
+    snapshot["gems"] =
+        serde_json::json!([{"id":meteor,"origin":"item_granted","lv":20,"links":[]}]);
+    assert!(
+        !catalog_groups_projected(
+            &snapshot,
+            Vec::new(),
+            &root,
+            Default::default(),
+            calc::skill_system::GearContext::from_recorded(&[])
+        )
+        .iter()
+        .any(|r| r.group_id == meteor)
+    );
+    assert!(
+        evaluate_workspace_groups(&w, &root, class, asc, None)
+            .unwrap()
+            .is_empty()
+    );
+}
+
+#[test]
+#[ignore = "requires actual independently activated current v13 source"]
+fn current_djinn_intrinsic_and_owner_support_scope() {
+    let release = std::path::PathBuf::from(std::env::var_os("EXILE_QA_SOURCE_RELEASE").unwrap());
+    catalog::verify_rule_catalog(&release).unwrap();
+    let class = "Sorceress";
+    let asc = "Disciple of Varashta";
+    let tree = catalog::tree_for(&release, class, Some(asc)).unwrap();
+    let graph = passives::RouteGraph::with_ascendancy(&tree, class, asc).unwrap();
+    let route_for = |targets: &[&str]| {
+        let mut r = passives::RouteState::default();
+        for target in targets {
+            let path = graph.shortest_route(&r, target).unwrap().unwrap();
+            r = graph.apply_route(&r, &path).unwrap();
+        }
+        r
+    };
+    let mut w = builds::drafts::Workspace::default();
+    w.level = Some(90);
+    let primary = "Metadata/Items/Gem/SkillGemAscendancySummonFireDjinn";
+    let meteor = "Metadata/Items/Gem/SkillGemAscendancyCommandFireDjinnMeteor";
+    let route = route_for(&["34207", "25683"]);
+    let evaluate = |w: &builds::drafts::Workspace, r: &passives::RouteState, options| {
+        evaluate_workspace_groups_with_options(w, &release, class, asc, Some(&r.to_json()), options)
+            .unwrap()
+    };
+    let range = |rows: &[SkillReport], id: &str| {
+        rows.iter()
+            .find(|r| r.group_id == id)
+            .unwrap()
+            .minion_command
+            .as_ref()
+            .unwrap()
+            .parts[0]
+            .scoped_hit
+            .as_ref()
+            .unwrap()
+            .hit_range
+    };
+    let base = evaluate(&w, &route, Default::default());
+    let plain = range(&base, meteor);
+    assert_eq!(plain, [444., 666.]);
+    let recent = evaluate(
+        &w,
+        &route,
+        calc::minions::MinionOptions {
+            recent_damaging_skills: Some(3),
+            ..Default::default()
+        },
+    );
+    for (got, old) in range(&recent, meteor).into_iter().zip(plain) {
+        assert!((got - old * 1.3).abs() < 1e-8);
+    }
+    let cat = builds::drafts::Catalog::new(&release);
+    let proof = builds::drafts::granted_command::GrantedCommand::checked(
+        &tree, class, asc, &route, &cat, primary,
+    )
+    .unwrap();
+    // Current support source explicitly excludes invulnerable Djinn
+    // (MinionsAreUndamagable). Do not pretend these actor-wide supports fit.
+    for id in [
+        "Metadata/Items/Gems/SupportGemFeedingFrenzyTwo",
+        "Metadata/Items/Gems/SupportGemMeatShieldTwo",
+    ] {
+        let before = w.clone();
+        assert!(proof.set_support(&mut w, 0, Some(id), &cat).is_err());
+        assert_eq!(w, before);
+    }
+    proof
+        .set_support(
+            &mut w,
+            0,
+            Some("Metadata/Items/Gems/SupportGemMinionMastery"),
+            &cat,
+        )
+        .unwrap();
+    let linked = evaluate(&w, &route, Default::default());
+    let m = linked
+        .iter()
+        .find(|r| r.group_id == meteor)
+        .unwrap()
+        .minion_command
+        .as_ref()
+        .unwrap();
+    assert_eq!(m.actor_effective_rank, Some(21));
+    assert_eq!(m.effective_rank, 20);
+    // Separate allocated Sand Djinn, exact unconditional native stat and
+    // crit chance. No observed Critical Weakness stacks assumed.
+    let sand_route = route_for(&["13289", "25653"]);
+    let sand = evaluate(&w, &sand_route, Default::default());
+    let action = sand
+        .iter()
+        .find(|r| r.group_id == "Metadata/Items/Gem/SkillGemAscendancySummonSandDjinn")
+        .unwrap()
+        .minion_command
+        .as_ref()
+        .unwrap();
+    let hit = action.parts[0].scoped_hit.as_ref().unwrap();
+    assert_eq!(hit.crit_bonus, Some(150.));
+    assert!((hit.crit_weighted_average.unwrap() - 392.).abs() < 1e-8);
+    assert!(
+        action
+            .actor_effects
+            .iter()
+            .any(|s| s.contains("Critical Weakness"))
+    );
+    let channel = sand
+        .iter()
+        .find(|r| r.group_id == "Metadata/Items/Gem/SkillGemAscendancyCommandSandDaggerSlam")
+        .unwrap()
+        .minion_command
+        .as_ref()
+        .unwrap();
+    assert_eq!(channel.base_mana_per_minute, Some(2371.));
+    assert!(channel.base_mana.is_none());
 }

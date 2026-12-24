@@ -468,6 +468,18 @@ pub(super) fn damage_headline(r: &SkillReport) -> Option<String> {
         format!("{} damage / hit", low_high(p.minimum, p.maximum))
     })
 }
+pub(crate) fn recent_damaging_skills_picker() -> (gtk::Box, gtk::SpinButton) {
+    let row = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+    row.append(&minor(
+        "Different damaging skills used recently (-1 = unknown)",
+    ));
+    let count = gtk::SpinButton::with_range(-1., 100., 1.);
+    count.set_numeric(true);
+    count.set_value(-1.);
+    count.set_widget_name("minion-recent-damaging-skills");
+    row.append(&count);
+    (row, count)
+}
 pub(crate) fn minion_condition_preview(
     out: &gtk::Box,
     render: impl Fn(&gtk::Box, MinionOptions) + 'static,
@@ -479,24 +491,30 @@ pub(crate) fn minion_condition_preview(
     out.append(&crate::overview_layout::Layout::columns(
         &recent, &presence, 390, 48,
     ));
+    let (recent_row, damaging) = recent_damaging_skills_picker();
+    out.append(&recent_row);
     out.append(&minor(
         "Conditions change this breakdown only. Gem cards keep their baseline values.",
     ));
     let results = vertical(6);
     render(&results, MinionOptions::default());
-    let (r, p, h) = (
+    let (r, p, h, d) = (
         recent.downgrade(),
         presence.downgrade(),
         results.downgrade(),
+        damaging.downgrade(),
     );
     let draw = Rc::new(move || {
-        if let (Some(r), Some(p), Some(h)) = (r.upgrade(), p.upgrade(), h.upgrade()) {
+        if let (Some(r), Some(p), Some(h), Some(d)) =
+            (r.upgrade(), p.upgrade(), h.upgrade(), d.upgrade())
+        {
             clear(&h);
             render(
                 &h,
                 MinionOptions {
                     recent_player_hit: r.is_active(),
                     minions_in_presence: p.is_active(),
+                    recent_damaging_skills: u16::try_from(d.value_as_int()).ok(),
                 },
             );
         }
@@ -505,7 +523,11 @@ pub(crate) fn minion_condition_preview(
         let draw = draw.clone();
         move |_| draw()
     });
-    presence.connect_toggled(move |_| draw());
+    presence.connect_toggled({
+        let draw = draw.clone();
+        move |_| draw()
+    });
+    damaging.connect_value_changed(move |_| draw());
     out.append(&results);
 }
 

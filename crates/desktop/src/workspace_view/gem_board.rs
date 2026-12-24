@@ -8,6 +8,7 @@ enum Socket {
     Main(usize),
     Support(usize, usize),
     HoundSupport(usize),
+    GrantedCommandSupport(usize),
     ItemGrantSupport(usize),
 }
 
@@ -52,6 +53,23 @@ fn checked_hound(
         &ctrl.ascendancy,
         &route,
         catalog,
+    )
+}
+
+fn checked_granted_command(
+    ctrl: &Controller,
+    catalog: &Catalog<'_>,
+    id: &str,
+) -> Option<builds::drafts::granted_command::GrantedCommand> {
+    let tree = ctrl.tree_data().ok()?;
+    let route = ctrl.ordinary().ok()?;
+    builds::drafts::granted_command::GrantedCommand::checked(
+        &tree,
+        &ctrl.class,
+        &ctrl.ascendancy,
+        &route,
+        catalog,
+        id,
     )
 }
 
@@ -138,14 +156,17 @@ fn summary(
         .borrow()
         .as_ref()
         .and_then(|id| {
-            groups
-                .iter()
-                .position(|g| g.gem() == id && !builds::drafts::hound_grant::is_hound(g.gem()))
+            groups.iter().position(|g| {
+                g.gem() == id
+                    && !builds::drafts::hound_grant::is_hound(g.gem())
+                    && !builds::drafts::granted_command::is_grant(g.gem(), &catalog)
+            })
         })
         .or_else(|| {
-            groups
-                .iter()
-                .position(|g| !builds::drafts::hound_grant::is_hound(g.gem()))
+            groups.iter().position(|g| {
+                !builds::drafts::hound_grant::is_hound(g.gem())
+                    && !builds::drafts::granted_command::is_grant(g.gem(), &catalog)
+            })
         })
         .unwrap_or(0);
     let diagnostics = draft.loadout.validate(&catalog);
@@ -154,9 +175,18 @@ fn summary(
             .ascendancy
             .contains(app_core::ascendancy_grants::HOUND_NODE)
     });
+    let class_grant_route = ctrl.ordinary().ok().filter(|r| {
+        !r.ascendancy.is_empty()
+            && catalog
+                .granted_command_gem_ids()
+                .is_ok_and(|ids| !ids.is_empty())
+    });
     let item_grants = draft.item_grant_views(draft.weapon_view, &catalog);
-    let items = (!groups.is_empty() || hound_route.is_some() || !item_grants.is_empty())
-        .then(|| ctrl.calculation_equipment(&draft));
+    let items = (!groups.is_empty()
+        || hound_route.is_some()
+        || class_grant_route.is_some()
+        || !item_grants.is_empty())
+    .then(|| ctrl.calculation_equipment(&draft));
     if let Some(result) = &items {
         match result {
             Ok(equipment) => {
@@ -173,7 +203,11 @@ fn summary(
             }
         }
     }
-    let active_modifiers = if slots.used == 0 && hound_route.is_none() && item_grants.is_empty() {
+    let active_modifiers = if slots.used == 0
+        && hound_route.is_none()
+        && class_grant_route.is_none()
+        && item_grants.is_empty()
+    {
         Ok(Default::default())
     } else {
         ctrl.skill_modifiers(&draft)
@@ -182,7 +216,9 @@ fn summary(
         card_deck.append(&note(&format!("Passive modifiers unavailable: {error}")));
     }
     for (i, group) in groups.iter().enumerate() {
-        if builds::drafts::hound_grant::is_hound(group.gem()) {
+        if builds::drafts::hound_grant::is_hound(group.gem())
+            || builds::drafts::granted_command::is_grant(group.gem(), &catalog)
+        {
             continue;
         }
         let card = ui::card("skill-browser-tile");
@@ -673,10 +709,10 @@ fn summary(
         order.add(&jump);
         flow.add(&card);
     }
-    if groups
-        .iter()
-        .any(|g| !builds::drafts::hound_grant::is_hound(g.gem()))
-    {
+    if groups.iter().any(|g| {
+        !builds::drafts::hound_grant::is_hound(g.gem())
+            && !builds::drafts::granted_command::is_grant(g.gem(), &catalog)
+    }) {
         selection.set_visible_child_name(&selected_index.to_string());
     } else {
         order_box.set_visible(false);
@@ -808,6 +844,86 @@ fn summary(
         ));
         card_deck.append(&card);
     }
+    if let Some(route) = class_grant_route
+        && let Ok(tree) = ctrl.tree_data()
+        && let Some(Ok(items)) = &items
+        && let Ok(passives) = &active_modifiers
+    {
+        for view in app_core::skills::workspace_granted_commands(
+            &draft,
+            &tree,
+            &ctrl.class,
+            &ctrl.ascendancy,
+            &route,
+            app_core::skills::GrantedCommandContext {
+                catalog: &catalog,
+                equipment: items.context(),
+                passives,
+                options: Default::default(),
+            },
+        ) {
+            let id = view.grant.gem().to_owned();
+            let name = catalog.gem_label(&id, false).unwrap_or_else(|| id.clone());
+            let card = ui::card("skill-browser-calc");
+            card.set_widget_name(&format!("draft-granted-command-{}", view.grant.node()));
+            let header = gtk::Box::new(gtk::Orientation::Horizontal, 9);
+            header.append(&badge(Some(&id), &name, 38));
+            header.append(&ui::title(&format!("{name} · Ascendancy grant")));
+            card.append(&header);
+            card.append(&note(&format!(
+                "Owning summon: {} · no ordinary gem slot",
+                catalog
+                    .gem_label(view.grant.owner_gem(), false)
+                    .unwrap_or_else(|| view.grant.owner_gem().to_owned())
+            )));
+            if let Some(base) = view.base {
+                card.append(&note(&format!("Base rank {base} from character level")));
+            } else {
+                card.append(&note(
+                    "Set the build's character level to derive grant rank.",
+                ));
+            }
+            if let Ok(index) = view.grant.group_index(&draft) {
+                let links = index.map_or(&[][..], |i| groups[i].supports());
+                let sockets = crate::skill_layout::Rows::wrap(false);
+                for slot in 0..loadout::MAX_LINKS_PER_GROUP {
+                    let gem = links
+                        .get(slot)
+                        .and_then(|id| catalog.gem_label(id, true).map(|name| (id, name)));
+                    let button = socket_button_owned(
+                        ctrl,
+                        Socket::GrantedCommandSupport(slot),
+                        gem.as_ref().map(|(id, name)| (id.as_str(), name.as_str())),
+                        None,
+                        false,
+                        None,
+                        Some(id.clone()),
+                    );
+                    button.set_sensitive(slot <= links.len());
+                    sockets.add(&button);
+                }
+                card.append(&sockets);
+            } else {
+                card.append(&note("Duplicate saved grant groups; edit unavailable."));
+            }
+            if let Some(report) = view.damage {
+                if let Some(command) = &report.minion_command {
+                    card.append(&ui::minion_command_view::current_command_body(command));
+                }
+                ui::sources(&card, &report.sources, "Calculation sources");
+            } else {
+                card.append(&note("No independently verified damage component for this saved command; a utility action is not a zero hit."));
+                if let Some(detail) = catalog.skill_detail(&id)
+                    && let Some(description) =
+                        detail["sourceGrantedCommand"]["actionSource"]["description"].as_str()
+                    && !description.is_empty()
+                {
+                    card.append(&note(description));
+                }
+            }
+            card_deck.append(&card);
+        }
+    }
     for grant in item_grants {
         let card = ui::card("skill-browser-calc");
         card.set_widget_name("draft-item-grant");
@@ -864,6 +980,7 @@ fn summary(
                 None,
                 false,
                 Some(grant.owner.clone()),
+                None,
             );
             button.set_sensitive(slot <= grant.supports.len());
             sockets.add(&button);
@@ -1391,7 +1508,7 @@ fn socket_button(
     why: Option<&str>,
     compact: bool,
 ) -> gtk::Button {
-    socket_button_owned(ctrl, socket, gem, why, compact, None)
+    socket_button_owned(ctrl, socket, gem, why, compact, None, None)
 }
 fn socket_button_owned(
     ctrl: &Controller,
@@ -1400,19 +1517,24 @@ fn socket_button_owned(
     why: Option<&str>,
     compact: bool,
     item_owner: Option<builds::drafts::item_grants::Owner>,
+    class_owner: Option<String>,
 ) -> gtk::Button {
     let b = gtk::Button::new();
     let is_main = matches!(socket, Socket::Main(_));
     let name = gem.map(|(_, n)| n).unwrap_or(match socket {
         Socket::Main(_) => "Empty skill slot",
-        Socket::Support(_, slot) | Socket::HoundSupport(slot) | Socket::ItemGrantSupport(slot)
+        Socket::Support(_, slot)
+        | Socket::HoundSupport(slot)
+        | Socket::ItemGrantSupport(slot)
+        | Socket::GrantedCommandSupport(slot)
             if slot >= 2 =>
         {
             "Plan a support socket"
         }
-        Socket::Support(_, _) | Socket::HoundSupport(_) | Socket::ItemGrantSupport(_) => {
-            "Empty support socket"
-        }
+        Socket::Support(_, _)
+        | Socket::HoundSupport(_)
+        | Socket::ItemGrantSupport(_)
+        | Socket::GrantedCommandSupport(_) => "Empty support socket",
     });
     if is_main {
         b.add_css_class("skill-browser-gem-button");
@@ -1421,6 +1543,9 @@ fn socket_button_owned(
         Socket::Main(i) => b.set_widget_name(&format!("draft-main-gem-{i}")),
         Socket::Support(i, j) => b.set_widget_name(&format!("draft-gem-socket-{i}-{j}")),
         Socket::HoundSupport(j) => b.set_widget_name(&format!("draft-hound-socket-{j}")),
+        Socket::GrantedCommandSupport(j) => {
+            b.set_widget_name(&format!("draft-granted-command-socket-{j}"))
+        }
         Socket::ItemGrantSupport(j) => b.set_widget_name(&format!("draft-item-grant-socket-{j}")),
     }
     b.update_property(&[gtk::accessible::Property::Label(name)]);
@@ -1446,7 +1571,13 @@ fn socket_button_owned(
     let ctrl = ctrl.clone();
     b.connect_clicked(move |b| {
         if let Some(host) = b.root().and_downcast::<gtk::Window>() {
-            picker_with_owner(&host, ctrl.clone(), socket, item_owner.clone());
+            picker_with_owner(
+                &host,
+                ctrl.clone(),
+                socket,
+                item_owner.clone(),
+                class_owner.clone(),
+            );
         }
     });
     b
@@ -2140,20 +2271,36 @@ fn spectre_picker(host: &gtk::Window, ctrl: Controller) {
 
 #[cfg(test)]
 fn picker(host: &gtk::Window, ctrl: Controller, socket: Socket) {
-    picker_with_owner(host, ctrl, socket, None);
+    picker_with_owner(host, ctrl, socket, None, None);
 }
 fn picker_with_owner(
     host: &gtk::Window,
     ctrl: Controller,
     socket: Socket,
     item_owner: Option<builds::drafts::item_grants::Owner>,
+    class_owner: Option<String>,
 ) {
     let draft = ctrl.snapshot();
+    let class_proof = class_owner
+        .as_ref()
+        .and_then(|id| checked_granted_command(&ctrl, &Catalog::new(ctrl.release()), id));
+    if class_owner.is_some() && class_proof.is_none() {
+        return;
+    }
     let hound = matches!(socket, Socket::HoundSupport(_));
     let (main, group, link) = match socket {
         Socket::Main(group) => (true, group, None),
         Socket::Support(group, link) => (false, group, Some(link)),
         Socket::ItemGrantSupport(link) => (false, usize::MAX, Some(link)),
+        Socket::GrantedCommandSupport(link) => (
+            false,
+            class_proof
+                .as_ref()
+                .and_then(|p| p.group_index(&draft).ok())
+                .flatten()
+                .unwrap_or(draft.loadout.groups().len()),
+            Some(link),
+        ),
         Socket::HoundSupport(link) => (
             false,
             draft
@@ -2343,6 +2490,7 @@ fn picker_with_owner(
         );
         let refresh_pick = refresh_pick.clone();
         let item_owner = item_owner.clone();
+        let class_owner = class_owner.clone();
         Rc::new(move || {
             let (Some(s), Some(r), Some(a), Some(msg)) =
                 (s.upgrade(), r.upgrade(), a.upgrade(), msg.upgrade())
@@ -2352,7 +2500,16 @@ fn picker_with_owner(
             let q = s.text();
             let catalog = Catalog::new(c.release());
             let w = c.snapshot();
-            let existing = if hound {
+            let class_proof = class_owner
+                .as_ref()
+                .and_then(|id| checked_granted_command(&c, &catalog, id));
+            let existing = if let Some(proof) = &class_proof {
+                proof
+                    .group_index(&w)
+                    .ok()
+                    .flatten()
+                    .map(|i| &w.loadout.groups()[i])
+            } else if hound {
                 w.hound_group_index().map(|i| &w.loadout.groups()[i])
             } else {
                 w.loadout.groups().get(group)
@@ -2393,6 +2550,11 @@ fn picker_with_owner(
                     w.clone()
                         .set_item_grant_support(owner, link.unwrap(), Some(&entry.id), &catalog)
                         .is_ok()
+                } else if class_owner.is_some() {
+                    class_proof.as_ref().is_some_and(|p| {
+                        p.set_support(&mut w.clone(), link.unwrap(), Some(&entry.id), &catalog)
+                            .is_ok()
+                    })
                 } else if main {
                     catalog.socketable_skill(&entry.id).is_some()
                         && !w
@@ -2500,6 +2662,7 @@ fn picker_with_owner(
             level.clone(),
         );
         let item_owner = item_owner.clone();
+        let class_owner = class_owner.clone();
         button.connect_clicked(move |_| {
             let picked = ids
                 .borrow()
@@ -2514,6 +2677,16 @@ fn picker_with_owner(
                 if let Some(owner) = &item_owner {
                     return w.set_item_grant_support(
                         owner,
+                        link.unwrap(),
+                        if removing { None } else { picked.as_deref() },
+                        r,
+                    );
+                }
+                if let Some(id) = &class_owner {
+                    let proof = checked_granted_command(&ctrl, r, id)
+                        .ok_or("Allocate the exact command and owning summon first.")?;
+                    return proof.set_support(
+                        w,
                         link.unwrap(),
                         if removing { None } else { picked.as_deref() },
                         r,
@@ -4076,6 +4249,157 @@ mod tests {
         })
         .unwrap();
         assert_eq!(ctrl.snapshot().item_grant_views(1, &c)[0].supports.len(), 1);
+    }
+
+    #[test]
+    #[ignore = "requires actual v13 source and disposable Wayland display"]
+    fn native_granted_command_shares_both_boards_and_owner_rank() {
+        gtk::init().unwrap();
+        let db = Rc::new(Store::memory().unwrap());
+        let release =
+            std::path::PathBuf::from(std::env::var_os("EXILE_QA_SOURCE_RELEASE").unwrap());
+        catalog::verify_rule_catalog(&release).unwrap();
+        let build = db
+            .create(
+                "Djinn grant fixture",
+                "Sorceress",
+                "Disciple of Varashta",
+                false,
+            )
+            .unwrap();
+        let ctrl = Controller::open(&build, &release, db.clone(), Rc::new(|_| {})).unwrap();
+        let graph = ctrl.route_graph().unwrap();
+        let mut route = passives::RouteState::default();
+        for target in ["34207", "25683"] {
+            let path = graph.shortest_route(&route, target).unwrap().unwrap();
+            route = graph.apply_route(&route, &path).unwrap();
+        }
+        db.save_route(build.id, 0, &route.to_json()).unwrap();
+        ctrl.edit(|w, _| {
+            w.level = Some(90);
+            Ok(())
+        })
+        .unwrap();
+        let a = gem_board(ctrl.clone());
+        let b = gem_board(ctrl.clone());
+        fn text(w: &gtk::Widget) -> String {
+            if let Some(l) = w.downcast_ref::<gtk::Label>() {
+                return l.text().to_string();
+            }
+            let mut rows = Vec::new();
+            let mut child = w.first_child();
+            while let Some(c) = child {
+                rows.push(text(&c));
+                child = c.next_sibling();
+            }
+            rows.join(" ")
+        }
+        let card = |root: &gtk::Box| {
+            text(&find(root.upcast_ref(), "draft-granted-command-25683").unwrap())
+        };
+        for board in [&a, &b] {
+            let t = card(board);
+            assert!(
+                t.contains("Command rank 20") && t.contains("Owning minion effective rank 20"),
+                "{t}"
+            );
+            assert!(
+                t.contains("444.0–666.0") && t.contains("1527.0–2291.0"),
+                "{t}"
+            );
+            assert!(
+                text(&find(board.upcast_ref(), "draft-gem-capacity").unwrap()).contains("0 / 9")
+            );
+        }
+        let pane = vertical(5);
+        pane.append(&a);
+        pane.append(&b);
+        let win = gtk::Window::builder()
+            .default_width(1030)
+            .default_height(720)
+            .build();
+        win.add_css_class("planner-app");
+        crate::build_view::install_theme(&win);
+        win.set_child(Some(&scrolled(&pane)));
+        win.present();
+        let context = gtk::glib::MainContext::default();
+        while context.iteration(false) {}
+        let primary = find(a.upcast_ref(), "draft-granted-command-34207").unwrap();
+        find(&primary, "draft-granted-command-socket-0")
+            .unwrap()
+            .downcast::<gtk::Button>()
+            .unwrap()
+            .emit_clicked();
+        let dialog = gtk::Window::list_toplevels()
+            .into_iter()
+            .find(|w| w.is_visible() && w.widget_name() == "draft-socket-picker")
+            .unwrap();
+        let search = find(&dialog, "draft-socket-picker-search")
+            .unwrap()
+            .downcast::<gtk::SearchEntry>()
+            .unwrap();
+        search.set_text("Minion Mastery");
+        search.emit_by_name::<()>("activate", &[]);
+        find(&dialog, "draft-socket-picker-save")
+            .unwrap()
+            .downcast::<gtk::Button>()
+            .unwrap()
+            .emit_clicked();
+        assert!(!dialog.is_visible());
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        while std::time::Instant::now() < deadline {
+            while context.pending() {
+                context.iteration(false);
+            }
+            if card(&a).contains("Owning minion effective rank 21")
+                && card(&b).contains("Owning minion effective rank 21")
+            {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert_eq!(card(&a), card(&b));
+        assert!(
+            card(&a).contains("Owning minion effective rank 21"),
+            "{}",
+            card(&a)
+        );
+        let c = Catalog::new(&release);
+        assert_eq!(ctrl.snapshot().skill_slots(&c).used, 0);
+        assert_eq!(
+            ctrl.snapshot().loadout.groups()[0].supports(),
+            &["Metadata/Items/Gems/SupportGemMinionMastery".to_string()]
+        );
+        let baseline = card(&a);
+        let minions = super::super::minions(ctrl.clone());
+        win.set_child(Some(&minions));
+        while context.iteration(false) {}
+        let field = find(minions.upcast_ref(), "minion-recent-damaging-skills")
+            .unwrap()
+            .downcast::<gtk::SpinButton>()
+            .unwrap();
+        assert_eq!(field.value_as_int(), -1);
+        field.set_value(3.);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        while std::time::Instant::now() < deadline {
+            while context.pending() {
+                context.iteration(false);
+            }
+            if text(minions.upcast_ref())
+                .contains("Explicit scenario: 3 different damaging skills used recently")
+            {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert!(
+            text(minions.upcast_ref())
+                .contains("Explicit scenario: 3 different damaging skills used recently"),
+            "{}",
+            text(minions.upcast_ref())
+        );
+        assert_eq!(card(&a), baseline);
+        win.close();
     }
 
     #[test]
