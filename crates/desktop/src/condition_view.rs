@@ -426,6 +426,82 @@ fn preview_text(
     }
     lines.join("\n")
 }
+/// The explicit scenario is a view-only calculation. Apply once after
+/// entering inputs (rather than recalculating the entire build on each spin).
+pub(crate) fn panel_with_scenario(
+    calculate: impl Fn(calc::minions::MinionOptions) -> Result<Report, Box<dyn std::error::Error>>
+    + 'static,
+) -> gtk::Box {
+    let baseline = calculate(Default::default());
+    if !baseline
+        .as_ref()
+        .is_ok_and(|r| r.groups.iter().any(|g| g.actor == "minion"))
+    {
+        return panel(baseline);
+    }
+    let b = crate::vertical(6);
+    let controls = crate::vertical(4);
+    let scenario = gtk::Expander::new(Some("Minion condition scenario (optional)"));
+    scenario.set_widget_name("condition-minion-scenario");
+    let recent = gtk::CheckButton::with_label("You hit recently");
+    let presence = gtk::CheckButton::with_label("Minions in your Presence");
+    controls.append(&recent);
+    controls.append(&presence);
+    let (recent_row, damaging) = crate::skill_browser::recent_damaging_skills_picker();
+    controls.append(&recent_row);
+    let (ally_row, ally, eligible) = crate::skill_browser::command_ally_picker();
+    controls.append(&ally_row);
+    let apply = gtk::Button::with_label("Calculate condition scenario");
+    apply.set_widget_name("condition-minion-scenario-apply");
+    controls.append(&apply);
+    controls.append(&crate::label("View-only preview. Applying a different minion scenario resets the target reference inputs below. No build values are saved."));
+    scenario.set_child(Some(&controls));
+    b.append(&scenario);
+    let output = crate::vertical(4);
+    output.append(&panel(baseline));
+    b.append(&output);
+    // Siblings are captured weakly to avoid a widget reference cycle.
+    let weak = output.downgrade();
+    let recent = recent.downgrade();
+    let presence = presence.downgrade();
+    let damaging = damaging.downgrade();
+    let ally = ally.map(|w| w.downgrade());
+    let eligible = eligible.downgrade();
+    apply.connect_clicked(move |_| {
+        let (Some(out), Some(recent), Some(presence), Some(damaging), Some(eligible)) = (
+            weak.upgrade(),
+            recent.upgrade(),
+            presence.upgrade(),
+            damaging.upgrade(),
+            eligible.upgrade(),
+        ) else {
+            return;
+        };
+        let [Some(max), Some(current), Some(quality)] = ally.clone().map(|w| w.upgrade()) else {
+            return;
+        };
+        damaging.update();
+        for input in [&max, &current, &quality] {
+            input.update();
+        }
+        let options = calc::minions::MinionOptions {
+            recent_player_hit: recent.is_active(),
+            minions_in_presence: presence.is_active(),
+            recent_damaging_skills: u16::try_from(damaging.value_as_int()).ok(),
+            command_ally: crate::skill_browser::read_command_ally(
+                &[max, current, quality],
+                eligible.is_active(),
+            ),
+            character_attributes: None,
+        };
+        let next = panel(calculate(options));
+        while let Some(child) = out.first_child() {
+            out.remove(&child);
+        }
+        out.append(&next);
+    });
+    b
+}
 pub fn panel(result: Result<Report, Box<dyn std::error::Error>>) -> gtk::Box {
     let b = crate::vertical(6);
     b.set_widget_name("character-conditions");
@@ -1055,6 +1131,7 @@ pub fn panel(result: Result<Report, Box<dyn std::error::Error>>) -> gtk::Box {
                     ));
                 }
                 let exp = gtk::Expander::new(Some(&format!("{} · {}", g.name, g.actor)));
+                exp.set_widget_name(&format!("condition-group-{}", g.id));
                 exp.set_child(Some(&body));
                 // Important skill-specific modifiers are visible immediately,
                 // without expanding every action's evidence or damage rows.

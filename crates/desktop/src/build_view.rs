@@ -1661,14 +1661,17 @@ fn append_periodic_life_recovery(card: &gtk::Box, profile: &Value) {
 }
 
 pub(super) fn planned_reference_sheet(data: &Value) -> gtk::Box {
-    planned_reference_sheet_with_conditions(
-        data,
-        app_core::condition_report::snapshot(data, &overview_release()),
-    )
+    let model = data.clone();
+    planned_reference_sheet_with_conditions(data, move |options| {
+        app_core::condition_report::snapshot_with_options(&model, &overview_release(), options)
+    })
 }
 pub(super) fn planned_reference_sheet_with_conditions(
     data: &Value,
-    conditions: Result<app_core::condition_report::Report, Box<dyn std::error::Error>>,
+    conditions: impl Fn(
+        calc::minions::MinionOptions,
+    ) -> Result<app_core::condition_report::Report, Box<dyn std::error::Error>>
+    + 'static,
 ) -> gtk::Box {
     let c = gear_panel(
         "Character Stats",
@@ -1704,7 +1707,7 @@ pub(super) fn planned_reference_sheet_with_conditions(
         recoup.as_ref().ok(),
     ));
     append_periodic_life_recovery(&c, data);
-    c.append(&crate::condition_view::panel(conditions));
+    c.append(&crate::condition_view::panel_with_scenario(conditions));
     c.append(&note_line("Calculated from the selected planned gear and available verified inputs. Campaign bonuses are not assumed."));
     c
 }
@@ -1982,8 +1985,15 @@ pub fn overview_campaign(
         recoup.as_ref().ok(),
     ));
     append_periodic_life_recovery(&sheet, data);
-    sheet.append(&crate::condition_view::panel(
-        app_core::condition_report::snapshot_projected(data, &overview_release()),
+    let condition_model = data.clone();
+    sheet.append(&crate::condition_view::panel_with_scenario(
+        move |options| {
+            app_core::condition_report::snapshot_projected_with_options(
+                &condition_model,
+                &overview_release(),
+                options,
+            )
+        },
     ));
     if is_magus && data["workspace_id"].as_i64() == Some(0) {
         if let Ok(v) = &verified
@@ -2037,15 +2047,19 @@ pub fn overview_campaign(
             .flatten()
             .map(|(_, w)| w)
     });
-    alt_stats.append(&crate::condition_view::panel(
-        app_core::condition_report::snapshot_selected(
-            original_model,
-            &raw_alternate,
-            selected_workspace
-                .as_ref()
-                .and_then(|w| w.equipment_edits[0].as_deref()),
-            &overview_release(),
-        ),
+    let condition_model = original_model.clone();
+    alt_stats.append(&crate::condition_view::panel_with_scenario(
+        move |options| {
+            app_core::condition_report::snapshot_selected_with_options(
+                &condition_model,
+                &raw_alternate,
+                selected_workspace
+                    .as_ref()
+                    .and_then(|w| w.equipment_edits[0].as_deref()),
+                &overview_release(),
+                options,
+            )
+        },
     ));
     let (alt_inventory, alt_inspector) =
         reference_inventory(&alternate, &alt_stats, stack, "planned", 2);

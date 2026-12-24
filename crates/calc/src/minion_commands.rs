@@ -452,6 +452,31 @@ fn apply_command_ally(command: &mut CurrentCommand, selected: Option<CommandAlly
         c.extra_fire_from_ally = Some(extra);
     }
 }
+/// Use the actual command wrapper's versioned resource row, never the
+/// summon's reservation or an unrelated action's mana.
+fn apply_command_mana(
+    command: &mut CurrentCommand,
+    input: &crate::skill_system::Input<'_>,
+    rank: u64,
+) {
+    let resources = crate::skill_resources::evaluate(input.detail, Some(rank), input.links);
+    if resources.unavailable_cost.is_empty() {
+        let mut actions = resources
+            .actions
+            .iter()
+            .filter(|a| a.id == command.command_id);
+        if let Some(action) = actions.next()
+            && actions.next().is_none()
+        {
+            command.mana_after_links = action
+                .costs
+                .iter()
+                .find(|c| c.key == "Mana")
+                .and_then(|c| c.mana_with_supports);
+        }
+    }
+}
+
 /// Project command damage using the same selected gear, scoped passive
 /// and verified link inputs as the primary minion action.
 pub(crate) fn current_command_with_inputs(
@@ -470,6 +495,7 @@ pub(crate) fn current_command_with_inputs(
         .iter()
         .map(|v| v.as_str().map(str::to_owned))
         .collect::<Option<Vec<_>>>()?;
+    apply_command_mana(&mut command, input, rank);
     apply_command_ally(&mut command, options.command_ally);
     let extra = command
         .weapon_context
@@ -545,15 +571,7 @@ pub fn checked_granted_command(
             true,
         )?
     };
-    let resources = crate::skill_resources::evaluate(input.detail, Some(rank), input.links);
-    if resources.unavailable_cost.is_empty() {
-        command.mana_after_links = resources
-            .actions
-            .iter()
-            .find(|a| a.id == command.command_id)
-            .and_then(|a| a.costs.iter().find(|c| c.key == "Mana"))
-            .and_then(|c| c.mana_with_supports);
-    }
+    apply_command_mana(&mut command, input, rank);
     let types = source["actionSource"]["types"]
         .as_array()?
         .iter()

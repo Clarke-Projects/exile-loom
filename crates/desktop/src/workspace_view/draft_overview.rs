@@ -379,18 +379,22 @@ pub(super) fn known_sheet(build: &Build, ctrl: &Controller) -> gtk::Box {
             recoup.ok(),
         ),
     ));
-    let conditions = ctrl.ordinary().and_then(|route| {
-        let campaign = ctrl.store.load_campaign(build.id)?.map(|(_, v)| v);
-        app_core::condition_report::workspace_with_campaign(
-            &workspace,
-            ctrl.release(),
-            &build.class,
-            &build.ascendancy,
-            Some(&route.to_json()),
-            campaign.as_ref(),
-        )
-    });
-    b.append(&crate::condition_view::panel(conditions));
+    let (ctrl, build) = (ctrl.clone(), build.clone());
+    b.append(&crate::condition_view::panel_with_scenario(
+        move |options| {
+            let route = ctrl.ordinary()?;
+            let campaign = ctrl.store.load_campaign(build.id)?.map(|(_, v)| v);
+            app_core::condition_report::workspace_with_campaign_and_options(
+                &workspace,
+                ctrl.release(),
+                &build.class,
+                &build.ascendancy,
+                Some(&route.to_json()),
+                campaign.as_ref(),
+                options,
+            )
+        },
+    ));
     b
 }
 

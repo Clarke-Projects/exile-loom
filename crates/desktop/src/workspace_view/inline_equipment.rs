@@ -990,12 +990,18 @@ impl Screen {
             }
             if self.set_name() == "II" {
                 let workspace = self.planned.as_ref().map(|view| view.ctrl.snapshot());
-                let conditions = app_core::condition_report::snapshot_selected(
-                    &model,
-                    &data,
-                    workspace.as_ref(),
-                    self.gear().release(),
-                );
+                let condition_model = model.clone();
+                let selected = data.clone();
+                let release = self.gear().release().to_path_buf();
+                let conditions = move |options| {
+                    app_core::condition_report::snapshot_selected_with_options(
+                        &condition_model,
+                        &selected,
+                        workspace.as_ref(),
+                        &release,
+                        options,
+                    )
+                };
                 model["items"] = Value::Array(
                     data.as_object()
                         .into_iter()

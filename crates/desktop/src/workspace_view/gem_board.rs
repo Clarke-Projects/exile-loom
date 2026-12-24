@@ -4523,6 +4523,58 @@ mod tests {
         );
         eligible.set_active(false);
         assert!(!text(minions.upcast_ref()).contains("Explicit eligible ally: +144.0"));
+        let before = db.export_backup(build.id).unwrap();
+        let stats = super::super::draft_overview::known_sheet(&build, &ctrl);
+        win.set_child(Some(&stats));
+        for id in ["condition-minion-scenario", "command-ally-scenario"] {
+            while context.iteration(false) {}
+            find(stats.upcast_ref(), id)
+                .unwrap()
+                .downcast::<gtk::Expander>()
+                .unwrap()
+                .set_expanded(true);
+        }
+        while context.iteration(false) {}
+        for (name, value) in [
+            ("command-ally-max", 1200.),
+            ("command-ally-current", 999.),
+            ("command-ally-quality", 20.),
+        ] {
+            find(stats.upcast_ref(), name)
+                .unwrap()
+                .downcast::<gtk::SpinButton>()
+                .unwrap()
+                .set_value(value);
+        }
+        let eligible = find(stats.upcast_ref(), "command-ally-eligible")
+            .unwrap()
+            .downcast::<gtk::CheckButton>()
+            .unwrap();
+        let apply = find(stats.upcast_ref(), "condition-minion-scenario-apply")
+            .unwrap()
+            .downcast::<gtk::Button>()
+            .unwrap();
+        let read_group = || {
+            while context.iteration(false) {}
+            let name = "condition-group-Metadata/Items/Gems/SkillGemSkeletalArsonist";
+            let group = find(stats.upcast_ref(), name)
+                .unwrap_or_else(|| panic!("Missing condition group: {}", text(stats.upcast_ref())))
+                .downcast::<gtk::Expander>()
+                .unwrap();
+            group.set_expanded(true);
+            while context.iteration(false) {}
+            text(group.upcast_ref())
+        };
+        eligible.set_active(true);
+        apply.emit_clicked();
+        let scoped = read_group();
+        assert!(scoped.contains("Fire 441.0–699.0"), "{scoped}");
+        eligible.set_active(false);
+        apply.emit_clicked();
+        let unscoped = read_group();
+        assert!(!unscoped.contains("Fire 441.0–699.0"), "{unscoped}");
+        assert!(unscoped.contains("eligible ally"), "{unscoped}");
+        assert_eq!(db.export_backup(build.id).unwrap(), before);
         win.close();
     }
 

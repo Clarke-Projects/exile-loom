@@ -180,6 +180,7 @@ impl Report {
         r
     }
 }
+#[derive(Clone)]
 struct GroupInput {
     id: String,
     name: String,
@@ -740,30 +741,152 @@ fn granted_condition_group(
     ));
     Some(group)
 }
-fn granted_command_condition_hits(
+/// Prove the exact owned actor action. Only class commands may use a
+/// distinct recorded owner rank; ordinary/item commands use their group rank.
+fn command_condition_source<'a>(
+    group: &'a GroupInput,
+    command: &calc::minion_commands::CurrentCommand,
+) -> Option<(&'a Value, u64, &'a Value)> {
+    let (actor, rank) = if let Some((actor, rank)) = &group.granted_owner {
+        if command.actor_effective_rank != Some(*rank)
+            || group.detail["sourceGrantedCommand"]["actor"] != command.actor_id
+        {
+            return None;
+        }
+        (actor, *rank)
+    } else {
+        if command.actor_effective_rank.is_some() {
+            return None;
+        }
+        let row = if group.detail["sourceMinionWeaponCommand"]["schema"] == 1 {
+            &group.detail["sourceMinionWeaponCommand"]
+        } else {
+            &group.detail["sourceMinionCommands"]
+        };
+        if row["schema"] != 1
+            || row["actor"] != command.actor_id
+            || row["action"] != command.action_id
+            || row["command"] != command.command_id
+        {
+            return None;
+        }
+        let owner = &group.detail["sourceMinionActors"]["actors"][&command.actor_id];
+        if owner["grant"] != row["grant"] {
+            return None;
+        }
+        (&owner["source"], command.effective_rank)
+    };
+    let mut actions = actor["actions"]
+        .as_array()?
+        .iter()
+        .filter(|a| a["id"] == command.action_id);
+    let selected = actions.next()?;
+    if actions.next().is_some() {
+        return None;
+    }
+    if group.granted_owner.is_some()
+        && &group.detail["sourceGrantedCommand"]["actionSource"] != selected
+    {
+        return None;
+    }
+    Some((actor, rank, selected))
+}
+
+/// A group link must also be eligible for the exact command action.
+/// Complex type expressions are not assumed to be eligible. Report the
+/// omission instead of silently inheriting a basic attack's conditions.
+fn command_link_effects(
+    c: &builds::drafts::Catalog<'_>,
+    group: &GroupInput,
+    selected: &Value,
+    rank: u64,
+) -> Effects {
+    let Some(links) = &group.links else {
+        return effects(c, group, Some(rank));
+    };
+    let mut result = Effects::default();
+    let mut scoped = group.clone();
+    let mut direct = Vec::new();
+    let tags = selected["types"].as_array();
+    for id in links {
+        let mut one = group.clone();
+        one.links = Some(vec![id.clone()]);
+        let relevant = effects(c, &one, Some(rank));
+        if relevant.is_empty() {
+            continue;
+        }
+        let eligible = c.support_detail(id).is_some_and(|detail| {
+            let Some(rows) = detail["effects"].as_array() else {
+                return false;
+            };
+            let mut rows = rows.iter().filter(|r| r["supportRules"].is_object());
+            let Some(row) = rows.next() else {
+                return false;
+            };
+            if rows.next().is_some() || detail.get("sourceRequirements").is_none() {
+                return false;
+            }
+            let rule = &row["supportRules"];
+            let Some(tags) = tags else {
+                return false;
+            };
+            let Some(allowed) = rule["allowed_types"].as_array() else {
+                return false;
+            };
+            let exclude = rule.get("excluded_types").map(Value::as_array);
+            rule["ignore_minion_types"] == false
+                && allowed.iter().all(Value::is_string)
+                && allowed.iter().any(|t| tags.contains(t))
+                && exclude.is_none_or(|v| {
+                    v.is_some_and(|v| {
+                        v.iter().all(Value::is_string) && !v.iter().any(|t| tags.contains(t))
+                    })
+                })
+        });
+        if eligible {
+            direct.push(id.clone());
+        } else {
+            result.unresolved.push(format!(
+                "{id}: condition support inheritance to {} is not verified.",
+                selected["id"].as_str().unwrap_or("command")
+            ));
+        }
+    }
+    scoped.links = Some(direct);
+    result.merge(&effects(c, &scoped, Some(rank)));
+    result
+}
+
+fn command_condition_hits(
+    c: &builds::drafts::Catalog<'_>,
     group: &GroupInput,
     command: &calc::minion_commands::CurrentCommand,
-    effects: &Effects,
+    global: &Effects,
 ) -> Vec<Hit> {
     use calc::{
         conditions::{Condition, Metric, conditional::Fact},
+        minion_commands::CommandDamageScope,
         skill_modifiers::DamageType,
     };
-    let Some((actor, rank)) = &group.granted_owner else {
+    let Some((actor, rank, selected)) = command_condition_source(group, command) else {
         return Vec::new();
     };
-    if command.actor_effective_rank != Some(*rank) {
+    // A weapon-only reference is not a real Explosive Demise hit unless
+    // the selected ally satisfies its explicit current-Life and eligibility rules.
+    if command
+        .weapon_context
+        .as_ref()
+        .is_some_and(|c| c.ally_life_threshold.is_some() && c.eligible_ally != Some(true))
+    {
         return Vec::new();
     }
-    let Some(actor_level) =
-        actor["baseDefence"]["rankBases"][rank.to_string()]["actorLevel"].as_u64()
-    else {
-        return Vec::new();
-    };
-    let selected = &group.detail["sourceGrantedCommand"]["actionSource"];
-    if selected["id"] != command.action_id {
+    if actor["baseDefence"]["rankBases"][rank.to_string()]["actorLevel"]
+        .as_u64()
+        .is_none()
+    {
         return Vec::new();
     }
+    let linked = command_link_effects(c, group, selected, command.effective_rank);
     let tags = &selected["types"];
     let has = |tag: &str| tags.as_array().is_some_and(|a| a.iter().any(|v| v == tag));
     command
@@ -793,18 +916,18 @@ fn granted_command_condition_hits(
             if sets.next().is_some() {
                 return None;
             }
-            let mut local = effects.clone();
-            local.merge(&current_condition_component(
-                set,
-                actor_level,
-                &format!("Exact owned command {} · {}", command.action_id, part.id),
-            ));
+            // Start from wearer-wide minion effects, not the primary
+            // attack's condition component; e.g. Ice Shard's intrinsic
+            // freeze multiplier must never leak to a separate command.
+            let mut local = global.clone();
+            local.merge(&linked);
+            local.merge(&current_basic_conditions(actor, selected, set, rank));
             local.finish();
-            let mut facts = Vec::new();
-            if has("Attack") {
+            let mut facts = vec![Fact::MinionAction];
+            if part.damage_scope == CommandDamageScope::Attack && has("Attack") {
                 facts.push(Fact::Attack)
             }
-            if has("Spell") {
+            if part.damage_scope == CommandDamageScope::Spell && has("Spell") {
                 facts.push(Fact::Spell)
             }
             if has("Fire") {
@@ -813,7 +936,7 @@ fn granted_command_condition_hits(
             if has("Projectile") {
                 facts.push(Fact::Projectile)
             }
-            let melee = has("Melee");
+            let melee = part.damage_scope == CommandDamageScope::Attack && has("Melee");
             if melee {
                 facts.push(Fact::Melee)
             }
@@ -1200,12 +1323,22 @@ fn assemble(
                     .collect();
                 if r.actor == Actor::Minion {
                     actions.extend(minion_special_actions(&g, r.effective_level));
-                    if let Some(command) = &r.minion_command
-                        && g.granted_owner.is_some()
-                    {
-                        hits.extend(granted_command_condition_hits(&g, command, &effects));
+                    if let Some(command) = &r.minion_command {
+                        let command_hits =
+                            command_condition_hits(c, &g, command, &report.global.minion);
+                        if !command_hits.is_empty() {
+                            hits.extend(command_hits);
+                            notes.push("Separate landed command components: no automatic use rate, active count, condition consumption or target uptime inferred.".into());
+                        }
+                        if command.parts.iter().any(|p| p.requires_freeze) {
+                            notes.push("Freeze-consuming explosion reference requires a Frozen enemy; not an unconditional hit.".into());
+                        }
+                        if command.weapon_context.as_ref().is_some_and(|w| {
+                            w.ally_life_threshold.is_some() && w.eligible_ally != Some(true)
+                        }) {
+                            notes.push("Explosive Demise needs a verified eligible ally; no condition-hit damage inferred from the weapon-only reference.".into());
+                        }
                         notes.extend(command.actor_effects.iter().cloned());
-                        notes.push("Separate allocated command hits: no automatic use rate, active count or target uptime inferred.".into());
                     }
                 }
                 group_rows.push(Group {
@@ -1237,12 +1370,27 @@ pub fn snapshot(data: &Value, release: &Path) -> Result<Report, Box<dyn std::err
     let fixture = builds::socket_projection::evaluate(data)?.fixture;
     snapshot_projected(&fixture, release)
 }
+pub fn snapshot_with_options(
+    data: &Value,
+    release: &Path,
+    options: calc::minions::MinionOptions,
+) -> Result<Report, Box<dyn std::error::Error>> {
+    let fixture = builds::socket_projection::evaluate(data)?.fixture;
+    snapshot_projected_with_options(&fixture, release, options)
+}
 pub fn snapshot_projected(
     fixture: &Value,
     release: &Path,
 ) -> Result<Report, Box<dyn std::error::Error>> {
+    snapshot_projected_with_options(fixture, release, Default::default())
+}
+pub fn snapshot_projected_with_options(
+    fixture: &Value,
+    release: &Path,
+    options: calc::minions::MinionOptions,
+) -> Result<Report, Box<dyn std::error::Error>> {
     let items = crate::skills::planned_snapshot_skill_equipment(fixture)?;
-    let reports = crate::skills::evaluate_snapshot_groups(fixture, release, Default::default());
+    let reports = crate::skills::evaluate_snapshot_groups(fixture, release, options);
     snapshot_with_equipment(
         fixture,
         release,
@@ -1260,6 +1408,15 @@ pub fn snapshot_selected(
     selected: &Value,
     workspace: Option<&builds::drafts::Workspace>,
     release: &Path,
+) -> Result<Report, Box<dyn std::error::Error>> {
+    snapshot_selected_with_options(model, selected, workspace, release, Default::default())
+}
+pub fn snapshot_selected_with_options(
+    model: &Value,
+    selected: &Value,
+    workspace: Option<&builds::drafts::Workspace>,
+    release: &Path,
+    options: calc::minions::MinionOptions,
 ) -> Result<Report, Box<dyn std::error::Error>> {
     let fixture = builds::socket_projection::evaluate(model)?.fixture;
     let shared = crate::skills::planned_snapshot_skill_equipment(&fixture)?;
@@ -1302,13 +1459,7 @@ pub fn snapshot_selected(
         calc::skill_system::ActiveWeaponSet::II,
         &rows,
     );
-    let reports = crate::skills::catalog_groups_projected(
-        &fixture,
-        vec![],
-        release,
-        Default::default(),
-        gear,
-    );
+    let reports = crate::skills::catalog_groups_projected(&fixture, vec![], release, options, gear);
     let mut report = snapshot_with_equipment(&fixture, release, &rows, gear, &reports)?;
     report.notes.push("Explicit Weapon Set II; empty weapon slots and exact shared item records retained; no Set I weapon or hit assumptions.".into());
     Ok(report)
@@ -1457,6 +1608,25 @@ pub fn workspace_with_campaign(
     route: Option<&Value>,
     campaign: Option<&Value>,
 ) -> Result<Report, Box<dyn std::error::Error>> {
+    workspace_with_campaign_and_options(
+        w,
+        release,
+        class,
+        ascendancy,
+        route,
+        campaign,
+        Default::default(),
+    )
+}
+pub fn workspace_with_campaign_and_options(
+    w: &builds::drafts::Workspace,
+    release: &Path,
+    class: &str,
+    ascendancy: &str,
+    route: Option<&Value>,
+    campaign: Option<&Value>,
+    options: calc::minions::MinionOptions,
+) -> Result<Report, Box<dyn std::error::Error>> {
     use builds::drafts::{Catalog, skill_slots::SlotState};
     let c = Catalog::new(release);
     let tree = catalog::tree_for(release, class, Some(ascendancy))?;
@@ -1544,13 +1714,7 @@ pub fn workspace_with_campaign(
         }
     }
     let reports = crate::skills::evaluate_workspace_groups_with_campaign(
-        w,
-        release,
-        class,
-        ascendancy,
-        route,
-        campaign,
-        Default::default(),
+        w, release, class, ascendancy, route, campaign, options,
     )?;
     if reports
         .iter()
@@ -1606,6 +1770,149 @@ pub fn workspace_with_campaign(
 mod tests {
     use super::*;
     use calc::conditions::{Condition, Metric};
+    #[test]
+    #[ignore = "requires actual independently activated source v14"]
+    fn current_ordinary_command_conditions_and_mana_use_exact_shared_action() {
+        let release =
+            std::path::PathBuf::from(std::env::var_os("EXILE_QA_SOURCE_RELEASE").unwrap());
+        catalog::verify_rule_catalog(&release).unwrap();
+        let c = builds::drafts::Catalog::new(&release);
+        let mut w = builds::drafts::Workspace::default();
+        w.level = Some(90);
+        for (i, gem) in ["SkeletalBrute", "SkeletalSniper", "SkeletalArsonist"]
+            .into_iter()
+            .enumerate()
+        {
+            let id = format!("Metadata/Items/Gems/SkillGem{gem}");
+            w.place_skill(i, &id, &c).unwrap();
+            w.set_planned_gem_level(i, Some(20), &c).unwrap();
+        }
+        let brute_id = "Metadata/Items/Gems/SkillGemSkeletalBrute";
+        let sniper_id = "Metadata/Items/Gems/SkillGemSkeletalSniper";
+        let arsonist_id = "Metadata/Items/Gems/SkillGemSkeletalArsonist";
+        w.loadout = w
+            .loadout
+            .add_support(0, "Metadata/Items/Gems/SupportGemGlaciation", &c)
+            .unwrap();
+        w.loadout = w
+            .loadout
+            .add_support(1, "Metadata/Items/Gems/SupportGemPinTwo", &c)
+            .unwrap();
+        let skills =
+            crate::skills::evaluate_workspace_groups(&w, &release, "Witch", "Infernalist", None)
+                .unwrap();
+        let command = |id| {
+            skills
+                .iter()
+                .find(|r| r.group_id == id)
+                .unwrap()
+                .minion_command
+                .as_ref()
+                .unwrap()
+        };
+        let report = workspace(&w, &release, "Witch", "Infernalist", None).unwrap();
+        let group = |id| report.groups.iter().find(|g| g.id == id).unwrap();
+        let brute = command(brute_id);
+        assert_eq!(
+            (brute.base_mana, brute.mana_after_links),
+            (Some(83.), Some(99.))
+        );
+        let brute_hits = &group(brute_id).hits;
+        let cold = brute_hits
+            .iter()
+            .find(|h| h.action.contains("Shattering Roar"))
+            .expect("Freeze-consuming command component");
+        assert_eq!(
+            cold.types,
+            vec![(
+                "Cold".into(),
+                brute.parts[0].scoped_hit.as_ref().unwrap().hit_range
+            )]
+        );
+        assert_eq!(cold.freeze_cold_input, Some([489., 733.5]));
+        assert!(cold.rate.is_none() && cold.count.is_none());
+        assert!(
+            cold.scenario
+                .as_ref()
+                .unwrap()
+                .action_facts
+                .contains(&calc::conditions::conditional::Fact::MinionAction)
+        );
+        assert!(
+            group(brute_id)
+                .notes
+                .iter()
+                .any(|n| n.contains("requires a Frozen enemy"))
+        );
+        let sniper = command(sniper_id);
+        assert_eq!(
+            (sniper.base_mana, sniper.mana_after_links),
+            (Some(85.), Some(110.))
+        );
+        let hits = &group(sniper_id).hits;
+        for component in &sniper.parts {
+            let h = hits
+                .iter()
+                .find(|h| h.action.ends_with(&component.name))
+                .expect("exact command component");
+            assert!(h.rate.is_none() && h.count.is_none());
+            assert_eq!(
+                h.types[0].1,
+                component.scoped_hit.as_ref().unwrap().hit_range
+            );
+        }
+        assert!(
+            hits.iter()
+                .find(|h| h.action.ends_with("Impact"))
+                .unwrap()
+                .condition_references
+                .iter()
+                .any(|r| r.condition == Condition::Pin && r.range[1] > 0.)
+        );
+        assert!(
+            group(arsonist_id)
+                .hits
+                .iter()
+                .all(|h| !h.action.contains("Explosive Demise"))
+        );
+        assert!(
+            group(arsonist_id)
+                .notes
+                .iter()
+                .any(|n| n.contains("eligible ally"))
+        );
+        let options = calc::minions::MinionOptions {
+            command_ally: Some(calc::minion_commands::CommandAlly {
+                maximum_life: 1200,
+                current_life: 999,
+                quality: 20,
+                eligible_damageable_untargeted_minion: true,
+            }),
+            ..Default::default()
+        };
+        let report = workspace_with_campaign_and_options(
+            &w,
+            &release,
+            "Witch",
+            "Infernalist",
+            None,
+            None,
+            options,
+        )
+        .unwrap();
+        let hit = report
+            .groups
+            .iter()
+            .find(|g| g.id == arsonist_id)
+            .unwrap()
+            .hits
+            .iter()
+            .find(|h| h.action.contains("Explosive Demise"))
+            .expect("explicit ally command");
+        assert_eq!(hit.types, vec![("Fire".into(), [441., 699.])]);
+        assert!(hit.rate.is_none() && hit.count.is_none());
+    }
+
     #[test]
     fn current_actor_condition_uses_exact_invariant_or_exact_rank_not_first_tooltip() {
         let set = json!({"static":{"stats":[
@@ -1691,6 +1998,7 @@ mod tests {
                 "source-calculator-contract-v4"
                     | "source-calculator-contract-v5"
                     | "source-calculator-contract-v6"
+                    | "source-calculator-contract-v7"
             )
         ) {
             assert!(
@@ -1762,7 +2070,11 @@ mod tests {
             assert!((scoped.hit_range[1] - 750.6).abs() < 1e-8);
             if matches!(
                 manifest["engine_contract"].as_str(),
-                Some("source-calculator-contract-v5" | "source-calculator-contract-v6")
+                Some(
+                    "source-calculator-contract-v5"
+                        | "source-calculator-contract-v6"
+                        | "source-calculator-contract-v7"
+                )
             ) {
                 assert_eq!(scoped.crit_bonus, Some(100.));
                 assert!((scoped.crit_weighted_average.unwrap() - 700.056).abs() < 1e-8);

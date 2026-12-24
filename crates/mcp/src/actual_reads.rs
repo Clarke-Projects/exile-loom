@@ -35,7 +35,7 @@ pub fn condition_target_schema() -> Value {
     }})
 }
 pub fn calc_schema() -> Value {
-    json!({"build_id":{"type":"integer","minimum":0},"source":{"type":"string","enum":["planned","in_game"]},"weapon_set":{"type":"string","enum":["I","II"]},"expected":{"type":"object"},"minion_scenario":{"type":"object","additionalProperties":false,"description":"Explicit hypothetical minion circumstances, planned skill_damage only. Omitted values remain baseline/unknown.","properties":{"recent_player_hit":{"type":"boolean"},"minions_in_presence":{"type":"boolean"},"recent_damaging_skills":{"type":"integer","minimum":0,"maximum":100,"description":"Number of different damaging skills used recently; explicit Ruzhan scenario."},"command_ally":{"type":"object","additionalProperties":false,"required":["maximum_life","current_life","quality","eligible_damageable_untargeted_minion"],"properties":{"maximum_life":{"type":"integer","minimum":1,"maximum":1000000000},"current_life":{"type":"integer","minimum":1,"maximum":1000000000},"quality":{"type":"integer","minimum":0,"maximum":100},"eligible_damageable_untargeted_minion":{"type":"boolean","description":"Explicit confirmation the selected living allied minion is damageable and not already targeted."}},"description":"Explicit living target ally and Arsonist gem quality for Explosive Demise."}}},"condition_target":condition_target_schema(),"condition_facts":{"type":"array","items":{"type":"string"},"description":"Explicit hypothetical target states, never action/critical tags; conditions section only."},"condition_threshold":{"type":"number","exclusiveMinimum":0,"maximum":1000000000,"description":"Common reference threshold; individual condition_target thresholds override it. Conditions section only."},"section":{"type":"string","enum":["skill_damage","conditions","attributes","resources","defences","resistances","spirit","requirements"]},"offset":{"type":"integer","minimum":0},"limit":{"type":"integer","minimum":1,"maximum":20}})
+    json!({"build_id":{"type":"integer","minimum":0},"source":{"type":"string","enum":["planned","in_game"]},"weapon_set":{"type":"string","enum":["I","II"]},"expected":{"type":"object"},"minion_scenario":{"type":"object","additionalProperties":false,"description":"Explicit hypothetical minion circumstances, planned skill_damage and conditions only. Omitted values remain baseline/unknown.","properties":{"recent_player_hit":{"type":"boolean"},"minions_in_presence":{"type":"boolean"},"recent_damaging_skills":{"type":"integer","minimum":0,"maximum":100,"description":"Number of different damaging skills used recently; explicit Ruzhan scenario."},"command_ally":{"type":"object","additionalProperties":false,"required":["maximum_life","current_life","quality","eligible_damageable_untargeted_minion"],"properties":{"maximum_life":{"type":"integer","minimum":1,"maximum":1000000000},"current_life":{"type":"integer","minimum":1,"maximum":1000000000},"quality":{"type":"integer","minimum":0,"maximum":100},"eligible_damageable_untargeted_minion":{"type":"boolean","description":"Explicit confirmation the selected living allied minion is damageable and not already targeted."}},"description":"Explicit living target ally and Arsonist gem quality for Explosive Demise."}}},"condition_target":condition_target_schema(),"condition_facts":{"type":"array","items":{"type":"string"},"description":"Explicit hypothetical target states, never action/critical tags; conditions section only."},"condition_threshold":{"type":"number","exclusiveMinimum":0,"maximum":1000000000,"description":"Common reference threshold; individual condition_target thresholds override it. Conditions section only."},"section":{"type":"string","enum":["skill_damage","conditions","attributes","resources","defences","resistances","spirit","requirements"]},"offset":{"type":"integer","minimum":0},"limit":{"type":"integer","minimum":1,"maximum":20}})
 }
 struct Scope {
     actual: ActualRead,
@@ -490,8 +490,10 @@ pub fn calculate(
         return Ok(stale());
     }
     let minion_options = if let Some(value) = args.get("minion_scenario") {
-        if s.section != "skill_damage" || !s.planned {
-            return Err("Minion scenario applies only to planned skill damage.".into());
+        if !matches!(s.section.as_str(), "skill_damage" | "conditions") || !s.planned {
+            return Err(
+                "Minion scenario applies only to planned skill damage or conditions.".into(),
+            );
         }
         let row = value.as_object().ok_or("Invalid minion scenario.")?;
         if row.keys().any(|k| {
@@ -614,23 +616,29 @@ pub fn calculate(
     } else if s.section == "conditions" {
         let report = if s.actual.build.snapshot {
             if s.set == 2 {
-                app_core::condition_report::snapshot_selected(
+                app_core::condition_report::snapshot_selected_with_options(
                     &s.actual.model,
                     s.rows(),
                     s.actual.workspace.equipment_edits[0].as_deref(),
                     release,
+                    minion_options,
                 )
             } else {
-                app_core::condition_report::snapshot(&s.model(), release)
+                app_core::condition_report::snapshot_with_options(
+                    &s.model(),
+                    release,
+                    minion_options,
+                )
             }
         } else {
-            app_core::condition_report::workspace_with_campaign(
+            app_core::condition_report::workspace_with_campaign_and_options(
                 &s.equipment_workspace(release),
                 release,
                 &s.actual.build.class,
                 &s.actual.build.ascendancy,
                 s.actual.route.as_ref(),
                 s.actual.campaign.as_ref(),
+                minion_options,
             )
         };
         let report = match report {
@@ -664,6 +672,9 @@ pub fn calculate(
         result["condition_threshold"] = json!(condition_threshold);
         result["condition_facts"] = json!(condition_facts);
         result["condition_target"] = json!(condition_target);
+        if let Some(scenario) = args.get("minion_scenario") {
+            result["minion_scenario"] = scenario.clone();
+        }
         result
     } else if s.section == "skill_damage" {
         let reports = if s.actual.build.snapshot {

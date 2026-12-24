@@ -3572,6 +3572,41 @@ fn current_weapon_command_ally_and_character_stats_wire_parity() {
         command["parts"][0]["scopedHit"]["hitRange"],
         json!([441., 699.])
     );
+    let mut condition_args = scoped.clone();
+    condition_args["section"] = json!("conditions");
+    let conditions = read(wire.call(30, "calculate_saved_build", condition_args.clone()));
+    let arsonist_hits = |v: &Value| {
+        v["output"]["groups"]["rows"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|g| g["skill_id"] == arsonist)
+            .unwrap()["hits"]
+            .clone()
+    };
+    let hits = arsonist_hits(&conditions);
+    let command_hit = hits
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|h| {
+            h["action"]
+                .as_str()
+                .is_some_and(|s| s.contains("Explosive Demise"))
+        })
+        .expect("explicit ally hit");
+    assert_eq!(
+        command_hit["damage_types"][0]["hit_range"],
+        json!([441., 699.])
+    );
+    condition_args["minion_scenario"]["command_ally"]["eligible_damageable_untargeted_minion"] =
+        json!(false);
+    let refused = read(wire.call(31, "calculate_saved_build", condition_args));
+    assert!(arsonist_hits(&refused).as_array().unwrap().iter().all(|h| {
+        !h["action"]
+            .as_str()
+            .is_some_and(|s| s.contains("Explosive Demise"))
+    }));
     scoped["minion_scenario"]["command_ally"]["eligible_damageable_untargeted_minion"] =
         json!(false);
     let damage = read(wire.call(4, "calculate_saved_build", scoped.clone()));
