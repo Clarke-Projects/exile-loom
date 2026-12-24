@@ -126,6 +126,9 @@ pub struct ModelExportReport {
     pub skipped_links: usize,
     /// Gem rows without a usable id.
     pub malformed_gem_rows: usize,
+    /// App slot keys skipped because no official inventory_id is verified
+    /// (set by the caller's slot extraction; 0 for direct model exports).
+    pub skipped_unmapped_slots: usize,
     /// Ascendancy display name had no verified table id (field omitted).
     pub ascendancy_unverified: bool,
 }
