@@ -524,6 +524,7 @@ pub use pob::{MAX_POB_XML_BYTES, PobBuild, parse_pob};
 pub mod maxroll;
 pub mod origin;
 pub mod pobcodes;
+pub mod tree_url;
 pub use origin::ShareOrigin;
 
 /// Validate the curl `\n<http_code>\t<content_type>` trailer and return the
