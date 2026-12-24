@@ -1389,6 +1389,7 @@ pub fn snapshot_projected_with_options(
     release: &Path,
     options: calc::minions::MinionOptions,
 ) -> Result<Report, Box<dyn std::error::Error>> {
+    crate::skills::validate_minion_rage(release, options.minion_base_rage)?;
     let items = crate::skills::planned_snapshot_skill_equipment(fixture)?;
     let reports = crate::skills::evaluate_snapshot_groups(fixture, release, options);
     snapshot_with_equipment(
@@ -1418,6 +1419,7 @@ pub fn snapshot_selected_with_options(
     release: &Path,
     options: calc::minions::MinionOptions,
 ) -> Result<Report, Box<dyn std::error::Error>> {
+    crate::skills::validate_minion_rage(release, options.minion_base_rage)?;
     let fixture = builds::socket_projection::evaluate(model)?.fixture;
     let shared = crate::skills::planned_snapshot_skill_equipment(&fixture)?;
     let original = builds::reference_equipment::planned(model);
@@ -1999,6 +2001,7 @@ mod tests {
                     | "source-calculator-contract-v5"
                     | "source-calculator-contract-v6"
                     | "source-calculator-contract-v7"
+                    | "source-calculator-contract-v8"
             )
         ) {
             assert!(
@@ -2074,6 +2077,7 @@ mod tests {
                     "source-calculator-contract-v5"
                         | "source-calculator-contract-v6"
                         | "source-calculator-contract-v7"
+                        | "source-calculator-contract-v8"
                 )
             ) {
                 assert_eq!(scoped.crit_bonus, Some(100.));

@@ -993,6 +993,7 @@ impl Screen {
                 let condition_model = model.clone();
                 let selected = data.clone();
                 let release = self.gear().release().to_path_buf();
+                let rage_cap = app_core::skills::source_minion_rage_cap(&release);
                 let conditions = move |options| {
                     app_core::condition_report::snapshot_selected_with_options(
                         &condition_model,
@@ -1011,7 +1012,9 @@ impl Screen {
                 );
                 replace(
                     &self.stats,
-                    &build_view::planned_reference_sheet_with_conditions(&model, conditions),
+                    &build_view::planned_reference_sheet_with_conditions(
+                        &model, rage_cap, conditions,
+                    ),
                 );
             } else {
                 model["items"] = Value::Array(

@@ -19,7 +19,8 @@ const ACTOR_ENGINE: &str = "source-calculator-contract-v3";
 const COMMAND_ENGINE: &str = "source-calculator-contract-v4";
 const SCALED_COMMAND_ENGINE: &str = "source-calculator-contract-v5";
 const GRANTED_COMMAND_ENGINE: &str = "source-calculator-contract-v6";
-const ENGINE: &str = "source-calculator-contract-v7";
+const WEAPON_COMMAND_ENGINE: &str = "source-calculator-contract-v7";
+const ENGINE: &str = "source-calculator-contract-v8";
 fn engine_for(adapter: &Value) -> Option<&'static str> {
     match adapter.as_str()? {
         source_snapshot::LEGACY_ADAPTER_DIRECTORY => Some(LEGACY_ENGINE),
@@ -28,6 +29,7 @@ fn engine_for(adapter: &Value) -> Option<&'static str> {
         source_snapshot::COMMAND_ADAPTER_DIRECTORY => Some(COMMAND_ENGINE),
         source_snapshot::SCALED_COMMAND_ADAPTER_DIRECTORY => Some(SCALED_COMMAND_ENGINE),
         source_snapshot::GRANTED_COMMAND_ADAPTER_DIRECTORY => Some(GRANTED_COMMAND_ENGINE),
+        source_snapshot::WEAPON_COMMAND_ADAPTER_DIRECTORY => Some(WEAPON_COMMAND_ENGINE),
         source_snapshot::ADAPTER_DIRECTORY => Some(ENGINE),
         _ => None,
     }
@@ -193,17 +195,22 @@ fn derive(root: &Path, ident: &Value) -> Result<Derived> {
             t("monsters.min.json")?,
             t("character_constants.min.json")?,
         )?,
-        Some(GRANTED_COMMAND_ENGINE | ENGINE) => crate::source_granted_commands::apply_contract(
-            &mut gems,
-            inputs,
-            t("game_constants.min.json")?,
-            t("monsters.min.json")?,
-            t("character_constants.min.json")?,
-            t("passive_skill_trees/Default.min.json")?,
-        )?,
+        Some(GRANTED_COMMAND_ENGINE | WEAPON_COMMAND_ENGINE | ENGINE) => {
+            crate::source_granted_commands::apply_contract(
+                &mut gems,
+                inputs,
+                t("game_constants.min.json")?,
+                t("monsters.min.json")?,
+                t("character_constants.min.json")?,
+                t("passive_skill_trees/Default.min.json")?,
+            )?
+        }
         _ => return Err("Unknown source actor engine contract.".into()),
     };
-    if engine_for(&ident["adapter"]) == Some(ENGINE) {
+    if matches!(
+        engine_for(&ident["adapter"]),
+        Some(WEAPON_COMMAND_ENGINE | ENGINE)
+    ) {
         crate::source_minion_weapon::apply(
             &mut gems,
             inputs,
@@ -213,6 +220,16 @@ fn derive(root: &Path, ident: &Value) -> Result<Derived> {
         crate::source_minion_weapon::apply_class_grant(
             &mut gems,
             t("passive_skill_trees/Default.min.json")?,
+        );
+    }
+    if engine_for(&ident["adapter"]) == Some(ENGINE) {
+        crate::source_minion_rage::apply(
+            &mut gems,
+            inputs,
+            t("monsters.min.json")?,
+            t("calculator/Skills/act_int.min.json")?,
+            t("game_constants.min.json")?,
+            t("character_constants.min.json")?,
         );
     }
     if count == 0 {
@@ -724,9 +741,25 @@ mod tests {
             &mut gems,
             t("passive_skill_trees/Default.min.json"),
         );
-        if version == "1.0.1.2" {
+        let rage = crate::source_minion_rage::apply(
+            &mut gems,
+            crate::source_actors::Inputs {
+                raw_skills: t("skills.min.json"),
+                actors: t("calculator/Minions.min.json"),
+                actor_actions: t("calculator/Skills/minion.min.json"),
+                misc: t("calculator/Misc.min.json"),
+                level_scaling: t("level_scaling.min.json"),
+                default_monster_stats: t("default_monster_stats.min.json"),
+            },
+            t("monsters.min.json"),
+            t("calculator/Skills/act_int.min.json"),
+            t("game_constants.min.json"),
+            t("character_constants.min.json"),
+        );
+        if matches!(version, "1.0.1.2" | "1.0.1.2.2") {
             assert_eq!(weapons, 3);
             assert!(tactician);
+            assert_eq!(rage, 1);
         }
         let mut items = source_items::normalize(source_items::Inputs {
             bases: t("base_items.min.json"),

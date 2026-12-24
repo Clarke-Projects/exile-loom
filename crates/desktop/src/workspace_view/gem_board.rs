@@ -507,7 +507,7 @@ fn summary(
                             );
                         }
                         damage = ui::damage_headline(&report);
-                        ui::minion_condition_preview(&card, move |out, options| {
+                        ui::minion_condition_preview(&card, None, move |out, options| {
                             if let Ok(report) = spectral(options) {
                                 let result = vertical(4);
                                 result.set_widget_name(&format!("draft-gem-calculation-{i}"));
@@ -571,39 +571,43 @@ fn summary(
                 {
                     let passives = passives.clone();
                     let items = items.clone();
-                    ui::minion_condition_preview(&calc, move |out, options| {
-                        let links = exact
-                            .iter()
-                            .map(|(id, name, detail)| calc::skill_resources::Support {
-                                id,
-                                name,
-                                detail: detail.as_ref(),
-                            })
-                            .collect::<Vec<_>>();
-                        let mut fresh = calc::skill_system::evaluate_group_with_options(
-                            &skill,
-                            calc::skill_system::Input {
-                                detail: &detail,
-                                base: u64::from(level),
-                                equipment: items.context(),
-                                links: links_verified.then_some(links.as_slice()),
-                                passives: &passives,
-                            },
-                            options,
-                        );
-                        if let (Some(roster), Ok(report)) = (&roster, &mut fresh.damage) {
-                            roster.attach(report);
-                        }
-                        let prefer = fresh.prefers_catalog();
-                        out.append(&skill_result(
-                            i,
-                            &detail,
-                            level,
-                            fresh.damage,
-                            &fresh.catalog,
-                            prefer,
-                        ));
-                    });
+                    ui::minion_condition_preview(
+                        &calc,
+                        calc::minions::minion_base_rage_cap(&detail),
+                        move |out, options| {
+                            let links = exact
+                                .iter()
+                                .map(|(id, name, detail)| calc::skill_resources::Support {
+                                    id,
+                                    name,
+                                    detail: detail.as_ref(),
+                                })
+                                .collect::<Vec<_>>();
+                            let mut fresh = calc::skill_system::evaluate_group_with_options(
+                                &skill,
+                                calc::skill_system::Input {
+                                    detail: &detail,
+                                    base: u64::from(level),
+                                    equipment: items.context(),
+                                    links: links_verified.then_some(links.as_slice()),
+                                    passives: &passives,
+                                },
+                                options,
+                            );
+                            if let (Some(roster), Ok(report)) = (&roster, &mut fresh.damage) {
+                                roster.attach(report);
+                            }
+                            let prefer = fresh.prefers_catalog();
+                            out.append(&skill_result(
+                                i,
+                                &detail,
+                                level,
+                                fresh.damage,
+                                &fresh.catalog,
+                                prefer,
+                            ));
+                        },
+                    );
                 } else {
                     calc.append(&skill_result(
                         i,
@@ -4574,6 +4578,121 @@ mod tests {
         let unscoped = read_group();
         assert!(!unscoped.contains("Fire 441.0–699.0"), "{unscoped}");
         assert!(unscoped.contains("eligible ally"), "{unscoped}");
+        assert_eq!(db.export_backup(build.id).unwrap(), before);
+        win.close();
+    }
+
+    #[test]
+    #[ignore = "requires actual v15 source and disposable Wayland display"]
+    fn native_reaver_rage_shared_roster_and_gem_card() {
+        gtk::init().unwrap();
+        let db = Rc::new(Store::memory().unwrap());
+        let release =
+            std::path::PathBuf::from(std::env::var_os("EXILE_QA_SOURCE_RELEASE").unwrap());
+        catalog::verify_rule_catalog(&release).unwrap();
+        let build = db
+            .create("Reaver fixture", "Witch", "Infernalist", false)
+            .unwrap();
+        let ctrl = Controller::open(&build, &release, db.clone(), Rc::new(|_| {})).unwrap();
+        ctrl.edit(|w, c| {
+            w.level = Some(90);
+            w.place_skill(0, "Metadata/Items/Gems/SkillGemSkeletalReaver", c)?;
+            w.set_planned_gem_level(0, Some(20), c)?;
+            Ok(())
+        })
+        .unwrap();
+        let before = db.export_backup(build.id).unwrap();
+        fn text(w: &gtk::Widget) -> String {
+            if let Some(l) = w.downcast_ref::<gtk::Label>() {
+                return l.text().to_string();
+            }
+            let mut rows = Vec::new();
+            let mut child = w.first_child();
+            while let Some(c) = child {
+                rows.push(text(&c));
+                child = c.next_sibling();
+            }
+            rows.join(" ")
+        }
+        let win = gtk::Window::builder()
+            .default_width(1030)
+            .default_height(720)
+            .build();
+        win.add_css_class("planner-app");
+        crate::build_view::install_theme(&win);
+        let roster = super::super::minions(ctrl.clone());
+        win.set_child(Some(&roster));
+        win.present();
+        let context = gtk::glib::MainContext::default();
+        while context.iteration(false) {}
+        let spin = find(roster.upcast_ref(), "minion-base-rage")
+            .unwrap()
+            .downcast::<gtk::SpinButton>()
+            .unwrap();
+        assert_eq!(spin.adjustment().upper(), 30.);
+        let baseline = text(roster.upcast_ref());
+        assert!(
+            baseline.contains("65–121 damage per hit") && baseline.contains("Enrage"),
+            "{baseline}"
+        );
+        spin.set_value(30.);
+        while context.iteration(false) {}
+        let scoped = text(roster.upcast_ref());
+        assert!(
+            scoped.contains("85–157 damage per hit") && scoped.contains("2.29 actions/s"),
+            "{scoped}"
+        );
+        spin.set_value(-1.);
+        assert!(text(roster.upcast_ref()).contains("65–121 damage per hit"));
+        let board = gem_board(ctrl.clone());
+        win.set_child(Some(&super::super::scrolled(&board)));
+        while context.iteration(false) {}
+        let spin = find(board.upcast_ref(), "minion-base-rage")
+            .expect("Reaver per-skill scenario")
+            .downcast::<gtk::SpinButton>()
+            .unwrap();
+        assert_eq!(spin.adjustment().upper(), 30.);
+        spin.set_value(30.);
+        while context.iteration(false) {}
+        let labels = text(board.upcast_ref());
+        assert!(
+            labels.contains("85–157") && labels.contains("Enrage"),
+            "{labels}"
+        );
+        let stats = super::super::draft_overview::known_sheet(&build, &ctrl);
+        win.set_child(Some(&super::super::scrolled(&stats)));
+        while context.iteration(false) {}
+        find(stats.upcast_ref(), "condition-minion-scenario")
+            .unwrap()
+            .downcast::<gtk::Expander>()
+            .unwrap()
+            .set_expanded(true);
+        while context.iteration(false) {}
+        find(stats.upcast_ref(), "minion-base-rage")
+            .unwrap()
+            .downcast::<gtk::SpinButton>()
+            .unwrap()
+            .set_value(30.);
+        find(stats.upcast_ref(), "condition-minion-scenario-apply")
+            .unwrap()
+            .downcast::<gtk::Button>()
+            .unwrap()
+            .emit_clicked();
+        while context.iteration(false) {}
+        let group = find(
+            stats.upcast_ref(),
+            "condition-group-Metadata/Items/Gems/SkillGemSkeletalReaver",
+        )
+        .unwrap()
+        .downcast::<gtk::Expander>()
+        .unwrap();
+        group.set_expanded(true);
+        while context.iteration(false) {}
+        let labels = text(group.upcast_ref());
+        assert!(
+            labels.contains("Physical 85.0–157.0") && labels.contains("2 Rage"),
+            "{labels}"
+        );
         assert_eq!(db.export_backup(build.id).unwrap(), before);
         win.close();
     }

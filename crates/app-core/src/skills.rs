@@ -16,6 +16,27 @@ fn current_source(root: &std::path::Path) -> bool {
         .is_some_and(|n| n.starts_with("poe2-") && n.contains("-native-source-"))
 }
 
+pub fn source_minion_rage_cap(release: &std::path::Path) -> Option<u16> {
+    // Exact catalog grant currently proven by the versioned source adapter.
+    let c = builds::drafts::Catalog::new(release);
+    calc::minions::minion_base_rage_cap(
+        &c.skill_detail("Metadata/Items/Gems/SkillGemSkeletalReaver")?,
+    )
+}
+
+pub fn validate_minion_rage(release: &std::path::Path, value: Option<u16>) -> Result<(), String> {
+    if let Some(value) = value {
+        let cap = source_minion_rage_cap(release)
+            .ok_or("The selected source has no verified base-Rage reference.")?;
+        if value > cap {
+            return Err(format!(
+                "Selected minion Rage {value} exceeds verified base cap {cap}."
+            ));
+        }
+    }
+    Ok(())
+}
+
 pub fn evaluate_snapshot_groups(
     data: &Value,
     root: &std::path::Path,
@@ -158,6 +179,7 @@ pub fn evaluate_workspace_groups_with_campaign(
     campaign: Option<&Value>,
     mut minion_options: calc::minions::MinionOptions,
 ) -> Result<Vec<SkillReport>, Box<dyn std::error::Error>> {
+    validate_minion_rage(release, minion_options.minion_base_rage)?;
     minion_options.character_attributes =
         workspace_command_attributes(workspace, release, class, ascendancy, route, campaign);
     use builds::drafts::{Catalog, skill_slots::SlotState};
@@ -2925,6 +2947,7 @@ mod shared_calculation_tests {
                     minions_in_presence: false,
                     recent_damaging_skills: None,
                     command_ally: None,
+                    minion_base_rage: None,
                     character_attributes: None,
                 },
             )
@@ -4736,4 +4759,63 @@ fn current_weapon_command_shared_group_and_exact_owner_parity() {
         serde_json::to_value(get(&captured, tactician)).unwrap(),
         serde_json::to_value(get(&known, tactician)).unwrap()
     );
+}
+
+#[test]
+#[ignore = "requires actual independently activated source v15"]
+fn current_reaver_explicit_rage_and_utility_are_shared() {
+    let release = std::path::PathBuf::from(std::env::var_os("EXILE_QA_SOURCE_RELEASE").unwrap());
+    catalog::verify_rule_catalog(&release).unwrap();
+    let c = builds::drafts::Catalog::new(&release);
+    let mut w = builds::drafts::Workspace::default();
+    w.level = Some(90);
+    let reaver = "Metadata/Items/Gems/SkillGemSkeletalReaver";
+    let brute = "Metadata/Items/Gems/SkillGemSkeletalBrute";
+    for (i, id) in [reaver, brute].into_iter().enumerate() {
+        w.place_skill(i, id, &c).unwrap();
+        w.set_planned_gem_level(i, Some(20), &c).unwrap();
+    }
+    let get = |rage| {
+        evaluate_workspace_groups_with_options(
+            &w,
+            &release,
+            "Witch",
+            "Infernalist",
+            None,
+            calc::minions::MinionOptions {
+                minion_base_rage: rage,
+                ..Default::default()
+            },
+        )
+        .unwrap()
+    };
+    let base = get(None);
+    let zero = get(Some(0));
+    let full = get(Some(30));
+    let row = |r: &[SkillReport], id| r.iter().find(|r| r.group_id == id).unwrap().clone();
+    let basic = row(&base, reaver);
+    let zero = row(&zero, reaver);
+    let full_reaver = row(&full, reaver);
+    assert_eq!(basic.parts[0].minimum, 65.);
+    assert_eq!(basic.parts[0].maximum, 121.);
+    assert_eq!(basic.parts[0].rate, Some(1.2));
+    assert_eq!(zero.parts[0].dps, basic.parts[0].dps);
+    assert_eq!(full_reaver.parts[0].minimum, 85.);
+    assert_eq!(full_reaver.parts[0].maximum, 157.);
+    assert_eq!(full_reaver.parts[0].rate, Some(2.29));
+    assert_eq!(
+        row(&base, brute).parts[0].dps,
+        row(&full, brute).parts[0].dps
+    );
+    let command = basic.minion_command.unwrap();
+    assert!(
+        validate_minion_rage(&release, Some(31))
+            .unwrap_err()
+            .contains("verified base cap 30")
+    );
+    assert_eq!(command.name, "Enrage");
+    assert_eq!(command.base_mana, Some(83.));
+    assert_eq!(command.child_cooldown_ms, Some(4000.));
+    assert!(command.parts.is_empty());
+    assert!(command.actor_effects.iter().any(|s| s.contains("2 Rage")));
 }

@@ -209,6 +209,27 @@ pub(crate) fn infernal_hound_support_reservation(id: &str) -> Option<f64> {
         .or_else(|| costs[id.replace("/Items/Gem/", "/Items/Gems/")].as_f64())
 }
 
+/// Base cap of an exact source-owned Rage actor. Historical source rows
+/// without the mechanic do not imply a cap or permit a Rage scenario.
+pub fn minion_base_rage_cap(detail: &Value) -> Option<u16> {
+    let source = &detail["sourceMinionRage"];
+    let basic = &detail["sourceMinionBasic"];
+    if source["schema"] != 1
+        || basic["schema"] != 1
+        || source["actor"] != basic["actor"]
+        || source["grant"] != basic["grant"]
+        || source["basic"] != basic["action"]
+        || basic["attack"] != true
+        || source["actor"].as_str().is_none()
+    {
+        return None;
+    }
+    source["maxBaseRage"]
+        .as_u64()
+        .and_then(|n| u16::try_from(n).ok())
+        .filter(|n| (1..=10000).contains(n))
+}
+
 #[derive(Clone, Copy, Debug, Default)]
 pub struct MinionOptions {
     pub recent_player_hit: bool,
@@ -217,6 +238,8 @@ pub struct MinionOptions {
     /// leaves the conditional Djinn multiplier outside the subtotal.
     pub recent_damaging_skills: Option<u16>,
     pub command_ally: Option<crate::minion_commands::CommandAlly>,
+    /// Explicit base-Rage reference for source-verified minions, excluding unknown quality and other Rage-effect modifiers.
+    pub minion_base_rage: Option<u16>,
     /// Internally derived selected character sheet attributes, never caller scenario inputs.
     pub character_attributes: Option<[i64; 3]>,
 }
@@ -929,6 +952,39 @@ pub(crate) fn typed_basic_hit_with_inputs(
             mods.sources.push(format!(
                 "{}: no checked modifier for this basic action.",
                 link.name
+            ));
+        }
+    }
+    if attack && input.detail["sourceMinionRage"]["schema"] == 1 {
+        let row = &input.detail["sourceMinionRage"];
+        let basic = &input.detail["sourceMinionBasic"];
+        if row["actor"] != basic["actor"]
+            || row["grant"] != basic["grant"]
+            || row["basic"] != basic["action"]
+        {
+            return Err("Rage source lacks exact basic-action ownership.");
+        }
+        let cap =
+            u64::from(minion_base_rage_cap(input.detail).ok_or("Missing verified Rage cap.")?);
+        let damage = row["attackDamageFinalPermyriadPerRage"]
+            .as_u64()
+            .filter(|n| *n <= 10000)
+            .ok_or("Missing verified damage per Rage.")?;
+        let speed = row["attackSpeedIncreasedPerRage"]
+            .as_u64()
+            .filter(|n| *n <= 100)
+            .ok_or("Missing verified attack speed per Rage.")?;
+        if let Some(rage) = options.minion_base_rage {
+            let rage = u64::from(rage);
+            if rage > cap {
+                return Err("Selected minion Rage exceeds verified base cap.");
+            }
+            mods.more *= 1. + (damage * rage) as f64 / 10000.;
+            mods.attack += (speed * rage) as f64;
+            mods.sources.push(format!("Explicit {rage}/{cap} base Rage (zero-quality reference): {:.1}% more Attack Damage, {}% increased Attack Speed. Other Rage-effect modifiers and sustained Rage are not inferred.", (damage * rage) as f64 / 100., speed * rage));
+        } else {
+            mods.sources.push(format!(
+                "Rage is not assumed. Choose an explicit base-Rage reference between 0 and {cap}."
             ));
         }
     }
@@ -1762,6 +1818,7 @@ mod tests {
             minions_in_presence: true,
             recent_damaging_skills: None,
             command_ally: None,
+            minion_base_rage: None,
             character_attributes: None,
         };
         let r = evaluate(&b, o).unwrap();

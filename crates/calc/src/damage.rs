@@ -2817,6 +2817,7 @@ mod tests {
                 minions_in_presence: true,
                 recent_damaging_skills: None,
                 command_ally: None,
+                minion_base_rage: None,
                 character_attributes: None,
             },
         );

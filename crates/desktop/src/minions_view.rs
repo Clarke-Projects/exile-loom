@@ -245,6 +245,7 @@ pub(crate) type SharedMinionCompute = std::rc::Rc<
 >;
 
 pub(crate) fn shared_page(
+    rage_cap: Option<u16>,
     compute: SharedMinionCompute,
     register: impl FnOnce(&std::rc::Rc<dyn Fn()>),
 ) -> gtk::Notebook {
@@ -259,6 +260,8 @@ pub(crate) fn shared_page(
     choices.append(&presence);
     let (damaging_row, damaging) = crate::skill_browser::recent_damaging_skills_picker();
     choices.append(&damaging_row);
+    let (rage_row, rage) = crate::skill_browser::minion_base_rage_picker(rage_cap);
+    choices.append(&rage_row);
     let (ally_row, ally, eligible) = crate::skill_browser::command_ally_picker();
     choices.append(&ally_row);
     body.append(&choices);
@@ -273,6 +276,7 @@ pub(crate) fn shared_page(
         );
         let weak_ally = ally.clone().map(|w| w.downgrade());
         let weak_eligible = eligible.downgrade();
+        let weak_rage = rage.downgrade();
         Rc::new(move || {
             let (Some(b), Some(recent), Some(presence), Some(damaging)) = (
                 report.upgrade(),
@@ -291,7 +295,8 @@ pub(crate) fn shared_page(
             let [Some(max), Some(cur), Some(q)] = weak_ally.clone().map(|w| w.upgrade()) else {
                 return;
             };
-            let Some(eligible) = weak_eligible.upgrade() else {
+            let (Some(eligible), Some(rage)) = (weak_eligible.upgrade(), weak_rage.upgrade())
+            else {
                 return;
             };
             let options = calc::minions::MinionOptions {
@@ -302,6 +307,7 @@ pub(crate) fn shared_page(
                     &[max, cur, q],
                     eligible.is_active(),
                 ),
+                minion_base_rage: u16::try_from(rage.value_as_int()).ok(),
                 character_attributes: None,
             };
             let reports = match compute(options) {
@@ -409,6 +415,10 @@ pub(crate) fn shared_page(
         let refresh = refresh.clone();
         move |_| refresh()
     });
+    rage.connect_value_changed({
+        let refresh = refresh.clone();
+        move |_| refresh()
+    });
     for input in ally {
         let refresh = refresh.clone();
         input.connect_value_changed(move |_| refresh());
@@ -441,6 +451,7 @@ pub fn page_for_source(model: &Value, release: &std::path::Path) -> gtk::Noteboo
         let model = model.clone();
         let release = release.to_owned();
         shared_page(
+            app_core::skills::source_minion_rage_cap(&release),
             std::rc::Rc::new(move |options| {
                 Ok(app_core::skills::evaluate_snapshot_groups(
                     &model, &release, options,
@@ -485,6 +496,7 @@ pub fn page(model: &Value) -> gtk::Notebook {
                         minions_in_presence: presence.is_active(),
                         recent_damaging_skills: None,
                         command_ally: None,
+                        minion_base_rage: None,
                         character_attributes: None,
                     },
                 );

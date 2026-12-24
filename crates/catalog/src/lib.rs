@@ -1788,6 +1788,7 @@ pub mod source_actors;
 pub mod source_art;
 pub mod source_commands;
 pub mod source_granted_commands;
+pub mod source_minion_rage;
 pub mod source_minion_weapon;
 pub mod source_skills;
 

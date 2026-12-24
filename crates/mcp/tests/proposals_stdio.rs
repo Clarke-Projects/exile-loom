@@ -3684,3 +3684,108 @@ fn current_weapon_command_ally_and_character_stats_wire_parity() {
     drop(store);
     std::fs::remove_dir_all(db.parent().unwrap()).unwrap();
 }
+
+#[test]
+#[ignore = "requires independently activated current v15 source"]
+fn current_reaver_rage_wire_read_only_and_cap() {
+    let release = std::path::PathBuf::from(std::env::var_os("EXILE_QA_SOURCE_RELEASE").unwrap());
+    catalog::verify_rule_catalog(&release).unwrap();
+    let db = Wire::temp_db("reaver-rage-v15");
+    let store = builds::Store::open(&db).unwrap();
+    let c = builds::drafts::Catalog::new(&release);
+    let build = store
+        .create("Reaver fixture", "Witch", "Infernalist", false)
+        .unwrap();
+    let mut w = builds::drafts::Workspace::default();
+    w.level = Some(90);
+    let reaver = "Metadata/Items/Gems/SkillGemSkeletalReaver";
+    let brute = "Metadata/Items/Gems/SkillGemSkeletalBrute";
+    for (i, id) in [reaver, brute].into_iter().enumerate() {
+        w.place_skill(i, id, &c).unwrap();
+        w.set_planned_gem_level(i, Some(20), &c).unwrap();
+    }
+    store.save_workspace(build.id, 0, &w, &release).unwrap();
+    let before = store.export_backup(build.id).unwrap();
+    let mut wire = Wire::launch_release(
+        &release,
+        &[
+            "--builds-db",
+            db.to_str().unwrap(),
+            "--with-saved-calculations",
+        ],
+    );
+    wire.session("actual-current-rage");
+    let read = |r: Value| {
+        assert!(
+            r["result"]["isError"] != true && r["error"].is_null(),
+            "{r}"
+        );
+        r["result"]["structuredContent"].clone()
+    };
+    let meta = read(wire.call(
+        2,
+        "get_build_state",
+        json!({"build_id":build.id,"source":"planned","weapon_set":"I","section":"metadata"}),
+    ));
+    let args = json!({"build_id":build.id,"source":"planned","weapon_set":"I","section":"skill_damage","expected":meta["expected"]});
+    let base = read(wire.call(3, "calculate_saved_build", args.clone()));
+    let row = |v: &Value, id: &str| {
+        v["output"]["reports"]["rows"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|r| r["skillId"] == id)
+            .unwrap()
+            .clone()
+    };
+    assert_eq!(
+        row(&base, reaver)["parts"][0]["hitRange"],
+        json!([65., 121.])
+    );
+    let mut rage = args.clone();
+    rage["minion_scenario"] = json!({"minion_base_rage":30});
+    let full = read(wire.call(4, "calculate_saved_build", rage.clone()));
+    let r = row(&full, reaver);
+    assert_eq!(r["parts"][0]["hitRange"], json!([85., 157.]));
+    assert_eq!(r["parts"][0]["rate"], 2.29);
+    assert!(r["minionCommand"]["parts"].as_array().unwrap().is_empty());
+    assert_eq!(r["minionCommand"]["baseMana"], 83.);
+    assert_eq!(r["minionCommand"]["manaAfterLinks"], 83.);
+    assert_eq!(row(&base, brute)["parts"][0], row(&full, brute)["parts"][0]);
+    let mut condition_args = rage.clone();
+    condition_args["section"] = json!("conditions");
+    let conditions = read(wire.call(6, "calculate_saved_build", condition_args));
+    let g = conditions["output"]["groups"]["rows"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|g| g["skill_id"] == reaver)
+        .unwrap();
+    assert!(
+        g["hits"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .flat_map(|h| h["damage_types"].as_array().unwrap())
+            .any(|d| d["hit_range"] == json!([85., 157.])),
+        "{g}"
+    );
+    assert!(
+        g["notes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|n| n.as_str().is_some_and(|s| s.contains("2 Rage"))),
+        "{g}"
+    );
+    rage["minion_scenario"]["minion_base_rage"] = json!(31);
+    let denied = wire.call(5, "calculate_saved_build", rage);
+    assert!(
+        denied["result"]["isError"] == true || !denied["error"].is_null(),
+        "{denied}"
+    );
+    assert_eq!(store.export_backup(build.id).unwrap(), before);
+    drop(wire);
+    drop(store);
+    std::fs::remove_dir_all(db.parent().unwrap()).unwrap();
+}

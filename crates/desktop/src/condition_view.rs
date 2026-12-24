@@ -429,6 +429,7 @@ fn preview_text(
 /// The explicit scenario is a view-only calculation. Apply once after
 /// entering inputs (rather than recalculating the entire build on each spin).
 pub(crate) fn panel_with_scenario(
+    rage_cap: Option<u16>,
     calculate: impl Fn(calc::minions::MinionOptions) -> Result<Report, Box<dyn std::error::Error>>
     + 'static,
 ) -> gtk::Box {
@@ -449,6 +450,8 @@ pub(crate) fn panel_with_scenario(
     controls.append(&presence);
     let (recent_row, damaging) = crate::skill_browser::recent_damaging_skills_picker();
     controls.append(&recent_row);
+    let (rage_row, rage) = crate::skill_browser::minion_base_rage_picker(rage_cap);
+    controls.append(&rage_row);
     let (ally_row, ally, eligible) = crate::skill_browser::command_ally_picker();
     controls.append(&ally_row);
     let apply = gtk::Button::with_label("Calculate condition scenario");
@@ -465,15 +468,17 @@ pub(crate) fn panel_with_scenario(
     let recent = recent.downgrade();
     let presence = presence.downgrade();
     let damaging = damaging.downgrade();
+    let rage = rage.downgrade();
     let ally = ally.map(|w| w.downgrade());
     let eligible = eligible.downgrade();
     apply.connect_clicked(move |_| {
-        let (Some(out), Some(recent), Some(presence), Some(damaging), Some(eligible)) = (
+        let (Some(out), Some(recent), Some(presence), Some(damaging), Some(eligible), Some(rage)) = (
             weak.upgrade(),
             recent.upgrade(),
             presence.upgrade(),
             damaging.upgrade(),
             eligible.upgrade(),
+            rage.upgrade(),
         ) else {
             return;
         };
@@ -481,6 +486,7 @@ pub(crate) fn panel_with_scenario(
             return;
         };
         damaging.update();
+        rage.update();
         for input in [&max, &current, &quality] {
             input.update();
         }
@@ -492,6 +498,7 @@ pub(crate) fn panel_with_scenario(
                 &[max, current, quality],
                 eligible.is_active(),
             ),
+            minion_base_rage: u16::try_from(rage.value_as_int()).ok(),
             character_attributes: None,
         };
         let next = panel(calculate(options));

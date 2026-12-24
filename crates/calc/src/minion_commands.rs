@@ -155,6 +155,9 @@ pub fn current_command(detail: &Value, rank: u64) -> Option<CurrentCommand> {
         return None;
     }
     let row = &detail["sourceMinionCommands"];
+    if detail["sourceMinionRage"]["schema"] == 1 {
+        return rage_utility_command(detail, rank);
+    }
     if detail["sourceMinionWeaponCommand"]["schema"] == 1 {
         return weapon_command_from_row(
             detail,
@@ -166,6 +169,83 @@ pub fn current_command(detail: &Value, rank: u64) -> Option<CurrentCommand> {
         );
     }
     command_from_row(detail, detail, row, rank, rank, false)
+}
+
+// Utility action: no fake damage component or assumed sustained Rage.
+fn rage_utility_command(detail: &Value, rank: u64) -> Option<CurrentCommand> {
+    let row = &detail["sourceMinionRage"];
+    let actor = row["actor"].as_str()?;
+    let grant = row["grant"].as_str()?;
+    let command = row["command"].as_str()?;
+    let action = row["action"].as_str()?;
+    let owner = &detail["sourceMinionActors"]["actors"][actor];
+    if owner["grant"] != grant
+        || detail["sourceMinionBasic"]["actor"] != actor
+        || detail["sourceMinionBasic"]["action"] != row["basic"]
+    {
+        return None;
+    }
+    let mut actions = owner["source"]["actions"]
+        .as_array()?
+        .iter()
+        .filter(|a| a["id"] == action);
+    let child = actions.next()?;
+    if actions.next().is_some()
+        || !child["types"].as_array()?.iter().any(|t| t == "Buff")
+        || child["types"].as_array()?.iter().any(|t| t == "Hit")
+    {
+        return None;
+    }
+    let skills = catalog_skill::evaluate(detail, rank).ok()?;
+    skills
+        .actions
+        .iter()
+        .find(|a| a.id == grant && a.has_type("CreatesMinion"))?;
+    let wrapper = skills.actions.iter().find(|a| {
+        a.id == command
+            && a.activity == catalog_skill::Activity::MinionCommand
+            && !a.has_type("Hit")
+            && a.has_exact_level
+    })?;
+    let cap = row["maxBaseRage"].as_u64()?;
+    let gain = row["gainRageOnAttackHit"].as_u64()?;
+    let drain = row["initialLifeDrainPctPerMinute"].as_u64()?;
+    let escalation = row["drainEscalationPct"].as_u64()?;
+    let delay = row["lossDelayMs"].as_u64()?;
+    let loss = row["lossPerMinute"].as_u64()?;
+    let quality = row["qualityRageEffectPerPointMilliPct"].as_u64()?;
+    Some(CurrentCommand {
+        actor_id: actor.into(),
+        command_id: command.into(),
+        action_id: action.into(),
+        name: row["name"].as_str()?.into(),
+        description: row["description"].as_str()?.into(),
+        effective_rank: rank,
+        actor_effective_rank: None,
+        actor_effects: vec![
+            format!(
+                "Enraged Reavers gain {gain} Rage on each attack hit. Initial maximum Life loss: {:.1}%/s; separate decay escalation stat {escalation}%. No time-to-death or sustained Rage inferred.",
+                drain as f64 / 60.
+            ),
+            format!(
+                "Verified base maximum Rage {cap}; base loss {loss}/min after {:.1}s delay.",
+                delay as f64 / 1000.
+            ),
+            format!(
+                "Gem quality: {:.1}% increased effect of Rage per quality point. Quality and other Rage-effect modifiers are not applied to the explicit base-Rage reference.",
+                quality as f64 / 1000.
+            ),
+        ],
+        base_mana: wrapper.costs.get("Mana").copied(),
+        base_mana_per_minute: wrapper.costs.get("ManaPerMinute").copied(),
+        mana_after_links: None,
+        command_action_ms: wrapper.timing()?.listed_action_ms?,
+        child_action_ms: row["actionMs"].as_f64()?,
+        child_cooldown_ms: row["cooldownMs"].as_f64(),
+        child_stored_uses: row["storedUses"].as_u64(),
+        parts: vec![],
+        weapon_context: None,
+    })
 }
 
 fn command_from_row(
@@ -472,7 +552,10 @@ fn apply_command_mana(
                 .costs
                 .iter()
                 .find(|c| c.key == "Mana")
-                .and_then(|c| c.mana_with_supports);
+                // The resource report omits a redundant post-link value
+                // when every verified modifier is neutral. It is not
+                // unknown: the exact base is also the linked expenditure.
+                .map(|c| c.mana_with_supports.unwrap_or(c.base));
         }
     }
 }

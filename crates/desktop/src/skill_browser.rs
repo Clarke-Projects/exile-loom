@@ -525,8 +525,27 @@ pub(crate) fn read_command_ally(
     };
     a.valid().then_some(a)
 }
+/// A source-checked maximum is supplied by the same selected catalog as
+/// the calculator; no old patch's cap is reused. -1 means no scenario.
+pub(crate) fn minion_base_rage_picker(cap: Option<u16>) -> (gtk::Box, gtk::SpinButton) {
+    let row = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+    let rage = gtk::SpinButton::with_range(-1., f64::from(cap.unwrap_or(0)), 1.);
+    rage.set_numeric(true);
+    rage.set_value(-1.);
+    rage.set_widget_name("minion-base-rage");
+    let caption = cap.map_or_else(
+        || "No verified base Rage in selected source".into(),
+        |cap| format!("Minion base Rage (-1 = unknown, max {cap}; zero-quality reference)"),
+    );
+    row.append(&minor(&caption));
+    row.append(&rage);
+    row.set_visible(cap.is_some());
+    (row, rage)
+}
+
 pub(crate) fn minion_condition_preview(
     out: &gtk::Box,
+    rage_cap: Option<u16>,
     render: impl Fn(&gtk::Box, MinionOptions) + 'static,
 ) {
     let recent = gtk::CheckButton::with_label("You hit recently");
@@ -538,6 +557,8 @@ pub(crate) fn minion_condition_preview(
     ));
     let (recent_row, damaging) = recent_damaging_skills_picker();
     out.append(&recent_row);
+    let (rage_row, rage) = minion_base_rage_picker(rage_cap);
+    out.append(&rage_row);
     let (ally_row, ally, eligible) = command_ally_picker();
     out.append(&ally_row);
     out.append(&minor(
@@ -553,6 +574,7 @@ pub(crate) fn minion_condition_preview(
     );
     let weak_ally = ally.clone().map(|w| w.downgrade());
     let weak_eligible = eligible.downgrade();
+    let weak_rage = rage.downgrade();
     let draw = Rc::new(move || {
         if let (Some(r), Some(p), Some(h), Some(d)) =
             (r.upgrade(), p.upgrade(), h.upgrade(), d.upgrade())
@@ -560,7 +582,8 @@ pub(crate) fn minion_condition_preview(
             let [Some(max), Some(cur), Some(q)] = weak_ally.clone().map(|w| w.upgrade()) else {
                 return;
             };
-            let Some(eligible) = weak_eligible.upgrade() else {
+            let (Some(eligible), Some(rage)) = (weak_eligible.upgrade(), weak_rage.upgrade())
+            else {
                 return;
             };
             clear(&h);
@@ -571,6 +594,7 @@ pub(crate) fn minion_condition_preview(
                     minions_in_presence: p.is_active(),
                     recent_damaging_skills: u16::try_from(d.value_as_int()).ok(),
                     command_ally: read_command_ally(&[max, cur, q], eligible.is_active()),
+                    minion_base_rage: u16::try_from(rage.value_as_int()).ok(),
                     character_attributes: None,
                 },
             );
@@ -589,6 +613,10 @@ pub(crate) fn minion_condition_preview(
         input.connect_value_changed(move |_| draw());
     }
     eligible.connect_toggled({
+        let draw = draw.clone();
+        move |_| draw()
+    });
+    rage.connect_value_changed({
         let draw = draw.clone();
         move |_| draw()
     });
@@ -1171,12 +1199,20 @@ fn chosen_inspector(
         } else {
             "Skill damage"
         }));
-        if modeled_minion {
+        let rage_cap = group["id"]
+            .as_str()
+            .and_then(|id| {
+                builds::drafts::Catalog::new(&crate::build_view::overview_release())
+                    .skill_detail(id)
+            })
+            .as_ref()
+            .and_then(calc::minions::minion_base_rage_cap);
+        if modeled_minion || rage_cap.is_some() {
             if group_name(group) == "Demon Magus" {
                 calc.append(&minor("Per-hit and per-cast values only. Magus cadence and sustained DPS are not inferred."));
             }
             let (m, g) = (model.clone(), group.clone());
-            minion_condition_preview(&calc, move |out, options| {
+            minion_condition_preview(&calc, rage_cap, move |out, options| {
                 let fresh = app_core::skills::evaluate_snapshot_groups(
                     &m,
                     &crate::build_view::overview_release(),
@@ -2673,7 +2709,7 @@ mod shared_calculation_tests {
         let box_ = vertical(4);
         let results = Rc::new(std::cell::RefCell::new(Vec::<(bool, f64)>::new()));
         let log = results.clone();
-        minion_condition_preview(&box_, move |out, options| {
+        minion_condition_preview(&box_, None, move |out, options| {
             let reports = app_core::skills::evaluate_snapshot_groups(&data, &root, options);
             let dps = reports
                 .iter()

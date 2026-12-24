@@ -1662,12 +1662,17 @@ fn append_periodic_life_recovery(card: &gtk::Box, profile: &Value) {
 
 pub(super) fn planned_reference_sheet(data: &Value) -> gtk::Box {
     let model = data.clone();
-    planned_reference_sheet_with_conditions(data, move |options| {
-        app_core::condition_report::snapshot_with_options(&model, &overview_release(), options)
-    })
+    planned_reference_sheet_with_conditions(
+        data,
+        app_core::skills::source_minion_rage_cap(&overview_release()),
+        move |options| {
+            app_core::condition_report::snapshot_with_options(&model, &overview_release(), options)
+        },
+    )
 }
 pub(super) fn planned_reference_sheet_with_conditions(
     data: &Value,
+    rage_cap: Option<u16>,
     conditions: impl Fn(
         calc::minions::MinionOptions,
     ) -> Result<app_core::condition_report::Report, Box<dyn std::error::Error>>
@@ -1707,7 +1712,9 @@ pub(super) fn planned_reference_sheet_with_conditions(
         recoup.as_ref().ok(),
     ));
     append_periodic_life_recovery(&c, data);
-    c.append(&crate::condition_view::panel_with_scenario(conditions));
+    c.append(&crate::condition_view::panel_with_scenario(
+        rage_cap, conditions,
+    ));
     c.append(&note_line("Calculated from the selected planned gear and available verified inputs. Campaign bonuses are not assumed."));
     c
 }
@@ -1987,6 +1994,7 @@ pub fn overview_campaign(
     append_periodic_life_recovery(&sheet, data);
     let condition_model = data.clone();
     sheet.append(&crate::condition_view::panel_with_scenario(
+        app_core::skills::source_minion_rage_cap(&overview_release()),
         move |options| {
             app_core::condition_report::snapshot_projected_with_options(
                 &condition_model,
@@ -2049,6 +2057,7 @@ pub fn overview_campaign(
     });
     let condition_model = original_model.clone();
     alt_stats.append(&crate::condition_view::panel_with_scenario(
+        app_core::skills::source_minion_rage_cap(&overview_release()),
         move |options| {
             app_core::condition_report::snapshot_selected_with_options(
                 &condition_model,

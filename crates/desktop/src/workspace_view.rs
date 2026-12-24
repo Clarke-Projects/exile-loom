@@ -955,6 +955,7 @@ pub fn gear(ctrl: Controller) -> gtk::Box {
 pub fn minions(ctrl: Controller) -> gtk::Notebook {
     let source = ctrl.clone();
     crate::minions_view::shared_page(
+        app_core::skills::source_minion_rage_cap(&ctrl.release),
         Rc::new(move |options| {
             let route = source.ordinary().map_err(|e| e.to_string())?.to_json();
             let campaign = source
