@@ -1,0 +1,41 @@
+{
+  "schema": 1,
+  "provenance": {
+    "upstream": "GGPK Explorer v1.17.5, src/pob_export/modules/monsters.rs POE2_MINIONS identity pairs only",
+    "archiveSha256": "10fa79d721fe4812a2360ce85b786a5831f72b20b021ae4212a2b3eecfca88e9"
+  },
+  "actors": {
+    "RaisedZombie": "Metadata/Monsters/Zombies/PlayerSummoned/PlayerSummonedZombie_",
+    "SummonedRagingSpirit": "Metadata/Monsters/RagingSpirit/RagingSpiritPlayerSummoned",
+    "RaisedSkeletonSniper": "Metadata/Monsters/Skeletons/PlayerSummoned/SkeletonArcherPlayerSummoned",
+    "RaisedSkeletonBrute": "Metadata/Monsters/Skeletons/PlayerSummoned/SkeletonBrutePlayerSummoned_",
+    "RaisedSkeletonStormMage": "Metadata/Monsters/Skeletons/PlayerSummoned/SkeletonStormMagePlayerSummoned_",
+    "RaisedSkeletonFrostMage": "Metadata/Monsters/Skeletons/PlayerSummoned/SkeletonFrostMagePlayerSummoned",
+    "RaisedSkeletonCleric": "Metadata/Monsters/Skeletons/PlayerSummoned/SkeletonClericPlayerSummoned_",
+    "RaisedSkeletonArsonist": "Metadata/Monsters/Skeletons/PlayerSummoned/SkeletonArsonistPlayerSummoned",
+    "RaisedSkeletonReaver": "Metadata/Monsters/Skeletons/PlayerSummoned/SkeletonReaverPlayerSummoned",
+    "RaisedSkeletonWarriors": "Metadata/Monsters/Skeletons/PlayerSummoned/SkeletonWarriorPlayerSummoned",
+    "SummonedHellhound": "Metadata/Monsters/Hellhound/HellhoundPlayerSummoned",
+    "AncestralSpiritTurtle": "Metadata/Monsters/LeagueAncestral/AncestralTurtleTotemSpirit",
+    "AncestralSpiritHulk": "Metadata/Monsters/LeagueAncestral/AncestralJadeHulkTotemSpirit",
+    "AncestralSpiritCaster": "Metadata/Monsters/LeagueAncestral/AncestralSpiritCasterTotemSpirit",
+    "AncestralSpiritWarhorn": "Metadata/Monsters/LeagueAncestral/AncestralKaruiHornTotemSpirit",
+    "UnearthBoneConstruct": "Metadata/Monsters/SkeletalConstruct/BoneConstructPlayerSummoned",
+    "SummonedRhoa": "Metadata/Monsters/RhoaPlayerSummoned/RhoaPlayerSummoned",
+    "ManifestWeapon": "Metadata/Monsters/AnimatedItem/AnimatedWeaponPlayerSummoned",
+    "RavenousSwarm": "Metadata/Monsters/Daemon/RavenousSwarmPlayer/RavenousSwarmPlayerSummoned",
+    "LivingLightning": "Metadata/Monsters/Monsters/LivingLightningPlayerSummoned",
+    "TacticianMinion": "Metadata/Monsters/Daemon/ArtilleryPlayer/SummonArtilleryDaemon",
+    "HyenaMinion": "Metadata/Monsters/HyenaMonster/HyenaCompanionPlayerSummoned",
+    "WolfMinion": "Metadata/Monsters/Wolves/WolfCompanionPlayerSummoned",
+    "BeetleMinion": "Metadata/Monsters/Monsters/CorpseBeetlePlayerSummoned",
+    "WaterDjinn": "Metadata/Monsters/MarakethWaterDjinn/WaterDjinn",
+    "FireDjinn": "Metadata/Monsters/MarakethTimeDjinn/FireDjinn",
+    "SandDjinn": "Metadata/Monsters/MarakethSamdDjinn/SandDjinn",
+    "MistRaven": "Metadata/Monsters/Daemon/TangmazuRavensDaemon/TangmazuRavensDaemon",
+    "AzmerianSwarm": "Metadata/Monsters/UniqueItemMonsters/AzmerianSwarmMinion/AzmerianSwarmMinion",
+    "AzmerianWolf": "Metadata/Monsters/UniqueItemMonsters/AzmerianPackleader/PackleaderWolfMinion",
+    "BearCompanion": "Metadata/Monsters/CompanionBear/CompanionBearPlayerSummoned",
+    "Wardbound": "Metadata/Monsters/LeagueExpeditionNew/PlayerSummoned/WardboundMinionPlayerSummoned"
+  }
+}

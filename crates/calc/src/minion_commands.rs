@@ -125,6 +125,7 @@ pub fn base_impact(gem: &str, detail: &Value, rank: u64) -> Option<CommandProjec
             .and_then(|n| u16::try_from(n).ok()),
         condition: row["condition"].as_str()?,
         hit: SkillReport {
+            minion_defences: None,
             group_id: gem.into(),
             name: name.into(),
             actor: Actor::Minion,

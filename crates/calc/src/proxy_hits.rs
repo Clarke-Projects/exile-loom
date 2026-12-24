@@ -143,6 +143,7 @@ fn project(
         ));
     }
     let mut r = SkillReport {
+        minion_defences: None,
         group_id: id.into(),
         name: name.into(),
         actor: Actor::ProxyAction,

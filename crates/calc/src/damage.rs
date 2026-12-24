@@ -257,6 +257,7 @@ pub struct PartReport {
 
 #[derive(Clone, Debug)]
 pub struct SkillReport {
+    pub minion_defences: Option<minions::Defences>,
     pub group_id: String,
     pub name: String,
     pub actor: Actor,
@@ -434,6 +435,7 @@ fn minion_base_reference(input: &str, level: u64) -> Option<SkillReport> {
         ]
     };
     Some(SkillReport {
+        minion_defences: None,
         group_id: input.into(),
         name: name.into(),
         actor: Actor::Minion,
@@ -528,10 +530,12 @@ pub(crate) fn checked_versioned_minion_basic(
     p.dps_kind = p.dps.map(|_| DpsKind::PerMinionAction);
     p.kind = Basis::DraftSubtotal;
     p.note=Some("Current source per-minion basic action. Known typed effects only; commands, roster and encounter uptime are not inferred.".into());
+    let defences = projection.current_defences(input.detail, rank.effective);
     let mut sources = rank.sources.clone();
     sources.extend(projection.sources);
     sources.push(format!("Exact selected-version minion ownership {grant} → {actor} → {action}, current ally level/damage and actor timing."));
     Some(SkillReport {
+        minion_defences: defences,
         group_id: skill_id.into(),
         name: name.into(),
         actor: Actor::Minion,
@@ -607,6 +611,7 @@ fn project_minion_basic(
         "Per minion basic action. Includes only verified modifiers, with only the explicitly selected conditions. Commands, roster count and enemy uptime are not inferred. {}",
         raw["note"].as_str().unwrap_or("")
     ).trim().into());
+    report.minion_defences = Some(projection.historical_defences(skill_id, rank.effective));
     report.sources.extend(rank.sources.iter().cloned());
     report.sources.extend(projection.sources);
     Some(report)
@@ -656,6 +661,7 @@ pub fn base_reference(name_or_id: &str, level: u64) -> Option<SkillReport> {
         return None;
     }
     Some(SkillReport {
+        minion_defences: None,
         group_id: id.clone(),
         name: row["name"].as_str()?.into(),
         actor: Actor::Player,
@@ -1843,6 +1849,7 @@ fn blade_plunge_draft(
     blood.kind = Basis::BaseReference;
     blood.note = Some("Base physical damage over time while in Blood Stance, not a hit or assumed stance/encounter uptime.".into());
     let mut r = weapon_report.unwrap_or_else(|reason| SkillReport {
+        minion_defences: None,
         group_id: BLADE_PLUNGE.into(),
         name: "Blade Plunge".into(),
         actor: Actor::Player,
@@ -1918,6 +1925,7 @@ pub fn evaluate(b: &Value, options: minions::MinionOptions) -> Vec<SkillReport> 
         out.insert(
             0,
             SkillReport {
+                minion_defences: None,
                 group_id: ENTANGLE.into(),
                 name: "Entangle".into(),
                 actor: Actor::Player,
@@ -1964,6 +1972,7 @@ fn legacy_player_spell_reports(b: &Value) -> Vec<SkillReport> {
                 parts.push(project(format!("{} · Overgrown", r.part), h));
             }
             out.push(SkillReport {
+                minion_defences: None,
                 group_id: id.into(),
                 name: name.into(),
                 actor: Actor::Player,
@@ -1994,6 +2003,7 @@ pub fn evaluate_actor_groups(b: &Value, options: minions::MinionOptions) -> Vec<
             p.crit_bonus = h.crit_bonus;
             p.note = Some("Per minion for this action; does not assume target uptime.".into());
             out.push(SkillReport {
+                minion_defences: Some(a.defence),
                 group_id: a.gem_id,
                 name: a.name,
                 actor: Actor::Minion,
@@ -2027,6 +2037,7 @@ pub fn evaluate_actor_groups(b: &Value, options: minions::MinionOptions) -> Vec<
                     })
                     .collect();
                 out.push(SkillReport {
+                    minion_defences: None,
                     group_id: "Metadata/Items/Gems/SkillGemDemonMagus".into(),
                     name: s.name,
                     actor: Actor::DemonMagus,
@@ -2054,6 +2065,7 @@ mod tests {
         part.dps = Some(200.);
         part.dps_kind = Some(DpsKind::PerMinionAction);
         let mut report = SkillReport {
+            minion_defences: None,
             actor: Actor::Minion,
             group_id: "checked-minion".into(),
             name: "Checked minion".into(),

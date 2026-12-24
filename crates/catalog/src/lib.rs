@@ -1775,6 +1775,7 @@ fn linked_sqlite_version_meets_portable_security_floor() {
 }
 
 pub mod source_activation;
+pub mod source_actor_rules;
 pub mod source_actors;
 pub mod source_art;
 pub mod source_skills;

@@ -51,6 +51,7 @@ pub fn evaluate(
     }
     sources.extend(projection.sources);
     Ok(SkillReport{
+        minion_defences: None,
         group_id:BIND.into(),name:row["name"].as_str().expect("pinned monster name").into(),
         actor:Actor::Minion,effective_level:rank.effective,count:None,repeatable:None,sources,
         parts:vec![PartReport{

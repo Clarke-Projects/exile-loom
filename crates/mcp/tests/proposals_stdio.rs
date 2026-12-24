@@ -193,6 +193,20 @@ fn actual_source_catalog_and_saved_skill_calculation_over_stdio() {
         "{minion}"
     );
     assert_eq!(minion["parts"][0]["rate"], 0.57);
+    if c.skill_detail(brute)
+        .unwrap()
+        .get("sourceMinionActors")
+        .is_some()
+    {
+        let d = &minion["minionDefences"];
+        assert_eq!(d["monsterLevel"], 40);
+        assert_eq!(d["maxLife"], 2988.);
+        assert_eq!(d["armour"], 293.);
+        assert!(d["lifeRegenPerSecond"].is_null());
+    } else {
+        assert!(minion["minionDefences"].is_null());
+    }
+
     assert!(rows.iter().any(|r| {
         r["skill"] == "Entangle"
             && r["repeatableHitDps"]["dps"]

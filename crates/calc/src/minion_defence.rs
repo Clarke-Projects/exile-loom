@@ -10,7 +10,8 @@ static DATA: LazyLock<Value> = LazyLock::new(|| {
 });
 pub const RESISTANCES: [&str; 4] = ["Fire", "Cold", "Lightning", "Chaos"];
 
-#[derive(Debug)]
+#[derive(Clone, Debug, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct Resistance {
     pub base: f64,
     pub uncapped: f64,
@@ -18,7 +19,8 @@ pub struct Resistance {
     pub effective: f64,
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct Defences {
     pub monster_level: Option<u64>,
     pub base_max_life: Option<f64>,
@@ -141,6 +143,97 @@ impl Modifiers {
             _ => {}
         }
     }
+    pub(super) fn current_support(&mut self, id: &str, amount: f64, source: &str) -> bool {
+        match id {
+            "minion_elemental_resistance_%" => {
+                for r in &mut self.res[..3] {
+                    *r += amount;
+                }
+            }
+            "feeding_frenzy_minion_damage_taken_+%_final"
+            | "support_minion_defensive_stance_minion_damage_taken_+%_final"
+                if amount >= -100. =>
+            {
+                self.taken *= 1. + amount / 100.
+            }
+            _ => return false,
+        }
+        self.record(source, &format!("{id}: {amount:+}"), true);
+        true
+    }
+
+    /// An exact current actor grant and rank, never a historical fallback.
+    /// Unknown regeneration and changed maximum-resistance ceilings remain
+    /// unknown rather than being populated with old constants.
+    pub(super) fn evaluate_current(&self, detail: &Value, rank: u64) -> Option<Defences> {
+        let basic = &detail["sourceMinionBasic"];
+        let actor = basic["actor"].as_str()?;
+        let entry = &detail["sourceMinionActors"]["actors"][actor];
+        if entry["grant"] != basic["grant"] || entry["source"]["actor"] != actor {
+            return None;
+        }
+        let base = &entry["source"]["baseDefence"];
+        let row = &base["rankBases"][rank.to_string()];
+        let lvl = row["actorLevel"].as_u64()?;
+        let n = |v: &Value| v.as_f64().filter(|v| v.is_finite() && *v >= 0.);
+        let convert = n(&base["lifeToEs"]).filter(|v| *v <= 1.)?;
+        let life = (n(&row["allyLife"])? * n(&base["lifeFactor"])?).floor();
+        let life_after = life * (1. - convert);
+        let max_life = (life_after * (1. + self.inc_life / 100.)).round().max(1.);
+        let mut sources = self.sources.clone();
+        sources.insert(
+            0,
+            format!("Current official source: {actor}, exact actor level {lvl}."),
+        );
+        if convert != 0. {
+            sources.push(format!(
+                "{:.0}% of base Life converted to Energy Shield before Life increases.",
+                convert * 100.
+            ));
+        }
+        sources.push("Intrinsic life regeneration is not verified for this current actor; known conditional sources remain listed.".into());
+        let res = base["resistances"].as_array();
+        let cap = n(&base["baseResistanceCap"]);
+        let resistances = match (res, cap) {
+            (Some(values), Some(cap))
+                if values.len() == 4 && self.max_res.iter().all(|v| *v <= 0.) =>
+            {
+                let mut out = Vec::new();
+                for (i, v) in values.iter().enumerate() {
+                    let Some(base) = v.as_f64().filter(|n| n.is_finite()) else {
+                        break;
+                    };
+                    let uncapped = base + self.res[i];
+                    let cap = cap + self.max_res[i];
+                    out.push(Resistance {
+                        base,
+                        uncapped,
+                        cap,
+                        effective: uncapped.min(cap),
+                    });
+                }
+                out.try_into().ok()
+            }
+            _ => None,
+        };
+        if resistances.is_none() {
+            sources.push("Current resistance curve or raised maximum cap not verified.".into());
+        }
+        Some(Defences {
+            monster_level: Some(lvl),
+            base_max_life: Some(life_after.round()),
+            max_life: Some(max_life),
+            inc_max_life: self.inc_life,
+            life_regen_per_second: None,
+            armour: Some((n(&row["armour"])? * n(&base["armourFactor"])?).round()),
+            evasion: Some((n(&row["evasion"])? * n(&base["evasionFactor"])?).round()),
+            energy_shield: Some((life * convert).round()),
+            resistances,
+            damage_taken_multiplier: self.taken,
+            sources,
+        })
+    }
+
     pub(super) fn evaluate(&self, id: &str, effective_level: u64) -> Defences {
         let mut out = Defences {
             monster_level: None,

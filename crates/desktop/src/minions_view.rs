@@ -347,6 +347,9 @@ pub(crate) fn shared_page(
                     line.set_widget_name("minions-roster-dps");
                     c.append(&line);
                 }
+                if let Some(defence) = &r.minion_defences {
+                    c.append(&defences(defence));
+                }
                 c.append(&source_list(&r.sources));
                 b.append(&c);
             }
@@ -538,6 +541,40 @@ mod tests {
                 crate::build_view::number(total.total)
             )
         );
+        if let Some(defence) = expected
+            .iter()
+            .find(|r| r.group_id == id)
+            .unwrap()
+            .minion_defences
+            .as_ref()
+        {
+            let life = format!("Maximum Life: {}", value(defence.max_life, 0));
+            assert!(
+                widgets(&notebook)
+                    .into_iter()
+                    .filter_map(|w| w.downcast::<gtk::Label>().ok())
+                    .any(|l| l.text().contains(&life)),
+                "{life}"
+            );
+        }
+        if catalog
+            .skill_detail(id)
+            .unwrap()
+            .get("sourceMinionActors")
+            .is_some()
+        {
+            assert_eq!(
+                expected
+                    .iter()
+                    .find(|r| r.group_id == id)
+                    .unwrap()
+                    .minion_defences
+                    .as_ref()
+                    .unwrap()
+                    .max_life,
+                Some(2988.)
+            );
+        }
         ctrl.edit(|w, c| w.record_reservation(1, id, Some(2), c))
             .unwrap();
         settle();

@@ -1143,6 +1143,7 @@ fn project_group_reports(
                 existing.parts.push(result);
             } else {
                 by_scope.push(SkillReport {
+                    minion_defences: None,
                     group_id: id.into(),
                     name: name.to_owned(),
                     actor: row.scope,
