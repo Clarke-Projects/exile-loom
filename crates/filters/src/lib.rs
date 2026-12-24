@@ -622,4 +622,6 @@ pub mod controls;
 
 pub mod generator;
 
+pub mod official;
+
 pub mod overlay;

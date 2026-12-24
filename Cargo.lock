@@ -273,6 +273,9 @@ dependencies = [
 [[package]]
 name = "filters"
 version = "0.3.1"
+dependencies = [
+ "serde_json",
+]
 
 [[package]]
 name = "find-msvc-tools"
