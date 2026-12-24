@@ -328,6 +328,7 @@ fn summary(
             ));
         }
         let mut remnant_rank = None;
+        let mut current_command = None;
         let mut damage = None;
         let mut level_badge = None;
         if is_bind {
@@ -389,6 +390,7 @@ fn summary(
                 )
             };
             let mut result = project(calc::minions::MinionOptions::default());
+            current_command = result.minion_command.clone();
             if let (Some(roster), Ok(report)) = (&roster, &mut result.damage) {
                 roster.attach(report);
             }
@@ -622,14 +624,21 @@ fn summary(
                 .and_then(|items| items.as_ref().ok())
                 .map(app_core::workspace_equipment::WorkspaceEquipment::context),
         );
-        ui::minion_command_evidence(
-            &panel,
-            group.gem(),
-            legal_level
-                .filter(|_| slots.rows[i] == SlotState::Equipped)
-                .map(u64::from),
-            ctrl.release(),
-        );
+        if let Some(command) = &current_command {
+            panel.append(&ui::minion_command_view::current_command_body(command));
+        } else {
+            let historical = catalog
+                .skill_detail(group.gem())
+                .is_some_and(|d| d.get("sourceRequirements").is_none());
+            ui::minion_command_evidence(
+                &panel,
+                group.gem(),
+                legal_level
+                    .filter(|_| historical && slots.rows[i] == SlotState::Equipped)
+                    .map(u64::from),
+                ctrl.release(),
+            );
+        }
         ui::remnant_evidence(
             &panel,
             group.gem(),
@@ -2731,7 +2740,10 @@ mod tests {
     fn native_roster_dps_matches_both_skill_entry_points_and_the_selected_set() {
         gtk::init().unwrap();
         let db = Rc::new(Store::memory().unwrap());
-        let release = catalog::default_release();
+        let release = std::env::var_os("EXILE_QA_SOURCE_RELEASE")
+            .map(std::path::PathBuf::from)
+            .unwrap_or_else(catalog::default_release);
+        catalog::verify_rule_catalog(&release).unwrap();
         let build = db
             .create("Native roster QA", "Sorceress", "", false)
             .unwrap();
@@ -2862,6 +2874,37 @@ mod tests {
         assert_eq!(after.weapon_view, 1);
         assert_eq!(after.reservation_count(1, BRUTE), Some(12));
         assert_eq!(after.reservation_count(2, BRUTE), None);
+        if builds::drafts::Catalog::new(&release)
+            .skill_detail(BRUTE)
+            .unwrap()
+            .get("sourceMinionCommands")
+            .is_some()
+        {
+            ctrl.edit(|w, c| {
+                w.loadout =
+                    w.loadout
+                        .add_support(0, "Metadata/Items/Gems/SupportGemMinionMastery", c)?;
+                Ok(())
+            })
+            .unwrap();
+            for (page, widget) in [("overview", &overview), ("skills", &skills)] {
+                views.set_visible_child_name(page);
+                drain();
+                assert!(widget.is_mapped());
+                assert!(by_text(widget, "Command rank 21"), "{page}");
+                assert!(
+                    by_text(
+                        widget,
+                        "Shattering Roar · 370.0–556.0 base cold damage per Freeze-consuming explosion"
+                    ),
+                    "{page}"
+                );
+                assert!(!by_text(widget, "Command rank 20"), "{page}");
+            }
+            let saved = db.export_backup(build.id).unwrap();
+            drain();
+            assert_eq!(db.export_backup(build.id).unwrap(), saved);
+        }
         window.close();
         drain();
     }

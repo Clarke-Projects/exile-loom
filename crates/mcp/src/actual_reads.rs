@@ -385,7 +385,7 @@ pub fn state(store: &Store, release: &Path, args: &Map<String, Value>) -> Result
                 s.page(proof.into_iter().map(|p|{
                     let group=draft.hound_group_index().map(|i|&draft.loadout.groups()[i]);
                     let count=draft.reservation_count(s.set,HOUND_GEM);
-                    json!({"id":HOUND_GEM,"name":"Summon Infernal Hound","capacity":p.capacity(),"base_level":draft.level.and_then(|n|calc::minions::infernal_hound_grant_level(u64::from(n))),"active_count":count.filter(|n|u64::from(*n)<=p.capacity()),"saved_count":count,"supports":group.map_or(&[][..],|g|g.supports()),"ordinary_slot":false})
+                    json!({"id":HOUND_GEM,"name":"Summon Infernal Hound","capacity":p.capacity(),"base_level":draft.level.and_then(|n|calc::minions::infernal_hound_grant_level_for(&cat.skill_detail(HOUND_GEM)?,u64::from(n))),"active_count":count.filter(|n|u64::from(*n)<=p.capacity()),"saved_count":count,"supports":group.map_or(&[][..],|g|g.supports()),"ordinary_slot":false})
                 }).chain(draft.item_grant_views(s.set,&cat).into_iter().map(|r|json!({"origin":"item_granted","id":r.owner.skill_id,"name":r.skill_name,"slot":r.owner.slot.key(),"item_id":r.owner.item_id,"item_name":r.item_name,"scope":r.owner.set,"recorded_rank":r.rank,"supports":r.supports,"unique_action":r.unique_action,"ordinary_slot":false}))).collect())
             }else{
                 if args.get("gem_id").and_then(Value::as_str)!=Some(HOUND_GEM){

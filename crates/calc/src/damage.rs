@@ -258,6 +258,7 @@ pub struct PartReport {
 #[derive(Clone, Debug)]
 pub struct SkillReport {
     pub minion_defences: Option<minions::Defences>,
+    pub minion_command: Option<crate::minion_commands::CurrentCommand>,
     pub group_id: String,
     pub name: String,
     pub actor: Actor,
@@ -436,6 +437,7 @@ fn minion_base_reference(input: &str, level: u64) -> Option<SkillReport> {
     };
     Some(SkillReport {
         minion_defences: None,
+        minion_command: None,
         group_id: input.into(),
         name: name.into(),
         actor: Actor::Minion,
@@ -536,6 +538,7 @@ pub(crate) fn checked_versioned_minion_basic(
     sources.push(format!("Exact selected-version minion ownership {grant} → {actor} → {action}, current ally level/damage and actor timing."));
     Some(SkillReport {
         minion_defences: defences,
+        minion_command: None,
         group_id: skill_id.into(),
         name: name.into(),
         actor: Actor::Minion,
@@ -555,7 +558,7 @@ pub fn checked_infernal_hound_basic(
     options: minions::MinionOptions,
 ) -> Option<SkillReport> {
     let id = "Metadata/Items/Gem/SkillGemAscendancySummonInfernalHound";
-    let level = minions::infernal_hound_grant_level(character_level)?;
+    let level = minions::infernal_hound_grant_level_for(input.detail, character_level)?;
     if input.base != level
         || input.detail["state"] != "released"
         || !input.detail["effects"]
@@ -571,7 +574,13 @@ pub fn checked_infernal_hound_basic(
         return None;
     }
     let rank = crate::skill_system::rank(input);
-    let mut report = project_minion_basic(id, input, &rank, options)?;
+    let mut report = if input.detail.get("sourceRequirements").is_some() {
+        checked_versioned_minion_basic(id, input, &rank, options)?
+    } else {
+        project_minion_basic(id, input, &rank, options)?
+    };
+    report.name = "Summon Infernal Hound".into();
+    report.minion_command = crate::minion_commands::current_command(input.detail, rank.effective);
     report.sources.insert(0, format!("Exact Loyal Hellhound grant: base rank {level} at character level {character_level}; basic action with checked links."));
     Some(report)
 }
@@ -662,6 +671,7 @@ pub fn base_reference(name_or_id: &str, level: u64) -> Option<SkillReport> {
     }
     Some(SkillReport {
         minion_defences: None,
+        minion_command: None,
         group_id: id.clone(),
         name: row["name"].as_str()?.into(),
         actor: Actor::Player,
@@ -1850,6 +1860,7 @@ fn blade_plunge_draft(
     blood.note = Some("Base physical damage over time while in Blood Stance, not a hit or assumed stance/encounter uptime.".into());
     let mut r = weapon_report.unwrap_or_else(|reason| SkillReport {
         minion_defences: None,
+        minion_command: None,
         group_id: BLADE_PLUNGE.into(),
         name: "Blade Plunge".into(),
         actor: Actor::Player,
@@ -1926,6 +1937,7 @@ pub fn evaluate(b: &Value, options: minions::MinionOptions) -> Vec<SkillReport> 
             0,
             SkillReport {
                 minion_defences: None,
+                minion_command: None,
                 group_id: ENTANGLE.into(),
                 name: "Entangle".into(),
                 actor: Actor::Player,
@@ -1973,6 +1985,7 @@ fn legacy_player_spell_reports(b: &Value) -> Vec<SkillReport> {
             }
             out.push(SkillReport {
                 minion_defences: None,
+                minion_command: None,
                 group_id: id.into(),
                 name: name.into(),
                 actor: Actor::Player,
@@ -2004,6 +2017,7 @@ pub fn evaluate_actor_groups(b: &Value, options: minions::MinionOptions) -> Vec<
             p.note = Some("Per minion for this action; does not assume target uptime.".into());
             out.push(SkillReport {
                 minion_defences: Some(a.defence),
+                minion_command: None,
                 group_id: a.gem_id,
                 name: a.name,
                 actor: Actor::Minion,
@@ -2038,6 +2052,7 @@ pub fn evaluate_actor_groups(b: &Value, options: minions::MinionOptions) -> Vec<
                     .collect();
                 out.push(SkillReport {
                     minion_defences: None,
+                    minion_command: None,
                     group_id: "Metadata/Items/Gems/SkillGemDemonMagus".into(),
                     name: s.name,
                     actor: Actor::DemonMagus,
@@ -2066,6 +2081,7 @@ mod tests {
         part.dps_kind = Some(DpsKind::PerMinionAction);
         let mut report = SkillReport {
             minion_defences: None,
+            minion_command: None,
             actor: Actor::Minion,
             group_id: "checked-minion".into(),
             name: "Checked minion".into(),

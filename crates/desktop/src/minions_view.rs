@@ -347,6 +347,11 @@ pub(crate) fn shared_page(
                     line.set_widget_name("minions-roster-dps");
                     c.append(&line);
                 }
+                if let Some(command) = &r.minion_command {
+                    c.append(
+                        &crate::skill_browser::minion_command_view::current_command_body(command),
+                    );
+                }
                 if let Some(defence) = &r.minion_defences {
                     c.append(&defences(defence));
                 }
@@ -573,6 +578,26 @@ mod tests {
                     .unwrap()
                     .max_life,
                 Some(2988.)
+            );
+        }
+        if catalog
+            .skill_detail(id)
+            .unwrap()
+            .get("sourceMinionCommands")
+            .is_some()
+        {
+            assert!(
+                widgets(&notebook)
+                    .into_iter()
+                    .any(|w| w.widget_name() == "minion-command-current")
+            );
+            assert!(
+                widgets(&notebook)
+                    .into_iter()
+                    .filter_map(|w| w.downcast::<gtk::Label>().ok())
+                    .any(|l| l
+                        .text()
+                        .contains("326.0–489.0 base cold damage per Freeze-consuming explosion"))
             );
         }
         ctrl.edit(|w, c| w.record_reservation(1, id, Some(2), c))

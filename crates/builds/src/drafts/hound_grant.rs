@@ -47,7 +47,7 @@ pub fn infernal_hound_roster(
     {
         return None;
     }
-    let base = calc::minions::infernal_hound_grant_roster()?;
+    let base = calc::minions::infernal_hound_grant_roster_for(&detail)?;
     if route.ascendancy.contains(PACK_NODE) {
         let pack = tree.nodes.iter().find(|n| n.id == PACK_NODE)?;
         let raw: Value = serde_json::from_str(&pack.raw).ok()?;

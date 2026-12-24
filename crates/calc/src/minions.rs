@@ -34,6 +34,59 @@ pub fn infernal_hound_grant_roster() -> Option<u64> {
         .flatten()
 }
 
+/// Current grant capacity, not a count invented from a missing cost.
+pub fn infernal_hound_grant_roster_for(detail: &Value) -> Option<u64> {
+    if detail.get("sourceRequirements").is_none() {
+        return infernal_hound_grant_roster();
+    }
+    let max = detail["sourceMaxLevel"].as_u64()?;
+    if !(1..=40).contains(&max) || detail["state"] != "released" {
+        return None;
+    }
+    let mut capacity = None;
+    for rank in 1..=max {
+        let checked = crate::catalog_skill::evaluate(detail, rank).ok()?;
+        let grant = checked.actions.iter().find(|a| {
+            a.id == "SummonInfernalHoundPlayer"
+                && a.has_type("CreatesMinion")
+                && a.has_type("HasReservation")
+                && a.has_exact_level
+        })?;
+        // Hound is the exact previously established zero-reservation class
+        // grant. Any new nonzero source reservation invalidates that rule.
+        if grant.reservations.values().any(|v| *v != 0.) {
+            return None;
+        }
+        let mut stats = grant
+            .components
+            .iter()
+            .filter(|c| c.source_stat_set_id.as_deref() == Some("SummonInfernalHoundPlayer"));
+        let stat = stats.next()?;
+        if stats.next().is_some() {
+            return None;
+        }
+        let count = u64::try_from(
+            *stat
+                .source_stats
+                .get("number_of_infernal_familiars_allowed")?,
+        )
+        .ok()?;
+        if count == 0
+            || count > 100
+            || stat
+                .source_stats
+                .get("skill_desired_amount_override")
+                .and_then(|v| u64::try_from(*v).ok())
+                != Some(count)
+            || capacity.is_some_and(|n| n != count)
+        {
+            return None;
+        }
+        capacity = Some(count);
+    }
+    capacity
+}
+
 /// Select the grant rank from the exact published character-level track.
 pub fn infernal_hound_grant_level(character_level: u64) -> Option<u64> {
     if !(1..=100).contains(&character_level) {
@@ -48,6 +101,39 @@ pub fn infernal_hound_grant_level(character_level: u64) -> Option<u64> {
                 .flatten()
         })
         .max()
+}
+
+/// Select the grant's own rank track from the active game version.
+pub fn infernal_hound_grant_level_for(detail: &Value, character_level: u64) -> Option<u64> {
+    if detail.get("sourceRequirements").is_none() {
+        return infernal_hound_grant_level(character_level);
+    }
+    if !(1..=100).contains(&character_level)
+        || detail["state"] != "released"
+        || !detail["effects"]
+            .as_array()?
+            .iter()
+            .any(|e| e["id"] == "SummonInfernalHoundPlayer")
+    {
+        return None;
+    }
+    let max = detail["sourceMaxLevel"].as_u64()?;
+    if !(1..=40).contains(&max) {
+        return None;
+    }
+    let mut previous = 0;
+    let mut rank = None;
+    for lv in 1..=max {
+        let required = detail["sourceRequirements"][lv.to_string()]["level"].as_u64()?;
+        if required < previous || !(1..=100).contains(&required) {
+            return None;
+        }
+        previous = required;
+        if required <= character_level {
+            rank = Some(lv);
+        }
+    }
+    rank
 }
 
 /// Exact source identity and scope in a projected native snapshot.

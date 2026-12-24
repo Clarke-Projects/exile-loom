@@ -90,6 +90,7 @@ pub fn observed_hit(
     }];
     Some(SkillReport {
         minion_defences: None,
+        minion_command: None,
         group_id: gem.into(),
         name: "Arcane Wave".into(),
         actor: Actor::TriggeredAction,

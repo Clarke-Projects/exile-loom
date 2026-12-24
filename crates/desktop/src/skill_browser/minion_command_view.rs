@@ -10,13 +10,18 @@ pub(crate) fn append(
     rank: Option<u64>,
     catalog_root: &std::path::Path,
 ) {
+    let detail = builds::drafts::Catalog::new(catalog_root).skill_detail(gem);
+    if let Some(current) = rank.and_then(|r| minion_commands::current_command(detail.as_ref()?, r))
+    {
+        panel.append(&current_command_body(&current));
+        return;
+    }
     let Some(name) = minion_commands::display_name(gem) else {
         return;
     };
     let body = card("skill-browser-calc");
     body.set_widget_name("minion-command-base");
     body.append(&title(&format!("Minion command · {name}")));
-    let detail = builds::drafts::Catalog::new(catalog_root).skill_detail(gem);
     let projected = rank.and_then(|rank| minion_commands::base_impact(gem, detail.as_ref()?, rank));
     let Some(report) = projected else {
         body.append(&minor(
@@ -39,7 +44,7 @@ pub(crate) fn append(
         part.minimum, part.maximum, report.condition, report.hit.effective_level
     )));
     body.append(&minor(&format!(
-        "Player command: {:.0} base Mana before links · {:.2} s listed cast time.",
+        "Player command: {} · {:.2} s listed cast time.",
         report.command_base_mana,
         report.command_action_ms / 1000.
     )));
@@ -67,4 +72,65 @@ pub(crate) fn append(
     sources.set_child(Some(&rows));
     body.append(&sources);
     panel.append(&body);
+}
+
+pub(crate) fn current_command_body(report: &calc::minion_commands::CurrentCommand) -> gtk::Box {
+    let b = card("skill-browser-calc");
+    b.set_widget_name("minion-command-current");
+    b.append(&title(&format!("Minion command · {}", report.name)));
+    let rank = minor(&format!("Command rank {}", report.effective_rank));
+    rank.set_widget_name("minion-command-effective-rank");
+    b.append(&rank);
+    b.append(&minor(&format!(
+        "Player command: {} · {:.2} s listed cast time.",
+        report.base_mana.map_or_else(
+            || "Mana not recorded".into(),
+            |v| format!("{v:.0} base Mana before links")
+        ),
+        report.command_action_ms / 1000.
+    )));
+    b.append(&minor(&format!(
+        "Minion action: {:.2} s listed action time · {} · {}.",
+        report.child_action_ms / 1000.,
+        report.child_cooldown_ms.map_or_else(
+            || "Cooldown not recorded".into(),
+            |v| format!("{:.2} s base cooldown", v / 1000.)
+        ),
+        report.child_stored_uses.map_or_else(
+            || "Stored uses not recorded".into(),
+            |v| format!("{v} stored use(s)")
+        )
+    )));
+    if !report.description.is_empty() {
+        let mut clean = String::new();
+        let mut tail = report.description.as_str();
+        while let Some((head, rest)) = tail.split_once('[') {
+            clean.push_str(head);
+            let Some((link, next)) = rest.split_once(']') else {
+                clean.push('[');
+                tail = rest;
+                break;
+            };
+            clean.push_str(link.rsplit('|').next().unwrap_or(link));
+            tail = next;
+        }
+        clean.push_str(tail);
+        b.append(&minor(&clean));
+    }
+    for p in &report.parts {
+        b.append(&minor(&format!(
+            "{} · {:.1}–{:.1} base {} damage{}",
+            p.name,
+            p.hit_range[0],
+            p.hit_range[1],
+            p.element,
+            if p.requires_freeze {
+                " per Freeze-consuming explosion"
+            } else {
+                " per landed component"
+            }
+        )));
+    }
+    b.append(&minor("Current official actor/action source. Components are separate; no automatic rotation, hit overlap, modifiers, target uptime or command DPS is assumed."));
+    b
 }

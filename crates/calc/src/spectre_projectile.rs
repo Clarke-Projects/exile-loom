@@ -82,6 +82,7 @@ pub fn evaluate(
     sources.extend(projection.sources);
     Ok(SkillReport {
         minion_defences: None,
+        minion_command: None,
         group_id: BIND.into(),
         name: row["name"]
             .as_str()

@@ -45,6 +45,108 @@ pub struct CommandProjection {
     pub hit: SkillReport,
 }
 
+/// Independent command components from the selected version. They must
+/// never be counted as basic attacks, target uptime, or damage per second.
+#[derive(Clone, Debug, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CurrentCommand {
+    pub actor_id: String,
+    pub command_id: String,
+    pub action_id: String,
+    pub name: String,
+    pub description: String,
+    pub effective_rank: u64,
+    pub base_mana: Option<f64>,
+    pub command_action_ms: f64,
+    pub child_action_ms: f64,
+    pub child_cooldown_ms: Option<f64>,
+    pub child_stored_uses: Option<u64>,
+    pub parts: Vec<CurrentCommandPart>,
+}
+#[derive(Clone, Debug, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CurrentCommandPart {
+    pub id: String,
+    pub name: String,
+    pub element: String,
+    pub hit_range: [f64; 2],
+    pub requires_freeze: bool,
+}
+pub(crate) fn is_current_hound_grant(detail: &Value) -> bool {
+    detail["effects"].as_array().is_some_and(|effects| {
+        effects
+            .iter()
+            .any(|e| e["id"] == "SummonInfernalHoundPlayer")
+    })
+}
+pub fn current_command(detail: &Value, rank: u64) -> Option<CurrentCommand> {
+    if detail["state"] != "released" || detail.get("sourceRequirements").is_none() {
+        return None;
+    }
+    let row = &detail["sourceMinionCommands"];
+    if row["schema"] != 1 {
+        return None;
+    }
+    let grant = row["grant"].as_str()?;
+    let actor = row["actor"].as_str()?;
+    let command = row["command"].as_str()?;
+    let action = row["action"].as_str()?;
+    let owner = &detail["sourceMinionActors"]["actors"][actor];
+    if owner["grant"] != grant
+        || !owner["source"]["actions"]
+            .as_array()?
+            .iter()
+            .any(|a| a["id"] == action)
+    {
+        return None;
+    }
+    let skills = catalog_skill::evaluate(detail, rank).ok()?;
+    skills
+        .actions
+        .iter()
+        .find(|a| a.id == grant && a.has_type("CreatesMinion"))?;
+    let wrapper = skills.actions.iter().find(|a| {
+        a.id == command
+            && a.activity == catalog_skill::Activity::MinionCommand
+            && !a.has_type("Hit")
+            && a.has_exact_level
+    })?;
+    let base_mana = wrapper.costs.get("Mana").copied();
+    let command_action_ms = wrapper.timing()?.listed_action_ms?;
+    let mut parts = Vec::new();
+    for p in row["parts"].as_array()? {
+        let r = &p["levels"][rank.to_string()];
+        let bounds = [r[0].as_f64()?, r[1].as_f64()?];
+        if bounds[0] < 0. || bounds[1] < bounds[0] || !bounds.iter().all(|n| n.is_finite()) {
+            return None;
+        }
+        parts.push(CurrentCommandPart {
+            id: p["id"].as_str()?.into(),
+            name: p["name"].as_str()?.into(),
+            element: p["element"].as_str()?.into(),
+            hit_range: bounds,
+            requires_freeze: p["requiresFreeze"].as_bool()?,
+        });
+    }
+    if parts.is_empty() {
+        return None;
+    }
+    Some(CurrentCommand {
+        actor_id: actor.into(),
+        command_id: command.into(),
+        action_id: action.into(),
+        name: row["name"].as_str()?.into(),
+        description: row["description"].as_str().unwrap_or("").into(),
+        effective_rank: rank,
+        base_mana,
+        command_action_ms,
+        child_action_ms: row["actionMs"].as_f64()?,
+        child_cooldown_ms: row["cooldownMs"].as_f64(),
+        child_stored_uses: row["storedUses"].as_u64(),
+        parts,
+    })
+}
+
 /// One landed command component, before crit, rounding, buffs or mitigation.
 /// This is a base reference even when the command and its hit are separate.
 pub fn base_impact(gem: &str, detail: &Value, rank: u64) -> Option<CommandProjection> {
@@ -131,6 +233,7 @@ pub fn base_impact(gem: &str, detail: &Value, rank: u64) -> Option<CommandProjec
         condition: row["condition"].as_str()?,
         hit: SkillReport {
             minion_defences: None,
+            minion_command: None,
             group_id: gem.into(),
             name: name.into(),
             actor: Actor::Minion,

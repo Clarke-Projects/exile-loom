@@ -14,7 +14,7 @@ use std::{
 
 mod curse_view;
 mod herald_view;
-mod minion_command_view;
+pub(crate) mod minion_command_view;
 mod remnant_view;
 mod secondary_trigger_view;
 mod staged_release_view;
@@ -996,12 +996,32 @@ fn chosen_inspector(
             event_rank,
             &crate::build_view::overview_release(),
         );
-        minion_command_evidence(
-            &panel,
-            id,
-            event_rank,
-            &crate::build_view::overview_release(),
-        );
+        let release = crate::build_view::overview_release();
+        let scoped = if source.kind == Source::Planned {
+            let checked = for_group(reports, group);
+            let mut commands = checked.iter().filter_map(|r| r.minion_command.as_ref());
+            let first = commands.next();
+            if commands.next().is_none() {
+                first
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+        if let Some(command) = scoped {
+            panel.append(&minion_command_view::current_command_body(command));
+        } else {
+            let historical = builds::drafts::Catalog::new(&release)
+                .skill_detail(id)
+                .is_some_and(|d| d.get("sourceRequirements").is_none());
+            minion_command_evidence(
+                &panel,
+                id,
+                event_rank.filter(|_| historical || source.kind != Source::Planned),
+                &release,
+            );
+        }
         let staged_gear = (source.kind == Source::Planned && id == calc::damage::WORLDCUTTER)
             .then(|| app_core::skills::planned_snapshot_skill_equipment(model).ok())
             .flatten();

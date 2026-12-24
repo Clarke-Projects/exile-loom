@@ -1312,9 +1312,12 @@ pub fn workspace(
     if reports
         .iter()
         .any(|r| r.group_id == crate::ascendancy_grants::HOUND_GEM)
-        && let Some(base) = w
-            .level
-            .and_then(|n| calc::minions::infernal_hound_grant_level(u64::from(n)))
+        && let Some(base) = w.level.and_then(|n| {
+            calc::minions::infernal_hound_grant_level_for(
+                &c.skill_detail(crate::ascendancy_grants::HOUND_GEM)?,
+                u64::from(n),
+            )
+        })
         && let Some(granted) = group(
             &c,
             crate::ascendancy_grants::HOUND_GEM,
@@ -1411,6 +1414,112 @@ mod tests {
         assert_eq!((cold.base, cold.uncapped, cold.effective), (50., 80., 75.));
         assert_eq!(frost.damage_taken_multiplier, 1.3);
         assert!(frost.life_regen_per_second.is_none());
+        let manifest: Value =
+            serde_json::from_slice(&std::fs::read(release.join("manifest.json")).unwrap()).unwrap();
+        if manifest["engine_contract"] == "source-calculator-contract-v4" {
+            assert!(
+                c.skill_detail("Metadata/Items/Gems/SkillGemSkeletalBrute")
+                    .unwrap()
+                    .get("sourceMinionCommands")
+                    .is_some()
+            );
+
+            let brute = skills.iter().find(|r| r.name == "Skeletal Brute").unwrap();
+            let command = brute.minion_command.as_ref().unwrap();
+            assert_eq!(command.action_id, "ShatteringRoarSkeletalBruteMinion");
+            assert_eq!(command.parts[0].hit_range, [326., 489.]);
+            assert!(command.parts[0].requires_freeze);
+            assert_eq!(command.child_cooldown_ms, Some(3000.));
+            assert_eq!(brute.minion_roster_dps().unwrap().count, 2);
+            let mut ranked = w.clone();
+            ranked.loadout = ranked
+                .loadout
+                .add_support(0, "Metadata/Items/Gems/SupportGemMinionMastery", &c)
+                .unwrap();
+            let ranked_reports = crate::skills::evaluate_workspace_groups(
+                &ranked,
+                &release,
+                "Witch",
+                "Infernalist",
+                None,
+            )
+            .unwrap();
+            let ranked_brute = ranked_reports
+                .iter()
+                .find(|r| r.name == "Skeletal Brute")
+                .unwrap();
+            assert_eq!(ranked_brute.effective_level, 21);
+            assert_eq!(
+                ranked_brute.minion_command.as_ref().unwrap().effective_rank,
+                21
+            );
+            assert_eq!(
+                ranked_brute.minion_command.as_ref().unwrap().parts[0].hit_range,
+                [370., 556.]
+            );
+            assert_eq!(ranked_brute.parts.len(), 1);
+            assert_eq!(ranked_brute.minion_roster_dps().unwrap().count, 2);
+            let id = "Metadata/Items/Gems/SkillGemSkeletalSniper";
+            let detail = c.skill_detail(id).unwrap();
+            let command = calc::minion_commands::current_command(&detail, 20).unwrap();
+            let impact = command.parts.iter().find(|p| p.name == "Impact").unwrap();
+            assert!((impact.hit_range[0] - 131.2).abs() < 1e-8);
+            assert!((impact.hit_range[1] - 243.2).abs() < 1e-8);
+            let explosion = command
+                .parts
+                .iter()
+                .find(|p| p.name == "Explosion")
+                .unwrap();
+            assert_eq!(explosion.element, "fire");
+            assert!((explosion.hit_range[0] - 1033.2).abs() < 1e-8);
+            assert!((explosion.hit_range[1] - 1915.2).abs() < 1e-8);
+            assert!(command.parts.iter().all(|p| p.name != "Gas Cloud"));
+            for (id, name, element, bounds, cooldown, uses) in [
+                (
+                    "Metadata/Items/Gem/SkillGemAscendancyCorpseBeetles",
+                    "Sandblast",
+                    "physical",
+                    [489., 734.],
+                    None,
+                    None,
+                ),
+                (
+                    "Metadata/Items/Gem/SkillGemAscendancySummonInfernalHound",
+                    "Instability",
+                    "fire",
+                    [1632., 2447.],
+                    None,
+                    None,
+                ),
+                (
+                    "Metadata/Items/Gems/SkillGemSkeletalStormMage",
+                    "Death Storm",
+                    "lightning",
+                    [551., 3121.],
+                    Some(5000.),
+                    Some(1),
+                ),
+            ] {
+                let detail = c.skill_detail(id).unwrap();
+                let command = calc::minion_commands::current_command(&detail, 20).unwrap();
+                assert_eq!(command.name, name);
+                assert_eq!(command.parts[0].element, element);
+                assert_eq!(command.parts[0].hit_range, bounds);
+                assert_eq!(command.child_cooldown_ms, cooldown);
+                assert_eq!(command.child_stored_uses, uses);
+                if name == "Instability" {
+                    assert_eq!(command.base_mana, Some(8.));
+                }
+            }
+            let storm = skills
+                .iter()
+                .find(|r| r.name == "Skeletal Storm Mage")
+                .unwrap();
+            assert_eq!(
+                storm.minion_command.as_ref().unwrap().parts[0].hit_range,
+                [551., 3121.]
+            );
+        }
         let report = workspace(&w, &release, "Witch", "Infernalist", None).unwrap();
         for (name, condition, metric, expected) in [
             ("Skeletal Brute", Condition::Stun, Metric::Buildup, 1.5),

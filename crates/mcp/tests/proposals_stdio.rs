@@ -206,6 +206,19 @@ fn actual_source_catalog_and_saved_skill_calculation_over_stdio() {
     } else {
         assert!(minion["minionDefences"].is_null());
     }
+    if c.skill_detail(brute)
+        .unwrap()
+        .get("sourceMinionCommands")
+        .is_some()
+    {
+        let cmd = &minion["minionCommand"];
+        assert_eq!(cmd["actionId"], "ShatteringRoarSkeletalBruteMinion");
+        assert_eq!(cmd["parts"][0]["hitRange"], json!([326., 489.]));
+        assert_eq!(cmd["parts"][0]["requiresFreeze"], true);
+        assert_eq!(cmd["childCooldownMs"], 3000.);
+    } else {
+        assert!(minion["minionCommand"].is_null());
+    }
 
     assert!(rows.iter().any(|r| {
         r["skill"] == "Entangle"
@@ -238,6 +251,45 @@ fn actual_source_catalog_and_saved_skill_calculation_over_stdio() {
     ));
     assert_eq!(pool["catalog_release"], verified.snapshot());
     assert_eq!(store.export_backup(build.id).unwrap(), before);
+    if c.skill_detail(brute)
+        .unwrap()
+        .get("sourceMinionCommands")
+        .is_some()
+    {
+        let ranked = store
+            .create("Current command rank QA", "Witch", "Infernalist", false)
+            .unwrap();
+        let mut rank_workspace = w.clone();
+        rank_workspace.loadout = rank_workspace
+            .loadout
+            .add_support(0, "Metadata/Items/Gems/SupportGemMinionMastery", &c)
+            .unwrap();
+        store
+            .save_workspace(ranked.id, 0, &rank_workspace, &release)
+            .unwrap();
+        let before_ranked = store.export_backup(ranked.id).unwrap();
+        let meta = read(wire.call(
+            10,
+            "get_build_state",
+            json!({"build_id":ranked.id,"source":"planned","weapon_set":"I","section":"metadata"}),
+        ));
+        let data = read(wire.call(11, "calculate_saved_build", json!({
+            "build_id":ranked.id,"source":"planned","weapon_set":"I","section":"skill_damage","expected":meta["expected"]
+        })));
+        let rows = data["output"]["reports"]["rows"].as_array().unwrap();
+        let brute = rows
+            .iter()
+            .find(|r| r["skill"] == "Skeletal Brute")
+            .unwrap();
+        assert_eq!(brute["minionCommand"]["effectiveRank"], 21);
+        assert_eq!(
+            brute["minionCommand"]["parts"][0]["hitRange"],
+            json!([370., 556.])
+        );
+        assert_eq!(brute["parts"].as_array().unwrap().len(), 1);
+        assert_eq!(store.export_backup(ranked.id).unwrap(), before_ranked);
+        assert_eq!(store.export_backup(build.id).unwrap(), before);
+    }
     println!(
         "Actual current source lookup, patch diff, saved skill damage, historical report labeling, current crafting pool and unchanged backup: {}",
         verified.snapshot()

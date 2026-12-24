@@ -329,11 +329,11 @@ pub fn workspace_hound_grant(
 ) -> Option<HoundGrant> {
     use crate::ascendancy_grants::{HOUND_GEM, infernal_hound_roster};
     let capacity = infernal_hound_roster(tree, route, catalog)?;
+    let detail = catalog.skill_detail(HOUND_GEM)?;
     let base = workspace
         .level
-        .and_then(|n| calc::minions::infernal_hound_grant_level(u64::from(n)));
+        .and_then(|n| calc::minions::infernal_hound_grant_level_for(&detail, u64::from(n)));
     let damage = base.and_then(|base| {
-        let detail = catalog.skill_detail(HOUND_GEM)?;
         let grant = workspace.hound_group_index();
         if grant.is_none()
             && workspace
@@ -473,6 +473,83 @@ mod roster_tests {
         w.record_reservation(2, SNIPER, None, &c).unwrap();
         assert_eq!(
             evaluate_workspace_groups(&w, &root, "Witch", "Infernalist", None).unwrap()[0].count,
+            None
+        );
+    }
+
+    #[test]
+    #[ignore = "requires independently activated current actor-source v10 fixture"]
+    fn current_hound_grant_uses_versioned_rank_and_damage() {
+        let root = std::path::PathBuf::from(std::env::var_os("EXILE_QA_SOURCE_RELEASE").unwrap());
+        catalog::verify_rule_catalog(&root).unwrap();
+        let tree = catalog::tree_for(&root, "Witch", Some("Infernalist")).unwrap();
+        let graph = passives::RouteGraph::with_ascendancy(&tree, "Witch", "Infernalist").unwrap();
+        let c = Catalog::new(&root);
+        let mut route = passives::RouteState::default();
+        for id in ["39470", "17754"] {
+            route = graph.toggle(&route, id).unwrap();
+        }
+        let proof = builds::drafts::hound_grant::HoundGrant::checked(
+            &tree,
+            "Witch",
+            "Infernalist",
+            &route,
+            &c,
+        )
+        .unwrap();
+        let mut w = Workspace::default();
+        w.level = Some(84);
+        let id = crate::ascendancy_grants::HOUND_GEM;
+        w.record_hound_count(proof, 1, Some(1), &c).unwrap();
+        let scores =
+            evaluate_workspace_groups(&w, &root, "Witch", "Infernalist", Some(&route.to_json()))
+                .unwrap();
+        let r = scores.iter().find(|r| r.group_id == id).unwrap();
+        assert_eq!(r.effective_level, 19);
+        assert_eq!(r.name, "Summon Infernal Hound");
+        assert_eq!(r.count, Some(1));
+        assert_eq!(r.parts[0].rate, Some(1.33));
+        assert_eq!([r.parts[0].minimum, r.parts[0].maximum], [157., 292.]);
+        assert!(
+            r.sources
+                .iter()
+                .any(|s| s.contains("Exact selected-version minion ownership"))
+        );
+        assert_eq!(r.minion_defences.as_ref().unwrap().monster_level, Some(38));
+        assert_eq!(w.skill_slots(&c).used, 0);
+        let detail = c.skill_detail(id).unwrap();
+        assert_eq!(
+            calc::minions::infernal_hound_grant_roster_for(&detail),
+            Some(1)
+        );
+        if detail.get("sourceMinionCommands").is_some() {
+            let command = r.minion_command.as_ref().unwrap();
+            assert_eq!(command.effective_rank, 19);
+            assert_eq!(command.parts[0].hit_range, [1434., 2151.]);
+            assert_eq!(command.base_mana, Some(8.));
+            assert_eq!(r.parts.len(), 1);
+        }
+        let mut changed = detail.clone();
+        let grant = changed["effects"]
+            .as_array_mut()
+            .unwrap()
+            .iter_mut()
+            .find(|e| e["id"] == "SummonInfernalHoundPlayer")
+            .unwrap();
+        grant["levels"]["20"]["reservations"] = serde_json::json!({"Spirit": 10});
+        assert_eq!(
+            calc::minions::infernal_hound_grant_roster_for(&changed),
+            None
+        );
+        let mut changed = detail.clone();
+        changed["sourceRequirements"]["19"]["level"] = serde_json::json!(85);
+        assert_eq!(
+            calc::minions::infernal_hound_grant_level_for(&changed, 84),
+            Some(18)
+        );
+        changed["sourceRequirements"]["19"]["level"] = serde_json::Value::Null;
+        assert_eq!(
+            calc::minions::infernal_hound_grant_level_for(&changed, 84),
             None
         );
     }
@@ -1038,12 +1115,11 @@ fn project_group_reports(
     use calc::damage::DpsKind;
     let source_minion = detail.get("sourceMinionBasic").is_some();
     let coverage = result.coverage();
+    let prefers_catalog = result.prefers_catalog();
+    let command = result.minion_command;
     let repeatable = result.catalog.repeatable.clone();
-    let mut group_reports = if !result.prefers_catalog() {
-        let Ok(report) = result.damage else {
-            return Vec::new();
-        };
-        vec![report]
+    let mut group_reports = if !prefers_catalog {
+        result.damage.ok().into_iter().collect::<Vec<_>>()
     } else {
         let checked = result.catalog;
         let mut sources = checked.rank.sources;
@@ -1144,6 +1220,7 @@ fn project_group_reports(
             } else {
                 by_scope.push(SkillReport {
                     minion_defences: None,
+                    minion_command: None,
                     group_id: id.into(),
                     name: name.to_owned(),
                     actor: row.scope,
@@ -1162,6 +1239,29 @@ fn project_group_reports(
             if report.actor == calc::damage::Actor::Minion {
                 report.name = name.to_owned();
             }
+        }
+    }
+    if let Some(command) = command {
+        if let Some(actor) = group_reports
+            .iter_mut()
+            .find(|r| r.actor == calc::damage::Actor::Minion)
+        {
+            actor.minion_command = Some(command);
+        } else {
+            group_reports.push(SkillReport {
+                minion_defences: None,
+                minion_command: Some(command.clone()),
+                group_id: id.into(),
+                name: name.into(),
+                actor: calc::damage::Actor::Minion,
+                effective_level: command.effective_rank,
+                repeatable: None,
+                count: None,
+                parts: Vec::new(),
+                sources: vec![
+                    "Current exact owned command, independent of automatic hit DPS.".into(),
+                ],
+            });
         }
     }
     if let Some(player) = group_reports

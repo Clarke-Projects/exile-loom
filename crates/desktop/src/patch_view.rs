@@ -1119,7 +1119,7 @@ pub fn page(
                             &verified.tables["skills.min.json"],
                         )?;
                         if verified.tables.contains_key("calculator/Minions.min.json") {
-                            catalog::source_actor_rules::apply_current_contract(&mut gems,catalog::source_actors::Inputs{
+                            catalog::source_commands::apply_contract(&mut gems,catalog::source_actors::Inputs{
                                 raw_skills:&verified.tables["skills.min.json"],actors:&verified.tables["calculator/Minions.min.json"],actor_actions:&verified.tables["calculator/Skills/minion.min.json"],misc:&verified.tables["calculator/Misc.min.json"],level_scaling:&verified.tables["level_scaling.min.json"],default_monster_stats:&verified.tables["default_monster_stats.min.json"]
                             },&verified.tables["game_constants.min.json"],&verified.tables["monsters.min.json"])?;
                         }

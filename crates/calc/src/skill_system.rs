@@ -420,6 +420,9 @@ pub(crate) fn damage_type(t: DamageType) -> skill_modifiers::DamageType {
 pub struct GroupReport {
     pub catalog: Report,
     pub damage: Result<crate::damage::SkillReport, &'static str>,
+    /// Separate current command reference at exactly the shared effective rank.
+    /// No command is automatically added to the per-minion primary DPS.
+    pub minion_command: Option<crate::minion_commands::CurrentCommand>,
 }
 
 /// How far this exact input was projected. A scoped subtotal is not a
@@ -469,7 +472,8 @@ impl GroupReport {
                 .any(|part| part.kind != Basis::BaseReference)
         {
             Coverage::ScopedCalculation
-        } else if !self.catalog.parts.is_empty()
+        } else if self.minion_command.is_some()
+            || !self.catalog.parts.is_empty()
             || self
                 .damage
                 .as_ref()
@@ -518,7 +522,9 @@ pub fn evaluate_group_with_options(
         .flatten()
         .map(|link| link.id.to_owned())
         .collect::<Vec<_>>();
-    let mut damage = if input.detail.get("sourceRequirements").is_some() {
+    let mut damage = if crate::minion_commands::is_current_hound_grant(input.detail) {
+        Err("Infernal Hound requires the checked class allocation path.")
+    } else if input.detail.get("sourceRequirements").is_some() {
         // Selected-version weapon rows use exact source coefficients;
         // never silently consult an older compiled curve.
         if let Some(minion) = crate::damage::checked_versioned_minion_basic(
@@ -550,8 +556,18 @@ pub fn evaluate_group_with_options(
             },
         )
     };
+    let minion_command = if crate::minion_commands::is_current_hound_grant(input.detail) {
+        // A class grant needs the validated allocation path, not an ordinary
+        // gem group. Its command is attached by checked_infernal_hound_basic.
+        None
+    } else {
+        crate::minion_commands::current_command(input.detail, catalog.rank.effective)
+    };
     if let Ok(report) = &mut damage {
         crate::damage::apply_checked_action_costs(report, &input);
+        if report.actor == crate::damage::Actor::Minion {
+            report.minion_command = minion_command.clone();
+        }
     }
     catalog.repeatable =
         crate::repeatable_player::evaluate(skill_id, &input, &catalog, damage.as_ref().ok());
@@ -560,7 +576,11 @@ pub fn evaluate_group_with_options(
     {
         scored.repeatable = catalog.repeatable.clone();
     }
-    GroupReport { catalog, damage }
+    GroupReport {
+        catalog,
+        damage,
+        minion_command,
+    }
 }
 
 fn spell_modifiers_apply_to_dot(action: &str, component: &str) -> bool {

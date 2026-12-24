@@ -251,7 +251,7 @@ pub fn serialize_skills(
             "dps":d.dps,"attack":d.attack,"scope":d.scope,"source":d.source
         }));
         json!({"skill":r.name,"skillId":r.group_id,"actor":actor,"effectiveLevel":r.effective_level,
-            "count":r.count,"parts":parts,"repeatableHitDps":repeatable,"minionDefences":r.minion_defences,"sources":r.sources})
+            "count":r.count,"parts":parts,"repeatableHitDps":repeatable,"minionDefences":r.minion_defences,"minionCommand":r.minion_command,"sources":r.sources})
     }).collect();
     skills
 }
