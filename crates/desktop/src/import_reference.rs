@@ -1171,3 +1171,49 @@ mod tests {
         assert_eq!(store.active().unwrap(), 0);
     }
 }
+
+#[cfg(test)]
+mod official_bridge_tests {
+    use super::*;
+
+    /// The official Titan Warrior example (GGG developer docs), same pinned
+    /// fixture as crates/imports/tests — this drives the REAL desktop import
+    /// flow against the official bytes on a disposable store.
+    const TITAN: &[u8] = include_bytes!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../crates/imports/tests/fixtures/ggg-official-titan-warrior-v1.build"
+    ));
+
+    #[test]
+    fn official_example_resolves_and_imports_end_to_end() {
+        let release = catalog::default_release();
+        // Real Lookup against the pinned seed: every official passive resolves.
+        let lookup = Lookup::new(&release).unwrap();
+        let data = imports::parse_ggg(TITAN, &lookup).unwrap();
+        let ps = data.passives.clone().unwrap();
+        assert_eq!(ps.len(), 34);
+        assert!(ps.iter().all(|p| matches!(p.node_id, Resolution::Exact(_))));
+        // Store flow on a disposable store — the owner store is untouched.
+        let dir = std::env::temp_dir().join(format!(
+            "exile-loom-bridge-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("titan.build");
+        std::fs::write(&file, TITAN).unwrap();
+        let store = builds::Store::open(&dir.join("store.sqlite")).unwrap();
+        let out = import(&release, &file, &store).expect("official example must import");
+        match out {
+            builds::ReferenceImport::Created(b) => {
+                assert_eq!(b.name, "Titan Warrior");
+                assert_eq!(b.class, "Warrior");
+            }
+            _ => panic!("expected a created reference import"),
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

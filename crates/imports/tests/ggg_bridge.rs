@@ -4,8 +4,8 @@
 //! developer-docs printout (source pinned at coordination/
 //! next-workstreams-20261224/ggg-devdocs-integration/PLAN_SOURCE_game-docs.odt,
 //! SHA c926bb62…), extracted programmatically from content.xml — NOT synthetic.
-use imports::{Resolution, Resolver, parse_ggg};
-use serde_json::Value;
+use imports::{Resolution, Resolver, model_to_ggg, parse_ggg};
+use serde_json::{Value, json};
 
 const TITAN: &[u8] = include_bytes!("fixtures/ggg-official-titan-warrior-v1.build");
 
@@ -223,4 +223,93 @@ fn export_uses_official_shape_and_source_ids_only() {
     let slots = o["inventory_slots"].as_array().unwrap();
     assert_eq!(slots.len(), 9);
     assert_eq!(slots[0]["inventory_id"], "Weapon1");
+}
+
+#[test]
+fn weapon_set_passives_round_trip_and_fail_closed() {
+    // Synthetic (labelled): the official BuildPassive.weapon_set field (0-2).
+    let doc = json!({
+        "name": "Weapon Set Probe",
+        "ascendancy": "Witch1",
+        "passives": [
+            {"id": "strength17", "weapon_set": 2},
+            {"id": "melee17"},
+            {"id": "fire10", "weapon_set": 0, "additional_text": "<r>{set 0}"}
+        ],
+        "inventory_slots": []
+    });
+    let r = SeedResolver(seed_passive_map());
+    let doc_bytes = serde_json::to_vec(&doc).unwrap();
+    let b1 = parse_ggg(&doc_bytes, &r).unwrap();
+    let ps = b1.passives.clone().unwrap();
+    assert_eq!(ps[0].weapon_set, Some(2));
+    assert_eq!(ps[1].weapon_set, None);
+    assert_eq!(ps[2].weapon_set, Some(0));
+    let bytes = serde_json::to_vec(&b1.to_ggg_json()).unwrap();
+    let b2 = parse_ggg(&bytes, &r).unwrap();
+    assert_eq!(b1, b2);
+    // out-of-range weapon_set fails closed
+    let bad = json!({"name": "X", "passives": [{"id": "strength17", "weapon_set": 3}]});
+    let bad_bytes = serde_json::to_vec(&bad).unwrap();
+    assert!(parse_ggg(&bad_bytes, &()).is_err());
+}
+
+#[test]
+fn model_export_emits_official_shape_and_reports_gaps() {
+    // Synthetic (labelled) planner model in the Build::model shape.
+    let model = json!({
+        "name": "Synthetic Planner Model",
+        "character_class": "Witch",
+        "ascendancy": "Infernalist",
+        "tree": [{"id": "3936"}, {"id": "38323"}, {"id": "999999"}, {}],
+        "gems": [
+            {"id": "Metadata/Items/Gems/SkillGemEarthquake", "lv": 20,
+             "links": [
+                {"id": "Metadata/Items/Gems/SupportGemMagnifiedEffect", "mult": 100},
+                {"id": "Metadata/Items/Gems/SupportGemBrutalityTwo", "kind": "support"},
+                {"id": null},
+                {"id": "Metadata/Items/Gem/SupportGemNope", "unknown": true}
+             ]},
+            {"lv": 1}
+        ]
+    });
+    let rev: std::collections::BTreeMap<u32, String> = seed_passive_map()
+        .into_iter()
+        .map(|(id, hash)| (hash, id))
+        .collect();
+    let slots = vec![
+        ("Weapon1".to_owned(), None),
+        ("Ring1".to_owned(), Some("Kalandra's Touch".to_owned())),
+    ];
+    let (out, report) = model_to_ggg(&model, &|h: u32| rev.get(&h).cloned(), &slots).unwrap();
+    assert_eq!(out["name"], "Synthetic Planner Model");
+    // verified reverse pair: Infernalist -> Witch1
+    assert_eq!(out["ascendancy"], "Witch1");
+    let ps = out["passives"].as_array().unwrap();
+    assert_eq!(ps, &vec![json!("melee17"), json!("strength17")]);
+    assert_eq!(report.unresolved_passives, vec![999999]);
+    assert_eq!(report.malformed_tree_rows, 1);
+    assert_eq!(report.malformed_gem_rows, 1);
+    assert_eq!(report.skipped_links, 2); // null link + unknown link
+    assert!(!report.ascendancy_unverified);
+    assert_eq!(
+        out["skills"][0]["id"],
+        "Metadata/Items/Gems/SkillGemEarthquake"
+    );
+    assert_eq!(
+        out["skills"][0]["support_skills"],
+        json!([
+            "Metadata/Items/Gems/SupportGemMagnifiedEffect",
+            "Metadata/Items/Gems/SupportGemBrutalityTwo"
+        ])
+    );
+    let sl = out["inventory_slots"].as_array().unwrap();
+    assert_eq!(sl[0], json!({"inventory_id": "Weapon1"}));
+    assert_eq!(sl[1]["unique_name"], "Kalandra's Touch");
+    // unverified ascendancy is omitted + flagged; missing name is an error
+    let model2 = json!({"name": "X", "ascendancy": "UnknownAscendancy"});
+    let (out2, rep2) = model_to_ggg(&model2, &|_| None, &[]).unwrap();
+    assert!(out2.get("ascendancy").is_none());
+    assert!(rep2.ascendancy_unverified);
+    assert!(model_to_ggg(&json!({"no_name": 1}), &|_| None, &[]).is_err());
 }

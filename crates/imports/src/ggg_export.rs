@@ -7,7 +7,7 @@
 //! calculator input or executable markup.
 use serde_json::{Value, json};
 
-use crate::{EquipmentNote, Gem, LevelInterval, Passive, ReferenceBuild, Skill};
+use crate::{EquipmentNote, Gem, ImportError, LevelInterval, Passive, ReferenceBuild, Skill};
 
 /// Official spec: entries may be a bare id string OR an object; collapse to a
 /// string when no optional field is present (matches the doc example's style).
@@ -27,12 +27,15 @@ fn gem_entry(g: &Gem) -> Value {
 }
 
 fn passive_entry(p: &Passive) -> Value {
-    if p.level_interval.is_none() && p.additional_text.is_none() {
+    if p.level_interval.is_none() && p.additional_text.is_none() && p.weapon_set.is_none() {
         return json!(p.source_id);
     }
     let mut o = json!({"id": p.source_id});
     if let Some(LevelInterval(lo, hi)) = p.level_interval {
         o["level_interval"] = json!([lo, hi]);
+    }
+    if let Some(w) = p.weapon_set {
+        o["weapon_set"] = json!(w);
     }
     if let Some(t) = &p.additional_text {
         o["additional_text"] = json!(t);
@@ -105,4 +108,135 @@ impl ReferenceBuild {
         }
         out
     }
+}
+
+/// Verified display-name -> Build Planner ascendancy table id pairs, from
+/// `identity()`'s established mappings. Extend ONLY with verified pairs;
+/// unverified ascendancies are omitted from the export (fail-closed).
+const REVERSE_ASCENDANCY: [(&str, &str); 2] = [("Infernalist", "Witch1"), ("Oracle", "Druid1")];
+
+/// Gaps of a planner-model export — reported, never fabricated.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ModelExportReport {
+    /// Tree hashes with no PassiveSkills id (never guessed).
+    pub unresolved_passives: Vec<u32>,
+    /// Tree rows without a usable id.
+    pub malformed_tree_rows: usize,
+    /// Gem links skipped: null, unknown, or not classifiable as support.
+    pub skipped_links: usize,
+    /// Gem rows without a usable id.
+    pub malformed_gem_rows: usize,
+    /// Ascendancy display name had no verified table id (field omitted).
+    pub ascendancy_unverified: bool,
+}
+
+/// Export a planner model (the `Build::model` JSON shape: name / ascendancy /
+/// tree / gems) to the official .build object. Pure: PassiveSkills-id
+/// resolution is injected (`passive_id_of` maps a tree-node hash to its id)
+/// and equipment slots arrive pre-extracted as (inventory_id, unique_name)
+/// pairs the caller verified against the catalog. `weapon_set` is never
+/// emitted: the planner tree model carries no per-weapon-set passive
+/// allocation (documented gap, not a silent drop).
+pub fn model_to_ggg(
+    model: &Value,
+    passive_id_of: &impl Fn(u32) -> Option<String>,
+    slots: &[(String, Option<String>)],
+) -> Result<(Value, ModelExportReport), ImportError> {
+    let mut report = ModelExportReport::default();
+    let name = model
+        .get("name")
+        .and_then(Value::as_str)
+        .filter(|s| !s.trim().is_empty())
+        .ok_or_else(|| ImportError {
+            path: "$".to_owned(),
+            reason: "model has no name".to_owned(),
+        })?;
+    let mut out = json!({"name": name});
+    if let Some(asc) = model.get("ascendancy").and_then(Value::as_str) {
+        match REVERSE_ASCENDANCY
+            .iter()
+            .find(|(display, _)| *display == asc)
+        {
+            Some((_, id)) => {
+                out["ascendancy"] = json!(id);
+            }
+            None => report.ascendancy_unverified = true,
+        }
+    }
+    if let Some(tree) = model.get("tree").and_then(Value::as_array) {
+        let mut passives = Vec::new();
+        for row in tree {
+            let hash = match row.get("id") {
+                Some(v) if v.is_string() => v.as_str().and_then(|s| s.parse::<u32>().ok()),
+                Some(v) => v.as_u64().and_then(|n| u32::try_from(n).ok()),
+                None => None,
+            };
+            let Some(hash) = hash else {
+                report.malformed_tree_rows += 1;
+                continue;
+            };
+            match passive_id_of(hash) {
+                Some(id) => passives.push(json!(id)),
+                None => report.unresolved_passives.push(hash),
+            }
+        }
+        if !passives.is_empty() {
+            out["passives"] = Value::Array(passives);
+        }
+    }
+    if let Some(gems) = model.get("gems").and_then(Value::as_array) {
+        let mut skills = Vec::new();
+        for row in gems {
+            let Some(id) = row
+                .get("id")
+                .and_then(Value::as_str)
+                .filter(|s| !s.trim().is_empty())
+            else {
+                report.malformed_gem_rows += 1;
+                continue;
+            };
+            let mut skill = json!({"id": id});
+            if let Some(links) = row.get("links").and_then(Value::as_array) {
+                let mut supports = Vec::new();
+                for link in links {
+                    // Support classification follows gem_picker's own rule:
+                    // kind == "support" or a u64 multiplier. Null/unknown/
+                    // non-support links have no field in the official format
+                    // and are counted as skipped, never guessed.
+                    let is_support = link.get("kind").and_then(Value::as_str) == Some("support")
+                        || link.get("mult").is_some_and(Value::is_u64);
+                    let usable = link
+                        .get("id")
+                        .and_then(Value::as_str)
+                        .filter(|s| !s.trim().is_empty());
+                    match (is_support, usable) {
+                        (true, Some(lid)) => supports.push(json!(lid)),
+                        _ => report.skipped_links += 1,
+                    }
+                }
+                if !supports.is_empty() {
+                    skill["support_skills"] = Value::Array(supports);
+                }
+            }
+            skills.push(skill);
+        }
+        if !skills.is_empty() {
+            out["skills"] = Value::Array(skills);
+        }
+    }
+    if !slots.is_empty() {
+        out["inventory_slots"] = Value::Array(
+            slots
+                .iter()
+                .map(|(inv, unique)| {
+                    let mut o = json!({"inventory_id": inv});
+                    if let Some(u) = unique {
+                        o["unique_name"] = json!(u);
+                    }
+                    o
+                })
+                .collect(),
+        );
+    }
+    Ok((out, report))
 }
