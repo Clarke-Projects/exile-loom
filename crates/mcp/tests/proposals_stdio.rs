@@ -3448,6 +3448,51 @@ fn current_unique_grant_edit_and_wire_parity() {
             .unwrap();
         assert_eq!(row["recorded_rank"], 14, "{g}");
         assert_eq!(row["supports"], json!([support]));
+        if c.skill_detail(skill).unwrap()["sourceMinionWeaponCommand"]["animationDerivedTime"]
+            == true
+        {
+            let scored=read(wire.call(80,"calculate_saved_build",json!({"build_id":build.id,"source":"planned","weapon_set":set,"section":"skill_damage","expected":metadata["expected"]})));
+            let row = scored["output"]["reports"]["rows"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|r| r["skillId"] == skill)
+                .unwrap_or_else(|| panic!("Missing exact owned companion report: {scored}"));
+            assert_eq!(row["effectiveLevel"], 14);
+            assert_eq!(row["parts"][0]["hitRange"], json!([330., 495.]));
+            assert!(row["parts"][0]["rate"].is_null() && row["parts"][0]["dps"].is_null());
+            assert!(row["count"].is_null() && row["minionDefences"].is_null());
+            let command = &row["minionCommand"];
+            assert_eq!(command["actorId"], "MistRavenCompanion");
+            assert_eq!(command["effectiveRank"], 14);
+            assert_eq!(command["parts"][0]["hitRange"], json!([1100., 1650.]));
+            assert_eq!(command["baseMana"], 8.);
+            assert_eq!(command["childCooldownMs"], 12000.);
+            assert!(command["childActionMs"].is_null());
+            let conditions=read(wire.call(81,"calculate_saved_build",json!({"build_id":build.id,"source":"planned","weapon_set":set,"section":"conditions","expected":metadata["expected"],"condition_threshold":1000})));
+            let group = conditions["output"]["groups"]["rows"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|g| g["skill_id"] == skill)
+                .unwrap_or_else(|| {
+                    panic!("Missing exact owned companion conditions: {conditions}")
+                });
+            let hits = group["hits"].as_array().unwrap();
+            assert_eq!(hits.len(), 2, "{group}");
+            assert!(
+                hits.iter().all(|h| h["action_rate"].is_null()
+                    && h["minion_count"].is_null()
+                    && h["condition_scenario"].is_object()),
+                "{group}"
+            );
+            assert!(hits.iter().any(|h| h["action"] == "Swoop"));
+            assert!(hits.iter().any(|h| {
+                h["action"]
+                    .as_str()
+                    .is_some_and(|a| a.contains("Mirror Breaker"))
+            }));
+        }
     }
     let (_, saved) = store.load_workspace(build.id, &release).unwrap().unwrap();
     assert_eq!(saved.skill_slots(&c).used, 0);

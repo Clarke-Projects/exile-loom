@@ -620,15 +620,50 @@ fn current_basic_action<'a>(
     part: &str,
 ) -> Option<(&'a Value, &'a Value, &'a Value)> {
     let basic = &detail["sourceMinionBasic"];
-    if basic["name"] != part {
+    if basic["name"] == part {
+        let actor = &detail["sourceMinionActors"]["actors"][basic["actor"].as_str()?]["source"];
+        let action = actor["actions"]
+            .as_array()?
+            .iter()
+            .find(|a| a["id"] == basic["action"])?;
+        let set = action["statSets"].as_array()?.first()?;
+        return Some((actor, action, set));
+    }
+    // A fixed companion can have an exact automatic action without an
+    // animation-derived rate. It is not a repeatable sourceMinionBasic.
+    let row = &detail["sourceMinionWeaponCommand"];
+    let raw = &row["basicComponent"];
+    if row["schema"] != 1
+        || raw["schema"] != 1
+        || raw["animationDerivedTime"] != true
+        || raw["name"] != part
+        || raw["id"] == row["action"]
+    {
         return None;
     }
-    let actor = &detail["sourceMinionActors"]["actors"][basic["actor"].as_str()?]["source"];
-    let action = actor["actions"]
+    let id = row["actor"].as_str()?;
+    let owner = &detail["sourceMinionActors"]["actors"][id];
+    if owner["grant"] != row["grant"]
+        || owner["source"]["nativeId"] != row["weapon"]["native"]
+        || row["weapon"]["actor"] != id
+    {
+        return None;
+    }
+    let actor = &owner["source"];
+    let mut actions = actor["actions"]
         .as_array()?
         .iter()
-        .find(|a| a["id"] == basic["action"])?;
-    let set = action["statSets"].as_array()?.first()?;
+        .filter(|a| a["id"] == raw["id"]);
+    let action = actions.next()?;
+    if actions.next().is_some() || !action["types"].as_array()?.iter().any(|t| t == "Attack") {
+        return None;
+    }
+    let [set] = action["statSets"].as_array()?.as_slice() else {
+        return None;
+    };
+    if set["id"] != raw["id"] {
+        return None;
+    }
     Some((actor, action, set))
 }
 fn current_basic_conditions(actor: &Value, action: &Value, set: &Value, rank: u64) -> Effects {
@@ -1050,6 +1085,19 @@ fn assemble(
                     (current_source && r.actor == Actor::Minion && r.parts.len() == 1)
                         .then(|| current_basic_action(&g.detail, &r.parts[0].name))
                         .flatten();
+                let fixed_basic = g.detail["sourceMinionWeaponCommand"]["basicComponent"]["schema"]
+                    == 1
+                    && current_basic.is_some();
+                let linked = if fixed_basic {
+                    command_link_effects(
+                        c,
+                        &g,
+                        current_basic.expect("checked fixed action").1,
+                        r.effective_level,
+                    )
+                } else {
+                    linked
+                };
                 let spectre = (!current_source
                     && r.actor == Actor::Minion
                     && g.id == builds::drafts::BIND_SPECTRE)
@@ -1178,8 +1226,13 @@ fn assemble(
                                         .as_array()
                                         .is_some_and(|a| a.iter().any(|v| v == kind))
                                 };
-                                if g.detail["sourceMinionBasic"]["attack"] == true {
+                                if g.detail["sourceMinionBasic"]["attack"] == true
+                                    || (fixed_basic && has("Attack"))
+                                {
                                     facts.push(Fact::Attack);
+                                    if fixed_basic && has("Projectile") {
+                                        facts.push(Fact::Projectile);
+                                    }
                                 } else if has("Spell") {
                                     facts.push(Fact::Spell);
                                     if has("Projectile") {
@@ -1219,7 +1272,7 @@ fn assemble(
                         // command, ground effect or stat-set to every hit.
                         let hit_effects = if !owned_hit {
                             None
-                        } else if actions.iter().all(|a| !a.changes_hit_conditions) {
+                        } else if fixed_basic || actions.iter().all(|a| !a.changes_hit_conditions) {
                             Some(&effects)
                         } else {
                             let mut candidates = actions.iter().filter(|a| {
@@ -2007,6 +2060,7 @@ mod tests {
                     | "source-calculator-contract-v7"
                     | "source-calculator-contract-v8"
                     | "source-calculator-contract-v9"
+                    | "source-calculator-contract-v10"
             )
         ) {
             assert!(
@@ -2084,6 +2138,7 @@ mod tests {
                         | "source-calculator-contract-v7"
                         | "source-calculator-contract-v8"
                         | "source-calculator-contract-v9"
+                        | "source-calculator-contract-v10"
                 )
             ) {
                 assert_eq!(scoped.crit_bonus, Some(100.));

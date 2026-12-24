@@ -42,7 +42,14 @@ impl Endpoint {
             assert_eq!(e.kind(), std::io::ErrorKind::ConnectionReset);
             assert!(response.starts_with("HTTP/1.1 "), "{e}");
         }
-        let (head, body) = response.split_once("\r\n\r\n").unwrap();
+        let (head, body) = response.split_once("\r\n\r\n").unwrap_or_else(|| {
+            panic!(
+                "Incomplete HTTP response to {} ({} bytes received): {:?}",
+                request.lines().next().unwrap_or("empty"),
+                response.len(),
+                response
+            )
+        });
         (
             head.split_whitespace().nth(1).unwrap().parse().unwrap(),
             (!body.is_empty()).then(|| serde_json::from_str(body).unwrap()),

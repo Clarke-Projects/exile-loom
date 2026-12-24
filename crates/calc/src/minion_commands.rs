@@ -66,7 +66,7 @@ pub struct CurrentCommand {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub mana_after_links: Option<f64>,
     pub command_action_ms: f64,
-    pub child_action_ms: f64,
+    pub child_action_ms: Option<f64>,
     pub child_cooldown_ms: Option<f64>,
     pub child_stored_uses: Option<u64>,
     pub parts: Vec<CurrentCommandPart>,
@@ -259,7 +259,7 @@ fn ice_armour_utility_command(detail: &Value, rank: u64) -> Option<CurrentComman
         base_mana_per_minute: wrapper.costs.get("ManaPerMinute").copied(),
         mana_after_links: None,
         command_action_ms: wrapper.timing()?.listed_action_ms?,
-        child_action_ms: row["actionMs"].as_f64()?,
+        child_action_ms: Some(row["actionMs"].as_f64()?),
         child_cooldown_ms: row["cooldownMs"].as_f64(),
         child_stored_uses: row["storedUses"].as_u64(),
         parts: vec![],
@@ -345,7 +345,7 @@ fn rage_utility_command(detail: &Value, rank: u64) -> Option<CurrentCommand> {
         base_mana_per_minute: wrapper.costs.get("ManaPerMinute").copied(),
         mana_after_links: None,
         command_action_ms: wrapper.timing()?.listed_action_ms?,
-        child_action_ms: row["actionMs"].as_f64()?,
+        child_action_ms: Some(row["actionMs"].as_f64()?),
         child_cooldown_ms: row["cooldownMs"].as_f64(),
         child_stored_uses: row["storedUses"].as_u64(),
         parts: vec![],
@@ -478,12 +478,70 @@ fn command_from_row(
         base_mana_per_minute,
         mana_after_links: None,
         command_action_ms,
-        child_action_ms: row["actionMs"].as_f64()?,
+        child_action_ms: Some(row["actionMs"].as_f64()?),
         child_cooldown_ms: row["cooldownMs"].as_f64(),
         child_stored_uses: row["storedUses"].as_u64(),
         parts,
         weapon_context: None,
         ice_armour: None,
+    })
+}
+
+/// Common checked damage partition for an owned weapon-based actor action.
+fn weapon_part(
+    component: &Value,
+    weapon: &Value,
+    owner: &Value,
+    crit_bonus: &Value,
+    id: &str,
+    name: String,
+    actor_rank: u64,
+) -> Option<CurrentCommandPart> {
+    let selected_rank = &component["levels"][actor_rank.to_string()];
+    let read_bounds = |v: &Value| -> Option<[f64; 2]> {
+        let a = [v[0].as_f64()?, v[1].as_f64()?];
+        (a.iter().all(|n| n.is_finite() && *n >= 0.) && a[0] <= a[1]).then_some(a)
+    };
+    let hit_range = read_bounds(&selected_rank["hitRange"])?;
+    if selected_rank["actorLevel"]
+        != owner["source"]["baseDefence"]["rankBases"][actor_rank.to_string()]["actorLevel"]
+    {
+        return None;
+    }
+    let typed_base = selected_rank["types"]
+        .as_object()?
+        .iter()
+        .map(|(k, v)| {
+            if !matches!(
+                k.as_str(),
+                "physical" | "cold" | "fire" | "lightning" | "chaos"
+            ) {
+                return None;
+            }
+            Some((k.clone(), read_bounds(v)?))
+        })
+        .collect::<Option<std::collections::BTreeMap<_, _>>>()?;
+    if typed_base.is_empty()
+        || (0..2)
+            .any(|i| (typed_base.values().map(|v| v[i]).sum::<f64>() - hit_range[i]).abs() > 1e-6)
+    {
+        return None;
+    }
+    Some(CurrentCommandPart {
+        id: id.into(),
+        name: name.clone(),
+        element: if typed_base.len() == 1 {
+            typed_base.keys().next()?.clone()
+        } else {
+            "mixed".into()
+        },
+        hit_range,
+        typed_base,
+        requires_freeze: false,
+        damage_scope: CommandDamageScope::Attack,
+        base_crit_chance: weapon["crit"].as_f64().filter(|n| (0. ..=100.).contains(n)),
+        base_crit_bonus: crit_bonus.as_f64().filter(|n| (0. ..=10000.).contains(n)),
+        scoped_hit: None,
     })
 }
 
@@ -530,36 +588,6 @@ fn weapon_command_from_row(
             && a.has_exact_level
             && !a.has_type("Hit")
     })?;
-    let selected_rank = &row["component"]["levels"][actor_rank.to_string()];
-    let read_bounds = |v: &Value| -> Option<[f64; 2]> {
-        let a = [v[0].as_f64()?, v[1].as_f64()?];
-        (a.iter().all(|n| n.is_finite() && *n >= 0.) && a[0] <= a[1]).then_some(a)
-    };
-    let hit_range = read_bounds(&selected_rank["hitRange"])?;
-    if selected_rank["actorLevel"]
-        != owner["source"]["baseDefence"]["rankBases"][actor_rank.to_string()]["actorLevel"]
-    {
-        return None;
-    }
-    let typed_base = selected_rank["types"]
-        .as_object()?
-        .iter()
-        .map(|(k, v)| {
-            if !matches!(
-                k.as_str(),
-                "physical" | "cold" | "fire" | "lightning" | "chaos"
-            ) {
-                return None;
-            }
-            Some((k.clone(), read_bounds(v)?))
-        })
-        .collect::<Option<std::collections::BTreeMap<_, _>>>()?;
-    if typed_base.is_empty()
-        || (0..2)
-            .any(|i| (typed_base.values().map(|v| v[i]).sum::<f64>() - hit_range[i]).abs() > 1e-6)
-    {
-        return None;
-    }
     let context = &row["component"]["context"];
     let n = |key: &str| context[key].as_f64().filter(|x| x.is_finite() && *x >= 0.);
     let weapon_context = WeaponCommandContext {
@@ -575,26 +603,53 @@ fn weapon_command_from_row(
         ..Default::default()
     };
     let name = row["name"].as_str()?.to_owned();
-    let part = CurrentCommandPart {
-        id: id.into(),
-        name: name.clone(),
-        element: if typed_base.len() == 1 {
-            typed_base.keys().next()?.clone()
-        } else {
-            "mixed".into()
-        },
-        hit_range,
-        typed_base,
-        requires_freeze: false,
-        damage_scope: CommandDamageScope::Attack,
-        base_crit_chance: row["weapon"]["crit"]
-            .as_f64()
-            .filter(|n| (0. ..=100.).contains(n)),
-        base_crit_bonus: owner_detail["sourceMinionActors"]["baseCritBonus"]
-            .as_f64()
-            .filter(|n| (0. ..=10000.).contains(n)),
-        scoped_hit: None,
+    let part = weapon_part(
+        &row["component"],
+        &row["weapon"],
+        owner,
+        &owner_detail["sourceMinionActors"]["baseCritBonus"],
+        id,
+        name.clone(),
+        actor_rank,
+    )?;
+    let animation = row["animationDerivedTime"] == true;
+    let child_action_ms = if animation {
+        // Only a verified implicit animation-length action may omit timing.
+        if !row["actionMs"].is_null()
+            || !action["statSets"].as_array()?.iter().any(|set| {
+                set["static"]["stats"].as_array().is_some_and(|stats| {
+                    stats.iter().any(|st| {
+                        st["id"] == "action_attack_or_cast_time_uses_animation_length"
+                            && st["value"] == 1
+                    })
+                })
+            })
+        {
+            return None;
+        }
+        None
+    } else {
+        Some(row["actionMs"].as_f64()?)
     };
+    let mut actor_effects = Vec::new();
+    if animation {
+        if owner["source"]["invulnerable"] == true {
+            actor_effects
+                .push("Undamageable companion; no fabricated Life or defence total.".into());
+        }
+        if owner["source"]["usesOwnerCullThreshold"] == true
+            && row["component"]["ownerFrenzyChargeOnCull"] == true
+        {
+            actor_effects.push("Uses the owner's Culling Strike threshold; grants the owner a Frenzy Charge when it culls. No assumed cull frequency.".into());
+        }
+        if let Some(radius) = row["component"]["radiusMetres"]
+            .as_f64()
+            .filter(|n| n.is_finite() && *n > 0.)
+        {
+            actor_effects.push(format!("Exact impact radius: {radius:.1} m."));
+        }
+        actor_effects.push("Animation-dependent action duration; no assumed rate.".into());
+    }
     Some(CurrentCommand {
         actor_id: actor.into(),
         command_id: command.into(),
@@ -603,12 +658,12 @@ fn weapon_command_from_row(
         description: row["description"].as_str().unwrap_or("").into(),
         effective_rank: rank,
         actor_effective_rank: separate.then_some(actor_rank),
-        actor_effects: vec![],
+        actor_effects,
         base_mana: wrapper.costs.get("Mana").copied(),
         base_mana_per_minute: wrapper.costs.get("ManaPerMinute").copied(),
         mana_after_links: None,
         command_action_ms: wrapper.timing()?.listed_action_ms?,
-        child_action_ms: row["actionMs"].as_f64()?,
+        child_action_ms,
         child_cooldown_ms: row["cooldownMs"].as_f64(),
         child_stored_uses: row["storedUses"].as_u64(),
         parts: vec![part],
@@ -616,6 +671,135 @@ fn weapon_command_from_row(
         ice_armour: None,
     })
 }
+/// Fixed companion automatic action: separately calculated per hit using the
+/// same owner and support scopes as commands. The action animation/AI rate is
+/// unknown, so this never contributes a modeled total or roster DPS.
+pub(crate) fn checked_fixed_companion_basic(
+    skill_id: &str,
+    input: &crate::skill_system::Input<'_>,
+    rank: u64,
+    options: crate::minions::MinionOptions,
+) -> Option<SkillReport> {
+    let detail = input.detail;
+    let row = &detail["sourceMinionWeaponCommand"];
+    if row["schema"] != 1 || row["animationDerivedTime"] != true {
+        return None;
+    }
+    let c = &row["basicComponent"];
+    if c["schema"] != 1 || c["animationDerivedTime"] != true {
+        return None;
+    }
+    let actor = row["actor"].as_str()?;
+    let grant = row["grant"].as_str()?;
+    let id = c["id"].as_str()?;
+    let owner = &detail["sourceMinionActors"]["actors"][actor];
+    if owner["grant"] != grant
+        || row["weapon"]["actor"] != actor
+        || row["weapon"]["native"] != owner["source"]["nativeId"]
+        || c["id"] == row["action"]
+    {
+        return None;
+    }
+    catalog_skill::evaluate(detail, rank)
+        .ok()?
+        .actions
+        .into_iter()
+        .find(|a| a.id == grant && a.has_type("CreatesMinion") && a.has_exact_level)?;
+    let mut actions = owner["source"]["actions"]
+        .as_array()?
+        .iter()
+        .filter(|a| a["id"] == id);
+    let action = actions.next()?;
+    if actions.next().is_some() || !action["types"].as_array()?.iter().any(|v| v == "Attack") {
+        return None;
+    }
+    let types = action["types"]
+        .as_array()?
+        .iter()
+        .map(|v| v.as_str().map(str::to_owned))
+        .collect::<Option<Vec<_>>>()?;
+    let part = weapon_part(
+        c,
+        &row["weapon"],
+        owner,
+        &detail["sourceMinionActors"]["baseCritBonus"],
+        id,
+        c["name"].as_str()?.into(),
+        rank,
+    )?;
+    let scoped = crate::minions::command_hit_with_inputs(&part, &types, input, options, 0.);
+    let (range, damage_types, kind, average, crit, bonus) = match &scoped {
+        Some(h) => (
+            h.hit_range,
+            &h.damage_types,
+            Basis::DraftSubtotal,
+            h.crit_weighted_average,
+            h.crit_chance,
+            h.crit_bonus,
+        ),
+        None => (
+            part.hit_range,
+            &part.typed_base,
+            Basis::BaseReference,
+            None,
+            None,
+            None,
+        ),
+    };
+    let typed_damage = DamageType::ALL
+        .into_iter()
+        .filter_map(|kind| {
+            let bounds = *damage_types.get(&kind.label().to_ascii_lowercase())?;
+            Some(TypedDamage {
+                kind,
+                share_bps: None,
+                bounds,
+            })
+        })
+        .collect();
+    let mut sources=vec![format!("Exact official fixed companion actor {} · {} · effective rank {rank}.",owner["source"]["nativeId"].as_str()?,id),
+        "Animation-dependent automatic action; no assumed attack rate, AI rotation, target overlap or roster DPS.".into()];
+    if owner["source"]["invulnerable"] == true {
+        sources.push("Undamageable companion; no fabricated defence total.".into());
+    }
+    if let Some(h) = &scoped {
+        sources.extend(h.sources.clone());
+        for name in &h.unevaluated_supports {
+            sources.push(format!("{name}: not evaluated for this automatic action."));
+        }
+    }
+    Some(SkillReport {
+        minion_defences: None,
+        minion_command: None,
+        group_id: skill_id.into(),
+        name: owner["source"]["name"].as_str()?.into(),
+        actor: Actor::Minion,
+        effective_level: rank,
+        count: None,
+        repeatable: None,
+        parts: vec![damage::PartReport {
+            name: part.name,
+            minimum: range[0],
+            maximum: range[1],
+            typed_damage,
+            hit_basis: None,
+            average,
+            dps: None,
+            dps_kind: None,
+            timed_dot: None,
+            scheduled_hit: None,
+            rate: None,
+            rate_kind: None,
+            mana_per_use: None,
+            crit_chance: crit,
+            crit_bonus: bonus,
+            kind,
+            note: Some("Per landed automatic hit; animation and AI cadence unavailable.".into()),
+        }],
+        sources,
+    })
+}
+
 /// Explicit ally input affects only the command component. With no
 /// eligible recipient, preserve a base reference rather than invent a hit.
 fn apply_command_ally(command: &mut CurrentCommand, selected: Option<CommandAlly>) {

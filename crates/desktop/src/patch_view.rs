@@ -1135,6 +1135,7 @@ catalog::source_minion_weapon::apply_class_grant(&mut gems,&verified.tables["pas
 
 
 
+                            catalog::source_companions::apply(&mut gems,&verified.tables);
                         }
                         let archive_dir = source
                             .archive

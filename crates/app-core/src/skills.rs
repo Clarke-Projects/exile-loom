@@ -1942,6 +1942,93 @@ pub(crate) fn catalog_groups_projected(
 
 #[cfg(test)]
 #[test]
+#[ignore = "requires independently activated current v17 source"]
+fn current_fixed_companion_hits_are_separate_and_animation_rate_unknown() {
+    use calc::damage::Actor;
+    use calc::skill_system::{GearContext, Input, evaluate_group};
+    let root = std::path::PathBuf::from(std::env::var_os("EXILE_QA_SOURCE_RELEASE").unwrap());
+    catalog::verify_rule_catalog(&root).unwrap();
+    let c = builds::drafts::Catalog::new(&root);
+    let id = "Metadata/Items/Gems/SkillGemMistRaven";
+    let detail = c.skill_detail(id).unwrap();
+    let passives = Default::default();
+    let base = evaluate_group(
+        id,
+        Input {
+            detail: &detail,
+            base: 20,
+            equipment: GearContext::from_recorded(&[]),
+            links: Some(&[]),
+            passives: &passives,
+        },
+    );
+    let hit = base.damage.as_ref().unwrap();
+    assert_eq!(hit.actor, Actor::Minion);
+    assert_eq!(hit.parts.len(), 1);
+    let basic = &hit.parts[0];
+    assert_eq!([basic.minimum, basic.maximum], [732., 1101.]);
+    assert!(
+        basic.rate.is_none()
+            && basic.dps.is_none()
+            && hit.count.is_none()
+            && hit.minion_defences.is_none()
+    );
+    let command = base.minion_command.as_ref().unwrap();
+    assert_eq!(command.actor_id, "MistRavenCompanion");
+    assert_eq!(command.action_id, "MistRavenCommandDiveBomb");
+    assert_eq!(command.parts[0].hit_range, [2440., 3670.]);
+    assert_eq!(command.parts[0].typed_base["chaos"], [1708., 2569.]);
+    assert_eq!(command.child_action_ms, None);
+    assert_eq!(command.child_cooldown_ms, Some(12000.));
+    assert_eq!(command.base_mana, Some(8.));
+    assert_eq!(command.mana_after_links, Some(8.));
+    assert!(
+        command
+            .actor_effects
+            .iter()
+            .any(|s| s.contains("Undamageable"))
+    );
+    let support = "Metadata/Items/Gem/SupportGemFeedingFrenzyTwo";
+    let choices = catalog::named(&root, catalog::Module::Supports, "Feeding Frenzy II").unwrap();
+    let exact = choices
+        .iter()
+        .find(|r| r.id == support)
+        .or_else(|| {
+            if choices.len() == 1 {
+                choices.first()
+            } else {
+                None
+            }
+        })
+        .unwrap();
+    let support_detail = c.support_detail(&exact.id).unwrap();
+    let l = [calc::skill_resources::Support {
+        id: &exact.id,
+        name: &exact.name,
+        detail: Some(&support_detail),
+    }];
+    let linked = evaluate_group(
+        id,
+        Input {
+            detail: &detail,
+            base: 20,
+            equipment: GearContext::from_recorded(&[]),
+            links: Some(&l),
+            passives: &passives,
+        },
+    );
+    let basic = &linked.damage.as_ref().unwrap().parts[0];
+    let command = linked.minion_command.as_ref().unwrap();
+    assert!((basic.minimum - 988.2).abs() < 1e-6);
+    assert!((command.parts[0].scoped_hit.as_ref().unwrap().hit_range[0] - 3294.).abs() < 1e-6);
+    assert!(basic.dps.is_none() && command.child_action_ms.is_none());
+    let mut forged = detail.clone();
+    forged["sourceMinionWeaponCommand"]["actionMs"] = serde_json::json!(1000);
+    assert!(calc::minion_commands::current_command(&forged, 20).is_none());
+}
+
+#[cfg(test)]
+#[test]
 fn sniper_command_uses_the_minions_exact_rank_not_the_players_wrapper_damage() {
     use calc::{damage::Actor, minion_commands::base_impact};
     use serde_json::json;

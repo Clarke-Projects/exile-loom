@@ -21,7 +21,8 @@ const SCALED_COMMAND_ENGINE: &str = "source-calculator-contract-v5";
 const GRANTED_COMMAND_ENGINE: &str = "source-calculator-contract-v6";
 const WEAPON_COMMAND_ENGINE: &str = "source-calculator-contract-v7";
 const RAGE_ENGINE: &str = "source-calculator-contract-v8";
-const ENGINE: &str = "source-calculator-contract-v9";
+const ICE_ARMOUR_ENGINE: &str = "source-calculator-contract-v9";
+const ENGINE: &str = "source-calculator-contract-v10";
 fn engine_for(adapter: &Value) -> Option<&'static str> {
     match adapter.as_str()? {
         source_snapshot::LEGACY_ADAPTER_DIRECTORY => Some(LEGACY_ENGINE),
@@ -32,6 +33,7 @@ fn engine_for(adapter: &Value) -> Option<&'static str> {
         source_snapshot::GRANTED_COMMAND_ADAPTER_DIRECTORY => Some(GRANTED_COMMAND_ENGINE),
         source_snapshot::WEAPON_COMMAND_ADAPTER_DIRECTORY => Some(WEAPON_COMMAND_ENGINE),
         source_snapshot::RAGE_ADAPTER_DIRECTORY => Some(RAGE_ENGINE),
+        source_snapshot::ICE_ARMOUR_ADAPTER_DIRECTORY => Some(ICE_ARMOUR_ENGINE),
         source_snapshot::ADAPTER_DIRECTORY => Some(ENGINE),
         _ => None,
     }
@@ -197,21 +199,25 @@ fn derive(root: &Path, ident: &Value) -> Result<Derived> {
             t("monsters.min.json")?,
             t("character_constants.min.json")?,
         )?,
-        Some(GRANTED_COMMAND_ENGINE | WEAPON_COMMAND_ENGINE | RAGE_ENGINE | ENGINE) => {
-            crate::source_granted_commands::apply_contract(
-                &mut gems,
-                inputs,
-                t("game_constants.min.json")?,
-                t("monsters.min.json")?,
-                t("character_constants.min.json")?,
-                t("passive_skill_trees/Default.min.json")?,
-            )?
-        }
+        Some(
+            GRANTED_COMMAND_ENGINE
+            | WEAPON_COMMAND_ENGINE
+            | RAGE_ENGINE
+            | ICE_ARMOUR_ENGINE
+            | ENGINE,
+        ) => crate::source_granted_commands::apply_contract(
+            &mut gems,
+            inputs,
+            t("game_constants.min.json")?,
+            t("monsters.min.json")?,
+            t("character_constants.min.json")?,
+            t("passive_skill_trees/Default.min.json")?,
+        )?,
         _ => return Err("Unknown source actor engine contract.".into()),
     };
     if matches!(
         engine_for(&ident["adapter"]),
-        Some(WEAPON_COMMAND_ENGINE | RAGE_ENGINE | ENGINE)
+        Some(WEAPON_COMMAND_ENGINE | RAGE_ENGINE | ICE_ARMOUR_ENGINE | ENGINE)
     ) {
         crate::source_minion_weapon::apply(
             &mut gems,
@@ -224,7 +230,10 @@ fn derive(root: &Path, ident: &Value) -> Result<Derived> {
             t("passive_skill_trees/Default.min.json")?,
         );
     }
-    if matches!(engine_for(&ident["adapter"]), Some(RAGE_ENGINE | ENGINE)) {
+    if matches!(
+        engine_for(&ident["adapter"]),
+        Some(RAGE_ENGINE | ICE_ARMOUR_ENGINE | ENGINE)
+    ) {
         crate::source_minion_rage::apply(
             &mut gems,
             inputs,
@@ -234,7 +243,10 @@ fn derive(root: &Path, ident: &Value) -> Result<Derived> {
             t("character_constants.min.json")?,
         );
     }
-    if engine_for(&ident["adapter"]) == Some(ENGINE) {
+    if matches!(
+        engine_for(&ident["adapter"]),
+        Some(ICE_ARMOUR_ENGINE | ENGINE)
+    ) {
         crate::source_minion_ice_armour::apply(
             &mut gems,
             inputs,
@@ -242,6 +254,9 @@ fn derive(root: &Path, ident: &Value) -> Result<Derived> {
             t("calculator/Skills/act_int.min.json")?,
             t("game_constants.min.json")?,
         );
+    }
+    if engine_for(&ident["adapter"]) == Some(ENGINE) {
+        crate::source_companions::apply(&mut gems, &acquired.tables);
     }
     if count == 0 {
         return Err("No exact current-source minion actor projections.".into());
@@ -781,6 +796,14 @@ mod tests {
             t("calculator/Skills/act_int.min.json"),
             t("game_constants.min.json"),
         );
+        let companions = crate::source_companions::apply(&mut gems, &acquired.tables);
+        if version == "1.0.1.2.2"
+            && acquired
+                .tables
+                .contains_key("raw-tables/GrantedEffects.min.json")
+        {
+            assert_eq!(companions, 1);
+        }
         if matches!(version, "1.0.1.2" | "1.0.1.2.2") {
             assert_eq!(ice_armour, 1);
             assert_eq!(weapons, 3);

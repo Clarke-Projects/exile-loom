@@ -529,12 +529,20 @@ pub fn evaluate_group_with_options(
     } else if input.detail.get("sourceRequirements").is_some() {
         // Selected-version weapon rows use exact source coefficients;
         // never silently consult an older compiled curve.
-        if let Some(minion) = crate::damage::checked_versioned_minion_basic(
+        if let Some(minion) = crate::minion_commands::checked_fixed_companion_basic(
             skill_id,
             &input,
-            &catalog.rank,
+            catalog.rank.effective,
             minion_options,
-        ) {
+        )
+        .or_else(|| {
+            crate::damage::checked_versioned_minion_basic(
+                skill_id,
+                &input,
+                &catalog.rank,
+                minion_options,
+            )
+        }) {
             Ok(minion)
         } else {
             crate::damage::weapon_attacks::evaluate_versioned(skill_id, &input, &catalog.rank)

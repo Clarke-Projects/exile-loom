@@ -4345,6 +4345,39 @@ mod tests {
             );
             assert_eq!(view[0].rank, Some(14));
         }
+        if c.skill_detail("Metadata/Items/Gems/SkillGemMistRaven")
+            .unwrap()["sourceMinionWeaponCommand"]["animationDerivedTime"]
+            == true
+        {
+            fn text(w: &gtk::Widget) -> String {
+                if let Some(l) = w.downcast_ref::<gtk::Label>() {
+                    return l.text().to_string();
+                }
+                let mut out = String::new();
+                let mut child = w.first_child();
+                while let Some(c) = child {
+                    out.push_str(&text(&c));
+                    out.push(' ');
+                    child = c.next_sibling();
+                }
+                out
+            }
+            for board in [&a, &b] {
+                let item = find(board.upcast_ref(), "draft-item-grant").unwrap();
+                let labels = text(&item);
+                assert!(
+                    labels.contains("Swoop")
+                        && labels.contains("330")
+                        && labels.contains("495")
+                        && labels.contains("Mirror Breaker")
+                        && labels.contains("1100.0–1650.0")
+                        && labels.contains("Animation-dependent duration"),
+                    "{labels}"
+                );
+                assert!(find(board.upcast_ref(), "minion-command-current").is_some());
+                assert!(!labels.contains("modeled DPS / minion"), "{labels}");
+            }
+        }
         let owner = draft.item_grant_views(1, &c)[0].owner.clone();
         ctrl.edit(|w, c| {
             w.set_item_grant_support(

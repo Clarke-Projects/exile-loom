@@ -67,6 +67,8 @@ const CALCULATOR_MODULES: &[&str] = &[
     "stat_descriptions",
     "mods",
 ];
+const COMPANION_TABLE_NAMES: &str =
+    "GrantedEffects,MonsterVarieties,MonsterTypes,MinionType,MercenaryCompanionVarieties";
 static RUN_ID: AtomicU64 = AtomicU64::new(0);
 
 pub struct Companion {
@@ -349,6 +351,36 @@ fn report_for(root: &Path, version: &str, required_modules: &[&str]) -> Result<V
 fn export_report(root: &Path, version: &str) -> Result<Value, String> {
     report_for(root, version, SEMANTIC_MODULES)
 }
+/// Convert the pinned exporter's full raw JSON tables to minified archive
+/// members without changing any values or foreign identities. The exact
+/// raw-table report and cross-references must pass before packaging.
+fn companion_tables(root: &Path, output: &Path, version: &str) -> Result<Value, String> {
+    let report: Value = serde_json::from_slice(&regular_read(
+        &root.join("export_report.json"),
+        2 * 1024 * 1024,
+    )?)
+    .map_err(|e| e.to_string())?;
+    if !crate::source_tables::checked_companion_report(&report, version) {
+        return Err("Official raw companion table export is incomplete or wrong-version.".into());
+    }
+    let mut tables = BTreeMap::new();
+    for name in crate::source_tables::COMPANION_RAW_TABLES {
+        let stem = name
+            .strip_prefix("raw-tables/")
+            .and_then(|n| n.strip_suffix(".min.json"))
+            .ok_or("Invalid raw table filename.")?;
+        let data = regular_read(&root.join(format!("{stem}.json")), MAX_FILE)?;
+        let value: Value = serde_json::from_slice(&data).map_err(|e| e.to_string())?;
+        tables.insert((*name).to_owned(), value);
+    }
+    crate::source_tables::verify_companion_tables(&tables)?;
+    std::fs::create_dir(output.join("raw-tables")).map_err(|e| e.to_string())?;
+    for (name, value) in tables {
+        let bytes = serde_json::to_vec(&value).map_err(|e| e.to_string())?;
+        std::fs::write(output.join(name), bytes).map_err(|e| e.to_string())?;
+    }
+    Ok(report)
+}
 fn write_immutable(path: &Path, bytes: &[u8]) -> Result<(), String> {
     if path.exists() {
         return if regular_read(path, 128 * 1024 * 1024)? == bytes {
@@ -381,6 +413,7 @@ fn package(
     version: &str,
     report: &Value,
     calculator_report: Option<&Value>,
+    companion_tables_report: Option<&Value>,
     index: Option<&Value>,
 ) -> Result<StagedSource, String> {
     let mut files = BTreeMap::new();
@@ -408,7 +441,7 @@ fn package(
         all.push(json!({"min":{"path":name,"bytes":bytes.len(),"sha256":sha(&bytes)}}));
     }
     let archive = zip.finish().map_err(|e| e.to_string())?.into_inner();
-    let raw_manifest=serde_json::to_vec(&json!({"game":"poe2","gameVersion":version,"source":{"provider":"official_cdn","exporter":"ggpk-explorer-v1.17.5","binary_sha256":BINARY_SHA,"schema_sha256":SCHEMA_SHA,"report":report,"calculator_report":calculator_report,"index":index},"archive":{"path":format!("poe2-{version}.zip"),"bytes":archive.len(),"sha256":sha(&archive)},"files":all})).map_err(|e|e.to_string())?;
+    let raw_manifest=serde_json::to_vec(&json!({"game":"poe2","gameVersion":version,"source":{"provider":"official_cdn","exporter":"ggpk-explorer-v1.17.5","binary_sha256":BINARY_SHA,"schema_sha256":SCHEMA_SHA,"report":report,"calculator_report":calculator_report,"companion_tables_report":companion_tables_report,"index":index},"archive":{"path":format!("poe2-{version}.zip"),"bytes":archive.len(),"sha256":sha(&archive)},"files":all})).map_err(|e|e.to_string())?;
     let release = manifest(version, &raw_manifest)?;
     // Independently parse all member pins and the actual consumer inputs before publishing.
     let checked = crate::source_tables::read_verified(&release, &raw_manifest, &archive)?;
@@ -449,6 +482,78 @@ fn staged(
         activation_source: None,
     }
 }
+// The direct exporter writes pretty and minified tables, an index/cache,
+/// then the independently generated calculator output. Keep a conservative
+/// working-space budget before launching and a low-water reserve during it.
+/// This is storage protection, not an estimate of the size of game data.
+const EXPORT_START_FREE: u64 = 2 * 1024 * 1024 * 1024;
+const EXPORT_LOW_WATER: u64 = 128 * 1024 * 1024;
+
+#[cfg(unix)]
+fn available_bytes(path: &Path) -> Result<u128, String> {
+    use std::os::unix::ffi::OsStrExt;
+    let path = std::ffi::CString::new(path.as_os_str().as_bytes())
+        .map_err(|_| "Invalid direct source directory path.")?;
+    let mut stat = std::mem::MaybeUninit::<libc::statvfs>::uninit();
+    // SAFETY: the C string is terminated and the output points to writable,
+    // correctly aligned storage. statvfs initializes it on success.
+    if unsafe { libc::statvfs(path.as_ptr(), stat.as_mut_ptr()) } != 0 {
+        return Err(format!(
+            "Cannot check patch staging free space: {}",
+            std::io::Error::last_os_error()
+        ));
+    }
+    let stat = unsafe { stat.assume_init() };
+    Ok(u128::from(stat.f_bavail) * u128::from(stat.f_frsize))
+}
+
+#[cfg(not(unix))]
+fn available_bytes(_path: &Path) -> Result<u128, String> {
+    Err("Direct CDN export requires a supported filesystem capacity check.".into())
+}
+
+fn require_space(available: u128, minimum: u64) -> Result<(), String> {
+    if available < u128::from(minimum) {
+        return Err(format!(
+            "Not enough free space for patch staging: {} MiB available; at least {} MiB required. Free space and retry Pull. The active catalog is unchanged.",
+            available / (1024 * 1024),
+            minimum / (1024 * 1024)
+        ));
+    }
+    Ok(())
+}
+
+fn wait_export(
+    child: &mut std::process::Child,
+    cancel: &AtomicBool,
+    deadline: Instant,
+    mut space: impl FnMut() -> Result<(), String>,
+) -> Result<(), String> {
+    let result = loop {
+        if cancel.load(Ordering::Relaxed) || Instant::now() >= deadline {
+            break Err("Direct official CDN export cancelled or timed out.".into());
+        }
+        match child.try_wait() {
+            Ok(Some(status)) if status.success() => break Ok(()),
+            Ok(Some(_)) => {
+                break Err("Direct official CDN exporter did not complete successfully.".into());
+            }
+            Ok(None) => {}
+            Err(e) => break Err(e.to_string()),
+        }
+        if let Err(e) = space() {
+            break Err(e);
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    };
+    if result.is_err() {
+        // A failed capacity check or cancellation must not leave the exporter
+        // running on exhausted storage. Reap only our own child process.
+        let _ = child.kill();
+        let _ = child.wait();
+    }
+    result
+}
 fn run_export(
     companion: &Companion,
     dir: &Path,
@@ -458,6 +563,7 @@ fn run_export(
     only: Option<&str>,
     cancel: &AtomicBool,
 ) -> Result<(), String> {
+    require_space(available_bytes(dir)?, EXPORT_LOW_WATER)?;
     let log = std::fs::File::create(dir.join(format!("{mode}.log"))).map_err(|e| e.to_string())?;
     let mut command = Command::new(&companion.binary);
     command
@@ -486,7 +592,8 @@ fn run_export(
         .arg("--flat");
     if let Some(modules) = only {
         command.args(["--only", modules]);
-    } else {
+    }
+    if only.is_none() || mode == "export-tables" {
         command.arg("--strip-null");
     }
     let mut child = command
@@ -498,21 +605,10 @@ fn run_export(
         .spawn()
         .map_err(|e| e.to_string())?;
     let deadline = Instant::now() + Duration::from_secs(720);
-    loop {
-        if cancel.load(Ordering::Relaxed) || Instant::now() >= deadline {
-            let _ = child.kill();
-            let _ = child.wait();
-            return Err("Direct official CDN export cancelled or timed out.".into());
-        }
-        if let Some(status) = child.try_wait().map_err(|e| e.to_string())? {
-            if !status.success() {
-                return Err("Direct official CDN exporter did not complete successfully.".into());
-            }
-            break;
-        }
-        std::thread::sleep(Duration::from_millis(100));
-    }
-    Ok(())
+    wait_export(&mut child, cancel, deadline, || {
+        require_space(available_bytes(dir)?, EXPORT_LOW_WATER)
+    })?;
+    require_space(available_bytes(dir)?, EXPORT_LOW_WATER)
 }
 // The official compressed index is currently ~143 MB. Preload it in
 // bounded, independently checked HTTPS ranges instead of relying on the
@@ -1025,12 +1121,38 @@ fn resume(root: &Path, version: &str, cancel: &AtomicBool) -> Result<Option<Stag
     if official_version()? != version {
         return Err("Official client changed during verified source resume.".into());
     }
+    // Previous already-verified acquisitions remain immutable and usable by
+    // old snapshots; a new Pull must capture the expanded source contract.
+    if m["source"]["companion_tables_report"].is_null() {
+        return Ok(None);
+    }
     Ok(Some(staged(
         release,
         path,
         &checked,
         "Direct official CDN (reverified acquired source)",
     )))
+}
+
+/// Only remove the staging directory created for this invocation. Verified
+/// promoted archives, receipts and the active catalog are siblings.
+fn finish_acquisition<T>(
+    dir: &Path,
+    version: &str,
+    result: Result<T, String>,
+) -> Result<T, String> {
+    let cleanup = std::fs::remove_dir_all(dir);
+    match (result, cleanup) {
+        (Ok(staged), Ok(())) => Ok(staged),
+        (Ok(staged), Err(cleanup)) => {
+            eprintln!("Verified source staged, but temporary export cleanup failed: {cleanup}");
+            Ok(staged)
+        }
+        (Err(e), Ok(())) => Err(format!("GGG live client {version}: {e}")),
+        (Err(e), Err(cleanup)) => Err(format!(
+            "GGG live client {version}: {e}; temporary export cleanup failed: {cleanup}"
+        )),
+    }
 }
 
 pub fn acquire(
@@ -1045,6 +1167,7 @@ pub fn acquire(
         return Ok(source);
     }
     std::fs::create_dir_all(root).map_err(|e| e.to_string())?;
+    require_space(available_bytes(root)?, EXPORT_START_FREE)?;
     let dir = root.join(format!(
         ".direct-export-{}-{}",
         std::process::id(),
@@ -1085,11 +1208,24 @@ pub fn acquire(
             cancel,
         )?;
         let calculator_report = report_for(&calculator, &version, CALCULATOR_MODULES)?;
+        let raw_tables = dir.join("raw-companion-tables");
+        std::fs::create_dir(&raw_tables).map_err(|e| e.to_string())?;
+        run_export(
+            companion,
+            &dir,
+            &version,
+            "export-tables",
+            &raw_tables,
+            Some(COMPANION_TABLE_NAMES),
+            cancel,
+        )?;
+        let companion_tables_report = companion_tables(&raw_tables, &output, &version)?;
         if official_version()? != version {
             return Err(
                 "GGG client version changed during direct export. Pull the new version.".into(),
             );
         }
+        require_space(available_bytes(&dir)?, EXPORT_LOW_WATER)?;
         retain_index(root, &dir, &version, &index)?;
         package(
             root,
@@ -1097,18 +1233,159 @@ pub fn acquire(
             &version,
             &report,
             Some(&calculator_report),
+            Some(&companion_tables_report),
             Some(&index),
         )
     })();
-    if result.is_ok() || cancel.load(Ordering::Relaxed) {
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-    result.map_err(|e| format!("GGG live client {version}: {e}"))
+    // The verified archive and acquisition receipt are promoted separately.
+    // Failed or cancelled exports are private disposable staging, too;
+    // retaining a partial folder would worsen a disk-full retry.
+    finish_acquisition(&dir, &version, result)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    #[ignore = "requires live official CDN and existing pinned exporter"]
+    fn actual_direct_acquisition_includes_raw_companion_tables_and_resumes() {
+        let path = PathBuf::from(std::env::var_os("EXILE_QA_DIRECT_COMPANION").unwrap());
+        let companion = companion_at(&path)
+            .unwrap()
+            .expect("verified exact companion");
+        let root = std::env::temp_dir().join(format!(
+            "eloom-raw-companion-source-{}-{}",
+            std::process::id(),
+            RUN_ID.fetch_add(1, Ordering::Relaxed)
+        ));
+        std::fs::create_dir(&root).unwrap();
+        let cancel = AtomicBool::new(false);
+        let first = acquire(&root, &companion, &cancel).unwrap();
+        let verified = crate::source_tables::load_staged(&first).unwrap();
+        for name in crate::source_tables::COMPANION_RAW_TABLES {
+            assert!(verified.tables.contains_key(*name), "missing {name}");
+        }
+        let second = acquire(&root, &companion, &cancel).unwrap();
+        assert_eq!(first.release, second.release);
+        assert!(second.provider.contains("reverified"));
+        assert!(!std::fs::read_dir(&root).unwrap().any(|entry| {
+            entry
+                .unwrap()
+                .file_name()
+                .to_string_lossy()
+                .starts_with(".direct-export-")
+        }));
+        println!("RAW_COMPANION_ACQUIRED_ROOT={}", root.display());
+        println!("RAW_COMPANION_SOURCE_ARCHIVE={}", first.archive.display());
+        println!(
+            "RAW_COMPANION_SOURCE_VERIFIED_TABLES={}",
+            verified.tables.len()
+        );
+        // Retain this actual independently verified acquisition for activation
+        // tests rather than deleting it or altering any selected owner data.
+    }
+
+    #[test]
+    #[ignore = "requires actual pinned exporter raw companion tables"]
+    fn actual_companion_table_export_is_lossless_and_checks_stable_refs() {
+        let root = PathBuf::from(std::env::var_os("EXILE_QA_COMPANION_TABLE_EXPORT").unwrap());
+        let version = std::env::var("EXILE_QA_COMPANION_TABLE_VERSION").unwrap();
+        let out = std::env::temp_dir().join(format!(
+            "eloom-raw-companion-{}-{}",
+            std::process::id(),
+            RUN_ID.fetch_add(1, Ordering::Relaxed)
+        ));
+        std::fs::create_dir(&out).unwrap();
+        let report = companion_tables(&root, &out, &version).unwrap();
+        assert!(crate::source_tables::checked_companion_report(
+            &report, &version
+        ));
+        for name in crate::source_tables::COMPANION_RAW_TABLES {
+            let stem = name
+                .strip_prefix("raw-tables/")
+                .unwrap()
+                .strip_suffix(".min.json")
+                .unwrap();
+            let original: Value =
+                serde_json::from_slice(&std::fs::read(root.join(format!("{stem}.json"))).unwrap())
+                    .unwrap();
+            let minified: Value =
+                serde_json::from_slice(&std::fs::read(out.join(name)).unwrap()).unwrap();
+            assert_eq!(original, minified);
+        }
+        std::fs::remove_dir_all(&out).unwrap();
+    }
+    #[test]
+    fn patch_export_space_refuses_before_writing_and_reaps_only_owned_child() {
+        assert!(require_space(u128::from(EXPORT_START_FREE), EXPORT_START_FREE).is_ok());
+        let err = require_space(u128::from(EXPORT_START_FREE - 1), EXPORT_START_FREE).unwrap_err();
+        assert!(err.contains("The active catalog is unchanged."));
+        assert!(available_bytes(std::env::temp_dir().as_path()).is_ok());
+        let mut child = Command::new("/usr/bin/sleep").arg("60").spawn().unwrap();
+        let start = Instant::now();
+        let err = wait_export(
+            &mut child,
+            &AtomicBool::new(false),
+            start + Duration::from_secs(60),
+            || require_space(0, EXPORT_LOW_WATER),
+        )
+        .unwrap_err();
+        assert!(err.contains("Not enough free space"));
+        assert!(child.try_wait().unwrap().is_some());
+        assert!(start.elapsed() < Duration::from_secs(5));
+
+        let mut cancelled = Command::new("/usr/bin/sleep").arg("60").spawn().unwrap();
+        let err = wait_export(
+            &mut cancelled,
+            &AtomicBool::new(true),
+            Instant::now() + Duration::from_secs(60),
+            || Ok(()),
+        )
+        .unwrap_err();
+        assert!(err.contains("cancelled"));
+        assert!(cancelled.try_wait().unwrap().is_some());
+    }
+
+    #[test]
+    fn patch_export_cleans_failed_staging_not_verified_sibling() {
+        let root = std::env::temp_dir().join(format!(
+            "eloom-space-qa-{}-{}",
+            std::process::id(),
+            RUN_ID.fetch_add(1, Ordering::Relaxed)
+        ));
+        std::fs::create_dir(&root).unwrap();
+        let verified = root.join("verified-source");
+        std::fs::create_dir(&verified).unwrap();
+        let receipt = verified.join("receipt.json");
+        std::fs::write(&receipt, b"immutable test receipt").unwrap();
+        for success in [false, true] {
+            let staging = root.join(if success {
+                ".direct-test-complete"
+            } else {
+                ".direct-test-failed"
+            });
+            std::fs::create_dir(&staging).unwrap();
+            std::fs::write(staging.join("output.min.json"), b"disposable test output").unwrap();
+            let result = if success {
+                Ok(42)
+            } else {
+                Err("capacity guard refused".into())
+            };
+            let result = finish_acquisition(&staging, "test", result);
+            if success {
+                assert_eq!(result.unwrap(), 42);
+            } else {
+                assert!(result.unwrap_err().contains("capacity guard refused"));
+            }
+            assert!(
+                !staging.exists(),
+                "staging must be disposable on both outcomes"
+            );
+            assert_eq!(std::fs::read(&receipt).unwrap(), b"immutable test receipt");
+        }
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
     #[test]
     fn exact_index_response_headers_refuse_wrong_status_and_duplicate_identity() {
         let good = b"HTTP/2 206 \r\nETag: \"abc\"\r\nContent-Range: bytes 0-3/8\r\n\r\n";
@@ -1199,7 +1476,7 @@ mod tests {
         bad["modules_failed"] = json!({"skills":"unsupported schema"});
         std::fs::write(&path, serde_json::to_vec(&bad).unwrap()).unwrap();
         assert!(export_report(&dir, "1.0.1.1.2").is_err());
-        assert!(package(&dir, &dir, "1.0.1.1.2", &bad, None, None).is_err());
+        assert!(package(&dir, &dir, "1.0.1.1.2", &bad, None, None, None).is_err());
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }

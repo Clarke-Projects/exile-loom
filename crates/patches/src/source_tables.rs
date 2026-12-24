@@ -50,6 +50,102 @@ const CALCULATOR_TABLES: &[&str] = &[
     "calculator/Skills/sup_int.min.json",
 ];
 
+/// Exact official exporter raw tables needed to resolve companion ownership
+/// independently of the calculator exporter's curated actor list. The tables
+/// are optional for immutable historical acquisitions, never synthesized.
+pub(crate) const COMPANION_RAW_TABLES: &[&str] = &[
+    "raw-tables/GrantedEffects.min.json",
+    "raw-tables/MonsterVarieties.min.json",
+    "raw-tables/MonsterTypes.min.json",
+    "raw-tables/MinionType.min.json",
+    "raw-tables/MercenaryCompanionVarieties.min.json",
+];
+
+pub(crate) fn checked_companion_report(report: &Value, version: &str) -> bool {
+    report["game"] == "PoE 2"
+        && report["version"] == version
+        && report["formats"] == serde_json::json!(["json"])
+        && report["tables_written"].as_u64() == Some(COMPANION_RAW_TABLES.len() as u64)
+        && report["tables_failed"]
+            .as_array()
+            .is_some_and(Vec::is_empty)
+        && report["tables_left_out"]
+            .as_array()
+            .is_some_and(Vec::is_empty)
+}
+
+fn exact_rows(value: &Value, allow_empty: bool) -> Result<BTreeMap<&str, &Value>, String> {
+    let rows = value
+        .as_array()
+        .filter(|v| allow_empty || !v.is_empty())
+        .ok_or("Missing raw companion table rows.")?;
+    let mut ids = BTreeMap::new();
+    for row in rows {
+        let id = row["Id"]
+            .as_str()
+            .filter(|s| !s.is_empty() && s.len() <= 512 && !s.chars().any(char::is_control))
+            .ok_or("Invalid raw companion stable ID.")?;
+        if ids.insert(id, row).is_some() {
+            return Err("Duplicate raw companion stable ID.".into());
+        }
+    }
+    Ok(ids)
+}
+
+fn exact_ref<'a>(value: &'a Value, table: &str) -> Result<&'a str, String> {
+    if value["TableName"] != table {
+        return Err("Raw companion foreign table identity differs.".into());
+    }
+    value["Id"]
+        .as_str()
+        .ok_or("Missing raw companion foreign stable ID.".into())
+}
+
+/// Validate all references across the five exact tables, variable rows
+/// included. A skill name or a calculator row's similar label is not a link.
+pub(crate) fn verify_companion_tables(tables: &BTreeMap<String, Value>) -> Result<(), String> {
+    let get = |name| tables.get(name).ok_or("Missing raw companion table.");
+    let grants = exact_rows(get(COMPANION_RAW_TABLES[0])?, false)?;
+    let monsters = exact_rows(get(COMPANION_RAW_TABLES[1])?, false)?;
+    let types = exact_rows(get(COMPANION_RAW_TABLES[2])?, false)?;
+    let minion_types = exact_rows(get(COMPANION_RAW_TABLES[3])?, false)?;
+    let varieties = exact_rows(get(COMPANION_RAW_TABLES[4])?, true)?;
+    for grant in grants.values() {
+        if let Some(value) = grant.get("MinionType").filter(|v| !v.is_null())
+            && !minion_types.contains_key(exact_ref(value, "MinionType")?)
+        {
+            return Err("Raw GrantedEffects minion-type reference not found.".into());
+        }
+    }
+    for monster in monsters.values() {
+        if !types.contains_key(exact_ref(&monster["MonsterType"], "MonsterTypes")?) {
+            return Err("Raw MonsterVarieties monster-type reference not found.".into());
+        }
+        let actions = &monster["GrantedEffects"];
+        if actions.as_array().is_some_and(Vec::is_empty) {
+            continue;
+        }
+        if actions["TableName"] != "GrantedEffects" {
+            return Err("Raw actor granted-effect table identity differs.".into());
+        }
+        let ids = actions["Ids"]
+            .as_array()
+            .ok_or("Missing raw actor granted-effect IDs.")?;
+        if ids
+            .iter()
+            .any(|id| id.as_str().is_none_or(|id| !grants.contains_key(id)))
+        {
+            return Err("Raw actor granted-effect reference not found.".into());
+        }
+    }
+    for variety in varieties.values() {
+        if !monsters.contains_key(exact_ref(&variety["MonsterVariety"], "MonsterVarieties")?) {
+            return Err("Raw mercenary companion variety reference not found.".into());
+        }
+    }
+    Ok(())
+}
+
 #[derive(Debug)]
 pub struct VerifiedSourceTables {
     pub release: SourceRelease,
@@ -248,7 +344,24 @@ pub fn read_verified(
     if m["source"]["calculator_report"].is_object() {
         needed.extend(CALCULATOR_TABLES);
     }
-    read_members(release, raw_manifest, raw_archive, &needed)
+    let raw = &m["source"]["companion_tables_report"];
+    let has_companion_tables = !raw.is_null();
+    if has_companion_tables {
+        if !checked_companion_report(raw, &release.version) {
+            return Err("Incomplete or wrong-version raw companion table export.".into());
+        }
+        needed.extend(COMPANION_RAW_TABLES);
+    } else if members(raw_manifest)?
+        .keys()
+        .any(|n| COMPANION_RAW_TABLES.contains(&n.as_str()))
+    {
+        return Err("Raw companion tables have no exact export report.".into());
+    }
+    let verified = read_members(release, raw_manifest, raw_archive, &needed)?;
+    if has_companion_tables {
+        verify_companion_tables(&verified.tables)?;
+    }
+    Ok(verified)
 }
 
 #[cfg(test)]
@@ -274,6 +387,35 @@ mod tests {
         let m=serde_json::to_vec(&json!({"game":"poe2","gameVersion":"1.0.1.1","archive":{"path":"poe2-1.0.1.1.zip","bytes":data.len(),"sha256":sha(&data)},"files":[{"min":{"path":expected_name,"bytes":expected_bytes.len(),"sha256":sha(expected_bytes)}}]})).unwrap();
         let release = manifest("1.0.1.1", &m).unwrap();
         (release, m, data)
+    }
+    #[test]
+    fn raw_companion_foreign_identities_fail_closed() {
+        let mut tables = BTreeMap::new();
+        for (i, row) in [
+            json!([{"Id":"summon","MinionType":{"TableName":"MinionType","Id":"fixed"}},{"Id":"hit"}]),
+            json!([{"Id":"actor","MonsterType":{"TableName":"MonsterTypes","Id":"actorType"},"GrantedEffects":{"TableName":"GrantedEffects","Ids":["hit"]}}]),
+            json!([{"Id":"actorType"}]),
+            json!([{"Id":"fixed"}]),
+            json!([{"Id":"variant","MonsterVariety":{"TableName":"MonsterVarieties","Id":"actor"}}]),
+        ].into_iter().enumerate() {
+            tables.insert(COMPANION_RAW_TABLES[i].into(), row);
+        }
+        assert!(verify_companion_tables(&tables).is_ok());
+        let mut bad = tables.clone();
+        bad.get_mut(COMPANION_RAW_TABLES[1]).unwrap()[0]["GrantedEffects"]["Ids"][0] =
+            json!("wrong");
+        assert!(verify_companion_tables(&bad).is_err());
+        let mut bad = tables.clone();
+        bad.get_mut(COMPANION_RAW_TABLES[0]).unwrap()[0]["MinionType"]["TableName"] =
+            json!("Other");
+        assert!(verify_companion_tables(&bad).is_err());
+        let mut bad = tables;
+        bad.get_mut(COMPANION_RAW_TABLES[3])
+            .unwrap()
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"Id":"fixed"}));
+        assert!(verify_companion_tables(&bad).is_err());
     }
     #[test]
     fn member_identity_hash_and_inventory_are_checked() {

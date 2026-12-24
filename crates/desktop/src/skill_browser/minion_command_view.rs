@@ -106,8 +106,11 @@ pub(crate) fn current_command_body(report: &calc::minion_commands::CurrentComman
         report.command_action_ms / 1000.
     )));
     b.append(&minor(&format!(
-        "Minion action: {:.2} s listed action time · {} · {}.",
-        report.child_action_ms / 1000.,
+        "Minion action: {} · {} · {}.",
+        report.child_action_ms.map_or_else(
+            || "Animation-dependent duration (rate unavailable)".into(),
+            |ms| format!("{:.2} s listed action time", ms / 1000.)
+        ),
         report.child_cooldown_ms.map_or_else(
             || "Cooldown not recorded".into(),
             |v| format!("{:.2} s base cooldown", v / 1000.)

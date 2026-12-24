@@ -3,7 +3,7 @@
 use super::{CURRENT, FRAME, OLDER, Phase, REPLY, Server, err};
 use serde_json::Value;
 use std::io::{self, Read, Write};
-use std::net::{Ipv4Addr, TcpListener, TcpStream};
+use std::net::{Ipv4Addr, Shutdown, TcpListener, TcpStream};
 use std::time::{Duration, Instant};
 
 const HEADER_LIMIT: usize = 8192;
@@ -29,12 +29,37 @@ pub(super) fn run(port: u16, mut server: Server) -> io::Result<()> {
 
 fn reply(s: &mut TcpStream, status: &str, headers: &str, body: &[u8]) -> io::Result<()> {
     s.set_write_timeout(Some(TIMEOUT))?;
-    write!(
-        s,
+    // Send the complete response as one framed buffer. Early rejection
+    // (bad Host, oversized chunk, etc.) may leave request bytes unread.
+    // Closing a TCP socket with unread bytes can reset it before the peer
+    // receives even the header. Half-close our write side first and drain
+    // rejected requests with strict time/byte bounds.
+    let mut response = format!(
         "HTTP/1.1 {status}\r\nConnection: close\r\nCache-Control: no-store\r\nContent-Length: {}\r\n{headers}\r\n",
         body.len()
-    )?;
-    s.write_all(body)
+    ).into_bytes();
+    response.extend_from_slice(body);
+    s.write_all(&response)?;
+    s.shutdown(Shutdown::Write)?;
+    if status.starts_with('4') {
+        let deadline = Instant::now() + Duration::from_millis(100);
+        let mut drained = 0;
+        let mut buf = [0; 4096];
+        while drained < 64 * 1024 {
+            let left = deadline.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                break;
+            }
+            s.set_read_timeout(Some(left))?;
+            match s.read(&mut buf) {
+                Ok(0) => break,
+                Ok(n) => drained += n,
+                Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+                Err(_) => break,
+            }
+        }
+    }
+    Ok(())
 }
 
 fn handle(s: &mut TcpStream, hosts: &[String], server: &mut Server) -> io::Result<()> {

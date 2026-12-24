@@ -913,6 +913,7 @@ dependencies = [
  "base64",
  "flate2",
  "html5ever",
+ "libc",
  "rusqlite",
  "serde_json",
  "sha1",
