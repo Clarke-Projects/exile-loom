@@ -4,19 +4,31 @@
 
 **Plan, compare, and refine Path of Exile 2 builds on Linux.** Exile Loom is an unofficial desktop workbench built in Rust and GTK4. It keeps your workspaces local and shows which data and assumptions sit behind a result. New here? The [how-to guide](docs/HOWTO.md) walks through every page, from your first build to GGG Build Planner interoperability.
 
-[Features](#features) · [Screenshots](#screenshots) · [Getting started](#getting-started) · [How to use](docs/HOWTO.md) · [Project status](#project-status) · [License](#license)
+[Features](#features) · [Gear search (regex)](#build-aware-gear-search-regex) · [Screenshots](#screenshots) · [Getting started](#getting-started) · [How to use](docs/HOWTO.md) · [Project status](#project-status) · [License](#license)
 
 ## Features
 
 | Workspace | What you can do |
 | --- | --- |
 | **Builds & equipment** | Keep separate builds, edit equipment and sockets by weapon set, and compare saved plans. Keep captured gear distinct from planned gear. |
+| **Build-aware gear search (regex)** | Copy a search for a single equipment slot or the entire selected loadout directly into the game’s vendor or stash search. No separate website or manual modifier selection. |
 | **Skills & minions** | Plan gem links, inspect supported damage components and resource costs, and see which gear, passives, or supports contributed. Exact supported results are shared across desktop views. |
 | **Passive tree** | Explore the tree, draft routes, compare allocations, and record campaign rewards separately from passive points. |
 | **Codex & patches** | Browse game records with source references. Pull official notes, review supported changes, and apply them in order; unsupported changes stay visible rather than being guessed. |
 | **Crafting workbench** | Try supported item operations on scratch copies, inspect sourced modifiers, and replay supported recipes without editing the saved item. |
 | **Loot filters** | Edit a local filter, check rules, review and generate build-based changes, and export a copy without overwriting the original. |
 | **Imports & local MCP** | Open native backups and supported Path of Building 2 exports, and exchange official GGG Build Planner `.build` files (import and export). Optionally connect a local MCP client for supported reads and reviewable proposals. |
+
+## Build-aware gear search (regex)
+
+**Turn the gear you plan into gear you can find in game.** Exile Loom derives paste-ready search expressions directly from your equipment, using the same search builder for planned and in-game gear and the selected weapon set.
+
+1. Open a build in **Equipment** and select **Planned gear** or **In-game gear**, then Set I or II.
+2. Select an occupied slot and click its **Copy … search** button (for example **Copy Helm search**) to look for similar items. Searches use the recorded modifier types, named uniques or known bases as appropriate.
+3. For a single search across the entire loadout, click **Copy loadout search** in Equipment or Overview. Every occupied slot contributes a search criterion when the expression fits the game's limit.
+4. Paste the result, including its quotation marks, into an English-language PoE 2 vendor or stash search box to highlight candidates.
+
+The full-loadout search is a broad shortlist, not a requirement that every item match every modifier. The generator respects the 250-character search limit, reports omitted modifier lines and refuses a search that cannot represent every occupied slot. These are candidate searches, not minimum-roll filters or guaranteed upgrades. No external service, trade-site query or automatic game input is required. See [equipment loadouts](docs/EQUIPMENT_LOADOUTS.md) for the exact matching behavior.
 
 ## Screenshots
 

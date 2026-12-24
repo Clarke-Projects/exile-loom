@@ -44,6 +44,14 @@ Navigation works with the mouse, the keyboard, and a gamepad.
 
 The calculator is honest about its limits: it distinguishes verified hit, resource, and minion figures from cases it cannot model, and it reports what it cannot compute instead of inventing a number.
 
+### Finding gear in game with regex
+
+1. In **Equipment**, select Planned gear or In-game gear and your weapon set (I/II).
+2. Select an occupied item slot and use **Copy … search** (such as **Copy Helm search**) for similar gear, or select **Copy loadout search** to search across the entire displayed loadout in one paste. Overview also provides the full-loadout search.
+3. Paste into the in-game vendor or stash search box with the quotation marks intact (English client text).
+
+The slot search uses the item's class and alternative wanted modifiers where available, or its verified unique or base identity. Numeric rolls are not minimum thresholds. The loadout search is a broad shortlist: it combines wanted modifiers and item identities across slots, reports omissions at the 250-character cap, and will not replace your clipboard if it cannot represent every occupied slot. See [equipment loadouts](EQUIPMENT_LOADOUTS.md) for details.
+
 ## Passive tree
 
 Draft routes on the official pinned tree graph: allocate passives, mark planned points, and search the graph. Campaign reward points are recorded separately from passive points so your route stays truthful to the campaign state.
