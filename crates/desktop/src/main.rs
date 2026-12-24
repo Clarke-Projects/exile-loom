@@ -5,6 +5,7 @@ mod build_home;
 mod build_view;
 mod campaign_view;
 mod catalog_art;
+mod character_capture_view;
 mod chrome;
 mod class_layout_view;
 mod codex_view;

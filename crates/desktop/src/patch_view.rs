@@ -286,6 +286,7 @@ fn work<T: Send + 'static>(
 ) {
     let (sender, receiver) = mpsc::sync_channel(1);
     std::thread::spawn(move || {
+        patches::resource_guard::lower_worker_priority();
         let _ = sender.send(request());
     });
     let mut done = Some(done);
@@ -1113,29 +1114,18 @@ pub fn page(
             if !pulled.cancelled && !stop.load(Ordering::Relaxed) {
                 pulled.client_source = Some(
                     patches::client_source::discover_and_stage(&stop).and_then(|mut source| {
+                        patches::resource_guard::before_heavy_phase()?;
                         let verified = patches::source_tables::load_staged(&source)?;
                         let mut gems = catalog::source_skills::normalize_gems(
                             &verified.tables["skill_gems.min.json"],
                             &verified.tables["skills.min.json"],
                         )?;
                         if verified.tables.contains_key("calculator/Minions.min.json") {
-                            catalog::source_granted_commands::apply_contract(&mut gems,catalog::source_actors::Inputs{
-                                raw_skills:&verified.tables["skills.min.json"],actors:&verified.tables["calculator/Minions.min.json"],actor_actions:&verified.tables["calculator/Skills/minion.min.json"],misc:&verified.tables["calculator/Misc.min.json"],level_scaling:&verified.tables["level_scaling.min.json"],default_monster_stats:&verified.tables["default_monster_stats.min.json"]
-                            },&verified.tables["game_constants.min.json"],&verified.tables["monsters.min.json"],&verified.tables["character_constants.min.json"],&verified.tables["passive_skill_trees/Default.min.json"])?;
-                            catalog::source_minion_weapon::apply(&mut gems,catalog::source_actors::Inputs{
-                                raw_skills:&verified.tables["skills.min.json"],actors:&verified.tables["calculator/Minions.min.json"],actor_actions:&verified.tables["calculator/Skills/minion.min.json"],misc:&verified.tables["calculator/Misc.min.json"],level_scaling:&verified.tables["level_scaling.min.json"],default_monster_stats:&verified.tables["default_monster_stats.min.json"]
-                            },&verified.tables["monsters.min.json"],&verified.tables["calculator/Skills/act_int.min.json"]);
-catalog::source_minion_weapon::apply_class_grant(&mut gems,&verified.tables["passive_skill_trees/Default.min.json"]);
-                            catalog::source_minion_rage::apply(&mut gems,catalog::source_actors::Inputs{
-                                raw_skills:&verified.tables["skills.min.json"],actors:&verified.tables["calculator/Minions.min.json"],actor_actions:&verified.tables["calculator/Skills/minion.min.json"],misc:&verified.tables["calculator/Misc.min.json"],level_scaling:&verified.tables["level_scaling.min.json"],default_monster_stats:&verified.tables["default_monster_stats.min.json"]
-                            },&verified.tables["monsters.min.json"],&verified.tables["calculator/Skills/act_int.min.json"],&verified.tables["game_constants.min.json"],&verified.tables["character_constants.min.json"]);
-                            catalog::source_minion_ice_armour::apply(&mut gems,catalog::source_actors::Inputs{
-                                raw_skills:&verified.tables["skills.min.json"],actors:&verified.tables["calculator/Minions.min.json"],actor_actions:&verified.tables["calculator/Skills/minion.min.json"],misc:&verified.tables["calculator/Misc.min.json"],level_scaling:&verified.tables["level_scaling.min.json"],default_monster_stats:&verified.tables["default_monster_stats.min.json"]
-                            },&verified.tables["monsters.min.json"],&verified.tables["calculator/Skills/act_int.min.json"],&verified.tables["game_constants.min.json"]);
-
-
-
-                            catalog::source_companions::apply(&mut gems,&verified.tables);
+                            catalog::source_activation::project_current_gems(
+                                &mut gems,
+                                &verified.tables,
+                            )
+                            .map_err(|e| e.to_string())?;
                         }
                         let archive_dir = source
                             .archive
@@ -1192,6 +1182,10 @@ catalog::source_minion_weapon::apply_class_grant(&mut gems,&verified.tables["pas
                                 uniques: table("uniques.min.json")?,
                                 unique_details: table("unique_details.min.json")?,
                             })?;
+                        catalog::source_activation::project_current_items(
+                            &mut items,
+                            &verified.tables,
+                        );
                         match references {
                             Ok(references) => {
                                 let coverage = catalog::source_items::apply_unique_references(
@@ -1208,7 +1202,15 @@ catalog::source_minion_weapon::apply_class_grant(&mut gems,&verified.tables["pas
                             }
                             Err(e) => source.unique_reference_error = Some(e),
                         }
-                        catalog::source_art::bind_verified_paths(&mut gems,&mut items,table("base_items.min.json")?)?;
+                        catalog::source_activation::project_current_unique_rules(
+                            &mut items,
+                            &verified.tables,
+                        );
+                        catalog::source_art::bind_verified_paths(
+                            &mut gems,
+                            &mut items,
+                            table("base_items.min.json")?,
+                        )?;
                         catalog::source_snapshot::stage_modules(
                             &dir.join("normalized-modules"),
                             &source.release.version,
@@ -1233,6 +1235,9 @@ catalog::source_minion_weapon::apply_class_grant(&mut gems,&verified.tables["pas
                         // reconcile it with the current client graph before writing
                         // the native planner tree. Keep prior source stages if GGG
                         // has not yet published its matching release.
+                        let have_calculator =
+                            verified.tables.contains_key("calculator/Minions.min.json");
+                        drop(verified);
                         let official_result = (|| -> Result<usize, String> {
                             let official = patches::official_tree::discover_and_stage(
                                 &source.release.version,
@@ -1252,10 +1257,23 @@ catalog::source_minion_weapon::apply_class_grant(&mut gems,&verified.tables["pas
                                 },
                             )
                             .map_err(|e| e.to_string())?;
-                            if verified.tables.contains_key("calculator/Minions.min.json")
-                                && let Some(id)=combined["id"].as_str()
-                                && let Some(unique_sha)=combined["identity"]["module_source"]["unique_reference_sha256"].as_str() {
-                                source.activation_source=Some(patches::client_source::SourceCandidatePaths{candidate:dir.join("combined-candidates").join(id),archive_dir:archive_dir.to_path_buf(),official_dir:archive_dir.join("official-tree").join(&official.commit),unique_dir:archive_dir.join("unique-references").join(unique_sha)});
+                            if have_calculator
+                                && let Some(id) = combined["id"].as_str()
+                                && let Some(unique_sha) =
+                                    combined["identity"]["module_source"]["unique_reference_sha256"]
+                                        .as_str()
+                            {
+                                source.activation_source =
+                                    Some(patches::client_source::SourceCandidatePaths {
+                                        candidate: dir.join("combined-candidates").join(id),
+                                        archive_dir: archive_dir.to_path_buf(),
+                                        official_dir: archive_dir
+                                            .join("official-tree")
+                                            .join(&official.commit),
+                                        unique_dir: archive_dir
+                                            .join("unique-references")
+                                            .join(unique_sha),
+                                    });
                             }
                             let receipt = &combined["identity"]["official_tree"];
                             receipt["identity"]["official_nodes"]

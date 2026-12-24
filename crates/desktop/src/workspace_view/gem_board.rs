@@ -2,6 +2,7 @@
 //! verified capacity, planned gem levels, and sourced skill reports.
 use super::*;
 use crate::skill_browser as ui;
+mod equipped_companion_panel;
 
 #[derive(Clone, Copy)]
 enum Socket {
@@ -1042,6 +1043,7 @@ fn summary(
         }
         card_deck.append(&card);
     }
+    equipped_companion_panel::append(&card_deck, ctrl, &draft, &catalog);
     card_deck
 }
 
@@ -4394,6 +4396,174 @@ mod tests {
         while context.iteration(false) {}
         assert!(find(b.upcast_ref(), "draft-item-grant-rank").is_none());
         window.close();
+    }
+
+    #[test]
+    #[ignore = "requires actual v18 source and disposable Wayland display"]
+    fn native_equipped_companion_plan_shared_across_both_boards() {
+        gtk::init().unwrap();
+        let db = Rc::new(Store::memory().unwrap());
+        let release =
+            std::path::PathBuf::from(std::env::var_os("EXILE_QA_SOURCE_RELEASE").unwrap());
+        catalog::verify_rule_catalog(&release).unwrap();
+        let build = db
+            .create("Squire fixture", "Duelist", "Knight", false)
+            .unwrap();
+        let ctrl = Controller::open(&build, &release, db.clone(), Rc::new(|_| {})).unwrap();
+        let graph = ctrl.route_graph().unwrap();
+        let route = passives::RouteState::default();
+        let path = graph.shortest_route(&route, "52006").unwrap().unwrap();
+        let route = graph.apply_route(&route, &path).unwrap();
+        db.save_route_at(build.id, 0, &route.to_json(), &release)
+            .unwrap();
+        ctrl.edit(|w, _| {
+            w.level = Some(90);
+            Ok(())
+        })
+        .unwrap();
+        let a = gem_board(ctrl.clone());
+        let b = gem_board(ctrl.clone());
+        let pane = vertical(6);
+        pane.append(&a);
+        pane.append(&b);
+        let win = gtk::Window::builder()
+            .default_width(1030)
+            .default_height(720)
+            .build();
+        win.add_css_class("planner-app");
+        crate::build_view::install_theme(&win);
+        win.set_child(Some(&scrolled(&pane)));
+        win.present();
+        let context = gtk::glib::MainContext::default();
+        while context.iteration(false) {}
+        find(a.upcast_ref(), "equipped-companion-edit")
+            .unwrap()
+            .downcast::<gtk::Button>()
+            .unwrap()
+            .emit_clicked();
+        let dialog = gtk::Window::list_toplevels()
+            .into_iter()
+            .find(|w| w.is_visible() && w.widget_name() == "equipped-companion-editor")
+            .unwrap();
+        find(&dialog, "equipped-companion-owner-rank")
+            .unwrap()
+            .downcast::<gtk::Entry>()
+            .unwrap()
+            .set_text("20");
+        let c = Catalog::new(&release);
+        let owner = "Metadata/Items/Gems/SkillGemAscendancySquireCompanion";
+        let grant = builds::drafts::equipped_companion::Grant::checked(
+            &ctrl.tree_data().unwrap(),
+            &ctrl.class,
+            &ctrl.ascendancy,
+            &route,
+            &c,
+            owner,
+        )
+        .unwrap();
+        let main = "Metadata/Items/Weapons/OneHandWeapons/OneHandMaces/FourOneHandMace1";
+        let skill = "Metadata/Items/Gems/SkillGemSunder";
+        let weapons = grant
+            .weapon_choices(loadout::Slot::MainHand, "", &c)
+            .unwrap();
+        let skill_rows = grant.skill_choices("", &c).unwrap();
+        let main_index = weapons.iter().position(|v| v["id"] == main).unwrap() + 1;
+        let skill_index = skill_rows.iter().position(|v| v["id"] == skill).unwrap();
+        find(&dialog, "equipped-companion-main")
+            .unwrap()
+            .downcast::<gtk::DropDown>()
+            .unwrap()
+            .set_selected(main_index as u32);
+        let mut selected_armour = Vec::new();
+        for slot in grant.armour_slots() {
+            let rows = grant.equipment_choices(slot, "", &c).unwrap();
+            let select = find(&dialog, &format!("equipped-companion-{}", slot.key()))
+                .unwrap()
+                .downcast::<gtk::DropDown>()
+                .unwrap();
+            select.set_selected(1);
+            selected_armour.push((
+                slot,
+                rows[0]["id"].as_str().unwrap().to_owned(),
+                rows[0]["name"].as_str().unwrap().to_owned(),
+            ));
+        }
+        find(&dialog, "equipped-companion-skill")
+            .unwrap()
+            .downcast::<gtk::DropDown>()
+            .unwrap()
+            .set_selected(skill_index as u32);
+        find(&dialog, "equipped-companion-skill-rank")
+            .unwrap()
+            .downcast::<gtk::SpinButton>()
+            .unwrap()
+            .set_value(20.);
+        find(&dialog, "equipped-companion-add-skill")
+            .unwrap()
+            .downcast::<gtk::Button>()
+            .unwrap()
+            .emit_clicked();
+        find(&dialog, "equipped-companion-save")
+            .unwrap()
+            .downcast::<gtk::Button>()
+            .unwrap()
+            .emit_clicked();
+        assert!(!dialog.is_visible());
+        fn text(w: &gtk::Widget) -> String {
+            if let Some(l) = w.downcast_ref::<gtk::Label>() {
+                return l.text().to_string();
+            }
+            let mut rows = Vec::new();
+            let mut child = w.first_child();
+            while let Some(c) = child {
+                rows.push(text(&c));
+                child = c.next_sibling();
+            }
+            rows.join(" ")
+        }
+        let card =
+            |root: &gtk::Box| text(&find(root.upcast_ref(), "equipped-companion-card").unwrap());
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        while std::time::Instant::now() < deadline {
+            while context.pending() {
+                context.iteration(false);
+            }
+            if card(&a).contains("STR 170") && card(&b).contains("STR 170") {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert_eq!(card(&a), card(&b));
+        assert!(
+            card(&a).contains("STR 170")
+                && card(&a).contains("DEX 120")
+                && card(&a).contains("INT 120"),
+            "{}",
+            card(&a)
+        );
+        assert!(card(&a).contains("Sunder · rank 20"));
+        for (slot, id, name) in selected_armour {
+            assert_eq!(
+                ctrl.snapshot().companion_plans()[0].equipment(slot),
+                Some(id.as_str())
+            );
+            assert!(card(&a).contains(&name), "missing {name}: {}", card(&a));
+            assert!(ctrl.snapshot().loadout.equipped(slot).is_none());
+        }
+
+        assert!(
+            card(&a).contains("39.18–65.30 bare weapon-base Physical contribution"),
+            "{}",
+            card(&a)
+        );
+        let saved = ctrl.snapshot();
+        assert_eq!(
+            saved.companion_plans()[0].weapon(loadout::Slot::MainHand),
+            Some(main)
+        );
+        assert!(saved.loadout.equipped(loadout::Slot::MainHand).is_none());
+        assert_eq!(saved.skill_slots(&c).used, 0);
+        win.close();
     }
 
     #[test]

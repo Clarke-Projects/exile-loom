@@ -18,3 +18,5 @@ native_weapon_commands_share_cards_and_ally_scenario # Actual verified source v1
 native_reaver_rage_shared_roster_and_gem_card # Actual verified source v15 fixture via EXILE_QA_SOURCE_RELEASE; isolated native Wayland
 native_frost_mage_ice_armour_shared_recipient_reference # Actual verified source v16 fixture via EXILE_QA_SOURCE_RELEASE; isolated native Wayland
 native_current_unique_grant_rank_shared_without_ordinary_slot # Actual verified source fixture via EXILE_QA_SOURCE_RELEASE; isolated native Wayland
+native_equipped_companion_plan_shared_across_both_boards # Actual verified source v18+ fixture via EXILE_QA_SOURCE_RELEASE; isolated native Wayland
+native_character_capture_preserves_weapon_sets_and_archive # Local fixture and exact catalog, isolated Wayland archive inspection

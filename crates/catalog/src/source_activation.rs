@@ -22,7 +22,11 @@ const GRANTED_COMMAND_ENGINE: &str = "source-calculator-contract-v6";
 const WEAPON_COMMAND_ENGINE: &str = "source-calculator-contract-v7";
 const RAGE_ENGINE: &str = "source-calculator-contract-v8";
 const ICE_ARMOUR_ENGINE: &str = "source-calculator-contract-v9";
-const ENGINE: &str = "source-calculator-contract-v10";
+const FIXED_COMPANION_ENGINE: &str = "source-calculator-contract-v10";
+const EQUIPPED_COMPANION_ENGINE: &str = "source-calculator-contract-v11";
+const COMPANION_INVENTORY_ENGINE: &str = "source-calculator-contract-v12";
+const HAND_POLICY_ENGINE: &str = "source-calculator-contract-v13";
+const ENGINE: &str = "source-calculator-contract-v14";
 fn engine_for(adapter: &Value) -> Option<&'static str> {
     match adapter.as_str()? {
         source_snapshot::LEGACY_ADAPTER_DIRECTORY => Some(LEGACY_ENGINE),
@@ -34,6 +38,10 @@ fn engine_for(adapter: &Value) -> Option<&'static str> {
         source_snapshot::WEAPON_COMMAND_ADAPTER_DIRECTORY => Some(WEAPON_COMMAND_ENGINE),
         source_snapshot::RAGE_ADAPTER_DIRECTORY => Some(RAGE_ENGINE),
         source_snapshot::ICE_ARMOUR_ADAPTER_DIRECTORY => Some(ICE_ARMOUR_ENGINE),
+        source_snapshot::FIXED_COMPANION_ADAPTER_DIRECTORY => Some(FIXED_COMPANION_ENGINE),
+        source_snapshot::EQUIPPED_COMPANION_ADAPTER_DIRECTORY => Some(EQUIPPED_COMPANION_ENGINE),
+        source_snapshot::COMPANION_INVENTORY_ADAPTER_DIRECTORY => Some(COMPANION_INVENTORY_ENGINE),
+        source_snapshot::HAND_POLICY_ADAPTER_DIRECTORY => Some(HAND_POLICY_ENGINE),
         source_snapshot::ADAPTER_DIRECTORY => Some(ENGINE),
         _ => None,
     }
@@ -138,6 +146,186 @@ struct Derived {
     graph: Value,
     geometry: Value,
 }
+/// One current/historical gem derivation used by the native Pull stage and
+/// independent Apply validation. Never stage a weaker projection than Apply.
+fn project_gems(
+    gems: &mut BTreeMap<String, source_skills::SourceGem>,
+    tables: &BTreeMap<String, Value>,
+    engine: &str,
+) -> Result<()> {
+    let t = |key: &str| {
+        tables
+            .get(key)
+            .ok_or_else(|| format!("Missing exact source table {key}."))
+    };
+    let inputs = crate::source_actors::Inputs {
+        raw_skills: t("skills.min.json")?,
+        actors: t("calculator/Minions.min.json")?,
+        actor_actions: t("calculator/Skills/minion.min.json")?,
+        misc: t("calculator/Misc.min.json")?,
+        level_scaling: t("level_scaling.min.json")?,
+        default_monster_stats: t("default_monster_stats.min.json")?,
+    };
+    let count = match Some(engine) {
+        Some(LEGACY_ENGINE) => crate::source_actors::apply_basic_attacks(gems, inputs)?,
+        Some(PREVIOUS_ENGINE) => crate::source_actors::apply_current_basic_actions(
+            gems,
+            inputs,
+            t("game_constants.min.json")?,
+        )?,
+        Some(ACTOR_ENGINE) => crate::source_actor_rules::apply_current_contract(
+            gems,
+            inputs,
+            t("game_constants.min.json")?,
+            t("monsters.min.json")?,
+        )?,
+        Some(COMMAND_ENGINE) => crate::source_commands::apply_contract(
+            gems,
+            inputs,
+            t("game_constants.min.json")?,
+            t("monsters.min.json")?,
+        )?,
+        Some(SCALED_COMMAND_ENGINE) => crate::source_commands::apply_scaled_contract(
+            gems,
+            inputs,
+            t("game_constants.min.json")?,
+            t("monsters.min.json")?,
+            t("character_constants.min.json")?,
+        )?,
+        Some(
+            GRANTED_COMMAND_ENGINE
+            | WEAPON_COMMAND_ENGINE
+            | RAGE_ENGINE
+            | ICE_ARMOUR_ENGINE
+            | FIXED_COMPANION_ENGINE
+            | EQUIPPED_COMPANION_ENGINE
+            | COMPANION_INVENTORY_ENGINE
+            | HAND_POLICY_ENGINE
+            | ENGINE,
+        ) => crate::source_granted_commands::apply_contract(
+            gems,
+            inputs,
+            t("game_constants.min.json")?,
+            t("monsters.min.json")?,
+            t("character_constants.min.json")?,
+            t("passive_skill_trees/Default.min.json")?,
+        )?,
+        _ => return Err("Unknown source actor engine contract.".into()),
+    };
+    if matches!(
+        Some(engine),
+        Some(
+            WEAPON_COMMAND_ENGINE
+                | RAGE_ENGINE
+                | ICE_ARMOUR_ENGINE
+                | FIXED_COMPANION_ENGINE
+                | EQUIPPED_COMPANION_ENGINE
+                | COMPANION_INVENTORY_ENGINE
+                | HAND_POLICY_ENGINE
+                | ENGINE
+        )
+    ) {
+        crate::source_minion_weapon::apply(
+            gems,
+            inputs,
+            t("monsters.min.json")?,
+            t("calculator/Skills/act_int.min.json")?,
+        );
+        crate::source_minion_weapon::apply_class_grant(
+            gems,
+            t("passive_skill_trees/Default.min.json")?,
+        );
+    }
+    if matches!(
+        Some(engine),
+        Some(
+            RAGE_ENGINE
+                | ICE_ARMOUR_ENGINE
+                | FIXED_COMPANION_ENGINE
+                | EQUIPPED_COMPANION_ENGINE
+                | COMPANION_INVENTORY_ENGINE
+                | HAND_POLICY_ENGINE
+                | ENGINE
+        )
+    ) {
+        crate::source_minion_rage::apply(
+            gems,
+            inputs,
+            t("monsters.min.json")?,
+            t("calculator/Skills/act_int.min.json")?,
+            t("game_constants.min.json")?,
+            t("character_constants.min.json")?,
+        );
+    }
+    if matches!(
+        Some(engine),
+        Some(
+            ICE_ARMOUR_ENGINE
+                | FIXED_COMPANION_ENGINE
+                | EQUIPPED_COMPANION_ENGINE
+                | COMPANION_INVENTORY_ENGINE
+                | HAND_POLICY_ENGINE
+                | ENGINE
+        )
+    ) {
+        crate::source_minion_ice_armour::apply(
+            gems,
+            inputs,
+            t("monsters.min.json")?,
+            t("calculator/Skills/act_int.min.json")?,
+            t("game_constants.min.json")?,
+        );
+    }
+    if matches!(
+        Some(engine),
+        Some(
+            FIXED_COMPANION_ENGINE
+                | EQUIPPED_COMPANION_ENGINE
+                | COMPANION_INVENTORY_ENGINE
+                | HAND_POLICY_ENGINE
+                | ENGINE
+        )
+    ) {
+        crate::source_companions::apply(gems, tables);
+    }
+    if matches!(
+        Some(engine),
+        Some(EQUIPPED_COMPANION_ENGINE | COMPANION_INVENTORY_ENGINE | HAND_POLICY_ENGINE | ENGINE)
+    ) {
+        crate::source_equipped_companions::apply(gems, tables);
+    }
+    if matches!(
+        Some(engine),
+        Some(COMPANION_INVENTORY_ENGINE | HAND_POLICY_ENGINE | ENGINE)
+    ) {
+        crate::source_companion_inventory::apply(gems, tables);
+    }
+    if engine == ENGINE {
+        crate::source_companion_cap::apply_gems(gems, tables);
+    }
+    if count == 0 {
+        return Err("No exact current-source minion actor projections.".into());
+    }
+    Ok(())
+}
+pub fn project_current_gems(
+    gems: &mut BTreeMap<String, source_skills::SourceGem>,
+    tables: &BTreeMap<String, Value>,
+) -> Result<()> {
+    project_gems(gems, tables, ENGINE)
+}
+pub fn project_current_items(
+    items: &mut source_items::SourceItems,
+    tables: &BTreeMap<String, Value>,
+) {
+    crate::source_hand_policy::apply(items, tables);
+}
+pub fn project_current_unique_rules(
+    items: &mut source_items::SourceItems,
+    tables: &BTreeMap<String, Value>,
+) {
+    crate::source_companion_cap::apply_unique(items, tables);
+}
 fn derive(root: &Path, ident: &Value) -> Result<Derived> {
     let source = root.join("source");
     let version = text(ident, "version")?;
@@ -165,102 +353,11 @@ fn derive(root: &Path, ident: &Value) -> Result<Derived> {
             .ok_or_else(|| format!("Missing exact source table {key}."))
     };
     let mut gems = source_skills::normalize_gems(t("skill_gems.min.json")?, t("skills.min.json")?)?;
-    let inputs = crate::source_actors::Inputs {
-        raw_skills: t("skills.min.json")?,
-        actors: t("calculator/Minions.min.json")?,
-        actor_actions: t("calculator/Skills/minion.min.json")?,
-        misc: t("calculator/Misc.min.json")?,
-        level_scaling: t("level_scaling.min.json")?,
-        default_monster_stats: t("default_monster_stats.min.json")?,
-    };
-    let count = match engine_for(&ident["adapter"]) {
-        Some(LEGACY_ENGINE) => crate::source_actors::apply_basic_attacks(&mut gems, inputs)?,
-        Some(PREVIOUS_ENGINE) => crate::source_actors::apply_current_basic_actions(
-            &mut gems,
-            inputs,
-            t("game_constants.min.json")?,
-        )?,
-        Some(ACTOR_ENGINE) => crate::source_actor_rules::apply_current_contract(
-            &mut gems,
-            inputs,
-            t("game_constants.min.json")?,
-            t("monsters.min.json")?,
-        )?,
-        Some(COMMAND_ENGINE) => crate::source_commands::apply_contract(
-            &mut gems,
-            inputs,
-            t("game_constants.min.json")?,
-            t("monsters.min.json")?,
-        )?,
-        Some(SCALED_COMMAND_ENGINE) => crate::source_commands::apply_scaled_contract(
-            &mut gems,
-            inputs,
-            t("game_constants.min.json")?,
-            t("monsters.min.json")?,
-            t("character_constants.min.json")?,
-        )?,
-        Some(
-            GRANTED_COMMAND_ENGINE
-            | WEAPON_COMMAND_ENGINE
-            | RAGE_ENGINE
-            | ICE_ARMOUR_ENGINE
-            | ENGINE,
-        ) => crate::source_granted_commands::apply_contract(
-            &mut gems,
-            inputs,
-            t("game_constants.min.json")?,
-            t("monsters.min.json")?,
-            t("character_constants.min.json")?,
-            t("passive_skill_trees/Default.min.json")?,
-        )?,
-        _ => return Err("Unknown source actor engine contract.".into()),
-    };
-    if matches!(
-        engine_for(&ident["adapter"]),
-        Some(WEAPON_COMMAND_ENGINE | RAGE_ENGINE | ICE_ARMOUR_ENGINE | ENGINE)
-    ) {
-        crate::source_minion_weapon::apply(
-            &mut gems,
-            inputs,
-            t("monsters.min.json")?,
-            t("calculator/Skills/act_int.min.json")?,
-        );
-        crate::source_minion_weapon::apply_class_grant(
-            &mut gems,
-            t("passive_skill_trees/Default.min.json")?,
-        );
-    }
-    if matches!(
-        engine_for(&ident["adapter"]),
-        Some(RAGE_ENGINE | ICE_ARMOUR_ENGINE | ENGINE)
-    ) {
-        crate::source_minion_rage::apply(
-            &mut gems,
-            inputs,
-            t("monsters.min.json")?,
-            t("calculator/Skills/act_int.min.json")?,
-            t("game_constants.min.json")?,
-            t("character_constants.min.json")?,
-        );
-    }
-    if matches!(
-        engine_for(&ident["adapter"]),
-        Some(ICE_ARMOUR_ENGINE | ENGINE)
-    ) {
-        crate::source_minion_ice_armour::apply(
-            &mut gems,
-            inputs,
-            t("monsters.min.json")?,
-            t("calculator/Skills/act_int.min.json")?,
-            t("game_constants.min.json")?,
-        );
-    }
-    if engine_for(&ident["adapter"]) == Some(ENGINE) {
-        crate::source_companions::apply(&mut gems, &acquired.tables);
-    }
-    if count == 0 {
-        return Err("No exact current-source minion actor projections.".into());
-    }
+    project_gems(
+        &mut gems,
+        &acquired.tables,
+        engine_for(&ident["adapter"]).ok_or("Unknown source engine contract.")?,
+    )?;
     let mut items = source_items::normalize(source_items::Inputs {
         bases: t("base_items.min.json")?,
         classes: t("item_classes.min.json")?,
@@ -271,6 +368,12 @@ fn derive(root: &Path, ident: &Value) -> Result<Derived> {
         uniques: t("uniques.min.json")?,
         unique_details: t("unique_details.min.json")?,
     })?;
+    if matches!(
+        engine_for(&ident["adapter"]),
+        Some(HAND_POLICY_ENGINE | ENGINE)
+    ) {
+        project_current_items(&mut items, &acquired.tables);
+    }
     let mut counts = BTreeMap::<String, usize>::new();
     for r in t("uniques.min.json")?
         .as_object()
@@ -294,6 +397,9 @@ fn derive(root: &Path, ident: &Value) -> Result<Derived> {
         &variants,
     )?;
     source_items::apply_unique_references(&mut items, &refs.cards, &refs.sha256)?;
+    if engine_for(&ident["adapter"]) == Some(ENGINE) {
+        project_current_unique_rules(&mut items, &acquired.tables);
+    }
     crate::source_art::bind_verified_paths(&mut gems, &mut items, t("base_items.min.json")?)?;
     let observed =
         source_snapshot::module_identity(version, text(ident, "archive_sha256")?, &gems, &items)?;
@@ -307,6 +413,7 @@ fn derive(root: &Path, ident: &Value) -> Result<Derived> {
         t("characters.min.json")?,
         t("ascendancies.min.json")?,
     )?;
+    drop(acquired);
     let official = patches::official_tree::replay(
         &source.join("official"),
         version,
@@ -803,6 +910,19 @@ mod tests {
                 .contains_key("raw-tables/GrantedEffects.min.json")
         {
             assert_eq!(companions, 1);
+            assert!(crate::source_equipped_companions::apply(
+                &mut gems,
+                &acquired.tables
+            ));
+            if acquired
+                .tables
+                .contains_key("raw-tables/Inventories.min.json")
+            {
+                assert_eq!(
+                    crate::source_companion_inventory::apply(&mut gems, &acquired.tables),
+                    1
+                );
+            }
         }
         if matches!(version, "1.0.1.2" | "1.0.1.2.2") {
             assert_eq!(ice_armour, 1);
@@ -810,6 +930,7 @@ mod tests {
             assert!(tactician);
             assert_eq!(rage, 1);
         }
+        crate::source_companion_cap::apply_gems(&mut gems, &acquired.tables);
         let mut items = source_items::normalize(source_items::Inputs {
             bases: t("base_items.min.json"),
             classes: t("item_classes.min.json"),
@@ -821,6 +942,27 @@ mod tests {
             unique_details: t("unique_details.min.json"),
         })
         .unwrap();
+        project_current_items(&mut items, &acquired.tables);
+        if acquired
+            .tables
+            .contains_key("raw-tables/WieldableClasses.min.json")
+            && version == "1.0.1.2.2"
+        {
+            let restricted = items
+                .rows
+                .values()
+                .filter(|r| r.detail.get("sourceHandPolicy").is_some())
+                .collect::<Vec<_>>();
+            assert!(restricted.len() > 20);
+            for row in restricted {
+                let rule = if row.detail["sourceClass"] == "Claw" {
+                    "onlyClaw"
+                } else {
+                    "noDualWield"
+                };
+                assert_eq!(row.detail["sourceHandPolicy"]["rule"], rule, "{}", row.id);
+            }
+        }
         let mut counts = BTreeMap::<String, usize>::new();
         for r in t("uniques.min.json")
             .as_object()
@@ -841,6 +983,51 @@ mod tests {
         let refs =
             patches::discovery::unique_templates::replay(&unique, unique_sha, &variants).unwrap();
         source_items::apply_unique_references(&mut items, &refs.cards, &refs.sha256).unwrap();
+        project_current_unique_rules(&mut items, &acquired.tables);
+        if version == "1.0.1.2.2"
+            && acquired
+                .tables
+                .contains_key("raw-tables/MinionType.min.json")
+        {
+            let rows = gems
+                .values()
+                .filter(|g| g.detail["sourceCompanionCapacity"]["status"] == "verified")
+                .collect::<Vec<_>>();
+            assert_eq!(rows.len(), 16);
+            assert_eq!(
+                rows.iter()
+                    .filter(|g| g.detail["sourceCompanionCapacity"]["action"]["pack"] == true)
+                    .count(),
+                3
+            );
+            assert_eq!(
+                gems["Metadata/Items/Gems/SkillGemAscendancySquireCompanion"].detail["sourceCompanionCapacity"]
+                    ["action"]["minion_type"],
+                "MercenaryCompanion"
+            );
+            assert_eq!(
+                gems["Metadata/Items/Gems/SkillGemSummonMercenaryCompanion"].detail["sourceCompanionCapacity"]
+                    ["action"]["minion_type"],
+                "MercenaryCompanion"
+            );
+            assert_eq!(
+                items
+                    .rows
+                    .values()
+                    .filter(|r| r.detail.get("sourceCompanionCapacityExemption").is_some())
+                    .count(),
+                1
+            );
+            assert_eq!(
+                items
+                    .rows
+                    .values()
+                    .find(|r| r.id == "unique:443")
+                    .unwrap()
+                    .detail["sourceCompanionCapacityExemption"]["rule"],
+                "different_types"
+            );
+        }
         let art =
             crate::source_art::bind_verified_paths(&mut gems, &mut items, t("base_items.min.json"))
                 .unwrap();

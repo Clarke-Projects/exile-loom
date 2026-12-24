@@ -821,4 +821,6 @@ pub mod source_tables;
 
 pub mod direct_source;
 
+pub mod resource_guard;
+
 pub mod official_tree;

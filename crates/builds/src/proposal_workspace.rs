@@ -26,6 +26,8 @@ pub const OPS: &[&str] = &[
     "set_granted_support",
     "set_granted_count",
     "set_item_grant_rank",
+    "set_companion_plan",
+    "clear_companion_plan",
     "set_item_grant_support",
 ];
 fn text(v: &Value) -> Result<&str> {
@@ -92,6 +94,8 @@ pub fn parse(v: &Value) -> Result<Value> {
         "set_reservation" | "set_granted_count" => &["gem_id", "count"],
         "set_granted_support" => &["gem_id", "socket", "support_id"],
         "set_item_grant_rank" => &["slot", "item_id", "gem_id", "rank"],
+        "set_companion_plan" => &["plan"],
+        "clear_companion_plan" => &["gem_id"],
         "set_item_grant_support" => &["slot", "item_id", "gem_id", "socket", "support_id"],
         _ => return Err("Unknown editor operation.".into()),
     };
@@ -109,6 +113,17 @@ pub fn parse(v: &Value) -> Result<Value> {
     }
     if let Some(s) = v.get("weapon_set") {
         integer(s, 1, 2)?;
+    }
+    if matches!(name, "set_companion_plan" | "clear_companion_plan") {
+        if v["source"] != "planned" || v.get("weapon_set").is_some() {
+            return Err("A separate companion plan is shared across player weapon sets; select planned source only.".into());
+        }
+        if name == "set_companion_plan" {
+            crate::drafts::equipped_companion::Plan::decode(&v["plan"])?;
+        } else {
+            text(&v["gem_id"])?;
+        }
+        return Ok(v.clone());
     }
     if matches!(name, "set_item_grant_rank" | "set_item_grant_support") {
         if v["source"] != "planned" {
@@ -253,6 +268,31 @@ pub fn replay(
     let source = op["source"].as_str().unwrap_or("planned");
     if build.snapshot && op.get("source").is_none() {
         return Err("Snapshot edits require explicit source: planned or in_game.".into());
+    }
+    if matches!(name, "set_companion_plan" | "clear_companion_plan") {
+        if build.snapshot || source != "planned" {
+            return Err(
+                "Separate companion editing requires an editable native planned draft.".into(),
+            );
+        }
+        if name == "clear_companion_plan" {
+            if !workspace.clear_companion_plan(text(&op["gem_id"])?) {
+                return Err("No recorded plan for this exact companion.".into());
+            }
+            return Ok(());
+        }
+        let tree = catalog::tree_for(release, &build.class, Some(&build.ascendancy))?;
+        let owner = text(&op["plan"]["owner"])?;
+        let grant = crate::drafts::equipped_companion::Grant::checked(
+            &tree,
+            &build.class,
+            &build.ascendancy,
+            route,
+            &cat,
+            owner,
+        )
+        .ok_or("Allocate the exact verified companion grant first.")?;
+        return workspace.set_companion_plan(&grant, &op["plan"], &cat);
     }
     if matches!(name, "set_item_grant_rank" | "set_item_grant_support") {
         if build.snapshot || source != "planned" {

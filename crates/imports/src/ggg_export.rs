@@ -110,10 +110,92 @@ impl ReferenceBuild {
     }
 }
 
-/// Verified display-name -> Build Planner ascendancy table id pairs, from
-/// `identity()`'s established mappings. Extend ONLY with verified pairs;
-/// unverified ascendancies are omitted from the export (fail-closed).
-const REVERSE_ASCENDANCY: [(&str, &str); 2] = [("Infernalist", "Witch1"), ("Oracle", "Druid1")];
+/// Recover an official .build from the complete persisted reference record.
+/// The saved record carries source IDs, character-level progression notes and
+/// optional arrays separately from catalog resolution. Never reconstruct a
+/// reference from its intentionally empty calculator item/gem arrays.
+pub fn reference_record_to_ggg(record: &Value) -> Result<Value, ImportError> {
+    use serde_json::Map;
+    if record["schema"] != 1 || record["format"] != "ggg-guide-build" {
+        return Err(crate::fail(
+            "$",
+            "missing exact persisted GGG reference record",
+        ));
+    }
+    fn copy_fields(row: &Value, keys: &[&str]) -> Result<Map<String, Value>, ImportError> {
+        let obj = row
+            .as_object()
+            .ok_or_else(|| crate::fail("$", "malformed reference row"))?;
+        Ok(keys
+            .iter()
+            .filter_map(|&key| {
+                obj.get(key)
+                    .filter(|v| !v.is_null())
+                    .map(|v| (key.to_owned(), v.clone()))
+            })
+            .collect())
+    }
+    fn stored_gem(row: &Value) -> Result<Value, ImportError> {
+        let mut out = copy_fields(row, &["level_interval", "additional_text"])?;
+        out.insert("id".into(), row["source_id"].clone());
+        Ok(Value::Object(out))
+    }
+    fn optional_array(
+        root: &Value,
+        key: &str,
+        map: impl Fn(&Value) -> Result<Value, ImportError>,
+    ) -> Result<Option<Value>, ImportError> {
+        let Some(value) = root.get(key).filter(|v| !v.is_null()) else {
+            return Ok(None);
+        };
+        let rows = value
+            .as_array()
+            .ok_or_else(|| crate::fail(key, "malformed reference array"))?;
+        Ok(Some(Value::Array(
+            rows.iter().map(map).collect::<Result<_, _>>()?,
+        )))
+    }
+    let mut out = copy_fields(record, &["name", "author", "link", "description"])?;
+    if let Some(id) = record.get("ascendancy_id").filter(|v| !v.is_null()) {
+        out.insert("ascendancy".into(), id.clone());
+    }
+    if let Some(rows) = optional_array(record, "equipment", |row| {
+        Ok(Value::Object(copy_fields(
+            row,
+            &[
+                "inventory_id",
+                "unique_name",
+                "additional_text",
+                "slot_x",
+                "slot_y",
+                "level_interval",
+            ],
+        )?))
+    })? {
+        out.insert("inventory_slots".into(), rows);
+    }
+    if let Some(rows) = optional_array(record, "skills", |row| {
+        let mut skill = stored_gem(row)?;
+        if let Some(supports) = optional_array(row, "supports", stored_gem)? {
+            skill["support_skills"] = supports;
+        }
+        Ok(skill)
+    })? {
+        out.insert("skills".into(), rows);
+    }
+    if let Some(rows) = optional_array(record, "passives", |row| {
+        let mut passive = copy_fields(row, &["level_interval", "additional_text", "weapon_set"])?;
+        passive.insert("id".into(), row["source_id"].clone());
+        Ok(Value::Object(passive))
+    })? {
+        out.insert("passives".into(), rows);
+    }
+    // Official parser is the common shape/bounds check. Canonicalization
+    // preserves absent versus explicit empty arrays, source notes and scope.
+    let bytes =
+        serde_json::to_vec(&Value::Object(out)).map_err(|e| crate::fail("$", e.to_string()))?;
+    Ok(crate::parse_ggg(&bytes, &())?.to_ggg_json())
+}
 
 /// Gaps of a planner-model export — reported, never fabricated.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -133,16 +215,14 @@ pub struct ModelExportReport {
     pub ascendancy_unverified: bool,
 }
 
-/// Export a planner model (the `Build::model` JSON shape: name / ascendancy /
-/// tree / gems) to the official .build object. Pure: PassiveSkills-id
-/// resolution is injected (`passive_id_of` maps a tree-node hash to its id)
-/// and equipment slots arrive pre-extracted as (inventory_id, unique_name)
-/// pairs the caller verified against the catalog. `weapon_set` is never
-/// emitted: the planner tree model carries no per-weapon-set passive
-/// allocation (documented gap, not a silent drop).
+/// Export a planner model. Exact PassiveSkills ids and the canonical
+/// ascendancy id are injected by the caller's selected catalog, not inferred
+/// from names in this format adapter. Verified scoped rows explicitly carry
+/// weapon_set 0/1/2, in the official BuildPassive object shape.
 pub fn model_to_ggg(
     model: &Value,
     passive_id_of: &impl Fn(u32) -> Option<String>,
+    ascendancy_id: Option<&str>,
     slots: &[(String, Option<String>)],
 ) -> Result<(Value, ModelExportReport), ImportError> {
     let mut report = ModelExportReport::default();
@@ -155,16 +235,14 @@ pub fn model_to_ggg(
             reason: "model has no name".to_owned(),
         })?;
     let mut out = json!({"name": name});
-    if let Some(asc) = model.get("ascendancy").and_then(Value::as_str) {
-        match REVERSE_ASCENDANCY
-            .iter()
-            .find(|(display, _)| *display == asc)
-        {
-            Some((_, id)) => {
-                out["ascendancy"] = json!(id);
-            }
-            None => report.ascendancy_unverified = true,
-        }
+    if let Some(id) = ascendancy_id.filter(|id| !id.is_empty()) {
+        out["ascendancy"] = json!(id);
+    } else if model
+        .get("ascendancy")
+        .and_then(Value::as_str)
+        .is_some_and(|s| !s.is_empty())
+    {
+        report.ascendancy_unverified = true;
     }
     if let Some(tree) = model.get("tree").and_then(Value::as_array) {
         let mut passives = Vec::new();
@@ -178,9 +256,20 @@ pub fn model_to_ggg(
                 report.malformed_tree_rows += 1;
                 continue;
             };
-            match passive_id_of(hash) {
-                Some(id) => passives.push(json!(id)),
-                None => report.unresolved_passives.push(hash),
+            let scope = match row.get("weapon_set") {
+                None => None,
+                Some(v) => match v.as_u64().filter(|n| *n <= 2) {
+                    Some(n) => Some(n),
+                    None => {
+                        report.malformed_tree_rows += 1;
+                        continue;
+                    }
+                },
+            };
+            match (passive_id_of(hash), scope) {
+                (Some(id), Some(set)) => passives.push(json!({"id": id, "weapon_set": set})),
+                (Some(id), None) => passives.push(json!(id)),
+                (None, _) => report.unresolved_passives.push(hash),
             }
         }
         if !passives.is_empty() {

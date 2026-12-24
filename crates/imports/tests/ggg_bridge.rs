@@ -300,7 +300,13 @@ fn model_export_emits_official_shape_and_reports_gaps() {
         ("Weapon1".to_owned(), None),
         ("Ring1".to_owned(), Some("Kalandra's Touch".to_owned())),
     ];
-    let (out, report) = model_to_ggg(&model, &|h: u32| rev.get(&h).cloned(), &slots).unwrap();
+    let (out, report) = model_to_ggg(
+        &model,
+        &|h: u32| rev.get(&h).cloned(),
+        Some("Witch1"),
+        &slots,
+    )
+    .unwrap();
     assert_eq!(out["name"], "Synthetic Planner Model");
     // verified reverse pair: Infernalist -> Witch1
     assert_eq!(out["ascendancy"], "Witch1");
@@ -327,8 +333,62 @@ fn model_export_emits_official_shape_and_reports_gaps() {
     assert_eq!(sl[1]["unique_name"], "Kalandra's Touch");
     // unverified ascendancy is omitted + flagged; missing name is an error
     let model2 = json!({"name": "X", "ascendancy": "UnknownAscendancy"});
-    let (out2, rep2) = model_to_ggg(&model2, &|_| None, &[]).unwrap();
+    let (out2, rep2) = model_to_ggg(&model2, &|_| None, None, &[]).unwrap();
     assert!(out2.get("ascendancy").is_none());
     assert!(rep2.ascendancy_unverified);
-    assert!(model_to_ggg(&json!({"no_name": 1}), &|_| None, &[]).is_err());
+    assert!(model_to_ggg(&json!({"no_name": 1}), &|_| None, None, &[]).is_err());
+}
+
+#[test]
+fn persisted_ggg_reference_recovers_official_source_fields_and_scope() {
+    use imports::reference_record_to_ggg;
+    let input = json!({
+        "name":"Source with notes", "author":"A", "link":"https://example.invalid", "description":"Reference only",
+        "ascendancy":"Witch97",
+        "inventory_slots":[{"inventory_id":"Offhand2","slot_x":1,"slot_y":2,"unique_name":"Note","additional_text":"Never a roll","level_interval":[1,70]}],
+        "skills":[{"id":"UnresolvedGem","support_skills":[{"id":"UnresolvedSupport","level_interval":[3,6],"additional_text":"support note"}]},{"id":"Other","support_skills":[]}],
+        "passives":[{"id":"missing_shared","weapon_set":0,"level_interval":[1,10]},{"id":"missing_I","weapon_set":1},{"id":"missing_II","weapon_set":2},"no_scope"]
+    });
+    let parsed = parse_ggg(&serde_json::to_vec(&input).unwrap(), &()).unwrap();
+    let out = reference_record_to_ggg(&parsed.to_json()).unwrap();
+    assert_eq!(
+        parse_ggg(&serde_json::to_vec(&out).unwrap(), &()).unwrap(),
+        parsed
+    );
+    let absent = parse_ggg(br#"{"name":"Absent"}"#, &()).unwrap();
+    assert_eq!(
+        reference_record_to_ggg(&absent.to_json()).unwrap(),
+        json!({"name":"Absent"})
+    );
+    let empty = parse_ggg(
+        br#"{"name":"Empty","skills":[],"inventory_slots":[],"passives":[]}"#,
+        &(),
+    )
+    .unwrap();
+    assert_eq!(
+        reference_record_to_ggg(&empty.to_json()).unwrap(),
+        json!({"name":"Empty","skills":[],"inventory_slots":[],"passives":[]})
+    );
+}
+#[test]
+fn model_export_keeps_explicit_passive_weapon_scopes_and_rejects_bad_scope() {
+    let model = json!({"name":"Scoped","ascendancy":"Some verified display", "tree":[
+        {"id":"1","weapon_set":0},{"id":"2","weapon_set":1},{"id":"3","weapon_set":2},{"id":"4","weapon_set":3}]});
+    let (out, report) =
+        model_to_ggg(&model, &|h| Some(format!("node{h}")), Some("Duelist2"), &[]).unwrap();
+    assert_eq!(
+        out["passives"],
+        json!([{"id":"node1","weapon_set":0},{"id":"node2","weapon_set":1},{"id":"node3","weapon_set":2}])
+    );
+    assert_eq!(report.malformed_tree_rows, 1);
+    let parsed = parse_ggg(&serde_json::to_vec(&out).unwrap(), &()).unwrap();
+    assert_eq!(
+        parsed
+            .passives
+            .unwrap()
+            .iter()
+            .map(|p| p.weapon_set)
+            .collect::<Vec<_>>(),
+        vec![Some(0), Some(1), Some(2)]
+    );
 }

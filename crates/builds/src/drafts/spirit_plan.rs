@@ -27,7 +27,67 @@ pub struct Rule {
     pub scope: Scope,
 }
 
+/// The exact source describes one capacity unit per activated companion or
+/// pack. This does not assert how many members of a pack survive or attack.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct CompanionCapacity {
+    pub minion_type: String,
+    pub pack: bool,
+}
 impl Catalog<'_> {
+    pub fn companion_capacity(&self, id: &str) -> Result<Option<CompanionCapacity>, &'static str> {
+        let Some(detail) = self.skill_detail(id) else {
+            return Ok(None);
+        };
+        let Some(rule) = detail.get("sourceCompanionCapacity") else {
+            return Ok(None);
+        };
+        let action = &rule["action"];
+        if rule["schema"] != 1
+            || rule["status"] != "verified"
+            || rule["default_capacity"] != 1
+            || action["capacity_units"] != 1
+            || !detail["effects"].as_array().is_some_and(|rows| {
+                rows.iter()
+                    .filter(|e| {
+                        e["id"] == action["action"]
+                            && e["types"]
+                                .as_array()
+                                .is_some_and(|t| t.iter().any(|tag| tag == "CreatesCompanion"))
+                    })
+                    .count()
+                    == 1
+            })
+        {
+            return Err("Companion capacity rule is not verified for the selected source.");
+        }
+        let minion_type = action["minion_type"]
+            .as_str()
+            .filter(|s| !s.is_empty())
+            .ok_or("Companion type is unverified.")?;
+        let pack = action["pack"]
+            .as_bool()
+            .ok_or("Companion pack identity is unverified.")?;
+        Ok(Some(CompanionCapacity {
+            minion_type: minion_type.into(),
+            pack,
+        }))
+    }
+    fn companion_exemption(&self, id: &str) -> bool {
+        let Some((item, _, kind)) = self.gear_info(id) else {
+            return false;
+        };
+        if kind != loadout::ItemKind::Unique {
+            return false;
+        }
+        let Ok(d) = serde_json::from_str::<Value>(&item.detail) else {
+            return false;
+        };
+        let rule = &d["sourceCompanionCapacityExemption"];
+        rule["schema"] == 1
+            && rule["rule"] == "different_types"
+            && rule["mod_id"] == "UniqueUnlimitedCompanionsOfDifferentTypes1"
+    }
     pub fn reservation_mode(&self, id: &str) -> Option<Mode> {
         self.reservation_rule(id).map(|rule| rule.mode)
     }
@@ -107,6 +167,68 @@ impl Workspace {
         Ok(first)
     }
 
+    /// Only explicitly recorded active ordinary reserving groups contribute.
+    /// Class and item grants with unknown activation are reported separately
+    /// by the shared Spirit budget, never silently counted as summoned.
+    pub fn companion_roster_conflict(
+        &self,
+        set: u8,
+        catalog: &Catalog<'_>,
+    ) -> Option<&'static str> {
+        if !matches!(set, 1 | 2) {
+            return Some("Invalid companion weapon set.");
+        }
+        let slots = self.skill_slots(catalog);
+        let mut active = std::collections::BTreeSet::new();
+        let mut units = 0usize;
+        for (i, g) in self.loadout.groups().iter().enumerate() {
+            if slots.rows.get(i) != Some(&SlotState::Equipped) {
+                continue;
+            }
+            let Some(rule) = catalog.reservation_rule(g.gem()) else {
+                continue;
+            };
+            let count = match self.checked_reservation_count(set, g.gem(), rule.scope) {
+                Ok(Some(n)) if n > 0 => n,
+                _ => continue,
+            };
+            let cap = match catalog.companion_capacity(g.gem()) {
+                Ok(Some(cap)) => cap,
+                Ok(None) => continue,
+                Err(reason) => return Some(reason),
+            };
+            if count != 1 {
+                return Some("A Companion or Pack uses one activation, not a minion member count.");
+            }
+            units += 1;
+            active.insert(cap.minion_type);
+        }
+        if units <= 1 {
+            return None;
+        }
+        let exemption = loadout::Slot::ALL.into_iter().any(|slot| {
+            let d = if set == 2 && matches!(slot, loadout::Slot::MainHand | loadout::Slot::OffHand)
+            {
+                self.swap_gear.as_ref()
+            } else {
+                Some(&self.loadout)
+            };
+            d.and_then(|d| d.equipped(slot))
+                .is_some_and(|id| catalog.companion_exemption(id))
+        });
+        if !exemption {
+            Some(
+                "Companion capacity exceeded: only one active Companion or Pack is verified without the different-types exemption.",
+            )
+        } else if active.len() != units {
+            Some(
+                "Companion capacity exceeded: the exemption does not permit multiple active Companions of the same verified type.",
+            )
+        } else {
+            None
+        }
+    }
+
     pub fn record_reservation(
         &mut self,
         set: u8,
@@ -137,9 +259,28 @@ impl Workspace {
         if id == BIND_SPECTRE && count > 0 && self.bound_spectre().is_none() {
             return Err("Bind a Spectre before recording active copies.".into());
         }
-        for &set in sets {
-            self.spirit_plan.insert((set, id.to_owned()), count);
+        let mut next = self.clone();
+        let cap = catalog.companion_capacity(id);
+        if count > 0
+            && let Err(reason) = &cap
+        {
+            return Err((*reason).into());
         }
+        // Both-set activation is applied to the candidate before checking
+        // either set, so neither sees a partially recorded activation.
+        for &set in sets {
+            next.spirit_plan.insert((set, id.to_owned()), count);
+        }
+        for &set in sets {
+            if count > 0
+                && cap.as_ref().is_ok_and(Option::is_some)
+                && self.reservation_count(set, id) != Some(count)
+                && let Some(reason) = next.companion_roster_conflict(set, catalog)
+            {
+                return Err(reason.into());
+            }
+        }
+        self.spirit_plan = next.spirit_plan;
         Ok(())
     }
 

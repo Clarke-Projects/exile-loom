@@ -19,7 +19,11 @@ pub const GRANTED_COMMAND_ADAPTER_DIRECTORY: &str = "native-catalog-projection-v
 pub const WEAPON_COMMAND_ADAPTER_DIRECTORY: &str = "native-catalog-projection-v14";
 pub const RAGE_ADAPTER_DIRECTORY: &str = "native-catalog-projection-v15";
 pub const ICE_ARMOUR_ADAPTER_DIRECTORY: &str = "native-catalog-projection-v16";
-pub const ADAPTER_DIRECTORY: &str = "native-catalog-projection-v17";
+pub const FIXED_COMPANION_ADAPTER_DIRECTORY: &str = "native-catalog-projection-v17";
+pub const EQUIPPED_COMPANION_ADAPTER_DIRECTORY: &str = "native-catalog-projection-v18";
+pub const COMPANION_INVENTORY_ADAPTER_DIRECTORY: &str = "native-catalog-projection-v19";
+pub const HAND_POLICY_ADAPTER_DIRECTORY: &str = "native-catalog-projection-v20";
+pub const ADAPTER_DIRECTORY: &str = "native-catalog-projection-v21";
 
 fn item_kind(module: Module) -> Result<&'static str, Box<dyn std::error::Error>> {
     Ok(match module {

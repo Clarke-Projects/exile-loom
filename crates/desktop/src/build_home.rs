@@ -376,7 +376,17 @@ fn ggg_export(
         .chars()
         .map(|c| if c.is_alphanumeric() { c } else { '-' })
         .collect::<String>();
-    d.set_initial_name(Some(&format!("{title}.build")));
+    let preferred = std::env::var_os("HOME")
+        .as_deref()
+        .map(Path::new)
+        .and_then(crate::build_export::steam_build_planner_directory);
+    if let Some(folder) = preferred {
+        d.set_initial_folder(Some(&gtk::gio::File::for_path(&folder)));
+        let filename = crate::build_export::suggested_ggg_filename(&folder, &title);
+        d.set_initial_name(filename.as_deref());
+    } else {
+        d.set_initial_name(Some(&format!("{title}.build")));
+    }
     d.save(
         Some(win),
         None::<&gtk::gio::Cancellable>,
@@ -394,18 +404,22 @@ fn ggg_export(
                     .map_err(|e| e.to_string())?;
                 let (model, exported, omitted) = crate::build_export::planned_export_model(&read, &release)?;
                 let report = crate::build_export::write_ggg_build(&p, &release, &model)?;
-                let gems = model["gems"].as_array().map_or(0, Vec::len);
-                status.set_text(&format!(
-                    "GGG .build saved — weapon set {exported} exported, set {omitted} omitted (official schema has no weapon-set dimension); {gems} gems/skills; {} unsupported or malformed gem/link rows omitted; {} tree passives unresolved; {} equipment slots skipped (no verified official id){}. The official format does not preserve item rolls or ranks.",
-                    report.skipped_links + report.malformed_gem_rows,
-                    report.unresolved_passives.len() + report.malformed_tree_rows,
-                    report.skipped_unmapped_slots,
-                    if report.ascendancy_unverified {
-                        "; ascendancy omitted (unverified)"
+                if read.build.is_reference() {
+                    status.set_text(if model["_ggg_reference_route_overlay"] == true {
+                        "GGG .build saved — original reference skills, support links, equipment hints and other source notes retained; the verified local passive route replaces only the original passive plan."
                     } else {
-                        ""
-                    },
-                ));
+                        "GGG .build saved — original reference skills, support links, equipment hints, passive scopes and source notes retained."
+                    });
+                } else {
+                    let gems = model["gems"].as_array().map_or(0, Vec::len);
+                    status.set_text(&format!(
+                        "GGG .build saved — equipment hints for weapon set {exported} exported, other set {omitted} omitted; both verified passive scopes retained; {gems} gems/skills; {} unsupported or malformed gem/link rows omitted; {} tree passives unresolved; {} equipment slots skipped (no verified official id){}. The official format does not preserve item rolls or ranks.",
+                        report.skipped_links + report.malformed_gem_rows,
+                        report.unresolved_passives.len() + report.malformed_tree_rows,
+                        report.skipped_unmapped_slots,
+                        if report.ascendancy_unverified { "; ascendancy omitted (unverified)" } else { "" },
+                    ));
+                }
                 Ok(())
             }),
             Err(e) if e.matches(gtk::DialogError::Dismissed) => {}
@@ -733,6 +747,7 @@ pub(super) fn page_with_refresh(
     let compare = crate::build_diff::button(win, release, store.clone());
     compare.set_halign(gtk::Align::Start);
     b.append(&compare);
+    b.append(&crate::character_capture_view::button(win, release));
     new.set_sensitive(persistent);
     copy.set_sensitive(persistent);
     restore.set_sensitive(persistent);

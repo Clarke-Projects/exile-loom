@@ -9,7 +9,7 @@ use serde_json::{Map, Value, json};
 use std::path::Path;
 
 pub fn state_schema() -> Value {
-    json!({"build_id":{"type":"integer","minimum":0},"source":{"type":"string","enum":["planned","in_game"]},"weapon_set":{"type":"string","enum":["I","II"]},"section":{"type":"string","enum":["metadata","equipment","skills","passives","campaign","regex","support_choices","granted_skills","granted_support_choices","socket_choices","spectre_choices","equipment_choices","passive_nodes"]},"expected":{"type":"object"},"offset":{"type":"integer","minimum":0},"limit":{"type":"integer","minimum":1,"maximum":20},"slot":{"type":"string"},"group":{"type":"integer","minimum":0},"gem_id":{"type":"string"},"item_id":{"type":"string"},"socket":{"type":"integer","minimum":0,"maximum":4},"query":{"type":"string","maxLength":128}})
+    json!({"build_id":{"type":"integer","minimum":0},"source":{"type":"string","enum":["planned","in_game"]},"weapon_set":{"type":"string","enum":["I","II"]},"section":{"type":"string","enum":["metadata","equipment","skills","passives","campaign","regex","support_choices","granted_skills","granted_support_choices","companion_plans","companion_weapon_choices","companion_equipment_choices","companion_skill_choices","socket_choices","spectre_choices","equipment_choices","passive_nodes"]},"expected":{"type":"object"},"offset":{"type":"integer","minimum":0},"limit":{"type":"integer","minimum":1,"maximum":20},"slot":{"type":"string"},"group":{"type":"integer","minimum":0},"gem_id":{"type":"string"},"item_id":{"type":"string"},"socket":{"type":"integer","minimum":0,"maximum":4},"query":{"type":"string","maxLength":128}})
 }
 pub fn condition_target_schema() -> Value {
     let poisons = json!({"type":"array","maxItems":64,"description":"Explicit active Poison applications before target effects; omit unknown, [] known empty. One gas-cloud Necrotic only.","items":{"type":"object","additionalProperties":false,"required":["kind","source_dps","remaining_seconds"],"properties":{"kind":{"enum":["regular","necrotic","gas"]},"source_dps":{"type":"number","minimum":0,"maximum":1000000000000_u64},"remaining_seconds":{"type":"number","exclusiveMinimum":0,"maximum":1000000}}}});
@@ -268,6 +268,11 @@ pub fn state(store: &Store, release: &Path, args: &Map<String, Value>) -> Result
                         "granted_support_choices",
                         "gem_id" | "socket" | "query" | "slot" | "item_id"
                     )
+                    | (
+                        "companion_weapon_choices" | "companion_equipment_choices",
+                        "gem_id" | "slot" | "query"
+                    )
+                    | ("companion_skill_choices", "gem_id" | "query")
                     | ("spectre_choices" | "passive_nodes", "query")
                     | ("equipment_choices", "slot" | "query")
             )
@@ -372,6 +377,27 @@ pub fn state(store: &Store, release: &Path, args: &Map<String, Value>) -> Result
                 .map(|n|json!({"id":n.id,"name":n.name,"kind":n.kind,"ascendancy":n.ascendancy,
                     "stats":serde_json::from_str::<Value>(&n.raw).ok().and_then(|v|v.get("stats").cloned()),
                     "effective":views.get(&n.id),"effective_error":error})).collect())
+        },
+        "companion_plans" | "companion_weapon_choices" | "companion_equipment_choices" | "companion_skill_choices" => {
+            if !s.planned || s.actual.build.snapshot || s.actual.build.is_reference() {
+                return Err("Companion plans require an editable native planned draft.".into());
+            }
+            let tree=catalog::tree_for(release,&s.actual.build.class,Some(&s.actual.build.ascendancy)).map_err(|e|e.to_string())?;
+            let grants=builds::drafts::equipped_companion::Grant::allocated_from_saved_route(&tree,&s.actual.build.class,&s.actual.build.ascendancy,s.actual.route.as_ref(),&cat)?;
+            if s.section=="companion_plans" {
+                s.page(s.actual.workspace.companion_views(&grants,&cat))
+            } else {
+                let owner=args.get("gem_id").and_then(Value::as_str).ok_or("Exact companion grant ID required.")?;
+                let grant=grants.iter().find(|g|g.owner()==owner).ok_or("Allocate the exact companion grant first.")?;
+                let rows=if s.section=="companion_weapon_choices" {
+                    grant.weapon_choices(slot(args)?,q,&cat)
+                } else if s.section=="companion_equipment_choices" {
+                    grant.equipment_choices(slot(args)?,q,&cat)
+                } else {
+                    grant.skill_choices(q,&cat)
+                }.map_err(|e|e.to_string())?;
+                s.page(rows)
+            }
         },
         "granted_skills" | "granted_support_choices" => {
             use builds::drafts::hound_grant::{HOUND_GEM,HoundGrant};
@@ -484,6 +510,16 @@ pub fn calculate(
     store: &Store,
     release: &Path,
     args: &Map<String, Value>,
+) -> Result<Value, String> {
+    calculate_with_condition_budget(store, release, args, crate::reports::CONDITION_BUDGET)
+}
+
+/// Preview calls share a single response envelope between two complete reports.
+pub fn calculate_with_condition_budget(
+    store: &Store,
+    release: &Path,
+    args: &Map<String, Value>,
+    condition_budget: usize,
 ) -> Result<Value, String> {
     let s = Scope::new(store, release, args, true)?;
     if s.stale(args) {
@@ -677,11 +713,23 @@ pub fn calculate(
             c.preview(condition_target.enemy_rarity, &active)?;
         }
 
-        let mut result = report.header_json();
-        result["groups"] = s.page(
+        let mut header = report.header_json();
+        header["condition_threshold"] = json!(condition_threshold);
+        header["condition_facts"] = json!(condition_facts);
+        header["condition_target"] = json!(condition_target);
+        if let Some(scenario) = args.get("minion_scenario") {
+            header["minion_scenario"] = scenario.clone();
+        }
+        let total = report.groups.len();
+        // Unlike other state pages, condition rows may contain substantial
+        // scenario-dependent provenance. Bound the exact final envelope,
+        // including the repeated header and read pins, not raw row bytes.
+        return crate::reports::bounded_condition_rows(
             report
                 .groups
                 .iter()
+                .skip(s.offset)
+                .take(s.limit)
                 .map(|group| {
                     group.json_with_target_and_pin(
                         condition_threshold,
@@ -689,16 +737,17 @@ pub fn calculate(
                         condition_target,
                         pin,
                     )
-                })
-                .collect(),
-        );
-        result["condition_threshold"] = json!(condition_threshold);
-        result["condition_facts"] = json!(condition_facts);
-        result["condition_target"] = json!(condition_target);
-        if let Some(scenario) = args.get("minion_scenario") {
-            result["minion_scenario"] = scenario.clone();
-        }
-        result
+                }),
+            |rows| {
+                let next = s.offset + rows.len();
+                let mut result = header.clone();
+                result["groups"] = json!({"rows":rows,"total":total,"offset":s.offset,
+                    "next_offset":(next < total).then_some(next)});
+                s.response(result)
+            },
+            condition_budget,
+        )
+        .map_err(str::to_string);
     } else if s.section == "skill_damage" {
         let reports = if s.actual.build.snapshot {
             {

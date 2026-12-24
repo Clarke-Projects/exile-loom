@@ -510,6 +510,12 @@ pub fn entry_count(release: &Path, module: Module) -> Result<usize> {
 }
 /// Exact class-granted command candidates from the selected versioned
 /// catalog. Legal passive allocation is checked by the saved-build layer.
+pub fn equipped_companion_gem_ids(release: &Path) -> Result<Vec<String>> {
+    let c = read_only(&release.join(Module::Skills.file()))?;
+    let mut q = c.prepare("SELECT id FROM entries WHERE json_extract(detail_json, '$.sourceEquippedCompanion.schema') = 1 ORDER BY id")?;
+    Ok(q.query_map([], |r| r.get(0))?
+        .collect::<rusqlite::Result<_>>()?)
+}
 pub fn granted_command_gem_ids(release: &Path) -> Result<Vec<String>> {
     let c = read_only(&release.join(Module::Skills.file()))?;
     let mut q = c.prepare("SELECT id FROM entries WHERE json_extract(detail_json, '$.sourceGrantedCommand.schema') = 1 ORDER BY id")?;
@@ -1806,8 +1812,12 @@ pub mod source_actor_rules;
 pub mod source_actors;
 pub mod source_art;
 pub mod source_commands;
+mod source_companion_cap;
+pub mod source_companion_inventory;
 pub mod source_companions;
+pub mod source_equipped_companions;
 pub mod source_granted_commands;
+mod source_hand_policy;
 pub mod source_minion_ice_armour;
 pub mod source_minion_rage;
 pub mod source_minion_weapon;

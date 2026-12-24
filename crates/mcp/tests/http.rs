@@ -7,13 +7,17 @@ use std::time::Duration;
 struct Endpoint(Child, String);
 impl Endpoint {
     fn launch() -> Self {
-        let mut p = Command::new(env!("CARGO_BIN_EXE_demon-planner-mcp"))
-            .args([
-                "--http-port",
-                "0",
-                "--exit-on-stdin-eof",
-                "--without-calculations",
-            ])
+        Self::launch_with_catalog(false)
+    }
+    fn launch_with_catalog(release: bool) -> Self {
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_demon-planner-mcp"));
+        cmd.args(["--http-port", "0", "--exit-on-stdin-eof"]);
+        if release {
+            cmd.arg("--release").arg(catalog::default_release());
+        } else {
+            cmd.arg("--without-calculations");
+        }
+        let mut p = cmd
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .spawn()
@@ -137,4 +141,60 @@ fn native_http_initialize_list_call_lifecycle_and_origin() {
         std::thread::sleep(Duration::from_millis(10));
     }
     panic!("managed child survived parent pipe close");
+}
+
+#[test]
+#[ignore = "uses the local project-built catalog release"]
+fn condition_pages_preserve_exact_native_groups_over_http() {
+    let ep = Endpoint::launch_with_catalog(true);
+    let init = json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"native-condition-http-test","version":"1"}}});
+    let (status, data) = ep.request("POST", "", &init.to_string());
+    assert_eq!(status, 200);
+    assert_eq!(data.unwrap()["result"]["protocolVersion"], "2025-11-25");
+    let version = "MCP-Protocol-Version: 2025-11-25\r\n";
+    assert_eq!(
+        ep.request(
+            "POST",
+            version,
+            r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#
+        ),
+        (202, None)
+    );
+    let model = builds::Build::original().model(calc::planned());
+    let release = catalog::default_release();
+    let native = app_core::condition_report::snapshot(&model, &release).unwrap();
+    // Compare the exact serialized native projection after the same
+    // serde_json wire roundtrip, rather than comparing parser-dependent
+    // in-memory floating point representations before serialization.
+    let wire_native: Value = serde_json::from_str(&native.json().to_string()).unwrap();
+    let mut header = wire_native;
+    let exact = header.as_object_mut().unwrap().remove("groups").unwrap();
+    let exact = exact.as_array().unwrap().clone();
+    let mut groups = Vec::new();
+    let mut offset = 0;
+    loop {
+        // Maximal allowed string ID exercises serialized envelope headroom.
+        let query = json!({"jsonrpc":"2.0","id":"\\".repeat(128),"method":"tools/call","params":{"name":"planned_calculations","arguments":{"section":"conditions","offset":offset,"limit":20}}});
+        let (status, result) = ep.request("POST", version, &query.to_string());
+        assert_eq!(status, 200);
+        let wire = result.unwrap();
+        assert_eq!(wire["id"], query["id"]);
+        assert!(wire.to_string().len() < 128 * 1024);
+        let mut data = wire["result"]["structuredContent"]["values"].clone();
+        let info = data.as_object_mut().unwrap().remove("group_page").unwrap();
+        let rows = data.as_object_mut().unwrap().remove("groups").unwrap();
+        assert_eq!(data, header);
+        assert_eq!(info["total"], exact.len());
+        assert_eq!(info["offset"], offset);
+        let slice = rows.as_array().unwrap();
+        assert!(!slice.is_empty());
+        groups.extend(slice.iter().cloned());
+        if let Some(next) = info["next_offset"].as_u64() {
+            assert_eq!(next as usize, offset + slice.len());
+            offset = next as usize;
+        } else {
+            break;
+        }
+    }
+    assert_eq!(groups, exact);
 }

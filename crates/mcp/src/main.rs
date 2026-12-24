@@ -200,8 +200,10 @@ fn tools(
         ),
         tool(
             "planned_calculations",
-            "Read a native calculation section for the bundled planned profile.",
+            "Read a native calculation section for the bundled planned profile; conditions returns bounded exact group pages.",
             json!({"section":{"type":"string","enum":reports::SECTIONS},
+            "offset":{"type":"integer","minimum":0,"maximum":100000,"description":"Zero-based condition group offset; conditions section only."},
+            "limit":{"type":"integer","minimum":1,"maximum":20,"default":5,"description":"Maximum condition groups requested; actual page may be shorter to preserve the protocol bound."},
             "target":{"type":"object","description":"Optional explicit target Armour and effective resistances for skill_damage hits only; missing defences are unknown.",
                 "additionalProperties":false,"properties":{
                 "armour":{"type":"integer","minimum":0,"maximum":10000000},
@@ -406,7 +408,8 @@ impl Server {
                 match name {
                     Some("planned_profile") if a.is_empty() => tool_result(reports::profile()),
                     Some("planned_calculations")
-                        if !self.without_calculations && only(&a, &["section", "target"]) =>
+                        if !self.without_calculations
+                            && only(&a, &["section", "target", "offset", "limit"]) =>
                     {
                         match a
                             .get("section")
@@ -440,10 +443,26 @@ impl Server {
                                         ));
                                     }
                                 };
+                                let page = if n == "conditions" {
+                                    match reports::ConditionPage::from_args(&a) {
+                                        Ok(page) => Some(page),
+                                        Err(message) => return Some(err(id, -32602, message)),
+                                    }
+                                } else {
+                                    if a.contains_key("offset") || a.contains_key("limit") {
+                                        return Some(err(
+                                            id,
+                                            -32602,
+                                            "Pagination applies only to conditions.",
+                                        ));
+                                    }
+                                    None
+                                };
                                 match reports::calculations(
                                     n,
                                     self.catalog.as_ref().map(|catalog| catalog.1.as_path()),
                                     target,
+                                    page,
                                 ) {
                                     Ok(v) => tool_result(v),
                                     Err(e) => tool_error(e),
@@ -943,10 +962,13 @@ impl Server {
             if args["limit"].as_u64().is_none_or(|n| n == 0 || n > 10) {
                 return Err("Preview limit must be 1..=10.".into());
             }
-            actual_reads::calculate(
+            // A preview combines two complete reports in the same MCP envelope.
+            // Its temporary and saved read pins must both remain intact.
+            actual_reads::calculate_with_condition_budget(
                 store,
                 release,
                 args.as_object().ok_or("Invalid preview calculation.")?,
+                reports::CONDITION_BUDGET / 2,
             )
         };
         let before = if let Some(source) = spec["build_id"].as_i64() {
@@ -959,9 +981,15 @@ impl Server {
         if !errors.is_empty() {
             return Err(errors.join(" "));
         }
-        Ok(
-            json!({"before":before,"after":after,"note":"Disposable native replay; after build ID is temporary, submit the original proposal to make reviewed changes. No owner records changed."}),
-        )
+        let value = json!({"before":before,"after":after,"note":"Disposable native replay; after build ID is temporary, submit the original proposal to make reviewed changes. No owner records changed."});
+        if a.get("section").and_then(Value::as_str) == Some("conditions")
+            && !reports::fits_wire(&value, reports::CONDITION_BUDGET)
+        {
+            return Err(
+                "Condition preview exceeds safe MCP response bound; request fewer groups.".into(),
+            );
+        }
+        Ok(value)
     }
 
     fn validate_spec(&self, tool: &str, a: &Value) -> Result<Value, String> {

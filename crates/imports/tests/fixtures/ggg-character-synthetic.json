@@ -1,0 +1,173 @@
+{
+  "character": {
+    "id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "name": "Synthetic Character QA",
+    "realm": "pc",
+    "class": "Infernalist",
+    "league": "Synthetic only",
+    "level": 80,
+    "experience": 123456789,
+    "equipment": [
+      {
+        "id": "0000000000000000000000000000000000000000000000000000000000000001",
+        "realm": "poe2",
+        "verified": true,
+        "identified": true,
+        "w": 1,
+        "h": 3,
+        "icon": "https://example.invalid/synthetic.png",
+        "name": "QA Bone Wand",
+        "typeLine": "Bone Wand",
+        "baseType": "Bone Wand",
+        "rarity": "Rare",
+        "ilvl": 80,
+        "frameTypeId": "Rare",
+        "inventoryId": "Weapon1",
+        "implicitMods": [
+          {
+            "description": "+1 to Level of all Spell Skills"
+          }
+        ],
+        "explicitMods": [
+          {
+            "description": "30% increased Spell Damage",
+            "flags": {
+              "fractured": true
+            }
+          }
+        ],
+        "runeMods": [
+          "50% increased Spell Damage"
+        ],
+        "bondedMods": [
+          "15% increased Immobilisation Buildup"
+        ],
+        "sockets": [
+          {
+            "group": 0,
+            "type": "rune",
+            "item": "rune"
+          }
+        ],
+        "socketedItems": [
+          {
+            "id": "0000000000000000000000000000000000000000000000000000000000000006",
+            "realm": "poe2",
+            "verified": true,
+            "identified": true,
+            "w": 1,
+            "h": 1,
+            "icon": "https://example.invalid/synthetic.png",
+            "name": "",
+            "typeLine": "Greater Iron Rune",
+            "baseType": "Greater Iron Rune",
+            "rarity": "Normal",
+            "ilvl": 0,
+            "frameTypeId": "Normal",
+            "inventoryId": null,
+            "socket": 0
+          }
+        ],
+        "properties": [
+          {
+            "name": "Quality",
+            "values": [
+              [
+                "+20%",
+                1
+              ]
+            ],
+            "displayMode": 0
+          }
+        ],
+        "corrupted": true
+      },
+      {
+        "id": "0000000000000000000000000000000000000000000000000000000000000002",
+        "realm": "poe2",
+        "verified": true,
+        "identified": true,
+        "w": 1,
+        "h": 3,
+        "icon": "https://example.invalid/synthetic.png",
+        "name": "Bones of Ullr",
+        "typeLine": "Lattice Sandals",
+        "baseType": "Lattice Sandals",
+        "rarity": "Unique",
+        "ilvl": 80,
+        "frameTypeId": "Unique",
+        "inventoryId": "Boots1",
+        "explicitMods": [
+          {
+            "description": "12% increased Movement Speed"
+          }
+        ],
+        "sockets": [],
+        "socketedItems": []
+      },
+      {
+        "id": "0000000000000000000000000000000000000000000000000000000000000003",
+        "realm": "poe2",
+        "verified": true,
+        "identified": true,
+        "w": 1,
+        "h": 3,
+        "icon": "https://example.invalid/synthetic.png",
+        "name": "QA alternate wand",
+        "typeLine": "Bone Wand",
+        "baseType": "Bone Wand",
+        "rarity": "Magic",
+        "ilvl": 80,
+        "frameTypeId": "Magic",
+        "inventoryId": "Weapon2",
+        "explicitMods": [
+          {
+            "description": "20% increased Cast Speed"
+          }
+        ]
+      },
+      {
+        "id": "0000000000000000000000000000000000000000000000000000000000000004",
+        "realm": "poe2",
+        "verified": true,
+        "identified": true,
+        "w": 1,
+        "h": 3,
+        "icon": "https://example.invalid/synthetic.png",
+        "name": "QA Life Flask",
+        "typeLine": "Ultimate Life Flask",
+        "baseType": "Ultimate Life Flask",
+        "rarity": "Magic",
+        "ilvl": 80,
+        "frameTypeId": "Magic",
+        "inventoryId": "Flask1",
+        "x": 0,
+        "y": 0
+      },
+      {
+        "id": "0000000000000000000000000000000000000000000000000000000000000005",
+        "realm": "poe2",
+        "verified": true,
+        "identified": true,
+        "w": 1,
+        "h": 3,
+        "icon": "https://example.invalid/synthetic.png",
+        "name": "QA missing exact base",
+        "typeLine": "NOT AN ITEM",
+        "baseType": "NOT AN ITEM",
+        "rarity": "Rare",
+        "ilvl": 80,
+        "frameTypeId": "Rare",
+        "inventoryId": "Ring1"
+      }
+    ],
+    "skills": [],
+    "jewels": [],
+    "squire": [],
+    "passives": {
+      "hashes": [
+        4739
+      ]
+    }
+  }
+}

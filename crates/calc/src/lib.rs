@@ -26,6 +26,7 @@ pub mod requirements;
 pub mod runic_ward;
 pub mod scheduled_hit;
 pub mod secondary_trigger;
+pub mod separate_actor;
 pub mod skill_modifiers;
 pub mod skill_resources;
 pub mod skill_system;

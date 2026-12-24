@@ -8,6 +8,7 @@ use std::{
     path::Path,
 };
 
+pub mod equipped_companion;
 pub mod granted_command;
 pub mod hound_grant;
 pub mod item_grants;
@@ -296,6 +297,9 @@ impl<'a> Catalog<'a> {
             "properties":properties,"catalog_base_units":true,"source_item_class":base_d["sourceClass"],"source_item_schema":base_d["sourceItemSchema"],"requirements":base_d["requirements"],"catalog_art":item_d["art"],
             "innate":innate,"lines":lines,"granted_skill_ids":grant_ids,"unresolved_item_grants":unresolved_grants
         });
+        if let Some(policy) = base_d.get("sourceHandPolicy") {
+            outcome["source_hand_policy"] = policy.clone();
+        }
         match kind {
             ItemKind::Unique => {
                 // A reference can supply fresher display lines without
@@ -426,6 +430,15 @@ impl Resolver for Catalog<'_> {
             class: GearClass::from_base_category(&b.category)?,
             kind,
         })
+    }
+    fn hand_policy(&self, gear: &GearSpec) -> loadout::HandPolicy {
+        let Some((_, base, _)) = self.gear_info(&gear.id) else {
+            return loadout::HandPolicy::Unverified;
+        };
+        let Ok(detail) = serde_json::from_str::<Value>(&base.detail) else {
+            return loadout::HandPolicy::Unverified;
+        };
+        loadout::HandPolicy::from_source(detail.get("sourceHandPolicy"), gear.class)
     }
     fn gem(&self, id: &str) -> Option<GemSpec> {
         for (m, kind) in [
@@ -830,6 +843,7 @@ pub struct Workspace {
     pub(crate) spirit_plan: spirit_plan::Plan,
     pub(crate) unique_rolls: Vec<unique_rolls::Record>,
     pub(crate) item_grants: Vec<item_grants::Record>,
+    pub(crate) companion_plans: Vec<equipped_companion::Plan>,
     pub equipment_edits: [Option<Box<Workspace>>; 2],
 }
 impl Default for Workspace {
@@ -848,6 +862,7 @@ impl Default for Workspace {
             spirit_plan: Default::default(),
             unique_rolls: Vec::new(),
             item_grants: Vec::new(),
+            companion_plans: Vec::new(),
             equipment_edits: Default::default(),
         }
     }
@@ -885,6 +900,7 @@ impl Workspace {
     /// No part of this draft is substituted into the protected calculations.
     pub(super) fn validate_snapshot_equipment(&self) -> super::Result<()> {
         if !self.item_grants.is_empty()
+            || !self.companion_plans.is_empty()
             || !self.spirit_plan.is_empty()
             || self.bound_spectre.is_some()
             || self.weapon_scope.is_some()
@@ -901,6 +917,12 @@ impl Workspace {
         Ok(())
     }
     pub fn to_json(&self) -> Value {
+        if !self.companion_plans.is_empty() {
+            let mut plain = self.clone();
+            plain.companion_plans.clear();
+            return json!({"schema":11,"workspace":plain.to_json(),
+                "companion_plans":self.companion_plans.iter().map(equipped_companion::Plan::to_json).collect::<Vec<_>>()});
+        }
         if !self.item_grants.is_empty() {
             let mut plain = self.clone();
             plain.item_grants.clear();
@@ -970,6 +992,16 @@ impl Workspace {
     }
     pub fn from_json(v: &Value, p: &Path) -> super::Result<Self> {
         let schema = v["schema"].as_i64().unwrap_or_default();
+        if schema == 11 {
+            if v.as_object().is_none_or(|o| o.len() != 3)
+                || !matches!(v["workspace"]["schema"].as_i64(), Some(1..=10))
+            {
+                return Err("Malformed separate companion workspace.".into());
+            }
+            let mut w = Self::from_json(&v["workspace"], p)?;
+            w.decode_companion_plans(&v["companion_plans"])?;
+            return Ok(w);
+        }
         if schema == 10 {
             if v.as_object().is_none_or(|o| o.len() != 3)
                 || !matches!(v["workspace"]["schema"].as_i64(), Some(1..=9))
@@ -1214,6 +1246,7 @@ impl Workspace {
             spirit_plan: Default::default(),
             unique_rolls: Vec::new(),
             item_grants: Vec::new(),
+            companion_plans: Vec::new(),
             equipment_edits: Default::default(),
         };
         if schema >= 5 {
@@ -1350,6 +1383,29 @@ impl Workspace {
     }
     pub fn items(&self, p: &Path) -> Vec<Value> {
         self.items_for_set(p, self.weapon_view)
+    }
+    pub fn validate_hand_policy(&self, set: u8, r: &Catalog<'_>) -> super::Result<()> {
+        match set {
+            1 => self.loadout.validate_hand_policy(r)?,
+            2 => {
+                if let Some(draft) = &self.swap_gear {
+                    draft.validate_hand_policy(r)?
+                }
+            }
+            _ => return Err("Unknown equipment weapon set.".into()),
+        }
+        Ok(())
+    }
+    pub fn hand_identities(&self, set: u8) -> [Option<&str>; 2] {
+        let d = if set == 2 {
+            self.swap_gear.as_ref()
+        } else if set == 1 {
+            Some(&self.loadout)
+        } else {
+            None
+        };
+        [loadout::Slot::MainHand, loadout::Slot::OffHand]
+            .map(|slot| d.and_then(|d| d.equipped(slot)))
     }
     pub fn calculation_items(&self, p: &Path) -> Vec<Value> {
         let mut items = self.items(p);

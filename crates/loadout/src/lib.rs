@@ -218,12 +218,79 @@ pub enum LinkedRole {
     Proxy,
 }
 
+/// A restriction from a versioned item-class source. Absence of a projected
+/// policy is not proof of unrestricted wielding; older records retain their
+/// previous behavior. An explicitly unverified changed rule blocks a pair.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum HandPolicy {
+    #[default]
+    NoEvidence,
+    NoDualWield,
+    OnlyClaw,
+    Unverified,
+}
+impl HandPolicy {
+    pub fn from_source(value: Option<&Value>, class: GearClass) -> Self {
+        let Some(value) = value else {
+            return Self::NoEvidence;
+        };
+        if value["schema"] != 1 {
+            return Self::Unverified;
+        }
+        match (value["class"].as_str(), value["rule"].as_str(), class) {
+            (Some("Flail"), Some("noDualWield"), GearClass::PairedMelee(PairedMelee::Flail))
+            | (Some("Spear"), Some("noDualWield"), GearClass::OneHandWeapon) => Self::NoDualWield,
+            (Some("Claw"), Some("onlyClaw"), GearClass::PairedMelee(PairedMelee::Claw)) => {
+                Self::OnlyClaw
+            }
+            _ => Self::Unverified,
+        }
+    }
+}
+
+/// Shared additional constraints (not a general proof of legality). An
+/// offhand alone may be saved as a planned target; when both are present,
+/// validate the exact main/off pair before it participates in calculations.
+pub fn check_hand_policy(
+    main: Option<(GearClass, HandPolicy)>,
+    off: Option<(GearClass, HandPolicy)>,
+) -> Result<(), Error> {
+    let (Some((main, m)), Some((off, o))) = (main, off) else {
+        return Ok(());
+    };
+    if matches!(m, HandPolicy::Unverified) || matches!(o, HandPolicy::Unverified) {
+        return Err(Error::UnverifiedHandRule);
+    }
+    let weapon = |class| {
+        matches!(
+            class,
+            GearClass::OneHandWeapon
+                | GearClass::PairedMelee(_)
+                | GearClass::TwoHandWeapon
+                | GearClass::Bow
+        )
+    };
+    if (m == HandPolicy::NoDualWield && weapon(off))
+        || (o == HandPolicy::NoDualWield && weapon(main))
+    {
+        return Err(Error::NoDualWield);
+    }
+    let claw = GearClass::PairedMelee(PairedMelee::Claw);
+    if (m == HandPolicy::OnlyClaw && off != claw) || (o == HandPolicy::OnlyClaw && main != claw) {
+        return Err(Error::ClawOffhand);
+    }
+    Ok(())
+}
+
 /// Adapters must return an exact pinned record and classify unique items by
 /// their confirmed underlying base (never a generic "Mace"/"Shield" display
 /// category). An unsupported or ambiguous item returns None.
 pub trait Resolver {
     fn gear(&self, id: &str) -> Option<GearSpec>;
     fn gem(&self, id: &str) -> Option<GemSpec>;
+    fn hand_policy(&self, _gear: &GearSpec) -> HandPolicy {
+        HandPolicy::NoEvidence
+    }
     /// Exact rules for an active child gem. A possible-but-unverified link
     /// stays unavailable, rather than counting as a support or self-cast.
     fn linked_skill_role(
@@ -315,6 +382,9 @@ pub enum Error {
     TwoHandOffhand,
     DoubleSceptre,
     MismatchedDualWeapons,
+    NoDualWield,
+    ClawOffhand,
+    UnverifiedHandRule,
     WrongGemKind(String),
     BadGroup,
     TooManyGroups,
@@ -345,6 +415,12 @@ impl fmt::Display for Error {
                 "Remove the offhand before equipping a two-handed weapon."
             ),
             MismatchedDualWeapons => write!(f, "Dual wielding requires matching weapon classes."),
+            NoDualWield => write!(f, "The selected weapon cannot be dual wielded."),
+            ClawOffhand => write!(f, "A Claw may only be combined with another Claw."),
+            UnverifiedHandRule => {
+                write!(f, "The current source does not verify this hand pairing.")
+            }
+
             DoubleSceptre => write!(
                 f,
                 "Two-sceptre combinations are not supported in this editor."
@@ -415,7 +491,18 @@ impl Draft {
             next.gear.remove(&slot);
         }
         next.validate(r)?;
+        if matches!(slot, Slot::MainHand | Slot::OffHand) && self.equipped(slot) != id {
+            next.validate_hand_policy(r)?;
+        }
         Ok(next)
+    }
+    pub fn validate_hand_policy(&self, r: &impl Resolver) -> Result<(), Error> {
+        let read = |slot| {
+            self.equipped(slot)
+                .map(|id| gear(id, r).map(|spec| (spec.class, r.hand_policy(&spec))))
+                .transpose()
+        };
+        check_hand_policy(read(Slot::MainHand)?, read(Slot::OffHand)?)
     }
     /// Index equal to len appends. Replacing a different active gem clears
     /// its old links; no support is silently carried to a different skill.

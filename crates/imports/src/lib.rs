@@ -517,10 +517,11 @@ impl ReferenceBuild {
 }
 
 mod ggg_export;
-pub use ggg_export::{ModelExportReport, model_to_ggg};
+pub use ggg_export::{ModelExportReport, model_to_ggg, reference_record_to_ggg};
 mod pob;
 pub use pob::{MAX_POB_XML_BYTES, PobBuild, parse_pob};
 
+pub mod character;
 pub mod jewel_schema;
 pub mod maxroll;
 pub mod origin;

@@ -31,10 +31,100 @@ fn hit(h: &calc::minions::Hit) -> Value {
         "critChance":h.crit_chance,"criticalDamageBonus":h.crit_bonus,
         "damageTypes":h.damage_types})
 }
+/// A page of exact outgoing-condition groups. The report's header (global
+/// player/minion effects, notes, Breaking Pin sources) is repeated verbatim.
+/// A page never strips fields or provenance from an included group.
+#[derive(Clone, Copy, Debug)]
+pub struct ConditionPage {
+    offset: usize,
+    limit: usize,
+}
+impl ConditionPage {
+    pub fn from_args(args: &serde_json::Map<String, Value>) -> Result<Self, &'static str> {
+        let read = |key, default, min, max| -> Result<usize, &'static str> {
+            match args.get(key) {
+                None => Ok(default),
+                Some(v) => v
+                    .as_u64()
+                    .and_then(|n| usize::try_from(n).ok())
+                    .filter(|n| (min..=max).contains(n))
+                    .ok_or("Invalid condition pagination."),
+            }
+        };
+        Ok(Self {
+            offset: read("offset", 0, 0, 100000)?,
+            limit: read("limit", 5, 1, 20)?,
+        })
+    }
+}
+
+/// Check the actual twice-encoded MCP reply, not just the native JSON size.
+/// Reserve extra envelope space for any allowed ID and transport overhead.
+pub fn fits_wire(value: &Value, budget: usize) -> bool {
+    crate::ok(json!(1), crate::tool_result(value.clone()))
+        .to_string()
+        .len()
+        <= budget
+}
+pub const CONDITION_BUDGET: usize = crate::REPLY - 4096;
+
+/// Include exact rows until the fully wrapped wire reply would exceed its
+/// allotted budget. Do not silently skip an individually oversized group.
+pub fn bounded_condition_rows(
+    rows: impl Iterator<Item = Value>,
+    render: impl Fn(&[Value]) -> Value,
+    budget: usize,
+) -> R {
+    let mut groups = Vec::new();
+    for group in rows {
+        groups.push(group);
+        if !fits_wire(&render(&groups), budget) {
+            groups.pop();
+            if groups.is_empty() {
+                return Err("Single condition group and header exceed safe MCP response bound.");
+            }
+            break;
+        }
+    }
+    let result = render(&groups);
+    if !fits_wire(&result, budget) {
+        return Err("Condition report header exceeds safe MCP response bound.");
+    }
+    Ok(result)
+}
+
+fn page_conditions(
+    report: &app_core::condition_report::Report,
+    page: ConditionPage,
+    wrap: impl Fn(Value) -> Value,
+) -> R {
+    let total = report.groups.len();
+    let header = report.header_json();
+    bounded_condition_rows(
+        report
+            .groups
+            .iter()
+            .skip(page.offset)
+            .take(page.limit)
+            .map(|g| g.json()),
+        |rows| {
+            let next = page.offset + rows.len();
+            let mut data = header.clone();
+            data["groups"] = json!(rows);
+            data["group_page"] = json!({
+                "total":total,"offset":page.offset,"limit":page.limit,
+                "next_offset":(next < total).then_some(next)
+            });
+            wrap(data)
+        },
+        CONDITION_BUDGET,
+    )
+}
 pub fn calculations(
     section: &str,
     native_catalog: Option<&std::path::Path>,
     target: Option<calc::target_hit::Defences>,
+    condition_page: Option<ConditionPage>,
 ) -> R {
     let v = bundled_plan();
     let selected = native_catalog
@@ -42,16 +132,29 @@ pub fn calculations(
         .transpose()
         .map_err(|_| "Selected native catalog failed verification.")?;
     let native_projection = matches!(section, "skill_damage" | "conditions") && selected.is_some();
+    let wrap = |result| {
+        json!({"section":section,"profile":"bundled-planned","ruleset":v["catalog"],
+            "catalog_release": if native_projection { selected.as_ref().map(|p| p.snapshot()).unwrap() } else { catalog::DATASET },
+            "selected_catalog_release": selected.as_ref().map(|p| p.snapshot()),
+            "calculation_scope": if native_projection { "selected native catalog; only verified modeled mechanics" } else { "historical bundled baseline calculation; not the selected active catalog" },
+            "values":result})
+    };
+    if section == "conditions" {
+        let report = app_core::condition_report::snapshot(
+            &v,
+            native_catalog.ok_or("Native catalog required for conditions.")?,
+        )
+        .map_err(|_| "Condition inputs unavailable.")?;
+        return page_conditions(
+            &report,
+            condition_page.ok_or("Condition pagination required.")?,
+            wrap,
+        );
+    }
     // Legacy specialized reports use compiled baseline evidence. They are
     // historically useful, but must never claim current-source calculations.
     let result = match section {
         "skill_damage" => skill_damage(&v, native_catalog, target),
-        "conditions" => app_core::condition_report::snapshot(
-            &v,
-            native_catalog.ok_or("Native catalog required for conditions.")?,
-        )
-        .map_err(|_| "Condition inputs unavailable.")?
-        .json(),
         "entangle" => {
             let r = calc::evaluate(&v)?;
             json!({"effectiveLevel":r.effective,"fissureTooltipDps":r.dps,
@@ -141,13 +244,7 @@ pub fn calculations(
         }
         _ => return Err("Unknown calculation section."),
     };
-    Ok(
-        json!({"section":section,"profile":"bundled-planned","ruleset":v["catalog"],
-            "catalog_release": if native_projection { selected.as_ref().map(|p| p.snapshot()).unwrap() } else { catalog::DATASET },
-            "selected_catalog_release": selected.as_ref().map(|p| p.snapshot()),
-            "calculation_scope": if native_projection { "selected native catalog; only verified modeled mechanics" } else { "historical bundled baseline calculation; not the selected active catalog" },
-            "values":result}),
-    )
+    Ok(wrap(result))
 }
 fn state(s: calc::requirements::State) -> &'static str {
     match s {
@@ -254,4 +351,32 @@ pub fn serialize_skills(
             "count":r.count,"parts":parts,"repeatableHitDps":repeatable,"minionDefences":r.minion_defences,"minionCommand":r.minion_command,"sources":r.sources})
     }).collect();
     skills
+}
+
+#[cfg(test)]
+mod bounded_condition_tests {
+    use super::*;
+
+    #[test]
+    fn complete_envelope_including_escaped_provenance_and_header_controls_page() {
+        let rows = [
+            json!({"provenance":"\\".repeat(5000)}),
+            json!({"provenance":"\\".repeat(5000)}),
+            json!({"provenance":"third"}),
+        ];
+        let render =
+            |rows: &[Value]| json!({"output":{"header":"\\".repeat(10000),"groups":{"rows":rows}}});
+        let one = render(&rows[..1]);
+        let budget = crate::ok(json!(1), crate::tool_result(one.clone()))
+            .to_string()
+            .len();
+        assert!(rows[..2].iter().map(|r| r.to_string().len()).sum::<usize>() < 45000);
+        assert!(!fits_wire(&render(&rows[..2]), budget));
+        assert_eq!(
+            bounded_condition_rows(rows.iter().cloned(), render, budget),
+            Ok(one)
+        );
+        assert!(bounded_condition_rows(rows.iter().cloned(), render, budget - 1).is_err());
+        assert!(bounded_condition_rows(std::iter::empty(), render, 1).is_err());
+    }
 }

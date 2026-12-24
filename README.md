@@ -69,13 +69,13 @@ chmod +x ExileLoom-x86_64.AppImage
 
 Shelly users can install it via *AppImage → Lokale installieren* so it is managed and uninstalled like any other package. To build it yourself **from source**: `./tools/make-appimage.sh` — on a clean clone it builds the app itself (via `tools/install.sh`) whenever the staged install is missing or older than the checkout, fetches linuxdeploy and appimagetool on first use (verified against the pinned `tools/appimage-tools.sha256`), and prints `dist/ExileLoom-x86_64.AppImage` with its SHA-256.
 
-**Flatpak — sandboxed, manager-friendly install.** Download `ExileLoom-0.3.1-x86_64.flatpak` from the [releases page](https://github.com/Clarke-Projects/exile-loom/releases) and install the bundle file:
+**Flatpak — sandboxed, manager-friendly install.** Download `ExileLoom-0.4.0-x86_64.flatpak` from the [releases page](https://github.com/Clarke-Projects/exile-loom/releases) and install the bundle file:
 
 ```sh
-flatpak install --user ExileLoom-0.3.1-x86_64.flatpak
+flatpak install --user ExileLoom-0.4.0-x86_64.flatpak
 ```
 
-Shelly users can install it via *Flatpak → Lokale installieren* (pick the bundle file), so it is managed and uninstalled like any other package. The app runs on the GNOME runtime (`org.gnome.Platform 50`), which standard Flatpak remotes provide. To build the bundle yourself **from source**: `./tools/make-flatpak-bundle.sh` (requires `flatpak-builder` and the `org.gnome.Sdk`) — it builds the app from source when needed (same shared freshness check as the AppImage script), then stages, builds, installs to your user prefix, and prints `dist/ExileLoom-0.3.1-x86_64.flatpak` with its SHA-256.
+Shelly users can install it via *Flatpak → Lokale installieren* (pick the bundle file), so it is managed and uninstalled like any other package. The app runs on the GNOME runtime (`org.gnome.Platform 50`), which standard Flatpak remotes provide. To build the bundle yourself **from source**: `./tools/make-flatpak-bundle.sh` (requires `flatpak-builder` and the `org.gnome.Sdk`) — it builds the app from source when needed (same shared freshness check as the AppImage script), then stages, builds, installs to your user prefix, and prints `dist/ExileLoom-0.4.0-x86_64.flatpak` with its SHA-256.
 
 **Development runs** (instead of an install):
 

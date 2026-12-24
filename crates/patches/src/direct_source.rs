@@ -67,8 +67,7 @@ const CALCULATOR_MODULES: &[&str] = &[
     "stat_descriptions",
     "mods",
 ];
-const COMPANION_TABLE_NAMES: &str =
-    "GrantedEffects,MonsterVarieties,MonsterTypes,MinionType,MercenaryCompanionVarieties";
+const COMPANION_TABLE_NAMES: &str = "GrantedEffects,MonsterVarieties,MonsterTypes,MinionType,MercenaryCompanionVarieties,Inventories,WieldableClasses,ItemClasses";
 static RUN_ID: AtomicU64 = AtomicU64::new(0);
 
 pub struct Companion {
@@ -364,14 +363,14 @@ fn companion_tables(root: &Path, output: &Path, version: &str) -> Result<Value, 
         return Err("Official raw companion table export is incomplete or wrong-version.".into());
     }
     let mut tables = BTreeMap::new();
-    for name in crate::source_tables::COMPANION_RAW_TABLES {
+    for name in crate::source_tables::companion_table_names(&report) {
         let stem = name
             .strip_prefix("raw-tables/")
             .and_then(|n| n.strip_suffix(".min.json"))
             .ok_or("Invalid raw table filename.")?;
         let data = regular_read(&root.join(format!("{stem}.json")), MAX_FILE)?;
         let value: Value = serde_json::from_slice(&data).map_err(|e| e.to_string())?;
-        tables.insert((*name).to_owned(), value);
+        tables.insert(name.to_owned(), value);
     }
     crate::source_tables::verify_companion_tables(&tables)?;
     std::fs::create_dir(output.join("raw-tables")).map_err(|e| e.to_string())?;
@@ -564,6 +563,7 @@ fn run_export(
     cancel: &AtomicBool,
 ) -> Result<(), String> {
     require_space(available_bytes(dir)?, EXPORT_LOW_WATER)?;
+    crate::resource_guard::before_heavy_phase()?;
     let log = std::fs::File::create(dir.join(format!("{mode}.log"))).map_err(|e| e.to_string())?;
     let mut command = Command::new(&companion.binary);
     command
@@ -596,6 +596,7 @@ fn run_export(
     if only.is_none() || mode == "export-tables" {
         command.arg("--strip-null");
     }
+    crate::resource_guard::background_export(&mut command);
     let mut child = command
         .arg("-o")
         .arg(output)
@@ -605,7 +606,9 @@ fn run_export(
         .spawn()
         .map_err(|e| e.to_string())?;
     let deadline = Instant::now() + Duration::from_secs(720);
+    let mut pressure = crate::resource_guard::ExportPressure::new();
     wait_export(&mut child, cancel, deadline, || {
+        pressure.check()?;
         require_space(available_bytes(dir)?, EXPORT_LOW_WATER)
     })?;
     require_space(available_bytes(dir)?, EXPORT_LOW_WATER)
@@ -944,7 +947,9 @@ pub fn exact_art_batch(
                 let output = work
                     .join("out")
                     .join(art_output_path(dds).ok_or("Invalid DDS identity.")?);
-                let mut child = Command::new(&companion.binary)
+                crate::resource_guard::before_heavy_phase()?;
+                let mut command = Command::new(&companion.binary);
+                command
                     .env_clear()
                     .env("HOME", work.join("home"))
                     .env("XDG_CONFIG_HOME", work.join("config"))
@@ -959,10 +964,11 @@ pub fn exact_art_batch(
                     .arg(work.join("out"))
                     .stdin(Stdio::null())
                     .stdout(Stdio::null())
-                    .stderr(Stdio::null())
-                    .spawn()
-                    .map_err(|e| e.to_string())?;
+                    .stderr(Stdio::null());
+                crate::resource_guard::background_export(&mut command);
+                let mut child = command.spawn().map_err(|e| e.to_string())?;
                 let deadline = Instant::now() + Duration::from_secs(120);
+                let mut pressure = crate::resource_guard::ExportPressure::new();
                 loop {
                     if cancel() || Instant::now() >= deadline {
                         let _ = child.kill();
@@ -974,6 +980,11 @@ pub fn exact_art_batch(
                             return Err("Official DDS export did not complete.".into());
                         }
                         break;
+                    }
+                    if let Err(e) = pressure.check() {
+                        let _ = child.kill();
+                        let _ = child.wait();
+                        return Err(e);
                     }
                     std::thread::sleep(Duration::from_millis(100));
                 }
@@ -1041,11 +1052,20 @@ fn save_acquisition(root: &Path, version: &str, receipt: &Value) -> Result<(), S
     result.map_err(|e| e.to_string())
 }
 
+enum SourceResume {
+    Complete(Box<StagedSource>),
+    Enrich {
+        release: crate::client_source::SourceRelease,
+        archive: PathBuf,
+        raw_manifest: Vec<u8>,
+        manifest: Value,
+    },
+}
 /// Resume only a completed, independently recorded direct acquisition of
 /// precisely the current official version. Every manifest/ZIP member and
 /// the acquired index are rechecked. A changed CDN index triggers a new
 /// acquisition; a corrupt local receipt fails closed instead of being used.
-fn resume(root: &Path, version: &str, cancel: &AtomicBool) -> Result<Option<StagedSource>, String> {
+fn resume(root: &Path, version: &str, cancel: &AtomicBool) -> Result<Option<SourceResume>, String> {
     let rpath = receipt_path(root, version);
     if !rpath.exists() {
         return Ok(None);
@@ -1121,17 +1141,36 @@ fn resume(root: &Path, version: &str, cancel: &AtomicBool) -> Result<Option<Stag
     if official_version()? != version {
         return Err("Official client changed during verified source resume.".into());
     }
-    // Previous already-verified acquisitions remain immutable and usable by
-    // old snapshots; a new Pull must capture the expanded source contract.
-    if m["source"]["companion_tables_report"].is_null() {
+    // A previous five-table acquisition is a verified same-version source,
+    // not missing game data. Enrich only the newly required inventory tables
+    // instead of repeating the high-memory semantic/calculator exports.
+    let count =
+        crate::source_tables::companion_table_names(&m["source"]["companion_tables_report"]).len();
+    let expected = crate::source_tables::COMPANION_RAW_TABLES.len()
+        + crate::source_tables::COMPANION_INVENTORY_TABLES.len();
+    if count != expected {
+        if crate::source_tables::checked_companion_report(
+            &m["source"]["companion_tables_report"],
+            version,
+        ) && count == crate::source_tables::COMPANION_RAW_TABLES.len()
+            && m["source"]["calculator_report"].is_object()
+            && m["source"]["report"].is_object()
+        {
+            return Ok(Some(SourceResume::Enrich {
+                release,
+                archive: path,
+                raw_manifest,
+                manifest: m,
+            }));
+        }
         return Ok(None);
     }
-    Ok(Some(staged(
+    Ok(Some(SourceResume::Complete(Box::new(staged(
         release,
         path,
         &checked,
         "Direct official CDN (reverified acquired source)",
-    )))
+    )))))
 }
 
 /// Only remove the staging directory created for this invocation. Verified
@@ -1160,12 +1199,20 @@ pub fn acquire(
     companion: &Companion,
     cancel: &AtomicBool,
 ) -> Result<StagedSource, String> {
+    crate::resource_guard::before_heavy_phase()?;
     let version = official_version()?;
-    if let Some(source) =
-        resume(root, &version, cancel).map_err(|e| format!("GGG live client {version}: {e}"))?
-    {
-        return Ok(source);
-    }
+    let resume =
+        resume(root, &version, cancel).map_err(|e| format!("GGG live client {version}: {e}"))?;
+    let enrich = match resume {
+        Some(SourceResume::Complete(source)) => return Ok(*source),
+        Some(SourceResume::Enrich {
+            release,
+            archive,
+            raw_manifest,
+            manifest,
+        }) => Some((release, archive, raw_manifest, manifest)),
+        None => None,
+    };
     std::fs::create_dir_all(root).map_err(|e| e.to_string())?;
     require_space(available_bytes(root)?, EXPORT_START_FREE)?;
     let dir = root.join(format!(
@@ -1177,6 +1224,78 @@ pub fn acquire(
     let result = (|| {
         for name in ["home", "config", "cache", "data", "state", "output"] {
             std::fs::create_dir(dir.join(name)).map_err(|e| e.to_string())?;
+        }
+        if let Some((release, archive, raw_manifest, old)) = enrich {
+            let index = &old["source"]["index"];
+            let cached = checked_index(root, &version, index)?;
+            let index_dir = dir.join("cache/Bundles2").join(&version);
+            std::fs::create_dir_all(&index_dir).map_err(|e| e.to_string())?;
+            // Private copy rather than a hardlink: the exporter cannot mutate
+            // the immutable cached index. No network download of the index.
+            std::fs::copy(&cached, index_dir.join("_.index.bin")).map_err(|e| e.to_string())?;
+            let output = dir.join("output");
+            let bytes = regular_read(&archive, 128 * 1024 * 1024)?;
+            crate::source_tables::copy_verified_members(&release, &raw_manifest, &bytes, &output)?;
+            drop(bytes);
+            let fresh = dir.join("raw-companion-tables");
+            let compared = dir.join("raw-companion-minified");
+            std::fs::create_dir(&fresh).map_err(|e| e.to_string())?;
+            std::fs::create_dir(&compared).map_err(|e| e.to_string())?;
+            run_export(
+                companion,
+                &dir,
+                &version,
+                "export-tables",
+                &fresh,
+                Some(COMPANION_TABLE_NAMES),
+                cancel,
+            )?;
+            let report = companion_tables(&fresh, &compared, &version)?;
+            // Independently re-export all eight raw tables. Old five must
+            // match exactly; only the additional three may be inserted.
+            let mut inserted = 0;
+            for name in crate::source_tables::companion_table_names(&report) {
+                let current = regular_read(&compared.join(name), MAX_FILE)?;
+                let dest = output.join(name);
+                if dest.exists() {
+                    if regular_read(&dest, MAX_FILE)? != current {
+                        return Err(format!(
+                            "Same-version raw table changed during source enrichment: {name}."
+                        ));
+                    }
+                } else {
+                    if !crate::source_tables::COMPANION_INVENTORY_TABLES.contains(&name) {
+                        return Err(format!("Unexpected absent historical table: {name}."));
+                    }
+                    std::fs::write(&dest, current).map_err(|e| e.to_string())?;
+                    inserted += 1;
+                }
+            }
+            if inserted != crate::source_tables::COMPANION_INVENTORY_TABLES.len() {
+                return Err(
+                    "Source enrichment did not add exactly the required inventory tables.".into(),
+                );
+            }
+            if official_version()? != version {
+                return Err("Official client changed during verified source enrichment.".into());
+            }
+            let private = regular_read(&index_dir.join("_.index.bin"), INDEX_LIMIT)?;
+            if sha(&private) != index["sha256"].as_str().ok_or("Missing index digest.")? {
+                return Err("Private CDN index changed during source enrichment.".into());
+            }
+            drop(private);
+            require_space(available_bytes(&dir)?, EXPORT_LOW_WATER)?;
+            let mut staged = package(
+                root,
+                &output,
+                &version,
+                &old["source"]["report"],
+                Some(&old["source"]["calculator_report"]),
+                Some(&report),
+                Some(index),
+            )?;
+            staged.provider = "Direct official CDN (same-version source enriched; semantic/calculator exports reused)";
+            return Ok(staged);
         }
         let index = prefetch_index(&dir, &version, cancel)?;
         std::fs::write(
@@ -1253,16 +1372,97 @@ mod tests {
         let companion = companion_at(&path)
             .unwrap()
             .expect("verified exact companion");
-        let root = std::env::temp_dir().join(format!(
-            "eloom-raw-companion-source-{}-{}",
-            std::process::id(),
-            RUN_ID.fetch_add(1, Ordering::Relaxed)
-        ));
-        std::fs::create_dir(&root).unwrap();
+        let existing = std::env::var_os("EXILE_QA_ENRICH_ROOT").map(PathBuf::from);
+        let root = existing.clone().unwrap_or_else(|| {
+            std::env::temp_dir().join(format!(
+                "eloom-raw-companion-source-{}-{}",
+                std::process::id(),
+                RUN_ID.fetch_add(1, Ordering::Relaxed)
+            ))
+        });
+        let old = if existing.is_some() {
+            assert!(
+                root.file_name()
+                    .unwrap()
+                    .to_string_lossy()
+                    .starts_with("private-enrichment-qa")
+            );
+            let version = official_version().unwrap();
+            let receipt: Value =
+                serde_json::from_slice(&std::fs::read(receipt_path(&root, &version)).unwrap())
+                    .unwrap();
+            let archive_id = receipt["archive_sha256"].as_str().unwrap();
+            let manifest_id = receipt["manifest_sha256"].as_str().unwrap();
+            let dir = root.join(&version).join(archive_id).join(manifest_id);
+            let archive = dir.join(format!("poe2-{version}.zip"));
+            let manifest: Value =
+                serde_json::from_slice(&std::fs::read(dir.join("manifest.json")).unwrap()).unwrap();
+            assert_eq!(
+                manifest["source"]["companion_tables_report"]["tables_written"],
+                5
+            );
+            Some((archive, archive_id.to_owned(), manifest))
+        } else {
+            std::fs::create_dir(&root).unwrap();
+            None
+        };
         let cancel = AtomicBool::new(false);
+        let started = Instant::now();
         let first = acquire(&root, &companion, &cancel).unwrap();
+        println!(
+            "DIRECT_ACQUISITION_SECONDS={:.2}",
+            started.elapsed().as_secs_f64()
+        );
+        if let Some((old_archive, old_sha, old_manifest)) = old {
+            assert!(first.provider.contains("enriched"), "{}", first.provider);
+            assert_eq!(sha(&std::fs::read(old_archive).unwrap()), old_sha);
+            let new_manifest: Value = serde_json::from_slice(
+                &std::fs::read(first.archive.parent().unwrap().join("manifest.json")).unwrap(),
+            )
+            .unwrap();
+            let rows = |m: &Value| {
+                m["files"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|r| {
+                        (
+                            r["min"]["path"].as_str().unwrap().to_owned(),
+                            r["min"]["sha256"].as_str().unwrap().to_owned(),
+                        )
+                    })
+                    .collect::<BTreeMap<_, _>>()
+            };
+            let before = rows(&old_manifest);
+            let after = rows(&new_manifest);
+            assert!(
+                before
+                    .iter()
+                    .all(|(name, digest)| after.get(name) == Some(digest))
+            );
+            let added = after
+                .keys()
+                .filter(|name| !before.contains_key(*name))
+                .map(String::as_str)
+                .collect::<std::collections::BTreeSet<_>>();
+            assert_eq!(
+                added,
+                crate::source_tables::COMPANION_INVENTORY_TABLES
+                    .iter()
+                    .copied()
+                    .collect()
+            );
+            println!(
+                "ENRICHMENT_VERIFIED_ALL_OLD_MEMBERS={} ADDED={}",
+                before.len(),
+                added.len()
+            );
+        }
         let verified = crate::source_tables::load_staged(&first).unwrap();
-        for name in crate::source_tables::COMPANION_RAW_TABLES {
+        for name in crate::source_tables::COMPANION_RAW_TABLES
+            .iter()
+            .chain(crate::source_tables::COMPANION_INVENTORY_TABLES)
+        {
             assert!(verified.tables.contains_key(*name), "missing {name}");
         }
         let second = acquire(&root, &companion, &cancel).unwrap();
@@ -1300,7 +1500,7 @@ mod tests {
         assert!(crate::source_tables::checked_companion_report(
             &report, &version
         ));
-        for name in crate::source_tables::COMPANION_RAW_TABLES {
+        for name in crate::source_tables::companion_table_names(&report) {
             let stem = name
                 .strip_prefix("raw-tables/")
                 .unwrap()

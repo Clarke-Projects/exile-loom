@@ -91,10 +91,46 @@ pub fn import(
     let bytes = builds::read_backup_file(file)?;
     let lookup = Lookup::new(path)?;
     let data = imports::parse_ggg(&bytes, &lookup)?;
-    let class = data
-        .class
-        .ok_or("This file did not identify a supported player class.")?;
-    let asc = data.ascendancy.unwrap_or("");
+    // The parser preserves the raw official id even when its lightweight
+    // standalone display mapping does not know it. Native import resolves
+    // canonical identities against the selected catalog; never derive an
+    // ascendancy from an index guess or from text.
+    let tree = catalog::tree(path)?;
+    let matches = tree
+        .class_ascendancies
+        .iter()
+        .flat_map(|(class, choices)| {
+            choices.iter().filter_map(|(asc, id)| {
+                (data.ascendancy_id.as_deref() == Some(id.as_str()))
+                    .then_some((class.as_str(), asc.as_str()))
+            })
+        })
+        .collect::<Vec<_>>();
+    let (class, asc) = match matches.as_slice() {
+        [(class, asc)] => (*class, *asc),
+        [] => (
+            data.class
+                .ok_or("This file did not identify a supported player class.")?,
+            "",
+        ),
+        _ => return Err("The official ascendancy ID is ambiguous in the selected catalog.".into()),
+    };
+    let mut import_record = data.to_json();
+    if !asc.is_empty() {
+        import_record["class"] = json!(class);
+        import_record["ascendancy"] = json!(asc);
+        if let Some(warnings) = import_record["warnings"].as_array_mut() {
+            warnings.retain(|v| {
+                !matches!(
+                    v.as_str(),
+                    Some(
+                        "Character class is not verified."
+                            | "Ascendancy ID has no verified display mapping."
+                    )
+                )
+            });
+        }
+    }
     let notes=data.equipment.as_ref().map(|list|list.iter().map(|x|
         json!({"slot":x.inventory_id,"name":x.unique_name,"note":x.additional_text,"character_level_range":range(x.level_interval)})).collect::<Vec<_>>());
     let names = lookup.gems.borrow();
@@ -113,7 +149,7 @@ pub fn import(
     let model = json!({"schema":1,"kind":"external-reference","source_format":"ggg-json","catalog":"1.0.0.4",
       "tree_revision":"73854d1d3484e99dac5a4f82f3b6e0ab9ee45c18","level":null,"items":[],"gems":[],
       "tree":ids.into_iter().map(|id|json!({"id":id.to_string()})).collect::<Vec<_>>(),
-      "import_record":data.to_json(),
+      "import_record":import_record,
       "reference":{"title":data.name,"source":"Imported GGG .build file","author":data.author,"description":data.description,
       "imported_at":imported_at_utc(),"source_file":source_file_name(file),
       "equipment":notes,"skills":skills,"passives":passives}});

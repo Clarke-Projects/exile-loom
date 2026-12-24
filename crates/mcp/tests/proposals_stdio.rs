@@ -3081,6 +3081,44 @@ fn full_snapshot_preview_and_owner_approved_gem_and_socket_write() {
         "player spell damage must increase, not disappear: {before_dps} -> {after_dps}"
     );
     assert!((after_dps / before_dps - 1.0).abs() > 0.05);
+    // A rich before/after conditions preview shares one 128 KiB MCP envelope.
+    // Follow the smaller outstanding offset; unequal pages may overlap but
+    // must not skip any complete group on either side.
+    let mut offset = 0u64;
+    let mut covered = [0u64; 2];
+    let mut totals = [0u64; 2];
+    loop {
+        let response = wire.call(32, "preview_build_calculations", json!({"proposal":spec,"source":"planned","weapon_set":"I","section":"conditions","condition_threshold":1000,"limit":10,"offset":offset}));
+        assert!(response.to_string().len() <= 128 * 1024, "preview overflow");
+        let payload = &response["result"]["structuredContent"];
+        let mut next = None;
+        for (i, side) in ["before", "after"].into_iter().enumerate() {
+            let output = &payload[side]["output"];
+            let page = &output["groups"];
+            let rows = page["rows"]
+                .as_array()
+                .unwrap_or_else(|| panic!("{response}"));
+            assert_eq!(page["offset"], offset);
+            let total = page["total"].as_u64().unwrap();
+            assert!(total >= 9);
+            totals[i] = total;
+            assert_eq!(output["condition_threshold"], 1000.0);
+            assert!(payload[side]["expected"].is_object());
+            assert!(output["breaking_pin_sources"].is_array());
+            assert!(offset <= covered[i] || covered[i] == total);
+            covered[i] = covered[i].max((offset + rows.len() as u64).min(total));
+            if let Some(n) = page["next_offset"].as_u64() {
+                assert_eq!(n, offset + rows.len() as u64);
+                assert!(n > offset && n < total);
+                next = Some(next.map_or(n, |current: u64| current.min(n)));
+            }
+        }
+        let Some(n) = next else {
+            break;
+        };
+        offset = n;
+    }
+    assert_eq!(covered, totals);
     let resources = wire.call(
         33,
         "preview_build_calculations",
@@ -4032,6 +4070,154 @@ fn current_frost_mage_ice_armour_wire_separate_recipient_reference() {
         "{refused}"
     );
     assert_eq!(store.export_backup(build.id).unwrap(), before);
+    drop(wire);
+    drop(store);
+    std::fs::remove_dir_all(db.parent().unwrap()).unwrap();
+}
+
+#[test]
+#[ignore = "requires independently activated current v18 source"]
+fn current_equipped_companion_plan_approval_and_wire_parity() {
+    let release = std::path::PathBuf::from(std::env::var_os("EXILE_QA_SOURCE_RELEASE").unwrap());
+    assert!(release.starts_with(std::env::temp_dir()));
+    catalog::verify_rule_catalog(&release).unwrap();
+    let db = Wire::temp_db("companion-v18");
+    let store = builds::Store::open(&db).unwrap();
+    let (class, asc) = ("Duelist", "Knight");
+    let build = store.create("Companion QA", class, asc, false).unwrap();
+    let tree = catalog::tree_for(&release, class, Some(asc)).unwrap();
+    let graph = passives::RouteGraph::with_ascendancy(&tree, class, asc).unwrap();
+    let route = passives::RouteState::default();
+    let path = graph.shortest_route(&route, "52006").unwrap().unwrap();
+    let route = graph.apply_route(&route, &path).unwrap();
+    store
+        .save_route_at(build.id, 0, &route.to_json(), &release)
+        .unwrap();
+    let mut w = builds::drafts::Workspace::default();
+    w.level = Some(90);
+    store.save_workspace(build.id, 0, &w, &release).unwrap();
+    let before = store.export_backup(build.id).unwrap();
+    let owner = "Metadata/Items/Gems/SkillGemAscendancySquireCompanion";
+    let main = "Metadata/Items/Weapons/OneHandWeapons/OneHandMaces/FourOneHandMace1";
+    let skill = "Metadata/Items/Gems/SkillGemSunder";
+    let mut wire = Wire::launch_release(
+        &release,
+        &[
+            "--builds-db",
+            db.to_str().unwrap(),
+            "--with-saved-calculations",
+        ],
+    );
+    wire.session("current-companion");
+    let read = |r: Value| {
+        assert!(
+            r["result"]["isError"] != true && r["error"].is_null(),
+            "{r}"
+        );
+        r["result"]["structuredContent"].clone()
+    };
+    let meta = read(wire.call(
+        2,
+        "get_build_state",
+        json!({"build_id":build.id,"source":"planned","weapon_set":"I","section":"metadata"}),
+    ));
+    let pin = meta["expected"].clone();
+    let plans=read(wire.call(3,"get_build_state",json!({"build_id":build.id,"source":"planned","weapon_set":"I","section":"companion_plans","expected":pin})));
+    let row = &plans["output"]["rows"][0];
+    assert_eq!(row["owner"], owner);
+    assert_eq!(row["ordinary_slot"], false);
+    assert!(row["plan"].is_null());
+    let choices=read(wire.call(4,"get_build_state",json!({"build_id":build.id,"source":"planned","weapon_set":"I","section":"companion_weapon_choices","expected":pin,"gem_id":owner,"slot":"mainHand","query":main})));
+    assert_eq!(choices["output"]["rows"][0]["id"], main);
+    let choices=read(wire.call(5,"get_build_state",json!({"build_id":build.id,"source":"planned","weapon_set":"I","section":"companion_skill_choices","expected":pin,"gem_id":owner,"query":"Sunder"})));
+    assert!(
+        choices["output"]["rows"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|r| r["id"] == skill)
+    );
+    let expect = read(wire.call(6, "get_build", json!({"build_id":build.id})))["expect"].clone();
+    let mut plan = json!({"owner":owner,"owner_rank":20,"main":main,"off":null,"skills":[{"gem_id":skill,"rank":20}]});
+    let mut armour = serde_json::Map::new();
+    if let Some(slots) = row["verified_armour_slots"].as_array() {
+        for slot in slots {
+            let choices=read(wire.call(40,"get_build_state",json!({"build_id":build.id,"source":"planned","weapon_set":"I","section":"companion_equipment_choices","expected":pin,"gem_id":owner,"slot":slot})));
+            let id = choices["output"]["rows"][0]["id"].as_str().unwrap();
+            armour.insert(slot.as_str().unwrap().to_owned(), json!(id));
+        }
+    }
+    if !armour.is_empty() {
+        assert_eq!(armour.len(), 4);
+        plan["armour"] = Value::Object(armour);
+    }
+    let proposal=read(wire.call(7,"propose_build_edits",json!({"build_id":build.id,"expected":expect,"ops":[{"op":"set_companion_plan","source":"planned","plan":plan}]})));
+    assert_eq!(proposal["proposal"]["status"], "pending", "{proposal}");
+    assert_eq!(store.export_backup(build.id).unwrap(), before);
+    let id = proposal["proposal"]["id"].as_str().unwrap();
+    builds::proposals::decide(&builds::proposals::inbox_dir(&db), id, true, None).unwrap();
+    builds::proposals::apply(&store, &db, &release, id).unwrap();
+    for set in ["I", "II"] {
+        let meta = read(wire.call(
+            8,
+            "get_build_state",
+            json!({"build_id":build.id,"source":"planned","weapon_set":set,"section":"metadata"}),
+        ));
+        let v=read(wire.call(9,"get_build_state",json!({"build_id":build.id,"source":"planned","weapon_set":set,"section":"companion_plans","expected":meta["expected"]})));
+        let row = &v["output"]["rows"][0];
+        assert_eq!(row["plan"], plan);
+        assert_eq!(
+            row["reference"]["known_intrinsic_attributes"],
+            json!([170, 120, 120])
+        );
+        assert!(row["reference"]["damage"].is_null());
+        let base = &row["reference"]["socketed_skill_references"][0]["weapon_base_reference"];
+        assert_eq!(base["status"], "verified_base_reference");
+        assert!(base["dps"].is_null());
+        let range = &base["parts"][0]["physical_weapon_base_contribution"];
+        assert!((range[0].as_f64().unwrap() - 39.18).abs() < 1e-8);
+        assert!((range[1].as_f64().unwrap() - 65.3).abs() < 1e-8);
+    }
+    let (_, saved) = store.load_workspace(build.id, &release).unwrap().unwrap();
+    assert!(saved.loadout.equipped(loadout::Slot::MainHand).is_none());
+    assert_eq!(
+        saved
+            .skill_slots(&builds::drafts::Catalog::new(&release))
+            .used,
+        0
+    );
+    if let Some(armour) = plan["armour"].as_object() {
+        for (slot, id) in armour {
+            let slot: loadout::Slot = slot.parse().unwrap();
+            assert_eq!(saved.companion_plans()[0].equipment(slot), id.as_str());
+            assert!(saved.loadout.equipped(slot).is_none());
+        }
+    }
+    let after = store.export_backup(build.id).unwrap();
+    assert_ne!(after, before);
+    store
+        .save_route_at(
+            build.id,
+            1,
+            &passives::RouteState::default().to_json(),
+            &release,
+        )
+        .unwrap();
+    let meta = read(wire.call(
+        10,
+        "get_build_state",
+        json!({"build_id":build.id,"source":"planned","weapon_set":"I","section":"metadata"}),
+    ));
+    let v=read(wire.call(11,"get_build_state",json!({"build_id":build.id,"source":"planned","weapon_set":"I","section":"companion_plans","expected":meta["expected"]})));
+    assert_eq!(v["output"]["rows"][0]["allocated"], false);
+    assert!(v["output"]["rows"][0]["reference"].is_null());
+    assert_eq!(v["output"]["rows"][0]["plan"], plan);
+    let expect = read(wire.call(12, "get_build", json!({"build_id":build.id})))["expect"].clone();
+    let invalid=wire.call(13,"propose_build_edits",json!({"build_id":build.id,"expected":expect,"ops":[{"op":"set_companion_plan","source":"planned","plan":plan}]}));
+    assert!(
+        invalid["result"]["isError"] == true || !invalid["error"].is_null(),
+        "{invalid}"
+    );
     drop(wire);
     drop(store);
     std::fs::remove_dir_all(db.parent().unwrap()).unwrap();

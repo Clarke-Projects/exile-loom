@@ -145,6 +145,16 @@ pub fn workspace_minion_count(
         return None;
     }
     let count = draft.reservation_count(index, group_id)?;
+    match catalog.companion_capacity(group_id) {
+        Ok(Some(cap))
+            if (cap.pack && count > 0)
+                || draft.companion_roster_conflict(index, catalog).is_some() =>
+        {
+            return None;
+        }
+        Err(_) => return None,
+        _ => {}
+    }
     Some(WorkspaceMinionCount {
         gem: group_id.into(),
         count,

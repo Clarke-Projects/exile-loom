@@ -42,3 +42,66 @@ leave any existing reference untouched. Closing the dialog prevents import;
 the bounded request can finish independently. Offline imports and app startup
 never need the network. Maxroll guide URLs and native planner formats are not
 covered by this adapter.
+
+## Official character equipment response (read-only parse layer)
+
+The PoE2 equipped-character response is a different contract from a GGG
+`.build` guide. `character::parse_character_gear` accepts a local JSON file
+shaped as the official `GET /character/poe2/<name>` response. The endpoint
+requires OAuth scope `account:characters` ([GGG API reference](https://www.pathofexile.com/developer/docs/reference), Account Characters).
+The local-file parser neither requests tokens nor authenticates an input as
+server-supplied. Its SHA-256 fingerprints the exact supplied bytes. The local
+JSON fixture is synthetic; it is **not** a live character capture.
+
+Gear evidence includes the observed names/base/rarity, both level fields,
+property text/value type codes, implicit/explicit/veiled descriptions and their
+flags, rune/bonded (and other documented) text modifier families, socket
+descriptors and reported socketed item records/indices. An absent value or
+array is distinct from an explicitly empty one. The importer never infers
+numeric affix IDs, a unique variant/roll, a socket's contents from an index
+alone, empty slots, effective stats, or a calculator-ready equipment record.
+
+Catalog resolution uses verified release data and exact canonical English
+names, requiring matching current template base for a unique. Ambiguous
+identities remain ambiguous. Only native inventory IDs demonstrated by the
+official Build Planner sample/current raw game Inventories table are mapped;
+unverified API aliases, multi-cell flask/charm inventory coordinates and
+additional slots remain present but unmapped until a live response proves
+their schema. The parser does not fetch icon URLs or retain unrelated
+user-generated note text. Skill, passive, jewel and Squire payloads are not
+imported by this gear-only adapter; the presence/count of those domains is
+reported.
+
+The next steps are a separately reviewed owner-controlled snapshot storage
+schema (existing non-reference snapshot loader is fixed to the bundled
+Witch/Infernalist shape), a native preview/import flow with source and
+unresolved field disclosure, and registered public-client OAuth/PKCE using
+GGG's authorization page and minimum scope. No token, password, cookie or
+session data belongs in a backup, source file, log, or chat. Installation
+and actual account tests require registered application credentials and
+owner consent. Never convert these local observations to planned gear or
+overwrite an existing captured/planned set automatically.
+
+### Character gear evidence archives (schema 1)
+
+The independent offline archive stores an explicitly selected local character
+response's checked gear fields only. It carries the original local source
+SHA-256 (not authentication), a checksum of the canonical archive payload, the
+verified catalog's snapshot and module/tree row digests, and excluded domain
+counts. Unknown item field names are visible but their values are not archived;
+skills, passive trees, inventories and unrelated account metadata are omitted.
+Opening an archive requires its original exact verified catalog; it is not
+silently reinterpreted for a later patch. Set I/II views share common gear but
+never relabel the other weapon set's items, and show unmapped records separately.
+Missing and explicitly empty equipment remain distinct.
+
+The desktop Builds page can import/inspect an owner-selected local JSON or a
+previously saved gear evidence archive, and explicitly save a new **private**
+capture file without overwriting existing files. This is not a native build
+backup, a live authenticated account import, or a calculated in-game loadout:
+it does not alter any planned build. A future owner-approved build attachment
+must carry this archive's stable character ID, original source digest and
+catalog pin, map exact supported slots and rolls, and retain unresolved rows
+without substituting planned gear. Actual stat calculations require independently
+verified projection rules for these captured items; no such projection is
+asserted here.

@@ -61,11 +61,27 @@ pub(crate) const COMPANION_RAW_TABLES: &[&str] = &[
     "raw-tables/MercenaryCompanionVarieties.min.json",
 ];
 
+pub(crate) const COMPANION_INVENTORY_TABLES: &[&str] = &[
+    "raw-tables/Inventories.min.json",
+    "raw-tables/WieldableClasses.min.json",
+    "raw-tables/ItemClasses.min.json",
+];
+
+pub(crate) fn companion_table_names(report: &Value) -> Vec<&'static str> {
+    let mut names = COMPANION_RAW_TABLES.to_vec();
+    if report["tables_written"].as_u64()
+        == Some((COMPANION_RAW_TABLES.len() + COMPANION_INVENTORY_TABLES.len()) as u64)
+    {
+        names.extend(COMPANION_INVENTORY_TABLES);
+    }
+    names
+}
+
 pub(crate) fn checked_companion_report(report: &Value, version: &str) -> bool {
     report["game"] == "PoE 2"
         && report["version"] == version
         && report["formats"] == serde_json::json!(["json"])
-        && report["tables_written"].as_u64() == Some(COMPANION_RAW_TABLES.len() as u64)
+        && report["tables_written"].as_u64() == Some(companion_table_names(report).len() as u64)
         && report["tables_failed"]
             .as_array()
             .is_some_and(Vec::is_empty)
@@ -143,6 +159,33 @@ pub(crate) fn verify_companion_tables(tables: &BTreeMap<String, Value>) -> Resul
             return Err("Raw mercenary companion variety reference not found.".into());
         }
     }
+    if COMPANION_INVENTORY_TABLES
+        .iter()
+        .any(|name| tables.contains_key(*name))
+    {
+        let inventories = exact_rows(get(COMPANION_INVENTORY_TABLES[0])?, false)?;
+        let classes = exact_rows(get(COMPANION_INVENTORY_TABLES[2])?, false)?;
+        let wieldables = get(COMPANION_INVENTORY_TABLES[1])?
+            .as_array()
+            .filter(|v| !v.is_empty())
+            .ok_or("Missing raw wieldable class rows.")?;
+        let mut seen = BTreeSet::new();
+        for inv in inventories.values() {
+            if inv["InventoryIdKey"].as_u64().is_none()
+                || inv["InventoryTypeKey"]["TableName"] != "InventoryType"
+                || inv["InventoryTypeKey"]["RowIndex"].as_u64().is_none()
+            {
+                return Err("Invalid raw inventory key or type identity.".into());
+            }
+        }
+        for row in wieldables {
+            let id = exact_ref(&row["ItemClass"], "ItemClasses")?;
+            if !classes.contains_key(id) || !seen.insert(id) || !row["TwoWeaponSlots"].is_boolean()
+            {
+                return Err("Invalid raw wieldable class or duplicate identity.".into());
+            }
+        }
+    }
     Ok(())
 }
 
@@ -218,11 +261,12 @@ fn members(raw: &[u8]) -> Result<BTreeMap<String, Member>, String> {
     }
     Ok(expected)
 }
-fn read_members(
+fn read_members_into(
     release: &SourceRelease,
     raw_manifest: &[u8],
     raw_archive: &[u8],
     needed: &[&str],
+    destination: Option<&std::path::Path>,
 ) -> Result<VerifiedSourceTables, String> {
     if manifest(&release.version, raw_manifest)? != *release
         || raw_archive.len() as u64 != release.bytes
@@ -267,6 +311,20 @@ fn read_members(
         if raw.len() as u64 != info.bytes || sha(&raw) != info.sha {
             return Err(format!("Source member SHA-256 mismatch: {name}."));
         }
+        if let Some(output) = destination {
+            // The caller supplies a new private scratch directory. All names
+            // and lengths have already passed the exact manifest verification.
+            use std::io::Write;
+            let file = output.join(&name);
+            std::fs::create_dir_all(file.parent().ok_or("Missing source member directory.")?)
+                .map_err(|e| e.to_string())?;
+            let mut out = std::fs::OpenOptions::new()
+                .create_new(true)
+                .write(true)
+                .open(&file)
+                .map_err(|e| e.to_string())?;
+            out.write_all(&raw).map_err(|e| e.to_string())?;
+        }
         if needed.contains(&name.as_str()) {
             let v =
                 serde_json::from_slice(&raw).map_err(|e| format!("Invalid JSON in {name}: {e}"))?;
@@ -281,6 +339,38 @@ fn read_members(
         verified_members: seen.len(),
         tables,
     })
+}
+
+fn read_members(
+    release: &SourceRelease,
+    raw_manifest: &[u8],
+    raw_archive: &[u8],
+    needed: &[&str],
+) -> Result<VerifiedSourceTables, String> {
+    read_members_into(release, raw_manifest, raw_archive, needed, None)
+}
+
+/// Copy the exact already acquired minified files to private scratch only.
+/// Recheck archive digest and every member's size and digest as it is copied.
+/// No parsed table values accumulate in memory during this copy.
+pub(crate) fn copy_verified_members(
+    release: &SourceRelease,
+    raw_manifest: &[u8],
+    raw_archive: &[u8],
+    destination: &std::path::Path,
+) -> Result<usize, String> {
+    let dir = std::fs::symlink_metadata(destination).map_err(|e| e.to_string())?;
+    if !dir.is_dir()
+        || dir.file_type().is_symlink()
+        || std::fs::read_dir(destination)
+            .map_err(|e| e.to_string())?
+            .next()
+            .is_some()
+    {
+        return Err("Source enrichment requires an empty private output directory.".into());
+    }
+    read_members_into(release, raw_manifest, raw_archive, &[], Some(destination))
+        .map(|report| report.verified_members)
 }
 
 /// Re-open staged source using the exact same receipt; never trust the
@@ -350,12 +440,24 @@ pub fn read_verified(
         if !checked_companion_report(raw, &release.version) {
             return Err("Incomplete or wrong-version raw companion table export.".into());
         }
-        needed.extend(COMPANION_RAW_TABLES);
-    } else if members(raw_manifest)?
-        .keys()
-        .any(|n| COMPANION_RAW_TABLES.contains(&n.as_str()))
-    {
+        needed.extend(companion_table_names(raw));
+        // The glossary was already authenticated as an archive member, but
+        // earlier adapters did not retain its normalized contents. Old
+        // immutable archives without this member remain replayable.
+        if members(raw_manifest)?.contains_key("keywords.min.json") {
+            needed.push("keywords.min.json");
+        }
+    } else if members(raw_manifest)?.keys().any(|n| {
+        COMPANION_RAW_TABLES.contains(&n.as_str())
+            || COMPANION_INVENTORY_TABLES.contains(&n.as_str())
+    }) {
         return Err("Raw companion tables have no exact export report.".into());
+    }
+    if members(raw_manifest)?
+        .keys()
+        .any(|n| COMPANION_INVENTORY_TABLES.contains(&n.as_str()) && !needed.contains(&n.as_str()))
+    {
+        return Err("Raw inventory table members lack an expanded export report.".into());
     }
     let verified = read_members(release, raw_manifest, raw_archive, &needed)?;
     if has_companion_tables {
@@ -430,6 +532,23 @@ mod tests {
         assert!(read_members(&r, &m, &z, &[name]).is_err());
         let (r, m, z) = fixture(name, name, b"{}", b"{}");
         assert!(read_members(&r, &m, &z, &["mods.min.json"]).is_err());
+    }
+    #[test]
+    fn exact_verified_copy_never_overwrites_or_accepts_tampered_member() {
+        let output =
+            std::env::temp_dir().join(format!("eloom-verified-member-copy-{}", std::process::id()));
+        std::fs::create_dir(&output).unwrap();
+        let name = "raw-tables/X.min.json";
+        let (r, m, z) = fixture(name, name, b"{}", b"{}");
+        assert_eq!(copy_verified_members(&r, &m, &z, &output).unwrap(), 1);
+        assert_eq!(std::fs::read(output.join(name)).unwrap(), b"{}");
+        assert!(copy_verified_members(&r, &m, &z, &output).is_err());
+        std::fs::remove_dir_all(&output).unwrap();
+        std::fs::create_dir(&output).unwrap();
+        let (r, m, z) = fixture(name, name, b"{}", b"[]");
+        assert!(copy_verified_members(&r, &m, &z, &output).is_err());
+        assert!(!output.join(name).exists());
+        std::fs::remove_dir_all(&output).unwrap();
     }
     #[test]
     #[ignore = "requires exact recorded versioned source package"]

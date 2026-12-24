@@ -2061,6 +2061,10 @@ mod tests {
                     | "source-calculator-contract-v8"
                     | "source-calculator-contract-v9"
                     | "source-calculator-contract-v10"
+                    | "source-calculator-contract-v11"
+                    | "source-calculator-contract-v12"
+                    | "source-calculator-contract-v13"
+                    | "source-calculator-contract-v14"
             )
         ) {
             assert!(
@@ -2139,6 +2143,10 @@ mod tests {
                         | "source-calculator-contract-v8"
                         | "source-calculator-contract-v9"
                         | "source-calculator-contract-v10"
+                        | "source-calculator-contract-v11"
+                        | "source-calculator-contract-v12"
+                        | "source-calculator-contract-v13"
+                        | "source-calculator-contract-v14"
                 )
             ) {
                 assert_eq!(scoped.crit_bonus, Some(100.));

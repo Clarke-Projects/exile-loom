@@ -765,11 +765,132 @@ impl Store {
         })
         .transpose()
     }
+    fn workspace_text(w: &Value) -> Result<String> {
+        let text = w.to_string();
+        if text.len() > 75_000 {
+            return Err("Workspace exceeds native storage size limit.".into());
+        }
+        Ok(text)
+    }
+    // Never inspect the raw outer wrapper for ordinary route ownership:
+    // item grants, companion plans and equipment overlays all nest the root.
+    fn has_scoped_workspace(db: &Connection, id: i64, release: &Path) -> Result<bool> {
+        Ok(Self::workspace_row(db, id)?
+            .map(|(_, v)| drafts::Workspace::from_json(&v, release))
+            .transpose()?
+            .is_some_and(|w| w.weapon_scope.is_some()))
+    }
+
+    /// The UI's route proof could become stale between clicking Save and the
+    /// SQLite transaction. Revalidate only newly created or changed plans
+    /// using the same transaction's selected class and future/current route.
+    /// Unchanged dormant history survives rollback or a class-grant refund.
+    fn verify_hand_changes(
+        db: &Connection,
+        id: i64,
+        next: &drafts::Workspace,
+        release: &Path,
+    ) -> Result<()> {
+        let prior = Self::workspace_row(db, id)?
+            .map(|(_, v)| drafts::Workspace::from_json(&v, release))
+            .transpose()?;
+        let cat = drafts::Catalog::new(release);
+        fn checked(
+            prior: Option<&drafts::Workspace>,
+            next: &drafts::Workspace,
+            cat: &drafts::Catalog<'_>,
+        ) -> Result<()> {
+            for set in [1, 2] {
+                if prior
+                    .map(|w| w.hand_identities(set))
+                    .unwrap_or([None, None])
+                    != next.hand_identities(set)
+                {
+                    next.validate_hand_policy(set, cat)?;
+                }
+            }
+            for (index, overlay) in next.equipment_edits.iter().enumerate() {
+                if let Some(overlay) = overlay {
+                    checked(
+                        prior.and_then(|w| w.equipment_edits[index].as_deref()),
+                        overlay,
+                        cat,
+                    )?;
+                }
+            }
+            Ok(())
+        }
+        checked(prior.as_ref(), next, &cat)?;
+        Ok(())
+    }
+    fn verify_companion_changes(
+        db: &Connection,
+        id: i64,
+        next: &drafts::Workspace,
+        class: &str,
+        ascendancy: &str,
+        future_route: Option<&Value>,
+        release: &Path,
+    ) -> Result<()> {
+        if next.companion_plans().is_empty() {
+            return Ok(());
+        }
+        let prior = Self::workspace_row(db, id)?
+            .map(|(_, v)| drafts::Workspace::from_json(&v, release))
+            .transpose()?;
+        let changed = next
+            .companion_plans()
+            .iter()
+            .filter(|p| {
+                !prior
+                    .as_ref()
+                    .is_some_and(|w| w.companion_plans().contains(p))
+            })
+            .collect::<Vec<_>>();
+        if changed.is_empty() {
+            return Ok(());
+        }
+        let saved: Option<String> = if future_route.is_some() {
+            None
+        } else {
+            db.query_row(
+                "SELECT payload FROM route_drafts WHERE build_id=?1",
+                [id],
+                |r| r.get(0),
+            )
+            .optional()?
+        };
+        let saved = saved
+            .as_deref()
+            .map(serde_json::from_str::<Value>)
+            .transpose()?;
+        let route = future_route
+            .or(saved.as_ref())
+            .map(passives::RouteState::from_json)
+            .transpose()?
+            .unwrap_or_default();
+        let tree = catalog::tree_for(release, class, Some(ascendancy))?;
+        let cat = drafts::Catalog::new(release);
+        for plan in changed {
+            let grant = drafts::equipped_companion::Grant::checked(
+                &tree,
+                class,
+                ascendancy,
+                &route,
+                &cat,
+                plan.owner(),
+            )
+            .ok_or("Allocate the exact verified companion grant before changing its plan.")?;
+            plan.intrinsic_reference(&grant, &cat, next.level)?;
+        }
+        Ok(())
+    }
+
     fn insert_workspace(db: &Connection, id: i64, w: Option<&drafts::Workspace>) -> Result<()> {
         if let Some(w) = w {
             db.execute(
                 "INSERT INTO workspace_drafts(build_id,rev,payload) VALUES(?1,1,?2)",
-                params![id, w.to_json().to_string()],
+                params![id, Self::workspace_text(&w.to_json())?],
             )?;
         }
         Ok(())
@@ -798,14 +919,15 @@ impl Store {
             &self.db,
             rusqlite::TransactionBehavior::Immediate,
         )?;
-        let (class, snapshot) = if id == 0 && self.example_visible()? {
-            (Build::original().class, true)
+        let (class, snapshot, ascendancy) = if id == 0 && self.example_visible()? {
+            let original = Build::original();
+            (original.class, true, original.ascendancy)
         } else {
-            let (class, snapshot, payload): (String, bool, Option<String>) = tx
+            let (class, snapshot, payload, ascendancy): (String, bool, Option<String>, String) = tx
                 .query_row(
-                    "SELECT class,snapshot,payload FROM builds WHERE id=?1 AND archived=0",
+                    "SELECT class,snapshot,payload,ascendancy FROM builds WHERE id=?1 AND archived=0",
                     [id],
-                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
                 )
                 .optional()?
                 .ok_or("Only an unarchived native build accepts a loadout draft.")?;
@@ -817,7 +939,7 @@ impl Store {
                     );
                 }
             }
-            (class, snapshot)
+            (class, snapshot, ascendancy)
         };
         if snapshot {
             if self.active()? != id {
@@ -836,13 +958,15 @@ impl Store {
                 "This loadout changed in another window. Reopen this build before editing.".into(),
             );
         }
+        Self::verify_hand_changes(&tx, id, &checked, release)?;
+        Self::verify_companion_changes(&tx, id, &checked, &class, &ascendancy, None, release)?;
         let next = rev
             .checked_add(1)
             .ok_or("Native loadout revision exhausted.")?;
         tx.execute(
             "INSERT INTO workspace_drafts(build_id,rev,payload) VALUES(?1,?2,?3)
            ON CONFLICT(build_id) DO UPDATE SET rev=excluded.rev,payload=excluded.payload",
-            params![id, next, json.to_string()],
+            params![id, next, Self::workspace_text(&json)?],
         )?;
         tx.commit()?;
         Ok(next)
@@ -1264,7 +1388,7 @@ impl Store {
     ) -> Result<i64> {
         route_shape(draft)?;
         let tx = self.db.unchecked_transaction()?;
-        if Self::workspace_row(&tx, id)?.is_some_and(|(_, v)| v["weapon_scope"].is_object()) {
+        if Self::has_scoped_workspace(&tx, id, release)? {
             return Err(
                 "This build uses scoped weapon routes. Edit its shared nodes there instead.".into(),
             );
@@ -1382,15 +1506,25 @@ impl Store {
                 return Err("The scoped route cannot cross to another class.".into());
             }
         }
-        if route.is_some()
-            && Self::workspace_row(tx, id)?.is_some_and(|(_, v)| v["weapon_scope"].is_object())
-        {
+        if route.is_some() && Self::has_scoped_workspace(tx, id, release)? {
             return Err(
                 "This build uses scoped weapon routes. Edit its shared nodes there instead.".into(),
             );
         }
         if let Some((draft, _)) = route {
             verified_route(release, &class, &ascendancy, draft)?;
+        }
+        if let Some((_, checked)) = checked_ws.as_ref() {
+            Self::verify_hand_changes(tx, id, checked, release)?;
+            Self::verify_companion_changes(
+                tx,
+                id,
+                checked,
+                &class,
+                &ascendancy,
+                route.map(|(r, _)| r),
+                release,
+            )?;
         }
         let mut ws_rev = None;
         if let Some((json, _)) = checked_ws.as_ref() {
@@ -1408,7 +1542,7 @@ impl Store {
             tx.execute(
                 "INSERT INTO workspace_drafts(build_id,rev,payload) VALUES(?1,?2,?3)
                ON CONFLICT(build_id) DO UPDATE SET rev=excluded.rev,payload=excluded.payload",
-                params![id, next, json.to_string()],
+                params![id, next, Self::workspace_text(json)?],
             )?;
             ws_rev = Some(next);
         }

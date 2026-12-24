@@ -87,9 +87,30 @@ impl<'a> GearContext<'a> {
                 return Err("Duplicate recorded equipment slot.");
             }
         }
+        Self::check_hand_rows(rows)?;
         Ok(Self::from_recorded(rows))
     }
 
+    fn check_hand_rows(rows: &[Value]) -> Result<(), &'static str> {
+        let row = |slot| rows.iter().find(|r| r["slot"] == slot);
+        let hand = |r: &Value| {
+            let class = loadout::GearClass::from_base_category(r["category"].as_str()?)?;
+            let rule = loadout::HandPolicy::from_source(r.get("source_hand_policy"), class);
+            Some((class, rule))
+        };
+        let (main, off) = (row("main"), row("off"));
+        let (m, o) = (main.and_then(hand), off.and_then(hand));
+        // A missing classification must not make an occupied hand disappear
+        // from a verified restricted pairing.
+        if let (Some(main), Some(off)) = (main, off)
+            && (main.get("source_hand_policy").is_some() || off.get("source_hand_policy").is_some())
+            && (m.is_none() || o.is_none())
+        {
+            return Err("Selected hand pairing is not verified for calculation.");
+        }
+        loadout::check_hand_policy(m, o)
+            .map_err(|_| "Selected hand pairing is not verified for calculation.")
+    }
     pub(crate) fn validate_slots(self) -> Result<(), &'static str> {
         Self::checked_recorded(self.rows).map(|_| ())
     }
@@ -310,6 +331,15 @@ fn source_mastery(link: &Support<'_>, has: impl Fn(&str) -> bool) -> Option<(u64
 }
 
 pub fn rank(input: &Input<'_>) -> SkillRank {
+    if GearContext::check_hand_rows(input.equipment.wearer_rows()).is_err() {
+        return SkillRank {
+            effective: input.base,
+            sources: vec![
+                "Selected hand pairing is invalid; gear rank modifiers not applied.".into(),
+            ],
+            applied_supports: Vec::new(),
+        };
+    }
     if input.equipment.recorded_item_rank {
         return SkillRank {
             effective: input.base,
@@ -516,6 +546,13 @@ pub fn evaluate_group_with_options(
     minion_options: crate::minions::MinionOptions,
 ) -> GroupReport {
     let mut catalog = evaluate_for_id(Some(skill_id), Input { ..input });
+    if let Err(reason) = GearContext::check_hand_rows(input.equipment.wearer_rows()) {
+        return GroupReport {
+            catalog,
+            damage: Err(reason),
+            minion_command: None,
+        };
+    }
     let support_ids = input
         .links
         .into_iter()
@@ -613,6 +650,20 @@ pub fn evaluate(input: Input<'_>) -> Report {
 }
 fn evaluate_for_id(id: Option<&str>, input: Input<'_>) -> Report {
     let rank = rank(&input);
+    if let Err(reason) = GearContext::check_hand_rows(input.equipment.wearer_rows()) {
+        return Report {
+            rank,
+            parts: Vec::new(),
+            resources: skill_resources::Report {
+                sources: vec![reason.into()],
+                ..Default::default()
+            },
+            subtotal_sources: vec![reason.into()],
+            action_timing: Vec::new(),
+            repeatable: None,
+            curse_trigger_sources: None,
+        };
+    }
     let mut parts = Vec::new();
     let mut action_timing = Vec::new();
     let mut scale = None;
@@ -818,6 +869,46 @@ mod tests {
     use super::*;
     use serde_json::json;
 
+    #[test]
+    fn restricted_hand_pair_never_produces_skill_damage_or_cost() {
+        let detail = json!({"state":"released","tags":["spell"],"effects":[{
+            "id":"SpellPlayer","name":"Spell","types":["Spell","Hit"],
+            "levels":{"20":{"effects":[{"set":"Base","lines":["Deals 20 to 40 Cold Damage"]}]}}
+        }]});
+        let passives = HitModifiers::from_passives(&[]);
+        let claw = json!({"slot":"main","category":"Claws",
+            "source_hand_policy":{"schema":1,"class":"Claw","rule":"onlyClaw"}});
+        for off in [
+            json!({"slot":"off","category":"Tower Shields"}),
+            json!({"slot":"off"}),
+        ] {
+            let rows = [claw.clone(), off];
+            for set in [ActiveWeaponSet::I, ActiveWeaponSet::II] {
+                let input = Input {
+                    detail: &detail,
+                    base: 20,
+                    equipment: GearContext::from_selected_set(set, &rows),
+                    links: Some(&[]),
+                    passives: &passives,
+                };
+                let group = evaluate_group("spell", input);
+                assert!(group.damage.is_err());
+                assert!(group.catalog.parts.is_empty());
+                assert!(group.catalog.resources.actions.is_empty());
+                assert!(!group.catalog.resources.sources.is_empty());
+                assert!(group.catalog.action_timing.is_empty());
+                assert!(group.catalog.repeatable.is_none());
+                assert!(group.minion_command.is_none());
+            }
+            assert!(GearContext::checked_recorded(&rows).is_err());
+        }
+        let rows = [
+            claw,
+            json!({"slot":"off","category":"Claws",
+            "source_hand_policy":{"schema":1,"class":"Claw","rule":"onlyClaw"}}),
+        ];
+        assert!(GearContext::checked_recorded(&rows).is_ok());
+    }
     #[test]
     fn exact_rank_and_passive_modifiers_are_build_independent_and_direct_only() {
         let detail = json!({"tags":["spell","cold"],"effects":[

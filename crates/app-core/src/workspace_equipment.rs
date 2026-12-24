@@ -280,6 +280,9 @@ pub fn project(
     active: &std::collections::BTreeSet<String>,
 ) -> Result<WorkspaceEquipment, String> {
     let set = ActiveWeaponSet::try_from(workspace.weapon_view)?;
+    workspace
+        .validate_hand_policy(workspace.weapon_view, &Catalog::new(release))
+        .map_err(|e| e.to_string())?;
     let mut result = WorkspaceEquipment {
         set,
         wearer: workspace.calculation_items(release),

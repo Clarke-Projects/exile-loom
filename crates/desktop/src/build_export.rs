@@ -52,7 +52,38 @@ fn reverse_passive_ids(release: &Path) -> catalog::Result<BTreeMap<u32, String>>
 /// Export a build model (`Build::model` shape) to the official .build object.
 /// Gaps are reported by `ModelExportReport`, never fabricated.
 pub fn export_model(release: &Path, model: &Value) -> Result<(Value, ModelExportReport), String> {
+    if model["kind"] == "external-reference" {
+        if model["source_format"] != "ggg-json" {
+            return Err("This reference is not a GGG .build; use a native backup to preserve its source data.".into());
+        }
+        let mut out =
+            imports::reference_record_to_ggg(&model["import_record"]).map_err(|e| e.to_string())?;
+        if model["_ggg_reference_route_overlay"] == true {
+            let ids = reverse_passive_ids(release).map_err(|e| e.to_string())?;
+            let (projected, report) = model_to_ggg(model, &|h| ids.get(&h).cloned(), None, &[])
+                .map_err(|e| e.to_string())?;
+            if !report.unresolved_passives.is_empty() || report.malformed_tree_rows != 0 {
+                return Err("A local reference route node has no exact official passive ID; the original reference remains unchanged.".into());
+            }
+            // An explicitly saved empty route is distinct from an absent
+            // reference route; preserve original hints, replace only passives.
+            out["passives"] = projected
+                .get("passives")
+                .cloned()
+                .unwrap_or_else(|| json!([]));
+        }
+        return Ok((out, ModelExportReport::default()));
+    }
     let ids = reverse_passive_ids(release).map_err(|e| e.to_string())?;
+    let ascendancy = match (
+        model["character_class"].as_str(),
+        model["ascendancy"].as_str(),
+    ) {
+        (Some(class), Some(asc)) if !asc.is_empty() => {
+            catalog::ascendancy_id(release, class, asc).ok().flatten()
+        }
+        _ => None,
+    };
     let mut slots = Vec::new();
     let mut skipped = 0usize;
     if let Some(items) = model.get("items").and_then(Value::as_array) {
@@ -75,10 +106,51 @@ pub fn export_model(release: &Path, model: &Value) -> Result<(Value, ModelExport
             slots.push(((*official).to_owned(), unique));
         }
     }
-    let (out, mut report) =
-        model_to_ggg(model, &|h: u32| ids.get(&h).cloned(), &slots).map_err(|e| e.to_string())?;
+    let (out, mut report) = model_to_ggg(
+        model,
+        &|h: u32| ids.get(&h).cloned(),
+        ascendancy.as_deref(),
+        &slots,
+    )
+    .map_err(|e| e.to_string())?;
     report.skipped_unmapped_slots = skipped;
     Ok((out, report))
+}
+
+/// Prefer an existing standard Linux Steam/Proton BuildPlanner directory.
+/// The save dialog remains the authority for all other libraries and sandboxed
+/// installations; directory discovery never creates anything or changes a
+/// Steam/game setting.
+pub fn steam_build_planner_directory(home: &Path) -> Option<std::path::PathBuf> {
+    const PROTON: &str = "steamapps/compatdata/2694490/pfx/drive_c/users/steamuser/Documents/My Games/Path of Exile 2/BuildPlanner";
+    [
+        ".local/share/Steam",
+        ".steam/steam",
+        ".steam/root",
+        ".var/app/com.valvesoftware.Steam/data/Steam",
+    ]
+    .iter()
+    .map(|root| home.join(root).join(PROTON))
+    .filter(|folder| folder.is_dir())
+    .find_map(|folder| folder.canonicalize().ok())
+}
+
+/// Avoid suggesting an already-existing file. Even a dangling symlink or an
+/// inaccessible path is not a free filename. The chooser still lets the owner
+/// deliberately choose another directory/name and confirm any replacement.
+pub fn suggested_ggg_filename(folder: &Path, title: &str) -> Option<String> {
+    use std::io::ErrorKind;
+    (1..=1000).find_map(|n| {
+        let filename = if n == 1 {
+            format!("{title}.build")
+        } else {
+            format!("{title}-{n}.build")
+        };
+        match std::fs::symlink_metadata(folder.join(&filename)) {
+            Err(e) if e.kind() == ErrorKind::NotFound => Some(filename),
+            _ => None,
+        }
+    })
 }
 
 /// Write the official .build JSON for a build model, atomically.
@@ -100,6 +172,41 @@ mod tests {
     /// The real pinned preview model (assets/preview/planned-input.json) —
     /// NOT synthetic: a real 128-node Witch/Infernalist planner plan.
     const PLANNED: &str = include_str!("../../../assets/preview/planned-input.json");
+
+    #[test]
+    fn existing_proton_build_planner_is_suggested_without_creating_or_overwriting_files() {
+        let home = std::env::temp_dir().join(format!("eloom-ggg-directory-{}", std::process::id()));
+        std::fs::create_dir(&home).unwrap();
+        assert_eq!(steam_build_planner_directory(&home), None);
+        let suffix = "steamapps/compatdata/2694490/pfx/drive_c/users/steamuser/Documents/My Games/Path of Exile 2/BuildPlanner";
+        let preferred = home.join(".local/share/Steam").join(suffix);
+        let fallback = home
+            .join(".var/app/com.valvesoftware.Steam/data/Steam")
+            .join(suffix);
+        std::fs::create_dir_all(&fallback).unwrap();
+        assert_eq!(
+            steam_build_planner_directory(&home),
+            Some(fallback.canonicalize().unwrap())
+        );
+        std::fs::create_dir_all(&preferred).unwrap();
+        assert_eq!(
+            steam_build_planner_directory(&home),
+            Some(preferred.canonicalize().unwrap())
+        );
+        std::fs::write(preferred.join("Probe.build"), b"existing guide").unwrap();
+        std::os::unix::fs::symlink(preferred.join("missing"), preferred.join("Probe-2.build"))
+            .unwrap();
+        assert_eq!(
+            suggested_ggg_filename(&preferred, "Probe"),
+            Some("Probe-3.build".into())
+        );
+        assert_eq!(
+            std::fs::read(preferred.join("Probe.build")).unwrap(),
+            b"existing guide"
+        );
+        assert!(!preferred.join("Probe-3.build").exists());
+        std::fs::remove_dir_all(&home).unwrap();
+    }
 
     #[test]
     fn planned_model_exports_with_verified_slots_and_resolved_nodes() {
@@ -219,9 +326,10 @@ mod tests {
 /// overlay (`overlay_passives`), and projects per-weapon-set gear
 /// (`planned: [Value; 2]`, slot-keyed views).
 ///
-/// Weapon sets: the official .build schema has NO weapon-set dimension, so
-/// exactly one set is exported — the viewed one (`workspace.weapon_view`,
-/// 1-based) — and the other is reported as omitted, never silently dropped.
+/// Equipment hints currently use the viewed set, and the other set is
+/// reported as omitted. Official BuildPassive.weapon_set supports 0/1/2,
+/// so scoped allocations are exported in both sets independent of the view.
+/// Exact imported GGG references instead preserve original notes and scopes.
 ///
 /// Returns (export model, exported set 1-based, omitted set).
 pub fn planned_export_model(read: &ActualRead, release: &Path) -> Result<(Value, u8, u8), String> {
@@ -231,6 +339,41 @@ pub fn planned_export_model(read: &ActualRead, release: &Path) -> Result<(Value,
         _ => return Err("Invalid viewed weapon set.".into()),
     };
     let mut model = read.model.clone();
+    if let Some(obj) = model.as_object_mut() {
+        // Only this checked assembly may authorize replacing original passives.
+        obj.remove("_ggg_reference_route_overlay");
+    }
+    if read.build.is_reference() {
+        if model["source_format"] != "ggg-json" {
+            return Err("This reference cannot be faithfully exported to the official GGG format. Use a native backup.".into());
+        }
+        if read.workspace.weapon_scope.is_some() {
+            return Err(
+                "A scoped reference route is not supported; original notes are preserved.".into(),
+            );
+        }
+        if let Some(value) = &read.route {
+            let route = passives::RouteState::from_json(value)?;
+            let tree = catalog::tree_for(release, &read.build.class, Some(&read.build.ascendancy))
+                .map_err(|e| e.to_string())?;
+            let graph = passives::RouteGraph::with_ascendancy(
+                &tree,
+                &read.build.class,
+                &read.build.ascendancy,
+            )
+            .map_err(|e| e.note())?;
+            graph.validate(&route).map_err(|e| e.note())?;
+            model["tree"] = json!(
+                route
+                    .all_allocated()
+                    .iter()
+                    .map(|id| json!({"id":id}))
+                    .collect::<Vec<_>>()
+            );
+            model["_ggg_reference_route_overlay"] = json!(true);
+        }
+        return Ok((model, set_idx as u8 + 1, 2 - set_idx as u8));
+    }
     // Ordinary planned groups live in the persisted workspace, not Build::model.
     // The snapshot model already carries its own actual saved gem rows.
     if !read.build.snapshot {
@@ -255,9 +398,11 @@ pub fn planned_export_model(read: &ActualRead, release: &Path) -> Result<(Value,
             );
         model["level"] = json!(read.workspace.level);
     }
-    // A scoped route has a separate validated allocation for each weapon set.
-    // Use the same active-set projection as calculations, not the union of both.
-    if read.workspace.weapon_scope.is_some() {
+    // A scoped route is validated by the same graph as active calculations,
+    // but the official BuildPassive format can represent BOTH sets. Never
+    // flatten the currently viewed active union; shared nodes are scope 0.
+    if let Some(scope) = &read.workspace.weapon_scope {
+        use passives::weapon_sets::{Scope, WeaponRoutes};
         let tree = catalog::tree_for(release, &read.build.class, Some(&read.build.ascendancy))
             .map_err(|e| e.to_string())?;
         let graph = builds::drafts::scoped_weapon_graph(
@@ -267,16 +412,33 @@ pub fn planned_export_model(read: &ActualRead, release: &Path) -> Result<(Value,
             read.workspace.jewels.as_ref(),
         )
         .map_err(|e| e.to_string())?;
+        let routes = WeaponRoutes::from_json(scope, &graph).map_err(|e| e.to_string())?;
         let route = read
             .route
             .as_ref()
             .map(passives::RouteState::from_json)
             .transpose()?
             .unwrap_or_default();
-        let active =
-            app_core::saved_calculation::active_passives(&read.workspace, &route, Some(&graph))
-                .map_err(|e| e.to_string())?;
-        model["tree"] = json!(active.iter().map(|id| json!({"id":id})).collect::<Vec<_>>());
+        let route_graph =
+            passives::RouteGraph::with_ascendancy(&tree, &read.build.class, &read.build.ascendancy)
+                .map_err(|e| e.note())?;
+        route_graph.validate(&route).map_err(|e| e.note())?;
+        let mut rows = Vec::new();
+        for (scope, value) in [(Scope::Shared, 0), (Scope::Set1, 1), (Scope::Set2, 2)] {
+            rows.extend(
+                routes
+                    .allocated(scope)
+                    .iter()
+                    .map(|id| json!({"id":id,"weapon_set":value})),
+            );
+        }
+        rows.extend(
+            route
+                .ascendancy
+                .iter()
+                .map(|id| json!({"id":id,"weapon_set":0})),
+        );
+        model["tree"] = json!(rows);
     }
     // Persisted per-set gear (slot-keyed) -> items array with slot stamps.
     model["items"] = slot_keyed_items(&read.planned[set_idx]);
@@ -347,6 +509,132 @@ mod planned_export_tests {
             json!({"main": {"id": "wand", "ilvl": 68}, "head": {"id": "tiara"}}),
             json!({"main": {"id": "sceptre"}, "head": {"id": "hood"}}),
         ]
+    }
+
+    #[test]
+    fn exact_selected_catalog_ascendancies_export_and_import_all_classes() {
+        let release = std::env::var_os("EXILE_QA_SOURCE_RELEASE")
+            .map(std::path::PathBuf::from)
+            .unwrap_or_else(catalog::default_release);
+        let tree = catalog::tree(&release).unwrap();
+        let store = builds::Store::memory().unwrap();
+        let dir = std::env::temp_dir().join(format!(
+            "eloom-ggg-ascendancy-export-{}",
+            std::process::id()
+        ));
+        std::fs::create_dir(&dir).unwrap();
+        let path = dir.join("test.build");
+        let mut count = 0;
+        for (class, choices) in &tree.class_ascendancies {
+            for (asc, id) in choices {
+                let b = store
+                    .create(&format!("{class} {asc}"), class, asc, false)
+                    .unwrap();
+                let read = store.actual_read(b.id, &release).unwrap();
+                let (model, _, _) = planned_export_model(&read, &release).unwrap();
+                let (official, report) = super::export_model(&release, &model).unwrap();
+                assert_eq!(official["ascendancy"], *id, "{class} {asc}");
+                assert!(!report.ascendancy_unverified);
+                let bytes = serde_json::to_vec(&official).unwrap();
+                assert_eq!(
+                    imports::parse_ggg(&bytes, &())
+                        .unwrap()
+                        .ascendancy_id
+                        .as_deref(),
+                    Some(id.as_str())
+                );
+                std::fs::write(&path, &bytes).unwrap();
+                let builds::ReferenceImport::Created(imported) =
+                    crate::import_reference::import(&release, &path, &store).unwrap()
+                else {
+                    panic!("new exact reference expected")
+                };
+                assert_eq!(
+                    (imported.class.as_str(), imported.ascendancy.as_str()),
+                    (class.as_str(), asc.as_str())
+                );
+                count += 1;
+            }
+        }
+        assert!(count >= 20, "only {count} canonical ascendancies resolved");
+        let (unverified, report) = super::export_model(
+            &release,
+            &json!({"name":"Wrong class","character_class":"Witch","ascendancy":"Titan"}),
+        )
+        .unwrap();
+        assert!(report.ascendancy_unverified && unverified.get("ascendancy").is_none());
+        eprintln!(
+            "Verified {count} exact selected-catalog ascendancies through native store export and native reimport"
+        );
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+    #[test]
+    fn actual_persisted_ggg_reference_preserves_original_hints_and_local_route() {
+        const TITAN: &[u8] =
+            include_bytes!("../../imports/tests/fixtures/ggg-official-titan-warrior-v1.build");
+        let release = std::env::var_os("EXILE_QA_SOURCE_RELEASE")
+            .map(std::path::PathBuf::from)
+            .unwrap_or_else(catalog::default_release);
+        let store = builds::Store::memory().unwrap();
+        let dir =
+            std::env::temp_dir().join(format!("eloom-ggg-reference-export-{}", std::process::id()));
+        std::fs::create_dir(&dir).unwrap();
+        let path = dir.join("input.build");
+        std::fs::write(&path, TITAN).unwrap();
+        let original = imports::parse_ggg(TITAN, &()).unwrap().to_ggg_json();
+        let builds::ReferenceImport::Created(imported) =
+            crate::import_reference::import(&release, &path, &store).unwrap()
+        else {
+            panic!("new exact reference expected")
+        };
+        let backup = store.export_backup(imported.id).unwrap();
+        let read = store.actual_read(imported.id, &release).unwrap();
+        let (model, _, _) = planned_export_model(&read, &release).unwrap();
+        assert!(
+            model["items"].as_array().unwrap().is_empty()
+                && model["gems"].as_array().unwrap().is_empty()
+        );
+        let (official, _) = super::export_model(&release, &model).unwrap();
+        assert_eq!(official, original);
+        assert_eq!(store.export_backup(imported.id).unwrap(), backup);
+        let tree =
+            catalog::tree_for(&release, &imported.class, Some(&imported.ascendancy)).unwrap();
+        let graph =
+            passives::RouteGraph::with_ascendancy(&tree, &imported.class, &imported.ascendancy)
+                .unwrap();
+        let budget = graph
+            .set_budget(&passives::RouteState::default(), 10)
+            .unwrap();
+        let route = tree
+            .nodes
+            .iter()
+            .find_map(|n| {
+                graph
+                    .toggle(&budget, &n.id)
+                    .ok()
+                    .filter(|r| !r.allocated.is_empty() && r.attributes.is_empty())
+            })
+            .unwrap();
+        store
+            .save_route_at(imported.id, 0, &route.to_json(), &release)
+            .unwrap();
+        let backup_after = store.export_backup(imported.id).unwrap();
+        let read = store.actual_read(imported.id, &release).unwrap();
+        let (model, _, _) = planned_export_model(&read, &release).unwrap();
+        assert_eq!(model["_ggg_reference_route_overlay"], true);
+        let (mut official, _) = super::export_model(&release, &model).unwrap();
+        assert_eq!(
+            official["passives"].as_array().unwrap().len(),
+            route.all_allocated().len()
+        );
+        assert_ne!(official["passives"], original["passives"]);
+        official["passives"] = original["passives"].clone();
+        assert_eq!(
+            official, original,
+            "all non-passive source fields preserved"
+        );
+        assert_eq!(store.export_backup(imported.id).unwrap(), backup_after);
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
@@ -552,7 +840,7 @@ mod planned_export_tests {
             assert_eq!(store.export_backup(build.id).unwrap(), backup);
         }
         // Distinct per-weapon allocations are stored on the workspace, not
-        // ordinary route_draft. Export exactly the selected scope, not both.
+        // ordinary route_draft. Export both official scopes regardless of viewed set.
         use passives::weapon_sets::{Budget, Scope, WeaponRoutes};
         let scoped = store
             .create("Scoped export QA", "Witch", "Infernalist", false)
@@ -593,26 +881,28 @@ mod planned_export_tests {
         let mut w = Workspace::default();
         w.weapon_scope = Some(routes.to_json());
         let mut rev = 0;
-        for (set, active, inactive) in [(1, &first, &second), (2, &second, &first)] {
+        for set in [1, 2] {
             w.weapon_view = set;
             rev = store.save_workspace(scoped.id, rev, &w, &release).unwrap();
             let read = store.actual_read(scoped.id, &release).unwrap();
             let (model, exported, _) = planned_export_model(&read, &release).unwrap();
             assert_eq!(exported, set);
-            assert!(
-                model["tree"]
-                    .as_array()
+            let rows = model["tree"].as_array().unwrap();
+            assert!(rows.contains(&json!({"id":first,"weapon_set":1})));
+            assert!(rows.contains(&json!({"id":second,"weapon_set":2})));
+            let (official, report) = super::export_model(&release, &model).unwrap();
+            assert!(report.unresolved_passives.is_empty());
+            let parsed = imports::parse_ggg(&serde_json::to_vec(&official).unwrap(), &()).unwrap();
+            assert_eq!(
+                parsed
+                    .passives
                     .unwrap()
                     .iter()
-                    .any(|r| r["id"] == *active)
+                    .map(|p| p.weapon_set)
+                    .collect::<std::collections::BTreeSet<_>>(),
+                [Some(1), Some(2)].into()
             );
-            assert!(
-                !model["tree"]
-                    .as_array()
-                    .unwrap()
-                    .iter()
-                    .any(|r| r["id"] == *inactive)
-            );
+            assert_eq!(read.workspace.weapon_view, set);
         }
     }
 }

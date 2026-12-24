@@ -109,6 +109,10 @@ pub fn draft_budget(
         lines: Vec::new(),
         unresolved: Vec::new(),
     };
+    let companion_conflict = draft.companion_roster_conflict(draft.weapon_view, &catalog);
+    if let Some(reason) = companion_conflict {
+        budget.unresolved.push(reason.into());
+    }
     let mut counted = false;
     let mut total = 0.0;
     for (i, group) in draft.loadout.groups().iter().enumerate() {
@@ -151,6 +155,24 @@ pub fn draft_budget(
             budget.lines.push(format!("{name}: recorded inactive."));
             counted = true;
             continue;
+        }
+        match catalog.companion_capacity(id) {
+            Ok(Some(cap)) if companion_conflict.is_none() => {
+                budget.lines.push(format!(
+                    "{name}: one Companion capacity unit ({}).",
+                    if cap.pack {
+                        "pack, not a member count"
+                    } else {
+                        "single companion"
+                    }
+                ));
+            }
+            Ok(Some(_)) => continue,
+            Err(reason) => {
+                budget.unresolved.push(format!("{name}: {reason}"));
+                continue;
+            }
+            Ok(None) => {}
         }
         let result = active_cost(ActiveInput {
             draft,

@@ -737,3 +737,82 @@ fn native_crafting_prepare_exact_planned_item_without_currency_claim() {
         true
     );
 }
+
+#[test]
+#[ignore = "uses the local project-built catalog release"]
+fn catalog_backed_conditions_pages_reconstruct_native_report() {
+    let release = catalog::default_release();
+    let model = builds::Build::original().model(calc::planned());
+    let native = app_core::condition_report::snapshot(&model, &release).unwrap();
+    // Compare the exact serialized native projection after the same
+    // serde_json wire roundtrip, rather than comparing parser-dependent
+    // in-memory floating point representations before serialization.
+    let wire_native: Value = serde_json::from_str(&native.json().to_string()).unwrap();
+    let mut header = wire_native;
+    let exact = header.as_object_mut().unwrap().remove("groups").unwrap();
+    let exact = exact.as_array().unwrap().clone();
+    assert!(
+        exact.len() > 5,
+        "fixture should require at least two default pages"
+    );
+    let mut c = Client::launch(true);
+    assert!(c.initialize("2025-11-25")["result"].is_object());
+    c.ready();
+    // Verify a default call also succeeds and explains how to continue.
+    let first = c.call(2, "planned_calculations", json!({"section":"conditions"}));
+    let first = &first["result"]["structuredContent"]["values"];
+    assert_eq!(first["group_page"]["offset"], 0);
+    assert_eq!(first["groups"].as_array().unwrap().len(), 5);
+    assert_eq!(first["group_page"]["next_offset"], 5);
+    // Request a deliberately large row limit. Byte bounds can shorten the
+    // requested page, but the next offset must make every exact row reachable.
+    let mut offset = 0;
+    let mut id = 3;
+    let mut reconstructed = Vec::new();
+    loop {
+        let wire = c.call(
+            id,
+            "planned_calculations",
+            json!({"section":"conditions","offset":offset,"limit":20}),
+        );
+        id += 1;
+        assert!(wire.to_string().len() < 128 * 1024, "{wire}");
+        let mut page = wire["result"]["structuredContent"]["values"].clone();
+        assert_eq!(page["group_page"]["total"], exact.len());
+        assert_eq!(page["group_page"]["offset"], offset);
+        let info = page.as_object_mut().unwrap().remove("group_page").unwrap();
+        let rows = page.as_object_mut().unwrap().remove("groups").unwrap();
+        assert_eq!(page, header, "global header or provenance was dropped");
+        let slice = rows.as_array().unwrap();
+        assert!(!slice.is_empty());
+        reconstructed.extend(slice.iter().cloned());
+        if let Some(next) = info["next_offset"].as_u64() {
+            assert_eq!(next as usize, offset + slice.len());
+            offset = next as usize;
+        } else {
+            break;
+        }
+    }
+    assert_eq!(reconstructed, exact);
+    let beyond = c.call(
+        id,
+        "planned_calculations",
+        json!({"section":"conditions","offset":exact.len()}),
+    );
+    let v = &beyond["result"]["structuredContent"]["values"];
+    assert_eq!(v["groups"], json!([]));
+    assert!(v["group_page"]["next_offset"].is_null());
+    for bad in [
+        json!({"section":"conditions","offset":-1}),
+        json!({"section":"conditions","offset":100001}),
+        json!({"section":"conditions","limit":0}),
+        json!({"section":"conditions","limit":21}),
+        json!({"section":"recovery","limit":2}),
+    ] {
+        id += 1;
+        assert_eq!(
+            c.call(id, "planned_calculations", bad)["error"]["code"],
+            -32602
+        );
+    }
+}
