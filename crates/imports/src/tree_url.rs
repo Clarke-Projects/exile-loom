@@ -192,10 +192,24 @@ pub fn decode_v7(input: &str) -> Result<TreeUrlV7, TreeUrlError> {
         let hash = u16::from_be_bytes([bytes[pos], bytes[pos + 1]]);
         let flags = u16::from_be_bytes([bytes[pos + 2], bytes[pos + 3]]);
         pos += 4;
+        // HAL review 2026-12-24 01:54: undocumented flag bits are rejected
+        // (the docs define only 0b01 weapon-set and 0b10 skill-override).
+        if flags & !(FLAG_WEAPON_SET | FLAG_SKILL_OVERRIDE) != 0 {
+            return Err(TreeUrlError::new(format!(
+                "node {i} (hash {hash}) has undocumented flag bits {flags:#06x} - only 0b01 (weapon set) and 0b10 (skill override) are documented"
+            )));
+        }
         let mut weapon_set = None;
         if flags & FLAG_WEAPON_SET != 0 {
             if pos + 1 > bytes.len() {
                 return Err(TreeUrlError::new(format!("node {i}: truncated weapon set")));
+            }
+            // Decoder stays symmetric with the encoder: 0..=2 only.
+            if bytes[pos] > 2 {
+                return Err(TreeUrlError::new(format!(
+                    "node {i} (hash {hash}) weapon_set {} is out of range 0..=2",
+                    bytes[pos]
+                )));
             }
             weapon_set = Some(bytes[pos]);
             pos += 1;
@@ -370,5 +384,38 @@ mod tests {
         // Empty payload.
         assert!(decode_v7("").is_err());
         assert!(decode_v7("https://pathofexile2.com/game/passive-skill-tree/").is_err());
+    }
+
+    /// HAL review 2026-12-24 01:54 item (2): decoder stays symmetric with the
+    /// encoder (weapon_set 0..=2) and rejects undocumented flag bits, for both
+    /// raw-payload and full-URL forms.
+    #[test]
+    fn decode_rejects_bad_weapon_set_and_undocumented_flags() {
+        // weapon_set byte 3 with flag 0b01 -> out-of-range, raw + URL forms.
+        let mut bytes = vec![0, 0, 0, 7, 0, 0, 0, 1];
+        bytes.extend_from_slice(&[0x12, 0x34, 0x00, 0x01, 0x03]);
+        let payload = URL_SAFE.encode(bytes);
+        let err = decode_v7(&payload).unwrap_err();
+        assert!(err.reason.contains("weapon_set"), "{err}");
+        let url = format!("https://pathofexile2.com/game/passive-skill-tree/{payload}");
+        assert!(decode_v7(&url).is_err());
+        // Undocumented flag bit 0b100 -> rejected, raw + URL forms.
+        let mut bytes2 = vec![0, 0, 0, 7, 0, 0, 0, 1];
+        bytes2.extend_from_slice(&[0x12, 0x34, 0x00, 0x04]);
+        let payload2 = URL_SAFE.encode(bytes2);
+        let err2 = decode_v7(&payload2).unwrap_err();
+        assert!(err2.reason.contains("undocumented flag"), "{err2}");
+        let url2 = format!("https://pathofexile2.com/game/passive-skill-tree/{payload2}");
+        assert!(decode_v7(&url2).is_err());
+        // weapon_set 2 (documented upper bound) round-trips byte-exactly.
+        let mut bytes3 = vec![0, 0, 0, 7, 1, 2, 0, 1];
+        bytes3.extend_from_slice(&[0xAB, 0xCD, 0x00, 0x01, 0x02]);
+        let payload3 = URL_SAFE.encode(bytes3);
+        let decoded = decode_v7(&payload3).unwrap();
+        assert_eq!(decoded.nodes[0].weapon_set, Some(2));
+        assert_eq!(
+            encode_v7(decoded.class, decoded.ascendancy, &decoded.nodes).unwrap(),
+            payload3
+        );
     }
 }
