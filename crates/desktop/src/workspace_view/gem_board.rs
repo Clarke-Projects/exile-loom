@@ -859,7 +859,21 @@ fn summary(
                 catalog: &catalog,
                 equipment: items.context(),
                 passives,
-                options: Default::default(),
+                options: calc::minions::MinionOptions {
+                    character_attributes: ctrl.store.load_campaign(ctrl.id).ok().and_then(
+                        |campaign| {
+                            app_core::skills::workspace_command_attributes(
+                                &draft,
+                                &ctrl.release,
+                                &ctrl.class,
+                                &ctrl.ascendancy,
+                                Some(&route.to_json()),
+                                campaign.as_ref().map(|(_, v)| v),
+                            )
+                        },
+                    ),
+                    ..Default::default()
+                },
             },
         ) {
             let id = view.grant.gem().to_owned();
@@ -1003,6 +1017,9 @@ fn summary(
             )));
             for part in &report.parts {
                 ui::render_part(&card, part);
+            }
+            if let Some(command) = &report.minion_command {
+                card.append(&ui::minion_command_view::current_command_body(command));
             }
             ui::target_reports(&card, &report.parts);
             ui::sources(&card, &report.sources, "Calculation sources");
@@ -4399,6 +4416,113 @@ mod tests {
             text(minions.upcast_ref())
         );
         assert_eq!(card(&a), baseline);
+        win.close();
+    }
+
+    #[test]
+    #[ignore = "requires actual v14 source and disposable Wayland display"]
+    fn native_weapon_commands_share_cards_and_ally_scenario() {
+        gtk::init().unwrap();
+        let db = Rc::new(Store::memory().unwrap());
+        let release =
+            std::path::PathBuf::from(std::env::var_os("EXILE_QA_SOURCE_RELEASE").unwrap());
+        catalog::verify_rule_catalog(&release).unwrap();
+        let build = db
+            .create("Weapon command fixture", "Witch", "Infernalist", false)
+            .unwrap();
+        let ctrl = Controller::open(&build, &release, db.clone(), Rc::new(|_| {})).unwrap();
+        ctrl.edit(|w, c| {
+            w.level = Some(90);
+            w.place_skill(0, "Metadata/Items/Gems/SkillGemSkeletalArsonist", c)?;
+            w.set_planned_gem_level(0, Some(20), c)?;
+            w.equip_base(
+                loadout::Slot::MainHand,
+                Some("Metadata/Items/Weapons/TwoHandWeapons/Staves/FourStaffUnique4"),
+                c,
+            )?;
+            let grant = w
+                .item_grant_views(1, c)
+                .into_iter()
+                .find(|r| r.owner.skill_id == "Metadata/Items/Gems/SkillGemSpiralingConspiracy")
+                .unwrap();
+            w.record_item_grant_rank(&grant.owner, Some(20), c)?;
+            Ok(())
+        })
+        .unwrap();
+        fn text(w: &gtk::Widget) -> String {
+            if let Some(l) = w.downcast_ref::<gtk::Label>() {
+                return l.text().to_string();
+            }
+            let mut rows = Vec::new();
+            let mut child = w.first_child();
+            while let Some(c) = child {
+                rows.push(text(&c));
+                child = c.next_sibling();
+            }
+            rows.join(" ")
+        }
+        let a = gem_board(ctrl.clone());
+        let b = gem_board(ctrl.clone());
+        for board in [&a, &b] {
+            let item = find(board.upcast_ref(), "draft-item-grant").unwrap();
+            let labels = text(&item);
+            assert!(
+                labels.contains("599.5–902.0") && labels.contains("Ravens expended"),
+                "{labels}"
+            );
+        }
+        let minions = super::super::minions(ctrl.clone());
+        let win = gtk::Window::builder()
+            .default_width(1030)
+            .default_height(720)
+            .build();
+        win.add_css_class("planner-app");
+        crate::build_view::install_theme(&win);
+        win.set_child(Some(&minions));
+        win.present();
+        let context = gtk::glib::MainContext::default();
+        while context.iteration(false) {}
+        let expander = find(minions.upcast_ref(), "command-ally-scenario")
+            .expect("shared ally scenario expander")
+            .downcast::<gtk::Expander>()
+            .unwrap();
+        expander.set_expanded(true);
+        while context.iteration(false) {}
+        for (name, value) in [
+            ("command-ally-max", 1200.),
+            ("command-ally-current", 999.),
+            ("command-ally-quality", 20.),
+        ] {
+            find(minions.upcast_ref(), name)
+                .unwrap()
+                .downcast::<gtk::SpinButton>()
+                .unwrap()
+                .set_value(value);
+        }
+        let eligible = find(minions.upcast_ref(), "command-ally-eligible")
+            .unwrap()
+            .downcast::<gtk::CheckButton>()
+            .unwrap();
+        assert!(!eligible.is_active());
+        assert!(!text(minions.upcast_ref()).contains("Explicit eligible ally: +144.0"));
+        eligible.set_active(true);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        while std::time::Instant::now() < deadline {
+            while context.pending() {
+                context.iteration(false);
+            }
+            if text(minions.upcast_ref()).contains("Explicit eligible ally: +144.0") {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        let labels = text(minions.upcast_ref());
+        assert!(
+            labels.contains("Explicit eligible ally: +144.0") && labels.contains("441.0–699.0"),
+            "{labels}"
+        );
+        eligible.set_active(false);
+        assert!(!text(minions.upcast_ref()).contains("Explicit eligible ally: +144.0"));
         win.close();
     }
 

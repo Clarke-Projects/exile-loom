@@ -136,6 +136,30 @@ pub(crate) fn current_command_body(report: &calc::minion_commands::CurrentComman
     for note in &report.actor_effects {
         b.append(&minor(note));
     }
+    if let Some(c) = &report.weapon_context {
+        if let (Some(t), Some(pct), Some(q)) = (
+            c.ally_life_threshold,
+            c.extra_fire_percent_of_ally_max_life,
+            c.extra_fire_percent_per_quality_point,
+        ) {
+            b.append(&minor(&format!("Eligible living ally: {t:.0} current Life or less. Extra Fire damage: {pct:.0}% of maximum Life, +{q:.1} percentage points per gem quality (integer stat).")));
+            match (c.eligible_ally,c.extra_fire_from_ally) {
+                (Some(true),Some(extra))=>b.append(&minor(&format!("Explicit eligible ally: +{extra:.1} base Fire damage before scoped modifiers."))),
+                (Some(false),_)=>b.append(&minor("Selected ally is not eligible or exceeds the Life threshold; no conditional hit calculated.")),
+                _=>b.append(&minor("No eligible ally selected. The weapon-only reference excludes ally Life damage.")),
+            }
+        }
+        if let (Some(n), Some(ms)) = (c.listed_volleys, c.listed_volley_interval_ms) {
+            b.append(&minor(&format!("{n:.0} listed volleys · {:.2} s interval. No assumed overlap or repeated hit rate.",ms/1000.)));
+        }
+        if let (Some(n), Some(ms), Some(duration)) = (
+            c.ravens_expended,
+            c.listed_tick_interval_ms,
+            c.listed_duration_ms,
+        ) {
+            b.append(&minor(&format!("{n:.0} Ravens expended · {:.2} s listed tick · {:.2} s duration. No assumed target overlap.",ms/1000.,duration/1000.)));
+        }
+    }
     for p in &report.parts {
         b.append(&minor(&format!(
             "{} · {:.1}–{:.1} base {} damage{}",
@@ -149,6 +173,12 @@ pub(crate) fn current_command_body(report: &calc::minion_commands::CurrentComman
                 " per landed component"
             }
         )));
+        for (element, range) in &p.typed_base {
+            b.append(&minor(&format!(
+                "{element}: {:.1}–{:.1} base damage",
+                range[0], range[1]
+            )));
+        }
         if let Some(h) = &p.scoped_hit {
             b.append(&minor(&format!(
                 "Scoped modifiers: {:.1}–{:.1} damage per component",

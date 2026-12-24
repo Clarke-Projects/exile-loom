@@ -15,7 +15,8 @@ pub const PREVIOUS_ADAPTER_DIRECTORY: &str = "native-catalog-projection-v9";
 pub const ACTOR_ADAPTER_DIRECTORY: &str = "native-catalog-projection-v10";
 pub const COMMAND_ADAPTER_DIRECTORY: &str = "native-catalog-projection-v11";
 pub const SCALED_COMMAND_ADAPTER_DIRECTORY: &str = "native-catalog-projection-v12";
-pub const ADAPTER_DIRECTORY: &str = "native-catalog-projection-v13";
+pub const GRANTED_COMMAND_ADAPTER_DIRECTORY: &str = "native-catalog-projection-v13";
+pub const ADAPTER_DIRECTORY: &str = "native-catalog-projection-v14";
 
 fn item_kind(module: Module) -> Result<&'static str, Box<dyn std::error::Error>> {
     Ok(match module {

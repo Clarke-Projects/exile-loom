@@ -3494,3 +3494,158 @@ fn current_granted_command_edit_and_wire_parity() {
     drop(store);
     std::fs::remove_dir_all(db.parent().unwrap()).unwrap();
 }
+
+#[test]
+#[ignore = "requires actual independently activated current v14 source"]
+fn current_weapon_command_ally_and_character_stats_wire_parity() {
+    let release = std::path::PathBuf::from(std::env::var_os("EXILE_QA_SOURCE_RELEASE").unwrap());
+    catalog::verify_rule_catalog(&release).unwrap();
+    let db = Wire::temp_db("weapon-command-v14");
+    let store = builds::Store::open(&db).unwrap();
+    let c = builds::drafts::Catalog::new(&release);
+    let witch = store
+        .create("Weapon command fixture", "Witch", "Infernalist", false)
+        .unwrap();
+    let mut w = builds::drafts::Workspace::default();
+    w.level = Some(90);
+    let arsonist = "Metadata/Items/Gems/SkillGemSkeletalArsonist";
+    w.place_skill(0, arsonist, &c).unwrap();
+    w.set_planned_gem_level(0, Some(20), &c).unwrap();
+    store.save_workspace(witch.id, 0, &w, &release).unwrap();
+    let tactician = store
+        .create("Attribute command fixture", "Mercenary", "Tactician", false)
+        .unwrap();
+    let tree = catalog::tree_for(&release, "Mercenary", Some("Tactician")).unwrap();
+    let graph = passives::RouteGraph::with_ascendancy(&tree, "Mercenary", "Tactician").unwrap();
+    let route = passives::RouteState::default();
+    let path = graph.shortest_route(&route, "1988").unwrap().unwrap();
+    let route = graph.apply_route(&route, &path).unwrap();
+    store.save_route(tactician.id, 0, &route.to_json()).unwrap();
+    let mut t = builds::drafts::Workspace::default();
+    t.level = Some(90);
+    store.save_workspace(tactician.id, 0, &t, &release).unwrap();
+    let ledger = calc::campaign::set(
+        &calc::campaign::empty(&builds::Store::campaign_id(tactician.id)).unwrap(),
+        "ngamahu",
+        calc::campaign::State::Claimed("str"),
+    )
+    .unwrap();
+    store.save_campaign(&tactician, 0, &ledger).unwrap();
+    let before = store.export_backup(witch.id).unwrap();
+    let before_t = store.export_backup(tactician.id).unwrap();
+    let mut wire = Wire::launch_release(
+        &release,
+        &[
+            "--builds-db",
+            db.to_str().unwrap(),
+            "--with-saved-calculations",
+        ],
+    );
+    wire.session("actual-current-weapon-command");
+    let read = |r: Value| {
+        assert!(
+            r["result"]["isError"] != true && r["error"].is_null(),
+            "{r}"
+        );
+        r["result"]["structuredContent"].clone()
+    };
+    let meta = read(wire.call(
+        2,
+        "get_build_state",
+        json!({"build_id":witch.id,"source":"planned","weapon_set":"I","section":"metadata"}),
+    ));
+    let args = json!({"build_id":witch.id,"source":"planned","weapon_set":"I","section":"skill_damage","expected":meta["expected"]});
+    let mut scoped = args.clone();
+    scoped["minion_scenario"] = json!({"command_ally":{"maximum_life":1200,"current_life":999,"quality":20,"eligible_damageable_untargeted_minion":true}});
+    let damage = read(wire.call(3, "calculate_saved_build", scoped.clone()));
+    let find = |v: &Value, id: &str| {
+        v["output"]["reports"]["rows"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|r| r["skillId"] == id)
+            .unwrap()["minionCommand"]
+            .clone()
+    };
+    let command = find(&damage, arsonist);
+    assert_eq!(
+        command["parts"][0]["scopedHit"]["hitRange"],
+        json!([441., 699.])
+    );
+    scoped["minion_scenario"]["command_ally"]["eligible_damageable_untargeted_minion"] =
+        json!(false);
+    let damage = read(wire.call(4, "calculate_saved_build", scoped.clone()));
+    let command = find(&damage, arsonist);
+    assert_eq!(command["weaponContext"]["eligibleAlly"], false);
+    assert!(command["parts"][0]["scopedHit"].is_null());
+    scoped["minion_scenario"]["command_ally"]
+        .as_object_mut()
+        .unwrap()
+        .remove("eligible_damageable_untargeted_minion");
+    let invalid = wire.call(5, "calculate_saved_build", scoped);
+    assert!(
+        invalid["result"]["isError"] == true || !invalid["error"].is_null(),
+        "{invalid}"
+    );
+    let meta = read(wire.call(
+        6,
+        "get_build_state",
+        json!({"build_id":tactician.id,"source":"planned","weapon_set":"II","section":"metadata"}),
+    ));
+    let args = json!({"build_id":tactician.id,"source":"planned","weapon_set":"II","section":"skill_damage","expected":meta["expected"]});
+    let damage = read(wire.call(7, "calculate_saved_build", args));
+    let command = find(
+        &damage,
+        "Metadata/Items/Gems/SkillGemAscendancySupportingFire",
+    );
+    let (sheet, _) = app_core::saved_calculation::evaluate_saved_workspace(
+        &t,
+        &release,
+        "Mercenary",
+        "Tactician",
+        Some(&route.to_json()),
+        Some(&ledger),
+    )
+    .unwrap();
+    let actual = command["parts"][0]["scopedHit"]["hitRange"][0]
+        .as_f64()
+        .unwrap();
+    assert!(
+        (actual
+            - 831.67 * (1. + (sheet.attributes[0] + sheet.minion_damage_increased) as f64 / 100.))
+            .abs()
+            < 1e-8,
+        "{command}"
+    );
+    let conditions = read(wire.call(
+        8,
+        "calculate_saved_build",
+        json!({"build_id":tactician.id,"source":"planned","weapon_set":"II","section":"conditions","expected":meta["expected"]}),
+    ));
+    let groups = &conditions["output"]["groups"];
+    let groups = groups["rows"].as_array().expect("condition group page");
+    let row = groups
+        .iter()
+        .find(|g| g["skill_id"] == "Metadata/Items/Gems/SkillGemAscendancySupportingFire")
+        .expect("same allocated command condition row");
+    let hit = row["hits"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .flat_map(|h| h["damage_types"].as_array().unwrap())
+        .find(|d| {
+            d["type"]
+                .as_str()
+                .is_some_and(|s| s.eq_ignore_ascii_case("physical"))
+        })
+        .expect("same command hit");
+    assert_eq!(
+        hit["hit_range"],
+        command["parts"][0]["scopedHit"]["hitRange"]
+    );
+    assert_eq!(store.export_backup(witch.id).unwrap(), before);
+    assert_eq!(store.export_backup(tactician.id).unwrap(), before_t);
+    drop(wire);
+    drop(store);
+    std::fs::remove_dir_all(db.parent().unwrap()).unwrap();
+}

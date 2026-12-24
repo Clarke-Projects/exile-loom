@@ -13,3 +13,5 @@ native_live_patch_pull_stages_verified_source_sqlite_modules # Live GGG/mirror s
 write_preview_build_artifact # Explicit EXILE_GGG_ARTIFACT output; no GUI; official .build sample
 
 native_granted_command_shares_both_boards_and_owner_rank # Actual verified source v13 fixture via EXILE_QA_SOURCE_RELEASE; isolated native Wayland
+
+native_weapon_commands_share_cards_and_ally_scenario # Actual verified source v14 fixture via EXILE_QA_SOURCE_RELEASE; isolated native Wayland

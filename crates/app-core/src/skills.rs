@@ -139,6 +139,27 @@ pub fn evaluate_workspace_groups_with_options(
     route: Option<&Value>,
     minion_options: calc::minions::MinionOptions,
 ) -> Result<Vec<SkillReport>, Box<dyn std::error::Error>> {
+    evaluate_workspace_groups_with_campaign(
+        workspace,
+        release,
+        class,
+        ascendancy,
+        route,
+        None,
+        minion_options,
+    )
+}
+pub fn evaluate_workspace_groups_with_campaign(
+    workspace: &builds::drafts::Workspace,
+    release: &std::path::Path,
+    class: &str,
+    ascendancy: &str,
+    route: Option<&Value>,
+    campaign: Option<&Value>,
+    mut minion_options: calc::minions::MinionOptions,
+) -> Result<Vec<SkillReport>, Box<dyn std::error::Error>> {
+    minion_options.character_attributes =
+        workspace_command_attributes(workspace, release, class, ascendancy, route, campaign);
     use builds::drafts::{Catalog, skill_slots::SlotState};
     use calc::skill_system::{self, ActiveWeaponSet};
     let catalog = Catalog::new(release);
@@ -265,8 +286,13 @@ pub fn evaluate_workspace_groups_with_options(
         .filter_map(|view| view.damage),
     );
     for grant in workspace.item_grant_views(workspace.weapon_view, &catalog) {
-        if let Some(report) = workspace_item_grant_damage(&grant, &catalog, items.context(), &mods)
-        {
+        if let Some(report) = workspace_item_grant_damage_with_options(
+            &grant,
+            &catalog,
+            items.context(),
+            &mods,
+            minion_options,
+        ) {
             reports.push(report);
         }
     }
@@ -281,6 +307,15 @@ pub fn workspace_item_grant_damage(
     catalog: &builds::drafts::Catalog<'_>,
     gear: calc::skill_system::GearContext<'_>,
     passives: &calc::skill_modifiers::HitModifiers,
+) -> Option<SkillReport> {
+    workspace_item_grant_damage_with_options(grant, catalog, gear, passives, Default::default())
+}
+pub fn workspace_item_grant_damage_with_options(
+    grant: &builds::drafts::item_grants::View,
+    catalog: &builds::drafts::Catalog<'_>,
+    gear: calc::skill_system::GearContext<'_>,
+    passives: &calc::skill_modifiers::HitModifiers,
+    options: calc::minions::MinionOptions,
 ) -> Option<SkillReport> {
     if !grant.unique_action {
         return None;
@@ -307,7 +342,7 @@ pub fn workspace_item_grant_damage(
             detail: detail.as_ref(),
         })
         .collect::<Vec<_>>();
-    let mut r = calc::skill_system::evaluate_group_with_options(
+    let result = calc::skill_system::evaluate_group_with_options(
         id,
         calc::skill_system::Input {
             detail: &detail,
@@ -316,10 +351,13 @@ pub fn workspace_item_grant_damage(
             links: Some(&links),
             passives,
         },
-        Default::default(),
-    )
-    .damage
-    .ok()?;
+        options,
+    );
+    let mut reports = project_group_reports(id, &grant.skill_name, &detail, result);
+    if reports.len() != 1 {
+        return None;
+    }
+    let mut r = reports.pop()?;
     r.sources.push(format!(
         "Exact item grant: {} · {} · recorded effective rank {rank}.",
         grant.item_name,
@@ -417,6 +455,24 @@ fn project_granted_command(
     })
 }
 
+pub fn workspace_command_attributes(
+    workspace: &builds::drafts::Workspace,
+    release: &std::path::Path,
+    class: &str,
+    ascendancy: &str,
+    route: Option<&Value>,
+    campaign: Option<&Value>,
+) -> Option<[i64; 3]> {
+    // Only the allocated source-verified attribute-scaling grant requires a character sheet pass.
+    if class != "Mercenary" || ascendancy != "Tactician" {
+        return None;
+    }
+    let (sheet, _) = crate::saved_calculation::evaluate_saved_workspace(
+        workspace, release, class, ascendancy, route, campaign,
+    )
+    .ok()?;
+    Some(sheet.attributes)
+}
 pub fn workspace_granted_commands(
     workspace: &builds::drafts::Workspace,
     tree: &catalog::Tree,
@@ -478,6 +534,48 @@ fn snapshot_granted_commands(
     let graph = passives::RouteGraph::with_ascendancy(&tree, class, ascendancy).ok()?;
     let route = graph.seed_snapshot(&data["tree"]).ok()?;
     let level = data["level"].as_u64()?;
+    let mut options = options;
+    if class == "Mercenary" && ascendancy == "Tactician" {
+        options.character_attributes = (|| {
+            let (chosen, unassigned) = graph.attributes(&route).ok()?;
+            let active = route.all_allocated();
+            let nodes = tree
+                .nodes
+                .iter()
+                .filter(|n| {
+                    active.contains(&n.id)
+                        && (graph.attribute_point_value(&n.id).is_none()
+                            || !route.attributes.contains_key(&n.id))
+                })
+                .map(|n| {
+                    let raw: Value = serde_json::from_str(&n.raw).ok()?;
+                    Some(calc::draft_sheet::PassiveInput {
+                        id: n.id.clone(),
+                        name: n.name.clone(),
+                        stats: array(&raw["stats"])
+                            .iter()
+                            .filter_map(Value::as_str)
+                            .map(crate::game_text::clean_game_text)
+                            .collect(),
+                    })
+                })
+                .collect::<Option<Vec<_>>>()?;
+            Some(
+                calc::draft_sheet::evaluate(calc::draft_sheet::Input {
+                    class: catalog::class_attributes(root, class).ok()?,
+                    level: level.try_into().ok(),
+                    chosen,
+                    unassigned,
+                    ordinary: &nodes,
+                    campaign: Default::default(),
+                    mana_from_one_sixth_of_life: false,
+                    gear: equipment,
+                })
+                .ok()?
+                .attributes,
+            )
+        })();
+    }
     let context = GrantedCommandContext {
         catalog,
         equipment,
@@ -2826,6 +2924,8 @@ mod shared_calculation_tests {
                     recent_player_hit: recent,
                     minions_in_presence: false,
                     recent_damaging_skills: None,
+                    command_ally: None,
+                    character_attributes: None,
                 },
             )
             .damage
@@ -4394,4 +4494,246 @@ fn current_djinn_intrinsic_and_owner_support_scope() {
         .unwrap();
     assert_eq!(channel.base_mana_per_minute, Some(2371.));
     assert!(channel.base_mana.is_none());
+}
+
+#[test]
+#[ignore = "requires actual independently activated current v14 source"]
+fn current_weapon_command_shared_group_and_exact_owner_parity() {
+    let root = std::path::PathBuf::from(std::env::var_os("EXILE_QA_SOURCE_RELEASE").unwrap());
+    catalog::verify_rule_catalog(&root).unwrap();
+    let c = builds::drafts::Catalog::new(&root);
+    let arsonist = "Metadata/Items/Gems/SkillGemSkeletalArsonist";
+    let raven = "Metadata/Items/Gems/SkillGemSpiralingConspiracy";
+    let staff = "Metadata/Items/Weapons/TwoHandWeapons/Staves/FourStaffUnique4";
+    let tactician = "Metadata/Items/Gems/SkillGemAscendancySupportingFire";
+    let mut w = builds::drafts::Workspace::default();
+    w.level = Some(90);
+    w.place_skill(0, arsonist, &c).unwrap();
+    w.set_planned_gem_level(0, Some(20), &c).unwrap();
+    w.equip_base(loadout::Slot::MainHand, Some(staff), &c)
+        .unwrap();
+    let item = w
+        .item_grant_views(1, &c)
+        .into_iter()
+        .find(|r| r.owner.skill_id == raven)
+        .unwrap();
+    w.record_item_grant_rank(&item.owner, Some(20), &c).unwrap();
+    let calc = |options| {
+        evaluate_workspace_groups_with_options(&w, &root, "Witch", "Infernalist", None, options)
+            .unwrap()
+    };
+    let get = |rows: &[SkillReport], id: &str| {
+        rows.iter()
+            .find(|r| r.group_id == id)
+            .unwrap()
+            .minion_command
+            .clone()
+            .unwrap()
+    };
+    let baseline = calc(Default::default());
+    let a = get(&baseline, arsonist);
+    assert_eq!(a.parts[0].hit_range, [297., 555.]);
+    assert_eq!(
+        a.weapon_context.as_ref().unwrap().ally_life_threshold,
+        Some(1379.)
+    );
+    let r = get(&baseline, raven);
+    assert_eq!(r.parts[0].hit_range, [599.5, 902.]);
+    assert_eq!(r.parts[0].typed_base.len(), 2);
+    let scoped = r.parts[0].scoped_hit.as_ref().unwrap();
+    assert_eq!(scoped.hit_range, [599.5, 902.]);
+    assert!((scoped.crit_weighted_average.unwrap() - 788.2875).abs() < 1e-8);
+    assert!(
+        baseline
+            .iter()
+            .find(|r| r.group_id == raven)
+            .unwrap()
+            .minion_roster_dps()
+            .is_none()
+    );
+    assert_eq!(w.skill_slots(&c).used, 1);
+    let mut swapped = w.clone();
+    swapped.weapon_view = 2;
+    let swapped = evaluate_workspace_groups(&swapped, &root, "Witch", "Infernalist", None).unwrap();
+    assert!(swapped.iter().all(|r| r.group_id != raven));
+    assert_eq!(get(&swapped, arsonist).parts[0].hit_range, [297., 555.]);
+    let inputs = calc::minions::MinionOptions {
+        command_ally: Some(calc::minion_commands::CommandAlly {
+            maximum_life: 1200,
+            current_life: 999,
+            quality: 20,
+            eligible_damageable_untargeted_minion: true,
+        }),
+        ..Default::default()
+    };
+    let selected = calc(inputs);
+    let a = get(&selected, arsonist);
+    assert_eq!(a.parts[0].hit_range, [297., 555.]);
+    assert_eq!(
+        a.weapon_context.as_ref().unwrap().extra_fire_from_ally,
+        Some(144.)
+    );
+    assert_eq!(
+        a.parts[0].scoped_hit.as_ref().unwrap().hit_range,
+        [441., 699.]
+    );
+    let excluded = calc(calc::minions::MinionOptions {
+        command_ally: Some(calc::minion_commands::CommandAlly {
+            maximum_life: 1200,
+            current_life: 999,
+            quality: 20,
+            eligible_damageable_untargeted_minion: false,
+        }),
+        ..Default::default()
+    });
+    let excluded = get(&excluded, arsonist);
+    assert_eq!(
+        excluded.weapon_context.as_ref().unwrap().eligible_ally,
+        Some(false)
+    );
+    assert!(excluded.parts[0].scoped_hit.is_none());
+    let invalid = calc(calc::minions::MinionOptions {
+        command_ally: Some(calc::minion_commands::CommandAlly {
+            maximum_life: 2000,
+            current_life: 1500,
+            quality: 20,
+            eligible_damageable_untargeted_minion: true,
+        }),
+        ..Default::default()
+    });
+    let a = get(&invalid, arsonist);
+    assert_eq!(
+        a.weapon_context.as_ref().unwrap().eligible_ally,
+        Some(false)
+    );
+    assert!(a.parts[0].scoped_hit.is_none());
+    let tree = catalog::tree_for(&root, "Mercenary", Some("Tactician")).unwrap();
+    let graph = passives::RouteGraph::with_ascendancy(&tree, "Mercenary", "Tactician").unwrap();
+    let route = passives::RouteState::default();
+    let path = graph.shortest_route(&route, "1988").unwrap().unwrap();
+    let route = graph.apply_route(&route, &path).unwrap();
+    let mut t = builds::drafts::Workspace::default();
+    t.level = Some(90);
+    let known =
+        evaluate_workspace_groups(&t, &root, "Mercenary", "Tactician", Some(&route.to_json()))
+            .unwrap();
+    let tcmd = get(&known, tactician);
+    assert_eq!(tcmd.parts[0].hit_range, [831.67, 1251.32]);
+    let (sheet, _) = crate::saved_calculation::evaluate_saved_workspace(
+        &t,
+        &root,
+        "Mercenary",
+        "Tactician",
+        Some(&route.to_json()),
+        None,
+    )
+    .unwrap();
+    let grant = builds::drafts::granted_command::GrantedCommand::checked(
+        &tree,
+        "Mercenary",
+        "Tactician",
+        &route,
+        &c,
+        tactician,
+    )
+    .unwrap();
+    assert!(grant.free_base_reservation(&c));
+    let strength = sheet.attributes[0];
+    assert_eq!(
+        sheet.minion_damage_increased, 20,
+        "Exact allocated parent #762"
+    );
+    assert!(strength > 0);
+    let scaled = tcmd.parts[0].scoped_hit.as_ref().unwrap();
+    for (got, base) in scaled.hit_range.into_iter().zip(tcmd.parts[0].hit_range) {
+        assert!(
+            (got - base * (1. + (strength + sheet.minion_damage_increased) as f64 / 100.)).abs()
+                < 1e-8,
+            "got={got}, base={base}, str={strength}, command={}",
+            serde_json::to_string(&tcmd).unwrap()
+        );
+    }
+    assert!(
+        tcmd.actor_effects
+            .iter()
+            .any(|s| s.contains(&format!("+{strength}% increased damage")))
+    );
+
+    let ledger = calc::campaign::set(
+        &calc::campaign::empty("tactician-fixture").unwrap(),
+        "ngamahu",
+        calc::campaign::State::Claimed("str"),
+    )
+    .unwrap();
+    let route_json = route.to_json();
+    let campaign = evaluate_workspace_groups_with_campaign(
+        &t,
+        &root,
+        "Mercenary",
+        "Tactician",
+        Some(&route_json),
+        Some(&ledger),
+        Default::default(),
+    )
+    .unwrap();
+    let campaign_hit = get(&campaign, tactician).parts[0]
+        .scoped_hit
+        .clone()
+        .unwrap();
+    for ((got, previous), base) in campaign_hit
+        .hit_range
+        .into_iter()
+        .zip(scaled.hit_range)
+        .zip(tcmd.parts[0].hit_range)
+    {
+        assert!((got - previous - base * 0.05).abs() < 1e-8);
+    }
+    let conditions = crate::condition_report::workspace_with_campaign(
+        &t,
+        &root,
+        "Mercenary",
+        "Tactician",
+        Some(&route_json),
+        Some(&ledger),
+    )
+    .unwrap();
+    let group = conditions
+        .groups
+        .iter()
+        .find(|g| g.id == tactician)
+        .expect("same allocated command");
+    let hit = group
+        .hits
+        .iter()
+        .find_map(|h| {
+            h.types
+                .iter()
+                .find(|(kind, _)| kind.eq_ignore_ascii_case("physical"))
+        })
+        .expect("same command damage");
+    assert_eq!(hit.1, campaign_hit.hit_range);
+    assert_eq!(tcmd.weapon_context.unwrap().listed_volleys, Some(6.));
+    assert!(
+        evaluate_workspace_groups(&t, &root, "Mercenary", "Tactician", None)
+            .unwrap()
+            .iter()
+            .all(|r| r.group_id != tactician)
+    );
+    let rows = route
+        .all_allocated()
+        .iter()
+        .map(|id| serde_json::json!({"id":id,"allocation":"asc"}))
+        .collect::<Vec<_>>();
+    let snapshot = serde_json::json!({"character_class":"Mercenary","ascendancy":"Tactician","level":90,"tree":rows,"gems":[]});
+    let captured = catalog_groups_projected(
+        &snapshot,
+        vec![],
+        &root,
+        Default::default(),
+        calc::skill_system::GearContext::from_recorded(&[]),
+    );
+    assert_eq!(
+        serde_json::to_value(get(&captured, tactician)).unwrap(),
+        serde_json::to_value(get(&known, tactician)).unwrap()
+    );
 }

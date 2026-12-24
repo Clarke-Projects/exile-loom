@@ -218,7 +218,13 @@ impl GrantedCommand {
             if self.gem == self.owner_gem {
                 let owner = source["ownerGrant"].as_str().unwrap_or_default();
                 let mut summons = skill.actions.iter().filter(|a| {
-                    a.id == owner && a.has_type("CreatesMinion") && a.has_type("ReserveInAllSets")
+                    a.id == owner
+                        && a.has_type("CreatesMinion")
+                        && (a.has_type("ReserveInAllSets")
+                            || (source["hit"]["component"]["schema"] == 1
+                                && a.has_type("HasReservation")
+                                && a.has_type("Persistent")
+                                && a.has_type("MinionsAreUndamagable")))
                 });
                 let Some(summon) = summons.next() else {
                     return false;

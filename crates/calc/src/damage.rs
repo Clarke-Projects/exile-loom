@@ -2816,6 +2816,8 @@ mod tests {
                 recent_player_hit: true,
                 minions_in_presence: true,
                 recent_damaging_skills: None,
+                command_ally: None,
+                character_attributes: None,
             },
         );
         let value = |reports: &[SkillReport], actor| {

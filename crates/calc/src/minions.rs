@@ -216,6 +216,9 @@ pub struct MinionOptions {
     /// Explicit number of different damaging skills used recently. None
     /// leaves the conditional Djinn multiplier outside the subtotal.
     pub recent_damaging_skills: Option<u16>,
+    pub command_ally: Option<crate::minion_commands::CommandAlly>,
+    /// Internally derived selected character sheet attributes, never caller scenario inputs.
+    pub character_attributes: Option<[i64; 3]>,
 }
 #[derive(Debug)]
 pub struct Hit {
@@ -963,9 +966,11 @@ pub(crate) fn command_hit_with_inputs(
     action_types: &[String],
     input: &crate::skill_system::Input<'_>,
     options: MinionOptions,
+    intrinsic_increased: f64,
 ) -> Option<crate::minion_commands::CommandHitSubtotal> {
     use crate::minion_commands::{CommandDamageScope, CommandHitSubtotal};
     let mut mods = owner_modifiers(input, options).ok()?;
+    mods.inc += intrinsic_increased;
     let mut omitted = Vec::new();
     let mut seen = BTreeSet::new();
     for link in input.links? {
@@ -1066,16 +1071,28 @@ pub(crate) fn command_hit_with_inputs(
     }
     let mut damage_types = BTreeMap::new();
     for (i, element) in TYPES.iter().enumerate() {
-        let own = if part.element == *element { 1. } else { 0. };
-        // PoE2 gain is based on the converted base damage. Flat added
-        // damage is omitted until the component effectiveness is verified.
-        let gain = (mods.gain[i]
-            + if part.element == "physical" {
-                mods.physical_gain[i]
+        let base = if part.typed_base.is_empty() {
+            if part.element == *element {
+                part.hit_range
             } else {
-                0.
-            })
-            / 100.;
+                [0.; 2]
+            }
+        } else {
+            part.typed_base.get(*element).copied().unwrap_or_default()
+        };
+        let phys = if part.typed_base.is_empty() {
+            if part.element == "physical" {
+                part.hit_range
+            } else {
+                [0.; 2]
+            }
+        } else {
+            part.typed_base.get("physical").copied().unwrap_or_default()
+        };
+        // Gain uses the already converted base. Crit is calculated once for
+        // the total typed damage, not independently per element.
+        let gain = mods.gain[i] / 100.;
+        let physical_gain = mods.physical_gain[i] / 100.;
         let inc = mods.inc
             + if options.recent_player_hit {
                 mods.if_hit
@@ -1089,7 +1106,9 @@ pub(crate) fn command_hit_with_inputs(
             }
             + mods.typed_inc[i];
         let f = (1. + inc / 100.).max(0.) * mods.more * mods.type_more[i];
-        let bounds = part.hit_range.map(|n| n * (own + gain).max(0.) * f);
+        let bounds = std::array::from_fn(|j| {
+            (base[j] + part.hit_range[j] * gain + phys[j] * physical_gain).max(0.) * f
+        });
         if bounds.iter().any(|n| !n.is_finite() || *n < 0.) {
             return None;
         }
@@ -1742,6 +1761,8 @@ mod tests {
             recent_player_hit: true,
             minions_in_presence: true,
             recent_damaging_skills: None,
+            command_ally: None,
+            character_attributes: None,
         };
         let r = evaluate(&b, o).unwrap();
         assert_eq!(

@@ -259,6 +259,8 @@ pub(crate) fn shared_page(
     choices.append(&presence);
     let (damaging_row, damaging) = crate::skill_browser::recent_damaging_skills_picker();
     choices.append(&damaging_row);
+    let (ally_row, ally, eligible) = crate::skill_browser::command_ally_picker();
+    choices.append(&ally_row);
     body.append(&choices);
     let report = vertical(8);
     body.append(&report);
@@ -269,6 +271,8 @@ pub(crate) fn shared_page(
             presence.downgrade(),
             damaging.downgrade(),
         );
+        let weak_ally = ally.clone().map(|w| w.downgrade());
+        let weak_eligible = eligible.downgrade();
         Rc::new(move || {
             let (Some(b), Some(recent), Some(presence), Some(damaging)) = (
                 report.upgrade(),
@@ -284,10 +288,21 @@ pub(crate) fn shared_page(
             while let Some(w) = b.first_child() {
                 b.remove(&w);
             }
+            let [Some(max), Some(cur), Some(q)] = weak_ally.clone().map(|w| w.upgrade()) else {
+                return;
+            };
+            let Some(eligible) = weak_eligible.upgrade() else {
+                return;
+            };
             let options = calc::minions::MinionOptions {
                 recent_player_hit: recent.is_active(),
                 minions_in_presence: presence.is_active(),
                 recent_damaging_skills: u16::try_from(damaging.value_as_int()).ok(),
+                command_ally: crate::skill_browser::read_command_ally(
+                    &[max, cur, q],
+                    eligible.is_active(),
+                ),
+                character_attributes: None,
             };
             let reports = match compute(options) {
                 Ok(r) => r,
@@ -394,6 +409,14 @@ pub(crate) fn shared_page(
         let refresh = refresh.clone();
         move |_| refresh()
     });
+    for input in ally {
+        let refresh = refresh.clone();
+        input.connect_value_changed(move |_| refresh());
+    }
+    eligible.connect_toggled({
+        let refresh = refresh.clone();
+        move |_| refresh()
+    });
     let notebook = gtk::Notebook::new();
     notebook.append_page(&scrolled(&body), Some(&gtk::Label::new(Some("Roster"))));
     let spectres = vertical(0);
@@ -461,6 +484,8 @@ pub fn page(model: &Value) -> gtk::Notebook {
                         recent_player_hit: recent.is_active(),
                         minions_in_presence: presence.is_active(),
                         recent_damaging_skills: None,
+                        command_ally: None,
+                        character_attributes: None,
                     },
                 );
             }

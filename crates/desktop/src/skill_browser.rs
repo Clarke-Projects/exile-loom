@@ -480,6 +480,51 @@ pub(crate) fn recent_damaging_skills_picker() -> (gtk::Box, gtk::SpinButton) {
     row.append(&count);
     (row, count)
 }
+pub(crate) fn command_ally_picker() -> (gtk::Expander, [gtk::SpinButton; 3], gtk::CheckButton) {
+    let expander = gtk::Expander::new(Some("Explosive Demise · optional ally scenario"));
+    expander.set_widget_name("command-ally-scenario");
+    let fields = vertical(4);
+    let inputs = [
+        gtk::SpinButton::with_range(0., 1e9, 1.),
+        gtk::SpinButton::with_range(0., 1e9, 1.),
+        gtk::SpinButton::with_range(-1., 100., 1.),
+    ];
+    for ((label, id), input) in [
+        ("Ally maximum Life (0 = unknown)", "command-ally-max"),
+        ("Ally current Life (0 = unknown)", "command-ally-current"),
+        ("Gem quality (-1 = unknown)", "command-ally-quality"),
+    ]
+    .into_iter()
+    .zip(&inputs)
+    {
+        let row = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+        row.append(&minor(label));
+        input.set_numeric(true);
+        input.set_widget_name(id);
+        row.append(input);
+        fields.append(&row);
+    }
+    inputs[2].set_value(-1.);
+    let eligible =
+        gtk::CheckButton::with_label("Living, damageable allied minion not already targeted");
+    eligible.set_widget_name("command-ally-eligible");
+    fields.append(&eligible);
+    fields.append(&minor("Explicit ally eligibility and gem quality enable the additional hit. Does not change saved values."));
+    expander.set_child(Some(&fields));
+    (expander, inputs, eligible)
+}
+pub(crate) fn read_command_ally(
+    inputs: &[gtk::SpinButton; 3],
+    eligible: bool,
+) -> Option<calc::minion_commands::CommandAlly> {
+    let a = calc::minion_commands::CommandAlly {
+        maximum_life: u64::try_from(inputs[0].value_as_int()).ok()?,
+        current_life: u64::try_from(inputs[1].value_as_int()).ok()?,
+        quality: u16::try_from(inputs[2].value_as_int()).ok()?,
+        eligible_damageable_untargeted_minion: eligible,
+    };
+    a.valid().then_some(a)
+}
 pub(crate) fn minion_condition_preview(
     out: &gtk::Box,
     render: impl Fn(&gtk::Box, MinionOptions) + 'static,
@@ -493,6 +538,8 @@ pub(crate) fn minion_condition_preview(
     ));
     let (recent_row, damaging) = recent_damaging_skills_picker();
     out.append(&recent_row);
+    let (ally_row, ally, eligible) = command_ally_picker();
+    out.append(&ally_row);
     out.append(&minor(
         "Conditions change this breakdown only. Gem cards keep their baseline values.",
     ));
@@ -504,10 +551,18 @@ pub(crate) fn minion_condition_preview(
         results.downgrade(),
         damaging.downgrade(),
     );
+    let weak_ally = ally.clone().map(|w| w.downgrade());
+    let weak_eligible = eligible.downgrade();
     let draw = Rc::new(move || {
         if let (Some(r), Some(p), Some(h), Some(d)) =
             (r.upgrade(), p.upgrade(), h.upgrade(), d.upgrade())
         {
+            let [Some(max), Some(cur), Some(q)] = weak_ally.clone().map(|w| w.upgrade()) else {
+                return;
+            };
+            let Some(eligible) = weak_eligible.upgrade() else {
+                return;
+            };
             clear(&h);
             render(
                 &h,
@@ -515,6 +570,8 @@ pub(crate) fn minion_condition_preview(
                     recent_player_hit: r.is_active(),
                     minions_in_presence: p.is_active(),
                     recent_damaging_skills: u16::try_from(d.value_as_int()).ok(),
+                    command_ally: read_command_ally(&[max, cur, q], eligible.is_active()),
+                    character_attributes: None,
                 },
             );
         }
@@ -524,6 +581,14 @@ pub(crate) fn minion_condition_preview(
         move |_| draw()
     });
     presence.connect_toggled({
+        let draw = draw.clone();
+        move |_| draw()
+    });
+    for input in ally {
+        let draw = draw.clone();
+        input.connect_value_changed(move |_| draw());
+    }
+    eligible.connect_toggled({
         let draw = draw.clone();
         move |_| draw()
     });

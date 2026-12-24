@@ -1446,6 +1446,17 @@ pub fn workspace(
     ascendancy: &str,
     route: Option<&Value>,
 ) -> Result<Report, Box<dyn std::error::Error>> {
+    workspace_with_campaign(w, release, class, ascendancy, route, None)
+}
+
+pub fn workspace_with_campaign(
+    w: &builds::drafts::Workspace,
+    release: &Path,
+    class: &str,
+    ascendancy: &str,
+    route: Option<&Value>,
+    campaign: Option<&Value>,
+) -> Result<Report, Box<dyn std::error::Error>> {
     use builds::drafts::{Catalog, skill_slots::SlotState};
     let c = Catalog::new(release);
     let tree = catalog::tree_for(release, class, Some(ascendancy))?;
@@ -1532,7 +1543,15 @@ pub fn workspace(
             ));
         }
     }
-    let reports = crate::skills::evaluate_workspace_groups(w, release, class, ascendancy, route)?;
+    let reports = crate::skills::evaluate_workspace_groups_with_campaign(
+        w,
+        release,
+        class,
+        ascendancy,
+        route,
+        campaign,
+        Default::default(),
+    )?;
     if reports
         .iter()
         .any(|r| r.group_id == crate::ascendancy_grants::HOUND_GEM)

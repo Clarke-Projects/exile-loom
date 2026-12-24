@@ -70,6 +70,42 @@ pub struct CurrentCommand {
     pub child_cooldown_ms: Option<f64>,
     pub child_stored_uses: Option<u64>,
     pub parts: Vec<CurrentCommandPart>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub weapon_context: Option<WeaponCommandContext>,
+}
+/// Verified conditional data belongs to the command rather than base DPS.
+#[derive(Clone, Debug, Default, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WeaponCommandContext {
+    pub ally_life_threshold: Option<f64>,
+    pub extra_fire_percent_of_ally_max_life: Option<f64>,
+    pub extra_fire_percent_per_quality_point: Option<f64>,
+    pub listed_volleys: Option<f64>,
+    pub listed_volley_interval_ms: Option<f64>,
+    pub listed_explosion_delay_ms: Option<f64>,
+    pub ravens_expended: Option<f64>,
+    pub listed_tick_interval_ms: Option<f64>,
+    pub listed_duration_ms: Option<f64>,
+    pub selected_ally: Option<CommandAlly>,
+    pub extra_fire_from_ally: Option<f64>,
+    pub eligible_ally: Option<bool>,
+}
+#[derive(Clone, Copy, Debug, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CommandAlly {
+    pub maximum_life: u64,
+    pub current_life: u64,
+    pub quality: u16,
+    pub eligible_damageable_untargeted_minion: bool,
+}
+impl CommandAlly {
+    pub fn valid(self) -> bool {
+        self.maximum_life > 0
+            && self.maximum_life <= 1_000_000_000
+            && self.current_life > 0
+            && self.current_life <= self.maximum_life
+            && self.quality <= 100
+    }
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -99,6 +135,8 @@ pub struct CurrentCommandPart {
     pub name: String,
     pub element: String,
     pub hit_range: [f64; 2],
+    #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub typed_base: std::collections::BTreeMap<String, [f64; 2]>,
     pub requires_freeze: bool,
     pub damage_scope: CommandDamageScope,
     pub base_crit_chance: Option<f64>,
@@ -117,6 +155,16 @@ pub fn current_command(detail: &Value, rank: u64) -> Option<CurrentCommand> {
         return None;
     }
     let row = &detail["sourceMinionCommands"];
+    if detail["sourceMinionWeaponCommand"]["schema"] == 1 {
+        return weapon_command_from_row(
+            detail,
+            detail,
+            &detail["sourceMinionWeaponCommand"],
+            rank,
+            rank,
+            false,
+        );
+    }
     command_from_row(detail, detail, row, rank, rank, false)
 }
 
@@ -218,6 +266,7 @@ fn command_from_row(
             name: p["name"].as_str()?.into(),
             element: p["element"].as_str()?.into(),
             hit_range: bounds,
+            typed_base: Default::default(),
             requires_freeze: p["requiresFreeze"].as_bool()?,
             damage_scope,
             base_crit_chance,
@@ -247,9 +296,162 @@ fn command_from_row(
         child_cooldown_ms: row["cooldownMs"].as_f64(),
         child_stored_uses: row["storedUses"].as_u64(),
         parts,
+        weapon_context: None,
     })
 }
 
+fn weapon_command_from_row(
+    detail: &Value,
+    owner_detail: &Value,
+    row: &Value,
+    rank: u64,
+    actor_rank: u64,
+    separate: bool,
+) -> Option<CurrentCommand> {
+    if row["schema"] != 1 {
+        return None;
+    }
+    let grant = row["grant"].as_str()?;
+    let actor = row["actor"].as_str()?;
+    let id = row["action"].as_str()?;
+    let command = row["command"].as_str()?;
+    let owner = &owner_detail["sourceMinionActors"]["actors"][actor];
+    if owner["grant"] != grant
+        || row["weapon"]["actor"] != actor
+        || row["weapon"]["native"] != owner["source"]["nativeId"]
+        || row["component"]["id"] != id
+    {
+        return None;
+    }
+    let mut selected = owner["source"]["actions"]
+        .as_array()?
+        .iter()
+        .filter(|v| v["id"] == id);
+    let action = selected.next()?;
+    if selected.next().is_some() || !action["types"].as_array()?.iter().any(|v| v == "Attack") {
+        return None;
+    }
+    catalog_skill::evaluate(owner_detail, actor_rank)
+        .ok()?
+        .actions
+        .into_iter()
+        .find(|a| a.id == grant && a.has_type("CreatesMinion") && a.has_exact_level)?;
+    let skills = catalog_skill::evaluate(detail, rank).ok()?;
+    let wrapper = skills.actions.iter().find(|a| {
+        a.id == command
+            && a.activity == catalog_skill::Activity::MinionCommand
+            && a.has_exact_level
+            && !a.has_type("Hit")
+    })?;
+    let selected_rank = &row["component"]["levels"][actor_rank.to_string()];
+    let read_bounds = |v: &Value| -> Option<[f64; 2]> {
+        let a = [v[0].as_f64()?, v[1].as_f64()?];
+        (a.iter().all(|n| n.is_finite() && *n >= 0.) && a[0] <= a[1]).then_some(a)
+    };
+    let hit_range = read_bounds(&selected_rank["hitRange"])?;
+    if selected_rank["actorLevel"]
+        != owner["source"]["baseDefence"]["rankBases"][actor_rank.to_string()]["actorLevel"]
+    {
+        return None;
+    }
+    let typed_base = selected_rank["types"]
+        .as_object()?
+        .iter()
+        .map(|(k, v)| {
+            if !matches!(
+                k.as_str(),
+                "physical" | "cold" | "fire" | "lightning" | "chaos"
+            ) {
+                return None;
+            }
+            Some((k.clone(), read_bounds(v)?))
+        })
+        .collect::<Option<std::collections::BTreeMap<_, _>>>()?;
+    if typed_base.is_empty()
+        || (0..2)
+            .any(|i| (typed_base.values().map(|v| v[i]).sum::<f64>() - hit_range[i]).abs() > 1e-6)
+    {
+        return None;
+    }
+    let context = &row["component"]["context"];
+    let n = |key: &str| context[key].as_f64().filter(|x| x.is_finite() && *x >= 0.);
+    let weapon_context = WeaponCommandContext {
+        ally_life_threshold: row["allyThresholds"][rank.to_string()].as_f64(),
+        extra_fire_percent_of_ally_max_life: n("extraFirePercentOfTargetAllyMaximumLife"),
+        extra_fire_percent_per_quality_point: n("extraFirePercentPerQualityPoint"),
+        listed_volleys: n("listedVolleys"),
+        listed_volley_interval_ms: n("listedVolleyIntervalMs"),
+        listed_explosion_delay_ms: n("listedExplosionDelayMs"),
+        ravens_expended: n("ravensExpended"),
+        listed_tick_interval_ms: n("listedTickIntervalMs"),
+        listed_duration_ms: n("listedDurationMs"),
+        ..Default::default()
+    };
+    let name = row["name"].as_str()?.to_owned();
+    let part = CurrentCommandPart {
+        id: id.into(),
+        name: name.clone(),
+        element: if typed_base.len() == 1 {
+            typed_base.keys().next()?.clone()
+        } else {
+            "mixed".into()
+        },
+        hit_range,
+        typed_base,
+        requires_freeze: false,
+        damage_scope: CommandDamageScope::Attack,
+        base_crit_chance: row["weapon"]["crit"]
+            .as_f64()
+            .filter(|n| (0. ..=100.).contains(n)),
+        base_crit_bonus: owner_detail["sourceMinionActors"]["baseCritBonus"]
+            .as_f64()
+            .filter(|n| (0. ..=10000.).contains(n)),
+        scoped_hit: None,
+    };
+    Some(CurrentCommand {
+        actor_id: actor.into(),
+        command_id: command.into(),
+        action_id: id.into(),
+        name,
+        description: row["description"].as_str().unwrap_or("").into(),
+        effective_rank: rank,
+        actor_effective_rank: separate.then_some(actor_rank),
+        actor_effects: vec![],
+        base_mana: wrapper.costs.get("Mana").copied(),
+        base_mana_per_minute: wrapper.costs.get("ManaPerMinute").copied(),
+        mana_after_links: None,
+        command_action_ms: wrapper.timing()?.listed_action_ms?,
+        child_action_ms: row["actionMs"].as_f64()?,
+        child_cooldown_ms: row["cooldownMs"].as_f64(),
+        child_stored_uses: row["storedUses"].as_u64(),
+        parts: vec![part],
+        weapon_context: Some(weapon_context),
+    })
+}
+/// Explicit ally input affects only the command component. With no
+/// eligible recipient, preserve a base reference rather than invent a hit.
+fn apply_command_ally(command: &mut CurrentCommand, selected: Option<CommandAlly>) {
+    let Some(c) = command.weapon_context.as_mut() else {
+        return;
+    };
+    let (Some(threshold), Some(pct), Some(q), Some(ally)) = (
+        c.ally_life_threshold,
+        c.extra_fire_percent_of_ally_max_life,
+        c.extra_fire_percent_per_quality_point,
+        selected.filter(|a| a.valid()),
+    ) else {
+        return;
+    };
+    c.selected_ally = Some(ally);
+    let eligible =
+        ally.eligible_damageable_untargeted_minion && ally.current_life as f64 <= threshold;
+    c.eligible_ally = Some(eligible);
+    if eligible {
+        // Quality's stat contribution is truncated to the integer game stat.
+        let extra = ally.maximum_life as f64 * (pct + (q * f64::from(ally.quality)).trunc()) / 100.;
+        c.extra_fire_from_ally = Some(extra);
+    }
+}
 /// Project command damage using the same selected gear, scoped passive
 /// and verified link inputs as the primary minion action.
 pub(crate) fn current_command_with_inputs(
@@ -268,8 +470,31 @@ pub(crate) fn current_command_with_inputs(
         .iter()
         .map(|v| v.as_str().map(str::to_owned))
         .collect::<Option<Vec<_>>>()?;
+    apply_command_ally(&mut command, options.command_ally);
+    let extra = command
+        .weapon_context
+        .as_ref()
+        .and_then(|c| c.extra_fire_from_ally);
+    let eligible = command
+        .weapon_context
+        .as_ref()
+        .and_then(|c| c.eligible_ally);
     for part in &mut command.parts {
-        part.scoped_hit = crate::minions::command_hit_with_inputs(part, &types, input, options);
+        if eligible == Some(false) {
+            continue;
+        }
+        let mut scaled = part.clone();
+        if let Some(extra) = extra {
+            let fire = scaled.typed_base.entry("fire".into()).or_default();
+            for x in fire.iter_mut() {
+                *x += extra;
+            }
+            for x in &mut scaled.hit_range {
+                *x += extra;
+            }
+        }
+        part.scoped_hit =
+            crate::minions::command_hit_with_inputs(&scaled, &types, input, options, 0.);
     }
     Some(command)
 }
@@ -301,14 +526,25 @@ pub fn checked_granted_command(
     }
     let rank = crate::skill_system::rank(input).effective;
     let actor_rank = crate::skill_system::rank(owner_input).effective;
-    let mut command = command_from_row(
-        input.detail,
-        owner_input.detail,
-        &source["hit"],
-        rank,
-        actor_rank,
-        true,
-    )?;
+    let mut command = if source["hit"]["component"]["schema"] == 1 {
+        weapon_command_from_row(
+            input.detail,
+            owner_input.detail,
+            &source["hit"],
+            rank,
+            actor_rank,
+            true,
+        )?
+    } else {
+        command_from_row(
+            input.detail,
+            owner_input.detail,
+            &source["hit"],
+            rank,
+            actor_rank,
+            true,
+        )?
+    };
     let resources = crate::skill_resources::evaluate(input.detail, Some(rank), input.links);
     if resources.unavailable_cost.is_empty() {
         command.mana_after_links = resources
@@ -359,6 +595,26 @@ pub fn checked_granted_command(
         .filter(|n| **n > 0)
     {
         command.actor_effects.push(format!("Applies {n} stack(s) of Critical Weakness on hit. Existing target stacks are a separate condition, not assumed."));
+    }
+    if let Some(n) = stats
+        .get("minion_1%_damage_+%_per_X_player_strength")
+        .filter(|n| **n > 0)
+    {
+        if let Some([strength, _, _]) = options.character_attributes {
+            command.actor_effects.push(format!("Owning summon: +{}% increased damage from {strength} selected player Strength (1% per {n}).", strength / n));
+        } else {
+            command.actor_effects.push(format!("Owning summon: 1% increased damage per {n} player Strength. Selected character attribute subtotal unavailable."));
+        }
+    }
+    if let Some(n) = stats
+        .get("minion_1%_area_of_effect_+%_per_X_player_dexterity")
+        .filter(|n| **n > 0)
+    {
+        if let Some([_, dexterity, _]) = options.character_attributes {
+            command.actor_effects.push(format!("Owning summon: +{}% increased Area of Effect from {dexterity} selected player Dexterity (1% per {n}). No overlap inferred.", dexterity / n));
+        } else {
+            command.actor_effects.push(format!("Owning summon: 1% increased Area of Effect per {n} player Dexterity. Selected attribute subtotal unavailable. No overlap inferred."));
+        }
     }
     let mut multiplier = 1.;
     if recent_pct > 0. {
@@ -422,9 +678,20 @@ pub fn checked_granted_command(
             }
         }
     }
+    let strength_increased = stats
+        .get("minion_1%_damage_+%_per_X_player_strength")
+        .filter(|n| **n > 0)
+        .zip(options.character_attributes)
+        .map_or(0., |(n, [strength, _, _])| (strength / n) as f64);
     for part in &mut command.parts {
         part.base_crit_bonus = part.base_crit_bonus.map(|base| base + innate_bonus);
-        part.scoped_hit = crate::minions::command_hit_with_inputs(part, &types, input, options);
+        part.scoped_hit = crate::minions::command_hit_with_inputs(
+            part,
+            &types,
+            input,
+            options,
+            strength_increased,
+        );
         if let Some(scoped) = &mut part.scoped_hit {
             scoped.sources.extend(inherited.iter().cloned());
             scoped.sources.extend(command.actor_effects.iter().cloned());

@@ -957,12 +957,18 @@ pub fn minions(ctrl: Controller) -> gtk::Notebook {
     crate::minions_view::shared_page(
         Rc::new(move |options| {
             let route = source.ordinary().map_err(|e| e.to_string())?.to_json();
-            app_core::skills::evaluate_workspace_groups_with_options(
+            let campaign = source
+                .store
+                .load_campaign(source.id)
+                .map_err(|e| e.to_string())?
+                .map(|(_, v)| v);
+            app_core::skills::evaluate_workspace_groups_with_campaign(
                 &source.snapshot(),
                 &source.release,
                 &source.class,
                 &source.ascendancy,
                 Some(&route),
+                campaign.as_ref(),
                 options,
             )
             .map_err(|e| e.to_string())

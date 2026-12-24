@@ -380,12 +380,14 @@ pub(super) fn known_sheet(build: &Build, ctrl: &Controller) -> gtk::Box {
         ),
     ));
     let conditions = ctrl.ordinary().and_then(|route| {
-        app_core::condition_report::workspace(
+        let campaign = ctrl.store.load_campaign(build.id)?.map(|(_, v)| v);
+        app_core::condition_report::workspace_with_campaign(
             &workspace,
             ctrl.release(),
             &build.class,
             &build.ascendancy,
             Some(&route.to_json()),
+            campaign.as_ref(),
         )
     });
     b.append(&crate::condition_view::panel(conditions));

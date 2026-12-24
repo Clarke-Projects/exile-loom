@@ -35,7 +35,7 @@ pub fn condition_target_schema() -> Value {
     }})
 }
 pub fn calc_schema() -> Value {
-    json!({"build_id":{"type":"integer","minimum":0},"source":{"type":"string","enum":["planned","in_game"]},"weapon_set":{"type":"string","enum":["I","II"]},"expected":{"type":"object"},"minion_scenario":{"type":"object","additionalProperties":false,"description":"Explicit hypothetical minion circumstances, planned skill_damage only. Omitted values remain baseline/unknown.","properties":{"recent_player_hit":{"type":"boolean"},"minions_in_presence":{"type":"boolean"},"recent_damaging_skills":{"type":"integer","minimum":0,"maximum":100,"description":"Number of different damaging skills used recently; explicit Ruzhan scenario."}}},"condition_target":condition_target_schema(),"condition_facts":{"type":"array","items":{"type":"string"},"description":"Explicit hypothetical target states, never action/critical tags; conditions section only."},"condition_threshold":{"type":"number","exclusiveMinimum":0,"maximum":1000000000,"description":"Common reference threshold; individual condition_target thresholds override it. Conditions section only."},"section":{"type":"string","enum":["skill_damage","conditions","attributes","resources","defences","resistances","spirit","requirements"]},"offset":{"type":"integer","minimum":0},"limit":{"type":"integer","minimum":1,"maximum":20}})
+    json!({"build_id":{"type":"integer","minimum":0},"source":{"type":"string","enum":["planned","in_game"]},"weapon_set":{"type":"string","enum":["I","II"]},"expected":{"type":"object"},"minion_scenario":{"type":"object","additionalProperties":false,"description":"Explicit hypothetical minion circumstances, planned skill_damage only. Omitted values remain baseline/unknown.","properties":{"recent_player_hit":{"type":"boolean"},"minions_in_presence":{"type":"boolean"},"recent_damaging_skills":{"type":"integer","minimum":0,"maximum":100,"description":"Number of different damaging skills used recently; explicit Ruzhan scenario."},"command_ally":{"type":"object","additionalProperties":false,"required":["maximum_life","current_life","quality","eligible_damageable_untargeted_minion"],"properties":{"maximum_life":{"type":"integer","minimum":1,"maximum":1000000000},"current_life":{"type":"integer","minimum":1,"maximum":1000000000},"quality":{"type":"integer","minimum":0,"maximum":100},"eligible_damageable_untargeted_minion":{"type":"boolean","description":"Explicit confirmation the selected living allied minion is damageable and not already targeted."}},"description":"Explicit living target ally and Arsonist gem quality for Explosive Demise."}}},"condition_target":condition_target_schema(),"condition_facts":{"type":"array","items":{"type":"string"},"description":"Explicit hypothetical target states, never action/critical tags; conditions section only."},"condition_threshold":{"type":"number","exclusiveMinimum":0,"maximum":1000000000,"description":"Common reference threshold; individual condition_target thresholds override it. Conditions section only."},"section":{"type":"string","enum":["skill_damage","conditions","attributes","resources","defences","resistances","spirit","requirements"]},"offset":{"type":"integer","minimum":0},"limit":{"type":"integer","minimum":1,"maximum":20}})
 }
 struct Scope {
     actual: ActualRead,
@@ -497,7 +497,10 @@ pub fn calculate(
         if row.keys().any(|k| {
             !matches!(
                 k.as_str(),
-                "recent_player_hit" | "minions_in_presence" | "recent_damaging_skills"
+                "recent_player_hit"
+                    | "minions_in_presence"
+                    | "recent_damaging_skills"
+                    | "command_ally"
             )
         }) {
             return Err("Unknown minion scenario field.".into());
@@ -508,7 +511,37 @@ pub fn calculate(
                 .transpose()
                 .map(|n| n.unwrap_or(false))
         };
+        let command_ally = row
+            .get("command_ally")
+            .map(|v| -> Result<_, String> {
+                let v = v.as_object().ok_or("Invalid ally context.")?;
+                if v.len() != 4 {
+                    return Err(
+                        "Ally context requires exact maximum_life, current_life, quality and eligible_damageable_untargeted_minion."
+                            .into(),
+                    );
+                }
+                let read = |k: &str| {
+                    v.get(k)
+                        .and_then(Value::as_u64)
+                        .ok_or("Invalid ally context field.")
+                };
+                let ally = calc::minion_commands::CommandAlly {
+                    maximum_life: read("maximum_life")?,
+                    current_life: read("current_life")?,
+                    quality: u16::try_from(read("quality")?)
+                        .map_err(|_| "Invalid ally quality.")?,
+                    eligible_damageable_untargeted_minion: v.get("eligible_damageable_untargeted_minion").and_then(Value::as_bool).ok_or("Missing explicit ally eligibility.")?,
+                };
+                if !ally.valid() {
+                    return Err("Invalid ally life or gem quality.".into());
+                }
+                Ok(ally)
+            })
+            .transpose()?;
         calc::minions::MinionOptions {
+            command_ally,
+            character_attributes: None,
             recent_player_hit: boolean("recent_player_hit")?,
             minions_in_presence: boolean("minions_in_presence")?,
             recent_damaging_skills: row
@@ -591,12 +624,13 @@ pub fn calculate(
                 app_core::condition_report::snapshot(&s.model(), release)
             }
         } else {
-            app_core::condition_report::workspace(
+            app_core::condition_report::workspace_with_campaign(
                 &s.equipment_workspace(release),
                 release,
                 &s.actual.build.class,
                 &s.actual.build.ascendancy,
                 s.actual.route.as_ref(),
+                s.actual.campaign.as_ref(),
             )
         };
         let report = match report {
@@ -640,12 +674,13 @@ pub fn calculate(
                 app_core::skills::evaluate_snapshot_groups(&fixture, release, minion_options)
             }
         } else {
-            app_core::skills::evaluate_workspace_groups_with_options(
+            app_core::skills::evaluate_workspace_groups_with_campaign(
                 &s.equipment_workspace(release),
                 release,
                 &s.actual.build.class,
                 &s.actual.build.ascendancy,
                 s.actual.route.as_ref(),
+                s.actual.campaign.as_ref(),
                 minion_options,
             )
             .map_err(|e| e.to_string())?
