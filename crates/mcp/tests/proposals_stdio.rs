@@ -3368,6 +3368,113 @@ fn native_linked_curse_sources_stay_group_scoped_over_stdio() {
 }
 
 #[test]
+#[ignore = "requires actual independently activated current source"]
+fn current_unique_grant_edit_and_wire_parity() {
+    let release = std::path::PathBuf::from(std::env::var_os("EXILE_QA_SOURCE_RELEASE").unwrap());
+    catalog::verify_rule_catalog(&release).unwrap();
+    let db = Wire::temp_db("unique-item-grant-current");
+    let store = builds::Store::open(&db).unwrap();
+    let build = store
+        .create("Unique grant QA", "Witch", "Infernalist", false)
+        .unwrap();
+    let c = builds::drafts::Catalog::new(&release);
+    let mut w = builds::drafts::Workspace::default();
+    let item = "unique:407";
+    let skill = "Metadata/Items/Gems/SkillGemMistRaven";
+    w.level = Some(90);
+    w.equip_base(loadout::Slot::Body, Some(item), &c).unwrap();
+    store.save_workspace(build.id, 0, &w, &release).unwrap();
+    let before = store.export_backup(build.id).unwrap();
+    let mut wire = Wire::launch_release(
+        &release,
+        &[
+            "--builds-db",
+            db.to_str().unwrap(),
+            "--with-saved-calculations",
+        ],
+    );
+    wire.session("unique-owned-grant-current");
+    let read = |r: Value| {
+        assert!(
+            r["result"]["isError"] != true && r["error"].is_null(),
+            "{r}"
+        );
+        r["result"]["structuredContent"].clone()
+    };
+    let metadata = read(wire.call(
+        2,
+        "get_build_state",
+        json!({"build_id":build.id,"source":"planned","weapon_set":"I","section":"metadata"}),
+    ));
+    let pin = metadata["expected"].clone();
+    let grants = read(wire.call(3,"get_build_state",json!({"build_id":build.id,"source":"planned","weapon_set":"I","section":"granted_skills","expected":pin})));
+    let row = grants["output"]["rows"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["id"] == skill)
+        .unwrap();
+    assert_eq!(row["item_id"], item);
+    assert_eq!(row["scope"], 0);
+    assert_eq!(row["ordinary_slot"], false);
+    assert!(row["recorded_rank"].is_null());
+    let choices = read(wire.call(4,"get_build_state",json!({"build_id":build.id,"source":"planned","weapon_set":"I","section":"granted_support_choices","slot":"body","item_id":item,"gem_id":skill,"socket":0,"query":"Minion Mastery","expected":pin})));
+    let support = choices["output"]["rows"]
+        .as_array()
+        .unwrap()
+        .first()
+        .and_then(|r| r["id"].as_str())
+        .unwrap_or_else(|| panic!("No verified support: {choices}"));
+    let expect = read(wire.call(5, "get_build", json!({"build_id":build.id})))["expect"].clone();
+    let proposal = read(wire.call(6,"propose_build_edits",json!({"build_id":build.id,"expected":expect,"ops":[{"op":"set_item_grant_rank","source":"planned","weapon_set":1,"slot":"body","item_id":item,"gem_id":skill,"rank":14},{"op":"set_item_grant_support","source":"planned","weapon_set":1,"slot":"body","item_id":item,"gem_id":skill,"socket":0,"support_id":support}]})));
+    let p = &proposal["proposal"];
+    assert_eq!(p["status"], "pending", "{proposal}");
+    assert_eq!(store.export_backup(build.id).unwrap(), before);
+    let proposal_id = p["id"].as_str().unwrap();
+    builds::proposals::decide(&builds::proposals::inbox_dir(&db), proposal_id, true, None).unwrap();
+    builds::proposals::apply(&store, &db, &release, proposal_id).unwrap();
+    for set in ["I", "II"] {
+        let metadata = read(wire.call(
+            7,
+            "get_build_state",
+            json!({"build_id":build.id,"source":"planned","weapon_set":set,"section":"metadata"}),
+        ));
+        let g=read(wire.call(8,"get_build_state",json!({"build_id":build.id,"source":"planned","weapon_set":set,"section":"granted_skills","expected":metadata["expected"]})));
+        let row = g["output"]["rows"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|r| r["id"] == skill)
+            .unwrap();
+        assert_eq!(row["recorded_rank"], 14, "{g}");
+        assert_eq!(row["supports"], json!([support]));
+    }
+    let (_, saved) = store.load_workspace(build.id, &release).unwrap().unwrap();
+    assert_eq!(saved.skill_slots(&c).used, 0);
+    assert_eq!(saved.item_grant_views(2, &c)[0].rank, Some(14));
+    let after = store.export_backup(build.id).unwrap();
+    let stale = wire.call(9,"get_build_state",json!({"build_id":build.id,"source":"planned","weapon_set":"I","section":"granted_support_choices","slot":"body","item_id":item,"gem_id":skill,"socket":0,"query":"Minion Mastery","expected":pin}));
+    assert_eq!(
+        stale["result"]["structuredContent"]["status"], "stale",
+        "{stale}"
+    );
+    let metadata = read(wire.call(
+        10,
+        "get_build_state",
+        json!({"build_id":build.id,"source":"planned","weapon_set":"I","section":"metadata"}),
+    ));
+    let wrong = wire.call(11,"get_build_state",json!({"build_id":build.id,"source":"planned","weapon_set":"I","section":"granted_support_choices","slot":"body","item_id":"Metadata/Items/Armours/BodyArmours/FourBodyDex13","gem_id":skill,"socket":0,"query":"Minion Mastery","expected":metadata["expected"]}));
+    assert!(
+        wrong["result"]["isError"] == true || !wrong["error"].is_null(),
+        "{wrong}"
+    );
+    assert_eq!(store.export_backup(build.id).unwrap(), after);
+    drop(wire);
+    drop(store);
+    std::fs::remove_dir_all(db.parent().unwrap()).unwrap();
+}
+
+#[test]
 #[ignore = "requires actual independently activated current v13 source"]
 fn current_granted_command_edit_and_wire_parity() {
     let release = std::path::PathBuf::from(std::env::var_os("EXILE_QA_SOURCE_RELEASE").unwrap());

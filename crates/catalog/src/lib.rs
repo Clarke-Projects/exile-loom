@@ -894,6 +894,25 @@ pub fn skill_grant_bases(release: &Path, skill_id: &str) -> Result<Vec<String>> 
     Ok(q.query_map([skill_id], |r| r.get(0))?
         .collect::<rusqlite::Result<_>>()?)
 }
+/// A unique reference mentions this exact skill label. This is only
+/// a potential grant, not proof of identity/variant ownership. It prevents an
+/// unlabelled tier-zero record from being evaluated as an ordinary gem after
+/// its granting unique has been removed. Exact selected-item resolution is
+/// performed by the shared build catalog.
+pub fn has_unique_grant_label(release: &Path, label: &str) -> Result<bool> {
+    let c = read_only(&release.join(Module::Uniques.file()))?;
+    let lines = [
+        format!("Grants Skill: {label}"),
+        format!("Grants Skill: Level (1-20) {label}"),
+    ]
+    .into_iter()
+    .chain((1..=40).map(|rank| format!("Grants Skill: Level {rank} {label}")))
+    .collect::<Vec<_>>();
+    let candidates = serde_json::to_string(&lines)?;
+    Ok(c.query_row(
+        "SELECT EXISTS(SELECT 1 FROM entries e, json_each(e.detail_json, '$.currentTemplate.implicit') g WHERE g.value IN (SELECT value FROM json_each(?1)) UNION ALL SELECT 1 FROM entries e, json_each(e.detail_json, '$.currentTemplate.explicit') g WHERE g.value IN (SELECT value FROM json_each(?1)))",
+        [candidates], |r| r.get(0))?)
+}
 pub fn named(release: &Path, module: Module, name: &str) -> Result<Vec<Entry>> {
     let c = read_only(&release.join(module.file()))?;
     let mut q=c.prepare("SELECT id,name,category,detail_json FROM entries WHERE name=?1 COLLATE BINARY ORDER BY id LIMIT 2")?;

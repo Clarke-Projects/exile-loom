@@ -4283,6 +4283,87 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "requires actual current source and disposable Wayland display"]
+    fn native_current_unique_grant_rank_shared_without_ordinary_slot() {
+        gtk::init().unwrap();
+        let db = Rc::new(Store::memory().unwrap());
+        let release =
+            std::path::PathBuf::from(std::env::var_os("EXILE_QA_SOURCE_RELEASE").unwrap());
+        catalog::verify_rule_catalog(&release).unwrap();
+        let build = db
+            .create("Unique grant QA", "Witch", "Infernalist", false)
+            .unwrap();
+        let ctrl = Controller::open(&build, &release, db.clone(), Rc::new(|_| {})).unwrap();
+        ctrl.edit(|w, c| {
+            w.level = Some(90);
+            w.equip_base(loadout::Slot::Body, Some("unique:407"), c)?;
+            Ok(())
+        })
+        .unwrap();
+        let window = gtk::Window::builder()
+            .default_width(1030)
+            .default_height(720)
+            .build();
+        window.add_css_class("planner-app");
+        crate::build_view::install_theme(&window);
+        let a = gem_board(ctrl.clone());
+        let b = gem_board(ctrl.clone());
+        window.set_child(Some(&super::super::scrolled(&a)));
+        window.present();
+        let context = gtk::glib::MainContext::default();
+        while context.iteration(false) {}
+        let rank = find(a.upcast_ref(), "draft-item-grant-rank")
+            .unwrap()
+            .downcast::<gtk::SpinButton>()
+            .unwrap();
+        assert_eq!(rank.value_as_int(), 0);
+        rank.set_value(14.);
+        find(a.upcast_ref(), "draft-item-grant-rank-save")
+            .unwrap()
+            .downcast::<gtk::Button>()
+            .unwrap()
+            .emit_clicked();
+        window.set_child(Some(&super::super::scrolled(&b)));
+        while context.iteration(false) {}
+        assert_eq!(
+            find(b.upcast_ref(), "draft-item-grant-rank")
+                .unwrap()
+                .downcast::<gtk::SpinButton>()
+                .unwrap()
+                .value_as_int(),
+            14
+        );
+        let c = Catalog::new(&release);
+        let draft = ctrl.snapshot();
+        assert_eq!(draft.skill_slots(&c).used, 0);
+        for set in [1, 2] {
+            let view = draft.item_grant_views(set, &c);
+            assert_eq!(view.len(), 1);
+            assert_eq!(
+                view[0].owner.skill_id,
+                "Metadata/Items/Gems/SkillGemMistRaven"
+            );
+            assert_eq!(view[0].rank, Some(14));
+        }
+        let owner = draft.item_grant_views(1, &c)[0].owner.clone();
+        ctrl.edit(|w, c| {
+            w.set_item_grant_support(
+                &owner,
+                0,
+                Some("Metadata/Items/Gems/SupportGemMinionMastery"),
+                c,
+            )
+        })
+        .unwrap();
+        assert_eq!(ctrl.snapshot().item_grant_views(2, &c)[0].supports.len(), 1);
+        ctrl.edit(|w, c| w.equip_base(loadout::Slot::Body, None, c))
+            .unwrap();
+        while context.iteration(false) {}
+        assert!(find(b.upcast_ref(), "draft-item-grant-rank").is_none());
+        window.close();
+    }
+
+    #[test]
     #[ignore = "requires actual v13 source and disposable Wayland display"]
     fn native_granted_command_shares_both_boards_and_owner_rank() {
         gtk::init().unwrap();

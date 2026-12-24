@@ -1503,9 +1503,11 @@ fn snapshot_with_equipment(
     }
     let mut groups = Vec::new();
     for row in fixture["gems"].as_array().ok_or("Missing skill groups")? {
-        if crate::skills::snapshot_grant_ownership(row, release, gear)
-            == crate::skills::GrantOwnership::Unresolved
-        {
+        if matches!(
+            crate::skills::snapshot_grant_ownership(row, release, gear),
+            crate::skills::GrantOwnership::Unresolved
+                | crate::skills::GrantOwnership::ReferenceOnlyTriggered
+        ) {
             report.notes.push(format!("{}: item-granted skill ownership or recorded rank for this equipment set is unverified.",row["name"].as_str().unwrap_or("Skill")));
             continue;
         }

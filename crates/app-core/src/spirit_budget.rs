@@ -185,6 +185,16 @@ pub fn draft_budget(
     // silently count it as inactive just because there is no gem UI row.
     for item in items {
         let name = item["name"].as_str().unwrap_or("Equipped item");
+        for grant in item["unresolved_item_grants"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+        {
+            budget.unresolved.push(format!(
+                "{name}: item skill grant identity unresolved: {grant}."
+            ));
+        }
         for id in item["granted_skill_ids"]
             .as_array()
             .into_iter()

@@ -1395,6 +1395,9 @@ pub fn snapshot_group_ranks(
 pub(crate) enum GrantOwnership {
     NotItemGrant,
     Recorded,
+    /// An exact unlabelled legacy trigger can retain an intrinsic reference,
+    /// not an equipped skill, active condition source or assumed event rate.
+    ReferenceOnlyTriggered,
     Unresolved,
 }
 pub(crate) fn snapshot_grant_ownership(
@@ -1417,25 +1420,63 @@ pub(crate) fn snapshot_grant_ownership(
         }
     }
 
+    let c = builds::drafts::Catalog::new(root);
     let Ok(bases) = catalog::skill_grant_bases(root, id) else {
         return GrantOwnership::Unresolved;
     };
-    if bases.is_empty() {
-        return if explicit {
-            GrantOwnership::Unresolved
-        } else {
-            GrantOwnership::NotItemGrant
-        };
-    }
-    // An explicitly recorded grant cannot be reclassified as an ordinary gem.
     let mut owners = equipment
         .item_identities()
-        .filter(|(_, item)| bases.iter().any(|base| base == item));
-    let Some((slot, _)) = owners.next() else {
-        return GrantOwnership::Unresolved;
+        .filter(|(_, item)| c.item_grant_ids(item).0.iter().any(|grant| grant == id));
+    let Some((slot, owner_id)) = owners.next() else {
+        if explicit || !bases.is_empty() {
+            return GrantOwnership::Unresolved;
+        }
+        // A legacy unlabelled tier-zero record may be granted by a unique.
+        // An ambiguous label is sufficient to block, never sufficient to own.
+        let possible_unique = c
+            .gem_label(id, false)
+            .is_some_and(|label| catalog::has_unique_grant_label(root, &label).unwrap_or(true));
+        if possible_unique {
+            // Legacy captures could list the exact triggered child by ID,
+            // without an attested item. Preserve only its intrinsic reference.
+            // Never promote it to a selected/equipped or repeatable skill.
+            let exact_trigger = group["origin"].is_null()
+                && group["lv"].as_u64().is_some_and(|rank| {
+                    (1..=40).contains(&rank)
+                        && c.skill_detail(id).is_some_and(|detail| {
+                            calc::catalog_skill::evaluate(&detail, rank).is_ok_and(|r| {
+                                !r.actions.is_empty()
+                                    && r.actions.iter().all(|a| {
+                                        a.has_exact_level
+                                            && a.activity
+                                                == calc::catalog_skill::Activity::Triggered
+                                    })
+                            })
+                        })
+                });
+            return if exact_trigger {
+                GrantOwnership::ReferenceOnlyTriggered
+            } else {
+                GrantOwnership::Unresolved
+            };
+        }
+        return GrantOwnership::NotItemGrant;
     };
+    let slot_valid = loadout::Slot::ALL
+        .into_iter()
+        .find(|candidate| candidate.calculation_key() == slot)
+        .is_some_and(|candidate| {
+            loadout::Resolver::gear(&c, owner_id).is_some_and(|gear| gear.class.fits(candidate))
+        });
     if owners.next().is_some()
-        || !group["lv"].as_u64().is_some_and(|n| (1..=20).contains(&n))
+        || !slot_valid
+        || !group["lv"].as_u64().is_some_and(|rank| {
+            (1..=40).contains(&rank)
+                && c.skill_detail(id).is_some_and(|detail| {
+                    calc::catalog_skill::evaluate(&detail, rank)
+                        .is_ok_and(|r| r.actions.iter().any(|a| a.has_exact_level))
+                })
+        })
         || (matches!(slot, "main" | "off")
             && equipment.scope() == calc::skill_system::GearScope::SetII)
     {
@@ -1787,6 +1828,48 @@ pub(crate) fn catalog_groups_projected(
         let Some(detail) = catalog.skill_detail(id) else {
             continue;
         };
+        if ownership == GrantOwnership::ReferenceOnlyTriggered {
+            // The saved trigger ID and rank prove an exact catalog reference,
+            // not an equipped item or supported event. No owner modifiers,
+            // supports, passive stats, count or DPS are applied.
+            let result = calc::skill_system::evaluate_group(
+                id,
+                calc::skill_system::Input {
+                    detail: &detail,
+                    base: level,
+                    equipment: calc::skill_system::GearContext::from_recorded(&[]),
+                    links: Some(&[]),
+                    passives: &Default::default(),
+                },
+            );
+            let mut reference = project_group_reports(id, &name, &detail, result);
+            reference.retain(|r| r.actor == calc::damage::Actor::TriggeredAction);
+            for r in &mut reference {
+                r.sources.clear();
+                r.sources.push("Exact legacy triggered-action catalog reference; granting item not verified in the selected equipment set. No gear, supports, passives, activation or DPS assumed.".into());
+                r.repeatable = None;
+                r.count = None;
+                r.minion_command = None;
+                r.minion_defences = None;
+                for p in &mut r.parts {
+                    p.kind = calc::damage::Basis::BaseReference;
+                    p.dps = None;
+                    p.dps_kind = None;
+                    p.rate = None;
+                    p.rate_kind = None;
+                    p.timed_dot = None;
+                    p.scheduled_hit = None;
+                    p.hit_basis = None;
+                    p.average = None;
+                    p.mana_per_use = None;
+                    p.crit_chance = None;
+                    p.crit_bonus = None;
+                    p.note = Some("Intrinsic reference only; triggering item not verified.".into());
+                }
+            }
+            reports.extend(reference);
+            continue;
+        }
         let verified_links = snapshot_support_ids(group, id, &catalog);
         let exact = verified_links
             .as_ref()
@@ -3088,6 +3171,49 @@ mod shared_calculation_tests {
         assert_eq!(trigger.actor, Actor::TriggeredAction);
         assert!(
             trigger
+                .sources
+                .iter()
+                .any(|s| s.contains("granting item not verified"))
+        );
+        assert!(
+            trigger
+                .parts
+                .iter()
+                .all(|p| p.kind == calc::damage::Basis::BaseReference)
+        );
+        let gear = [
+            json!({"slot":"main","name":"Strong caster QA","catalog_base_units":true,
+                    "craft_exact":true,"craft_stats":[["spell_damage_+%",900,"caster damage"]]}),
+        ];
+        let reference = catalog_groups_projected(
+            &snapshot,
+            vec![],
+            &root,
+            Default::default(),
+            calc::skill_system::GearContext::from_recorded(&gear),
+        );
+        let other = reference
+            .iter()
+            .find(|r| r.group_id.contains("Earthbound"))
+            .unwrap();
+        assert_eq!(
+            trigger
+                .parts
+                .iter()
+                .map(|p| (p.minimum, p.maximum))
+                .collect::<Vec<_>>(),
+            other
+                .parts
+                .iter()
+                .map(|p| (p.minimum, p.maximum))
+                .collect::<Vec<_>>()
+        );
+        let mut explicitly_granted = snapshot.clone();
+        explicitly_granted["gems"][1]["origin"] = json!("item_granted");
+        let explicit = catalog_groups(&explicitly_granted, vec![], &root, Default::default());
+        assert!(!explicit.iter().any(|r| r.group_id.contains("Earthbound")));
+        assert!(
+            trigger
                 .parts
                 .iter()
                 .all(|p| p.rate.is_none() && p.dps.is_none())
@@ -3428,6 +3554,75 @@ pub fn checked_item_skill_reference(
         .filter(|level| (1..=20).contains(level))?;
     let detail = builds::drafts::Catalog::new(root).skill_detail(exact_gem)?;
     heart_of_ice(&detail, rank)
+}
+
+#[cfg(test)]
+#[test]
+#[ignore = "requires actual independently activated source"]
+fn current_unique_grant_snapshot_uses_exact_selected_item() {
+    use calc::skill_system::{ActiveWeaponSet, GearContext};
+    use serde_json::json;
+    let root = std::path::PathBuf::from(std::env::var_os("EXILE_QA_SOURCE_RELEASE").unwrap());
+    catalog::verify_rule_catalog(&root).unwrap();
+    let c = builds::drafts::Catalog::new(&root);
+    let id = "Metadata/Items/Gems/SkillGemMistRaven";
+    let row = c.gear_record(loadout::Slot::Body, "unique:407").unwrap();
+    let group = json!({"id":id,"origin":"item_granted","lv":14,"links":[]});
+    let legacy = json!({"id":id,"lv":14,"links":[]});
+    let rows = [row.clone()];
+    for set in [ActiveWeaponSet::I, ActiveWeaponSet::II] {
+        let gear = GearContext::from_selected_set(set, &rows);
+        assert_eq!(
+            snapshot_grant_ownership(&group, &root, gear),
+            GrantOwnership::Recorded
+        );
+        assert_eq!(
+            snapshot_grant_ownership(&legacy, &root, gear),
+            GrantOwnership::Recorded
+        );
+    }
+    let missing = GearContext::from_recorded(&[]);
+    assert_eq!(
+        snapshot_grant_ownership(&group, &root, missing),
+        GrantOwnership::Unresolved
+    );
+    assert_eq!(
+        snapshot_grant_ownership(&legacy, &root, missing),
+        GrantOwnership::Unresolved
+    );
+    let base = c
+        .gear_record(
+            loadout::Slot::Body,
+            "Metadata/Items/Armours/BodyArmours/FourBodyDex13",
+        )
+        .unwrap();
+    assert_eq!(
+        snapshot_grant_ownership(&group, &root, GearContext::from_recorded(&[base])),
+        GrantOwnership::Unresolved
+    );
+    let mut duplicated = row.clone();
+    duplicated["slot"] = json!("head");
+    assert_eq!(
+        snapshot_grant_ownership(
+            &group,
+            &root,
+            GearContext::from_recorded(&[duplicated.clone()])
+        ),
+        GrantOwnership::Unresolved
+    );
+    assert_eq!(
+        snapshot_grant_ownership(
+            &group,
+            &root,
+            GearContext::from_recorded(&[row, duplicated])
+        ),
+        GrantOwnership::Unresolved
+    );
+    let invalid = json!({"id":id,"origin":"item_granted","lv":41,"links":[]});
+    assert_eq!(
+        snapshot_grant_ownership(&invalid, &root, GearContext::from_recorded(&rows)),
+        GrantOwnership::Unresolved
+    );
 }
 
 #[cfg(test)]

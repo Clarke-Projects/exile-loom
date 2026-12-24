@@ -103,23 +103,11 @@ impl Workspace {
             let Some(id) = d.and_then(|d| d.equipped(slot)) else {
                 continue;
             };
-            // Unique variants may replace the base's grant; don't assume
-            // that they retain it. Exact released base item grants only.
-            let Some(base) = c.entry(catalog::Module::Bases, id) else {
-                continue;
+            let (item, _, _) = match c.gear_info(id) {
+                Some(item) => item,
+                None => continue,
             };
-            let Ok(detail) = serde_json::from_str::<Value>(&base.detail) else {
-                continue;
-            };
-            if detail["state"] != "released" {
-                continue;
-            }
-            for skill in detail["grants"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .filter_map(Value::as_str)
-            {
+            for skill in &c.item_grant_ids(id).0 {
                 let Some(name) = c.gem_label(skill, false) else {
                     continue;
                 };
@@ -135,7 +123,7 @@ impl Workspace {
                         item_id: id.into(),
                         skill_id: skill.into(),
                     },
-                    base.name.clone(),
+                    item.name.clone(),
                     name,
                 ));
             }
@@ -298,6 +286,57 @@ impl Workspace {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    #[ignore = "requires actual current source catalog"]
+    fn current_unique_item_grants_do_not_borrow_base_identity() {
+        let release =
+            std::path::PathBuf::from(std::env::var_os("EXILE_QA_SOURCE_RELEASE").unwrap());
+        catalog::verify_rule_catalog(&release).unwrap();
+        let c = Catalog::new(&release);
+        let mut w = Workspace::default();
+        let id = "unique:407";
+        let mist = "Metadata/Items/Gems/SkillGemMistRaven";
+        w.equip_base(Slot::Body, Some(id), &c).unwrap();
+        let r = w.item_grant_views(1, &c);
+        assert_eq!(r.len(), 1);
+        assert_eq!(r[0].owner.skill_id, mist);
+        assert_eq!(r[0].owner.item_id, id);
+        assert_eq!(r[0].owner.set, 0);
+        assert_eq!(w.item_grant_views(2, &c), r);
+        assert_eq!(r[0].rank, None); // The source base rank is not a recorded effective rank.
+        assert_eq!(w.skill_slots(&c).used, 0);
+        let gear = c.gear_record(Slot::Body, id).unwrap();
+        assert_eq!(gear["granted_skill_ids"], json!([mist]));
+        assert_eq!(gear["unresolved_item_grants"], json!([]));
+        w.record_item_grant_rank(&r[0].owner, Some(14), &c).unwrap();
+        assert_eq!(w.item_grant_views(2, &c)[0].rank, Some(14));
+        assert_eq!(Workspace::from_json(&w.to_json(), &release).unwrap(), w);
+        w.equip_base(Slot::Body, None, &c).unwrap();
+        assert!(w.item_grant_views(1, &c).is_empty());
+        assert!(w.record_item_grant_rank(&r[0].owner, Some(14), &c).is_err());
+        let (known, unknown) = c.item_grant_ids("unique:285"); // duplicate Herald names
+        assert!(known.is_empty(), "{known:?}");
+        assert_eq!(unknown.len(), 3);
+    }
+
+    #[test]
+    fn pinned_historical_unique_grant_identity_not_effective_rank() {
+        let root = catalog::default_release();
+        let c = Catalog::new(&root);
+        let mut w = Workspace::default();
+        w.equip_base(Slot::Body, Some("unique:407"), &c).unwrap();
+        let rows = w.item_grant_views(1, &c);
+        assert_eq!(rows.len(), 1);
+        assert_eq!(
+            rows[0].owner.skill_id,
+            "Metadata/Items/Gems/SkillGemMistRaven"
+        );
+        assert_eq!(rows[0].rank, None);
+        assert_eq!(w.item_grant_views(2, &c), rows);
+        let (ids, unknown) = c.item_grant_ids("unique:285");
+        assert!(ids.is_empty());
+        assert!(!unknown.is_empty());
+    }
     #[test]
     fn exact_item_grant_owner_rank_support_roundtrip_and_scope() {
         let release = catalog::default_release();

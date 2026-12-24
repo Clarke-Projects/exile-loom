@@ -132,6 +132,124 @@ impl<'a> Catalog<'a> {
             item["verified_periodic_life_recovery"] = json!(rule.exact_line());
         }
     }
+    /// Only the equipped item owns its grants. A unique may replace the base's
+    /// skills entirely. Fixed current reference lines are accepted only from a
+    /// correlated single template and a unique, released exact catalog label.
+    /// Ambiguous labels are retained as unresolved, never resolved by substring.
+    pub fn item_grant_ids(&self, id: &str) -> (Vec<String>, Vec<String>) {
+        let Some((item, base, kind)) = self.gear_info(id) else {
+            return (Vec::new(), Vec::new());
+        };
+        let Ok(base_d) = serde_json::from_str::<Value>(&base.detail) else {
+            return (Vec::new(), Vec::new());
+        };
+        if kind == ItemKind::Base {
+            return (
+                base_d["grants"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(Value::as_str)
+                    .map(str::to_owned)
+                    .collect(),
+                Vec::new(),
+            );
+        }
+        let Ok(detail) = serde_json::from_str::<Value>(&item.detail) else {
+            return (Vec::new(), Vec::new());
+        };
+        let mut ids = std::collections::BTreeSet::new();
+        let mut unresolved = std::collections::BTreeSet::new();
+        let current = &detail["currentTemplate"];
+        let verified = detail["sourceUniqueTemplateSchema"] == 1
+            && detail["referenceVisualMatches"] == true
+            && current["referenceAvailability"] == "listed_reference"
+            && current["sourceBaseId"] == base.id
+            && current["variant"] == 1
+            && Self::single_unique_template(&detail).is_some_and(|template| {
+                template["source"] == current["source"]
+                    && template["base"] == current["base"]
+                    && template["lines"].as_array().is_some_and(|lines| {
+                        lines.iter().eq(current["implicit"]
+                            .as_array()
+                            .into_iter()
+                            .flatten()
+                            .chain(current["explicit"].as_array().into_iter().flatten()))
+                    })
+            });
+        // The pinned historical PoB single, non-variant template is also
+        // sufficient to establish identity, not a rolled/effective rank.
+        let historical = detail.get("sourceUniqueTemplateSchema").is_none()
+            && current["variant"] == 1
+            && current["base"] == base.name
+            && Self::single_unique_template(&detail).is_some_and(|template| {
+                template["source"] == current["source"]
+                    && template["base"] == current["base"]
+                    && template["source"].as_str().is_some_and(|url| url.starts_with(
+                        "https://github.com/PathOfBuildingCommunity/PathOfBuilding-PoE2/blob/v0.26.0/"
+                    ))
+                    && template["lines"].as_array().is_some_and(|lines| {
+                        current["implicit"].as_array().into_iter().flatten()
+                            .chain(current["explicit"].as_array().into_iter().flatten())
+                            .filter(|line| line.as_str().is_some_and(|line|line.starts_with("Grants Skill: ")))
+                            .all(|line| lines.contains(line))
+                    })
+            });
+        if verified || historical {
+            for line in current["implicit"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .chain(current["explicit"].as_array().into_iter().flatten())
+                .filter_map(Value::as_str)
+                .filter_map(|line| line.strip_prefix("Grants Skill: "))
+            {
+                let name = line.strip_prefix("Level ").map_or(Some(line), |rest| {
+                    let (rank, name) = rest.split_once(' ')?;
+                    (rank
+                        .parse::<u8>()
+                        .ok()
+                        .is_some_and(|rank| (1..=40).contains(&rank))
+                        || (historical && rank == "(1-20)"))
+                        .then_some(name)
+                });
+                let row = name.and_then(|name| {
+                    let rows = catalog::named(self.root, Module::Skills, name).ok()?;
+                    let [row] = rows.as_slice() else { return None };
+                    let d = serde_json::from_str::<Value>(&row.detail).ok()?;
+                    (d["state"] == "released").then(|| row.id.clone())
+                });
+                if let Some(id) = row {
+                    ids.insert(id);
+                } else {
+                    unresolved.insert(line.to_owned());
+                }
+            }
+        } else {
+            // Historical/unverified variants must not silently borrow base skills.
+            // Report the unresolved identity only when grant evidence is visible.
+            for line in detail["templates"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .flat_map(|template| template["lines"].as_array().into_iter().flatten())
+                .filter_map(Value::as_str)
+                .filter(|line| line.contains("Grants Skill:"))
+            {
+                unresolved.insert(line.to_owned());
+            }
+            if base_d["grants"]
+                .as_array()
+                .is_some_and(|grants| !grants.is_empty())
+            {
+                unresolved.insert(
+                    "Unique grant not verified; base grants are not inherited automatically".into(),
+                );
+            }
+        }
+        (ids.into_iter().collect(), unresolved.into_iter().collect())
+    }
+
     pub fn gear_record(&self, slot: loadout::Slot, id: &str) -> Option<Value> {
         let (item, base, kind) = self.gear_info(id)?;
         let base_d: Value = serde_json::from_str(&base.detail).ok()?;
@@ -167,18 +285,16 @@ impl<'a> Catalog<'a> {
         } else {
             &base_d["implicits"]
         };
-        let grants = base_d["grants"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter_map(Value::as_str)
+        let (grant_ids, unresolved_grants) = self.item_grant_ids(id);
+        let grants = grant_ids
+            .iter()
             .filter_map(|id| self.gem_label(id, false))
             .collect::<Vec<_>>();
         let mut outcome = json!({
             "slot":slot,"id":item.id,"name":item.name,"baseName":base.name,
             "rarity":rarity,"category":base.category,"evidence":evidence,
             "properties":properties,"catalog_base_units":true,"source_item_class":base_d["sourceClass"],"source_item_schema":base_d["sourceItemSchema"],"requirements":base_d["requirements"],"catalog_art":item_d["art"],
-            "innate":innate,"lines":lines,"granted_skill_ids":base_d["grants"]
+            "innate":innate,"lines":lines,"granted_skill_ids":grant_ids,"unresolved_item_grants":unresolved_grants
         });
         match kind {
             ItemKind::Unique => {
@@ -246,7 +362,7 @@ impl<'a> Catalog<'a> {
             }
         }
         if !grants.is_empty() {
-            outcome["granted"] = json!(format!("Base grants: {}", grants.join(", ")));
+            outcome["granted"] = json!(format!("Item grants: {}", grants.join(", ")));
         }
         self.annotate_igniferis(&mut outcome);
         Some(outcome)
