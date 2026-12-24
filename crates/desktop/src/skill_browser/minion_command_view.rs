@@ -130,7 +130,47 @@ pub(crate) fn current_command_body(report: &calc::minion_commands::CurrentComman
                 " per landed component"
             }
         )));
+        if let Some(h) = &p.scoped_hit {
+            b.append(&minor(&format!(
+                "Scoped modifiers: {:.1}–{:.1} damage per component",
+                h.hit_range[0], h.hit_range[1]
+            )));
+            if let (Some(avg), Some(chance), Some(bonus)) =
+                (h.crit_weighted_average, h.crit_chance, h.crit_bonus)
+            {
+                b.append(&minor(&format!(
+                    "Crit-weighted mean {:.1} · {:.1}% crit chance · +{:.1}% crit bonus",
+                    avg, chance, bonus
+                )));
+            } else if let Some(chance) = h.crit_chance {
+                b.append(&minor(&format!(
+                    "{chance:.1}% calculated crit chance · bonus not verified"
+                )));
+            }
+            let sources = gtk::Expander::new(Some("Command calculation sources"));
+            let details = gtk::Box::new(gtk::Orientation::Vertical, 4);
+            for (element, range) in &h.damage_types {
+                details.append(&minor(&format!(
+                    "{element}: {:.1}–{:.1}",
+                    range[0], range[1]
+                )));
+            }
+            details.append(&minor(
+                "Selected actor inputs; effects outside this command's scope are excluded.",
+            ));
+            for source in &h.sources {
+                details.append(&minor(source));
+            }
+            sources.set_child(Some(&details));
+            b.append(&sources);
+            if !h.unevaluated_supports.is_empty() {
+                b.append(&minor(&format!(
+                    "Command effects not evaluated: {}",
+                    h.unevaluated_supports.join(", ")
+                )));
+            }
+        }
     }
-    b.append(&minor("Current official actor/action source. Components are separate; no automatic rotation, hit overlap, modifiers, target uptime or command DPS is assumed."));
+    b.append(&minor("Current official actor/action source. Scoped damage includes verified minion ownership/effects; flat added damage, unknown action-specific modifiers, automatic rotation, overlap, target uptime and command DPS are not inferred."));
     b
 }

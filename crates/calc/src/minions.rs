@@ -818,18 +818,12 @@ pub(crate) fn basic_hit_with_inputs(
     )
 }
 
-pub(crate) fn typed_basic_hit_with_inputs(
-    curve: &Value,
-    crit: Option<f64>,
-    attack: bool,
-    seconds: Option<f64>,
-    element: &str,
+/// Shared wearer-to-minion ownership projection. No action-specific scaling
+/// is selected here.
+fn owner_modifiers(
     input: &crate::skill_system::Input<'_>,
     options: MinionOptions,
-) -> Result<BasicHitProjection, &'static str> {
-    if !TYPES.contains(&element) {
-        return Err("Missing exact damage element for the minion action.");
-    }
+) -> Result<Mods, &'static str> {
     let mut mods = Mods::default();
     let mut slots = BTreeSet::new();
     for item in input
@@ -880,6 +874,22 @@ pub(crate) fn typed_basic_hit_with_inputs(
     for (name, line) in input.passives.minion_lines() {
         passive(&mut mods, line, name, options);
     }
+    Ok(mods)
+}
+
+pub(crate) fn typed_basic_hit_with_inputs(
+    curve: &Value,
+    crit: Option<f64>,
+    attack: bool,
+    seconds: Option<f64>,
+    element: &str,
+    input: &crate::skill_system::Input<'_>,
+    options: MinionOptions,
+) -> Result<BasicHitProjection, &'static str> {
+    if !TYPES.contains(&element) {
+        return Err("Missing exact damage element for the minion action.");
+    }
+    let mut mods = owner_modifiers(input, options)?;
     let mut seen = BTreeSet::new();
     for link in input.links.into_iter().flatten() {
         if !seen.insert(link.id) {
@@ -909,7 +919,17 @@ pub(crate) fn typed_basic_hit_with_inputs(
             ));
         }
     }
-    let h = hit(curve, &mods, options, element, crit, attack)?;
+    let mut h = hit(curve, &mods, options, element, crit, attack)?;
+    if let Some(base) = input.detail["sourceMinionActors"]["baseCritBonus"]
+        .as_f64()
+        .filter(|n| n.is_finite() && (0. ..=10000.).contains(n))
+    {
+        h.crit_bonus = h.crit_chance.map(|_| (base + mods.bonus).max(0.));
+        h.average = h
+            .crit_chance
+            .zip(h.crit_bonus)
+            .map(|(chance, bonus)| (h.minimum + h.maximum) / 2. * (1. + chance * bonus / 10000.));
+    }
     let rate = seconds.filter(|v| *v > 0.).map(|seconds| {
         let increase = if attack { mods.attack } else { mods.cast };
         decimal(
@@ -922,6 +942,177 @@ pub(crate) fn typed_basic_hit_with_inputs(
         rate,
         defences: mods.defence,
         sources: mods.sources,
+    })
+}
+
+/// Verified command-component subtotal. Scope is explicit: a secondary
+/// explosion is not a spell. Command rate and unverified added-damage
+/// effectiveness are deliberately outside this calculation.
+pub(crate) fn command_hit_with_inputs(
+    part: &crate::minion_commands::CurrentCommandPart,
+    action_types: &[String],
+    input: &crate::skill_system::Input<'_>,
+    options: MinionOptions,
+) -> Option<crate::minion_commands::CommandHitSubtotal> {
+    use crate::minion_commands::{CommandDamageScope, CommandHitSubtotal};
+    let mut mods = owner_modifiers(input, options).ok()?;
+    let mut omitted = Vec::new();
+    let mut seen = BTreeSet::new();
+    for link in input.links? {
+        if !seen.insert(link.id) {
+            return None;
+        }
+        let effect = crate::skill_resources::support_effect(link)?;
+        if link
+            .detail
+            .is_none_or(|d| d.get("sourceRequirements").is_none())
+        {
+            return None;
+        }
+        let [component] = effect["levels"]["1"]["effects"].as_array()?.as_slice() else {
+            return None;
+        };
+        let stats = component["sourceStats"].as_object()?;
+        let rule = &effect["supportRules"];
+        // Only direct, simple OR type expressions are projected here. A
+        // support ignoring minion types must not be copied from the wearer.
+        let simple = |v: &Value| -> Option<Vec<String>> {
+            v.as_array()?
+                .iter()
+                .map(|t| t.as_str().map(str::to_owned))
+                .collect()
+        };
+        let allowed = simple(&rule["allowed_types"]);
+        let excluded = if rule.get("excluded_types").is_none() {
+            Some(Vec::new())
+        } else {
+            simple(&rule["excluded_types"])
+        };
+        let direct = rule["ignore_minion_types"] == false
+            && allowed
+                .as_ref()
+                .is_some_and(|tags| tags.iter().any(|t| action_types.contains(t)))
+            && excluded
+                .as_ref()
+                .is_some_and(|tags| !tags.iter().any(|t| action_types.contains(t)));
+        let mut applied = false;
+        for (id, value) in stats {
+            let n = value
+                .as_f64()
+                .filter(|n| n.is_finite() && (-1000. ..=10000.).contains(n))?;
+            let more = 1. + n / 100.;
+            // Exact actor-wide effects on an already validated link do not
+            // depend on whether the minion uses a spell or weapon command.
+            match id.as_str() {
+                "feeding_frenzy_minion_damage_+%_final"
+                | "support_meat_shield_minion_damage_+%_final"
+                    if more >= 0. =>
+                {
+                    mods.more *= more;
+                }
+                "support_faster_attacks_damage_+%_final"
+                    if direct && part.damage_scope == CommandDamageScope::Attack && more >= 0. =>
+                {
+                    mods.more *= more;
+                }
+                "support_slow_cast_spell_damage_+%_final"
+                    if direct && part.damage_scope == CommandDamageScope::Spell && more >= 0. =>
+                {
+                    mods.more *= more;
+                }
+                "non_skill_base_all_damage_%_to_gain_as_cold" if direct => mods.gain[1] += n,
+                "non_skill_base_all_damage_%_to_gain_as_physical" if direct => mods.gain[0] += n,
+                "support_fire_and_lightning_damage_+%_final" if direct && more >= 0. => {
+                    mods.type_more[2] *= more;
+                    mods.type_more[3] *= more;
+                }
+                "support_steel_infusion_elemental_damage_+%_final" if direct && more >= 0. => {
+                    for k in 1..=3 {
+                        mods.type_more[k] *= more;
+                    }
+                }
+                "support_brutality_physical_damage_+%_final" if direct && more >= 0. => {
+                    mods.type_more[0] *= more
+                }
+                "deal_no_elemental_damage" if direct && n == 1. => {
+                    for k in 1..=3 {
+                        mods.type_more[k] = 0.;
+                    }
+                }
+                "base_deal_no_chaos_damage" if direct && n == 1. => mods.type_more[4] = 0.,
+                // Rank is accounted for upstream, not applied as damage.
+                "supported_minion_skill_gem_level_+" => continue,
+                _ => continue,
+            }
+            applied = true;
+            mods.sources.push(format!(
+                "{}: exact current command support stat {id} {n:+}.",
+                link.name
+            ));
+        }
+        if !applied && link.id != "Metadata/Items/Gems/SupportGemMinionMastery" {
+            omitted.push(link.name.to_owned());
+        }
+    }
+    let mut damage_types = BTreeMap::new();
+    for (i, element) in TYPES.iter().enumerate() {
+        let own = if part.element == *element { 1. } else { 0. };
+        // PoE2 gain is based on the converted base damage. Flat added
+        // damage is omitted until the component effectiveness is verified.
+        let gain = (mods.gain[i]
+            + if part.element == "physical" {
+                mods.physical_gain[i]
+            } else {
+                0.
+            })
+            / 100.;
+        let inc = mods.inc
+            + if options.recent_player_hit {
+                mods.if_hit
+            } else {
+                0.
+            }
+            + if part.damage_scope == CommandDamageScope::Spell {
+                mods.spell_inc
+            } else {
+                0.
+            }
+            + mods.typed_inc[i];
+        let f = (1. + inc / 100.).max(0.) * mods.more * mods.type_more[i];
+        let bounds = part.hit_range.map(|n| n * (own + gain).max(0.) * f);
+        if bounds.iter().any(|n| !n.is_finite() || *n < 0.) {
+            return None;
+        }
+        if bounds[1] > 0. {
+            damage_types.insert((*element).to_owned(), bounds);
+        }
+    }
+    let bounds = [
+        damage_types.values().map(|v| v[0]).sum::<f64>(),
+        damage_types.values().map(|v| v[1]).sum::<f64>(),
+    ];
+    let crit_chance = part.base_crit_chance.map(|n| {
+        if mods.no_crit {
+            0.
+        } else {
+            (n * (1. + mods.crit / 100.)).clamp(0., 100.)
+        }
+    });
+    let crit_bonus = crit_chance
+        .zip(part.base_crit_bonus)
+        .map(|(_, base)| (base + mods.bonus).max(0.));
+    let average = crit_chance
+        .zip(crit_bonus)
+        .map(|(chance, bonus)| (bounds[0] + bounds[1]) / 2. * (1. + chance * bonus / 10000.));
+    Some(CommandHitSubtotal {
+        hit_range: bounds,
+        damage_types,
+        crit_chance,
+        crit_bonus,
+        crit_weighted_average: average,
+        sources: mods.sources,
+        unevaluated_supports: omitted,
+        flat_added_damage_omitted: true,
     })
 }
 

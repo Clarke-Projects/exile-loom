@@ -63,6 +63,27 @@ pub struct CurrentCommand {
     pub child_stored_uses: Option<u64>,
     pub parts: Vec<CurrentCommandPart>,
 }
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum CommandDamageScope {
+    Attack,
+    Spell,
+    Secondary,
+}
+
+#[derive(Clone, Debug, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CommandHitSubtotal {
+    pub hit_range: [f64; 2],
+    pub damage_types: std::collections::BTreeMap<String, [f64; 2]>,
+    pub crit_chance: Option<f64>,
+    pub crit_bonus: Option<f64>,
+    pub crit_weighted_average: Option<f64>,
+    pub sources: Vec<String>,
+    pub unevaluated_supports: Vec<String>,
+    pub flat_added_damage_omitted: bool,
+}
+
 #[derive(Clone, Debug, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CurrentCommandPart {
@@ -71,6 +92,10 @@ pub struct CurrentCommandPart {
     pub element: String,
     pub hit_range: [f64; 2],
     pub requires_freeze: bool,
+    pub damage_scope: CommandDamageScope,
+    pub base_crit_chance: Option<f64>,
+    pub base_crit_bonus: Option<f64>,
+    pub scoped_hit: Option<CommandHitSubtotal>,
 }
 pub(crate) fn is_current_hound_grant(detail: &Value) -> bool {
     detail["effects"].as_array().is_some_and(|effects| {
@@ -92,12 +117,15 @@ pub fn current_command(detail: &Value, rank: u64) -> Option<CurrentCommand> {
     let command = row["command"].as_str()?;
     let action = row["action"].as_str()?;
     let owner = &detail["sourceMinionActors"]["actors"][actor];
-    if owner["grant"] != grant
-        || !owner["source"]["actions"]
-            .as_array()?
-            .iter()
-            .any(|a| a["id"] == action)
-    {
+    if owner["grant"] != grant {
+        return None;
+    }
+    let mut actions = owner["source"]["actions"]
+        .as_array()?
+        .iter()
+        .filter(|a| a["id"] == action);
+    let actor_action = actions.next()?;
+    if actions.next().is_some() {
         return None;
     }
     let skills = catalog_skill::evaluate(detail, rank).ok()?;
@@ -120,12 +148,62 @@ pub fn current_command(detail: &Value, rank: u64) -> Option<CurrentCommand> {
         if bounds[0] < 0. || bounds[1] < bounds[0] || !bounds.iter().all(|n| n.is_finite()) {
             return None;
         }
+        let id = p["id"].as_str()?;
+        let mut sets = actor_action["statSets"]
+            .as_array()?
+            .iter()
+            .filter(|s| s["id"] == id);
+        let set = sets.next()?;
+        if sets.next().is_some() {
+            return None;
+        }
+        let first = set["static"]["stats"].as_array()?.first()?["id"].as_str()?;
+        let types = actor_action["types"].as_array()?;
+        let tag = |name| types.iter().any(|t| t == name);
+        let damage_scope = if first.starts_with("secondary_minimum_base_") {
+            CommandDamageScope::Secondary
+        } else if first.starts_with("spell_minimum_base_") && tag("Spell") {
+            CommandDamageScope::Spell
+        } else if tag("Attack")
+            && set["static"]["damage_multiplier"]
+                .as_f64()
+                .is_some_and(|n| n > 0.)
+        {
+            CommandDamageScope::Attack
+        } else {
+            return None;
+        };
+        let raw_crit = set["static"]["crit_chance"].as_f64();
+        let same = set["perLevel"]
+            .as_object()?
+            .values()
+            .all(|v| v.get("crit_chance").is_none() || v["crit_chance"].as_f64() == raw_crit);
+        let base_crit_chance = if !same {
+            None
+        } else if let Some(crit) = raw_crit {
+            (0. ..=10000.).contains(&crit).then_some(crit / 100.)
+        } else if damage_scope == CommandDamageScope::Attack
+            && detail["sourceMinionBasic"]["actor"] == actor
+            && detail["sourceMinionBasic"]["attack"] == true
+        {
+            detail["sourceMinionBasic"]["crit"]
+                .as_f64()
+                .filter(|n| (0. ..=100.).contains(n))
+        } else {
+            None
+        };
         parts.push(CurrentCommandPart {
-            id: p["id"].as_str()?.into(),
+            id: id.into(),
             name: p["name"].as_str()?.into(),
             element: p["element"].as_str()?.into(),
             hit_range: bounds,
             requires_freeze: p["requiresFreeze"].as_bool()?,
+            damage_scope,
+            base_crit_chance,
+            base_crit_bonus: detail["sourceMinionActors"]["baseCritBonus"]
+                .as_f64()
+                .filter(|n| n.is_finite() && (0. ..=10000.).contains(n)),
+            scoped_hit: None,
         });
     }
     if parts.is_empty() {
@@ -145,6 +223,30 @@ pub fn current_command(detail: &Value, rank: u64) -> Option<CurrentCommand> {
         child_stored_uses: row["storedUses"].as_u64(),
         parts,
     })
+}
+
+/// Project command damage using the same selected gear, scoped passive
+/// and verified link inputs as the primary minion action.
+pub(crate) fn current_command_with_inputs(
+    input: &crate::skill_system::Input<'_>,
+    rank: u64,
+    options: crate::minions::MinionOptions,
+) -> Option<CurrentCommand> {
+    let mut command = current_command(input.detail, rank)?;
+    let owner = &input.detail["sourceMinionActors"]["actors"][&command.actor_id];
+    let action = owner["source"]["actions"]
+        .as_array()?
+        .iter()
+        .find(|a| a["id"] == command.action_id)?;
+    let types = action["types"]
+        .as_array()?
+        .iter()
+        .map(|v| v.as_str().map(str::to_owned))
+        .collect::<Option<Vec<_>>>()?;
+    for part in &mut command.parts {
+        part.scoped_hit = crate::minions::command_hit_with_inputs(part, &types, input, options);
+    }
+    Some(command)
 }
 
 /// One landed command component, before crit, rounding, buffs or mitigation.

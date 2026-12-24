@@ -2901,6 +2901,30 @@ mod tests {
                 );
                 assert!(!by_text(widget, "Command rank 20"), "{page}");
             }
+            ctrl.edit(|w, c| {
+                w.loadout = w.loadout.add_support(
+                    0,
+                    "Metadata/Items/Gems/SupportGemFeedingFrenzyTwo",
+                    c,
+                )?;
+                Ok(())
+            })
+            .unwrap();
+            for (page, widget) in [("overview", &overview), ("skills", &skills)] {
+                views.set_visible_child_name(page);
+                drain();
+                assert!(
+                    by_text(widget, "Scoped modifiers: 499.5–750.6 damage per component"),
+                    "{page}"
+                );
+                assert!(
+                    by_text(
+                        widget,
+                        "Shattering Roar · 370.0–556.0 base cold damage per Freeze-consuming explosion"
+                    ),
+                    "{page}"
+                );
+            }
             let saved = db.export_backup(build.id).unwrap();
             drain();
             assert_eq!(db.export_backup(build.id).unwrap(), saved);

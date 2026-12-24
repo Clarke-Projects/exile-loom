@@ -561,7 +561,11 @@ pub fn evaluate_group_with_options(
         // gem group. Its command is attached by checked_infernal_hound_basic.
         None
     } else {
-        crate::minion_commands::current_command(input.detail, catalog.rank.effective)
+        crate::minion_commands::current_command_with_inputs(
+            &input,
+            catalog.rank.effective,
+            minion_options,
+        )
     };
     if let Ok(report) = &mut damage {
         crate::damage::apply_checked_action_costs(report, &input);

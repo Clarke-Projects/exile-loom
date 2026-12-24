@@ -320,3 +320,46 @@ pub fn apply_contract(
     }
     Ok(count)
 }
+
+/// New source contract retains the raw/export-verified player-minion base
+/// critical damage bonus. Older immutable command contracts never acquire a
+/// value retroactively. Monster and player-minion intrinsic bonuses are
+/// additive in the PoB2 calculation (CalcPerform.lua v0.26.0).
+pub fn apply_scaled_contract(
+    gems: &mut BTreeMap<String, SourceGem>,
+    i: Inputs<'_>,
+    constants: &Value,
+    monsters: &Value,
+    character_constants: &Value,
+) -> Result<usize, String> {
+    let count = apply_contract(gems, i, constants, monsters)?;
+    let key = "base_critical_hit_damage_bonus";
+    let mut bonus = 0.;
+    for (raw, export) in [
+        ("monster", "monsterConstants"),
+        ("player_minion_intrinsic", "playerMinionIntrinsicStats"),
+    ] {
+        let r = finite(&character_constants[raw][key])
+            .filter(|n| (0. ..=10000.).contains(n))
+            .ok_or("Missing source minion critical damage bonus.")?;
+        let e =
+            finite(&i.misc[export][key]).ok_or("Missing exported minion critical damage bonus.")?;
+        if r != e {
+            return Err("Current raw/exported minion critical damage bonus disagrees.".into());
+        }
+        bonus += r;
+    }
+    if !(0. ..=10000.).contains(&bonus) {
+        return Err("Invalid combined minion critical damage bonus.".into());
+    }
+    for gem in gems.values_mut() {
+        if let Some(actors) = gem
+            .detail
+            .get_mut("sourceMinionActors")
+            .and_then(Value::as_object_mut)
+        {
+            actors.insert("baseCritBonus".into(), json!(bonus));
+        }
+    }
+    Ok(count)
+}

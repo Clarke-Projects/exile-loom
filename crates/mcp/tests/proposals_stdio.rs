@@ -264,6 +264,10 @@ fn actual_source_catalog_and_saved_skill_calculation_over_stdio() {
             .loadout
             .add_support(0, "Metadata/Items/Gems/SupportGemMinionMastery", &c)
             .unwrap();
+        rank_workspace.loadout = rank_workspace
+            .loadout
+            .add_support(0, "Metadata/Items/Gems/SupportGemFeedingFrenzyTwo", &c)
+            .unwrap();
         store
             .save_workspace(ranked.id, 0, &rank_workspace, &release)
             .unwrap();
@@ -286,6 +290,21 @@ fn actual_source_catalog_and_saved_skill_calculation_over_stdio() {
             brute["minionCommand"]["parts"][0]["hitRange"],
             json!([370., 556.])
         );
+        let component = &brute["minionCommand"]["parts"][0];
+        assert_eq!(component["damageScope"], "secondary");
+        assert_eq!(component["baseCritChance"], 12.);
+        let scoped = &component["scopedHit"];
+        assert!((scoped["hitRange"][0].as_f64().unwrap() - 499.5).abs() < 1e-8);
+        assert!((scoped["hitRange"][1].as_f64().unwrap() - 750.6).abs() < 1e-8);
+        if c.skill_detail("Metadata/Items/Gems/SkillGemSkeletalBrute")
+            .unwrap()["sourceMinionActors"]["baseCritBonus"]
+            .is_number()
+        {
+            assert_eq!(scoped["critBonus"], 100.);
+            assert!((scoped["critWeightedAverage"].as_f64().unwrap() - 700.056).abs() < 1e-8);
+        } else {
+            assert!(scoped["critWeightedAverage"].is_null());
+        }
         assert_eq!(brute["parts"].as_array().unwrap().len(), 1);
         assert_eq!(store.export_backup(ranked.id).unwrap(), before_ranked);
         assert_eq!(store.export_backup(build.id).unwrap(), before);

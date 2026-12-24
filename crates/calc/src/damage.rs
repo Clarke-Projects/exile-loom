@@ -580,7 +580,8 @@ pub fn checked_infernal_hound_basic(
         project_minion_basic(id, input, &rank, options)?
     };
     report.name = "Summon Infernal Hound".into();
-    report.minion_command = crate::minion_commands::current_command(input.detail, rank.effective);
+    report.minion_command =
+        crate::minion_commands::current_command_with_inputs(input, rank.effective, options);
     report.sources.insert(0, format!("Exact Loyal Hellhound grant: base rank {level} at character level {character_level}; basic action with checked links."));
     Some(report)
 }

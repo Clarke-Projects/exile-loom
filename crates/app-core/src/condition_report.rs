@@ -1416,7 +1416,10 @@ mod tests {
         assert!(frost.life_regen_per_second.is_none());
         let manifest: Value =
             serde_json::from_slice(&std::fs::read(release.join("manifest.json")).unwrap()).unwrap();
-        if manifest["engine_contract"] == "source-calculator-contract-v4" {
+        if matches!(
+            manifest["engine_contract"].as_str(),
+            Some("source-calculator-contract-v4" | "source-calculator-contract-v5")
+        ) {
             assert!(
                 c.skill_detail("Metadata/Items/Gems/SkillGemSkeletalBrute")
                     .unwrap()
@@ -1459,6 +1462,59 @@ mod tests {
             );
             assert_eq!(ranked_brute.parts.len(), 1);
             assert_eq!(ranked_brute.minion_roster_dps().unwrap().count, 2);
+            use calc::minion_commands::CommandDamageScope;
+            let part = &ranked_brute.minion_command.as_ref().unwrap().parts[0];
+            assert_eq!(part.damage_scope, CommandDamageScope::Secondary);
+            assert_eq!(part.base_crit_chance, Some(12.));
+            assert_eq!(part.scoped_hit.as_ref().unwrap().hit_range, [370., 556.]);
+            ranked.loadout = ranked
+                .loadout
+                .add_support(0, "Metadata/Items/Gems/SupportGemFeedingFrenzyTwo", &c)
+                .unwrap();
+            let fed_reports = crate::skills::evaluate_workspace_groups(
+                &ranked,
+                &release,
+                "Witch",
+                "Infernalist",
+                None,
+            )
+            .unwrap();
+            let fed = fed_reports
+                .iter()
+                .find(|r| r.name == "Skeletal Brute")
+                .unwrap();
+            let part = &fed.minion_command.as_ref().unwrap().parts[0];
+            let scoped = part.scoped_hit.as_ref().unwrap();
+            assert!((scoped.hit_range[0] - 499.5).abs() < 1e-8);
+            assert!((scoped.hit_range[1] - 750.6).abs() < 1e-8);
+            if manifest["engine_contract"] == "source-calculator-contract-v5" {
+                assert_eq!(scoped.crit_bonus, Some(100.));
+                assert!((scoped.crit_weighted_average.unwrap() - 700.056).abs() < 1e-8);
+            } else {
+                assert!(scoped.crit_weighted_average.is_none());
+            }
+            ranked.loadout = ranked
+                .loadout
+                .add_support(0, "Metadata/Items/Gems/SupportGemBrutalityThree", &c)
+                .unwrap();
+            let constrained = crate::skills::evaluate_workspace_groups(
+                &ranked,
+                &release,
+                "Witch",
+                "Infernalist",
+                None,
+            )
+            .unwrap();
+            let part = &constrained
+                .iter()
+                .find(|r| r.name == "Skeletal Brute")
+                .unwrap()
+                .minion_command
+                .as_ref()
+                .unwrap()
+                .parts[0];
+            assert_eq!(part.scoped_hit.as_ref().unwrap().hit_range, [0., 0.]);
+            assert_eq!(part.hit_range, [370., 556.]);
             let id = "Metadata/Items/Gems/SkillGemSkeletalSniper";
             let detail = c.skill_detail(id).unwrap();
             let command = calc::minion_commands::current_command(&detail, 20).unwrap();
