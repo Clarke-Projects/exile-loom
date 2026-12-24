@@ -10,8 +10,9 @@
 use std::collections::BTreeMap;
 use std::path::Path;
 
+use builds::actual_read::ActualRead;
 use imports::{ModelExportReport, model_to_ggg};
-use serde_json::Value;
+use serde_json::{Value, json};
 
 /// App equipment slot key -> official Inventories id.
 /// Provenance: the official Titan Warrior .build example (GGG developer docs,
@@ -204,5 +205,194 @@ mod tests {
             report.unresolved_passives.len(),
             report.skipped_unmapped_slots
         );
+    }
+}
+
+/// HAL review item (1) (2026-12-24): build the .build export model from the
+/// shared persisted projection — `Store::actual_read`, the same source the
+/// app and MCP planned views use — instead of `Build::model` alone.
+///
+/// Why: `Build::model` returns empty items/gems/tree for non-snapshot builds
+/// and never reads the persisted workspace/route rows, so a populated local
+/// draft would export an empty plan. `actual_read` reads the persisted
+/// workspace + route in one transaction, applies the saved-route passive
+/// overlay (`overlay_passives`), and projects per-weapon-set gear
+/// (`planned: [Value; 2]`, slot-keyed views).
+///
+/// Weapon sets: the official .build schema has NO weapon-set dimension, so
+/// exactly one set is exported — the viewed one (`workspace.weapon_view`,
+/// 1-based) — and the other is reported as omitted, never silently dropped.
+///
+/// Returns (export model, exported set 1-based, omitted set).
+pub fn planned_export_model(read: &ActualRead) -> (Value, u8, u8) {
+    let set_idx = usize::from(read.workspace.weapon_view >= 2);
+    let mut model = read.model.clone();
+    // Persisted per-set gear (slot-keyed) -> items array with slot stamps.
+    model["items"] = slot_keyed_items(&read.planned[set_idx]);
+    // Internal projection key — never part of an export.
+    if let Some(o) = model.as_object_mut() {
+        o.remove("_equipment_plan_set_ii");
+    }
+    let exported = set_idx as u8 + 1;
+    let omitted = if set_idx == 0 { 2 } else { 1 };
+    (model, exported, omitted)
+}
+
+/// Slot-keyed gear view -> items-array rows stamped with their slot key.
+/// Non-object input yields an empty array, never a panic.
+fn slot_keyed_items(v: &Value) -> Value {
+    Value::Array(
+        v.as_object()
+            .into_iter()
+            .flatten()
+            .map(|(slot, row)| {
+                let mut r = row.clone();
+                r["slot"] = json!(slot);
+                r
+            })
+            .collect(),
+    )
+}
+
+/// HAL review item (1): export-model assembly from the shared persisted
+/// projection, plus a real-store wiring proof.
+#[cfg(test)]
+mod planned_export_tests {
+    use super::{planned_export_model, slot_keyed_items, write_ggg_build};
+    use builds::actual_read::ActualRead;
+    use builds::drafts::Workspace;
+    use serde_json::{Value, json};
+
+    fn actual(view: u8, model: Value, planned: [Value; 2]) -> ActualRead {
+        let mut workspace = Workspace::default();
+        workspace.weapon_view = view;
+        ActualRead {
+            build: builds::Build::original(),
+            workspace,
+            model,
+            route: None,
+            campaign: None,
+            planned,
+            captured: [json!({}), json!({})],
+            captured_skills: [None, None],
+            capture_stats: None,
+            pin: json!({}),
+        }
+    }
+
+    fn gear_model() -> Value {
+        json!({
+            "name": "Probe",
+            "items": [{"slot": "main", "id": "stale"}],
+            "gems": [{"id": "g1"}],
+            "tree": [{"id": "4739", "name": "N"}],
+            "_equipment_plan_set_ii": {"head": {"id": "ii-head"}},
+            "level": null
+        })
+    }
+
+    fn planned_sets() -> [Value; 2] {
+        [
+            json!({"main": {"id": "wand", "ilvl": 68}, "head": {"id": "tiara"}}),
+            json!({"main": {"id": "sceptre"}, "head": {"id": "hood"}}),
+        ]
+    }
+
+    #[test]
+    fn viewed_set_one_exports_persisted_gear_with_slot_stamps() {
+        let read = actual(1, gear_model(), planned_sets());
+        let (model, exported, omitted) = planned_export_model(&read);
+        assert_eq!((exported, omitted), (1, 2));
+        let items = model["items"].as_array().unwrap();
+        assert_eq!(items.len(), 2);
+        // Rows are stamped with their slot key; stale model items replaced.
+        let main = items.iter().find(|r| r["slot"] == "main").unwrap();
+        assert_eq!(main["id"], "wand");
+        assert_eq!(main["ilvl"], 68);
+        let head = items.iter().find(|r| r["slot"] == "head").unwrap();
+        assert_eq!(head["id"], "tiara");
+        // The internal projection key never leaks into the export model.
+        assert!(model.get("_equipment_plan_set_ii").is_none());
+        // Tree (saved-route overlay) and gems pass through untouched.
+        assert_eq!(model["tree"], json!([{"id": "4739", "name": "N"}]));
+        assert_eq!(model["gems"], json!([{"id": "g1"}]));
+        assert_eq!(model["name"], "Probe");
+    }
+
+    #[test]
+    fn viewed_set_two_exports_the_secondary_set() {
+        let read = actual(2, gear_model(), planned_sets());
+        let (model, exported, omitted) = planned_export_model(&read);
+        assert_eq!((exported, omitted), (2, 1));
+        let items = model["items"].as_array().unwrap();
+        assert_eq!(items.len(), 2);
+        assert!(
+            items
+                .iter()
+                .any(|r| r["slot"] == "main" && r["id"] == "sceptre")
+        );
+        assert!(
+            items
+                .iter()
+                .any(|r| r["slot"] == "head" && r["id"] == "hood")
+        );
+    }
+
+    #[test]
+    fn empty_planned_set_exports_empty_items_without_failing() {
+        let read = actual(1, gear_model(), [json!({}), json!({})]);
+        let (model, exported, omitted) = planned_export_model(&read);
+        assert_eq!((exported, omitted), (1, 2));
+        assert_eq!(model["items"], json!([]));
+    }
+
+    #[test]
+    fn slot_keyed_items_stamps_every_key() {
+        let v = json!({"main": {"id": "a"}, "belt": {"id": "b"}});
+        let out = slot_keyed_items(&v);
+        assert_eq!(out.as_array().unwrap().len(), 2);
+        assert!(
+            out.as_array()
+                .unwrap()
+                .iter()
+                .all(|r| r["slot"].is_string())
+        );
+        // Non-object input -> empty array, never a panic.
+        assert_eq!(slot_keyed_items(&json!("x")), json!([]));
+    }
+
+    /// Real-store wiring proof: a genuine non-snapshot draft exports through
+    /// Store::actual_read (the shared persisted projection the app/MCP use),
+    /// on a disposable store — the owner store is untouched.
+    #[test]
+    fn non_snapshot_build_exports_through_shared_actual_read() {
+        let dir = std::env::temp_dir().join(format!(
+            "exile-loom-ggg-actual-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let store = builds::Store::open(&dir.join("store.sqlite")).unwrap();
+        let release = catalog::default_release();
+        let b = store
+            .create("ActualRead Probe", "Witch", "Infernalist", false)
+            .unwrap();
+        assert!(
+            !b.snapshot,
+            "create(copy=false) must yield a non-snapshot draft"
+        );
+        let read = store.actual_read(b.id, &release).unwrap();
+        let (model, exported, omitted) = planned_export_model(&read);
+        assert_eq!((exported, omitted), (1, 2));
+        let out = dir.join("probe.build");
+        let report = write_ggg_build(&out, &release, &model).unwrap();
+        assert!(out.exists());
+        let doc: Value = serde_json::from_str(&std::fs::read_to_string(&out).unwrap()).unwrap();
+        assert_eq!(doc["name"], "ActualRead Probe");
+        assert_eq!(report.unresolved_passives.len(), 0);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

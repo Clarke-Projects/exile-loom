@@ -56,10 +56,13 @@ fn seed_passive_map() -> std::collections::BTreeMap<String, u32> {
     m
 }
 
-/// Mirrors the 2026-12-24 seed probe: skill-gems.sqlite carries the 4 main
-/// gems, support-gems.sqlite 6 of the 7 example supports. The doc example's
-/// "Metadata/Items/Gems/SupportGemRagingCry" is NOT in the seed (the catalog
-/// stores the singular "Metadata/Items/Gem/…" shape) and must stay Missing.
+/// Mirrors the 2026-12-24 seed probe, CORRECTED same night: skill-gems.sqlite
+/// carries the 4 main gems and support-gems.sqlite ALL 7 example supports —
+/// the doc example uses the SINGULAR "Metadata/Items/Gem/…" shape for
+/// Tireless and RagingCry, and both are exact seed ids. The PLURAL
+/// "Metadata/Items/Gems/SupportGemRagingCry" shape is NOT in the seed and
+/// must stay Missing (fail-closed against wrong path forms — the earlier
+/// "RagingCry Missing" note was a probe artifact that assumed the plural).
 struct SeedResolver(std::collections::BTreeMap<String, u32>);
 impl Resolver for SeedResolver {
     fn passive_ids(&self, id: &str) -> Vec<u32> {
@@ -72,13 +75,14 @@ impl Resolver for SeedResolver {
             "Metadata/Items/Gems/SkillGemShockwaveTotem",
             "Metadata/Items/Gems/SkillGemInfernalCry",
         ];
-        const SUPPORTS: [&str; 6] = [
+        const SUPPORTS: [&str; 7] = [
             "Metadata/Items/Gems/SupportGemFastForward",
             "Metadata/Items/Gems/SupportGemAftershock",
             "Metadata/Items/Gems/SupportGemImpactShockwave",
             "Metadata/Items/Gems/SupportGemMagnifiedEffect",
             "Metadata/Items/Gems/SupportGemBrutalityTwo",
             "Metadata/Items/Gem/SupportGemTireless",
+            "Metadata/Items/Gem/SupportGemRagingCry",
         ];
         let pool: &[&str] = if support { &SUPPORTS } else { &SKILLS };
         pool.iter()
@@ -141,7 +145,7 @@ fn official_titan_warrior_example_parses() {
 }
 
 #[test]
-fn seed_resolver_resolves_34_passives_and_fail_closes_the_missing_gem() {
+fn seed_resolver_resolves_34_passives_and_every_example_gem() {
     let r = SeedResolver(seed_passive_map());
     let b = parse_ggg(TITAN, &r).unwrap();
     let ps = b.passives.unwrap();
@@ -160,18 +164,33 @@ fn seed_resolver_resolves_34_passives_and_fail_closes_the_missing_gem() {
         .flat_map(|s| s.supports.clone().unwrap())
         .collect();
     assert_eq!(sups.len(), 8);
-    // 7 exact (MagnifiedEffect appears under two parents), RagingCry Missing
+    // 8 exact across 7 unique supports (MagnifiedEffect appears under two
+    // parents); the doc example's singular RagingCry path IS a seed id.
     assert_eq!(
         sups.iter()
             .filter(|g| matches!(g.catalog_id, Resolution::Exact(_)))
             .count(),
-        7
+        8
     );
     let raging = sups
         .iter()
         .find(|g| g.source_id.ends_with("SupportGemRagingCry"))
         .unwrap();
-    assert_eq!(raging.catalog_id, Resolution::Missing);
+    assert_eq!(raging.source_id, "Metadata/Items/Gem/SupportGemRagingCry");
+    assert!(matches!(raging.catalog_id, Resolution::Exact(_)));
+    // Fail-closed against WRONG PATH FORMS: the plural shape is not a seed
+    // id; a file using it must stay Missing, never silently matched.
+    let plural_doc = json!({
+        "name": "Plural Form Probe",
+        "skills": [{
+            "id": "Metadata/Items/Gems/SkillGemEarthquake",
+            "support_skills": ["Metadata/Items/Gems/SupportGemRagingCry"]
+        }]
+    });
+    let plural_bytes = serde_json::to_vec(&plural_doc).unwrap();
+    let b2 = parse_ggg(&plural_bytes, &r).unwrap();
+    let plural_sup = &b2.skills.as_ref().unwrap()[0].supports.as_ref().unwrap()[0];
+    assert_eq!(plural_sup.catalog_id, Resolution::Missing);
 }
 
 #[test]
