@@ -48,6 +48,11 @@ pub struct CommandProjection {
 /// One landed command component, before crit, rounding, buffs or mitigation.
 /// This is a base reference even when the command and its hit are separate.
 pub fn base_impact(gem: &str, detail: &Value, rank: u64) -> Option<CommandProjection> {
+    // Pinned historical command curves cannot be reused under a different
+    // official source contract, even when the summon and child IDs survive.
+    if detail.get("sourceRequirements").is_some() {
+        return None;
+    }
     let row = checked_row(gem)?;
     if detail["state"] != "released" {
         return None;

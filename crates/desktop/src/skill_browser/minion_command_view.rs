@@ -16,13 +16,18 @@ pub(crate) fn append(
     let body = card("skill-browser-calc");
     body.set_widget_name("minion-command-base");
     body.append(&title(&format!("Minion command · {name}")));
-    let projected = rank.and_then(|rank| {
-        let detail = builds::drafts::Catalog::new(catalog_root).skill_detail(gem)?;
-        minion_commands::base_impact(gem, &detail, rank)
-    });
+    let detail = builds::drafts::Catalog::new(catalog_root).skill_detail(gem);
+    let projected = rank.and_then(|rank| minion_commands::base_impact(gem, detail.as_ref()?, rank));
     let Some(report) = projected else {
         body.append(&minor(
-            "Record a legal rank to show the verified command impact.",
+            if detail
+                .as_ref()
+                .is_some_and(|d| d.get("sourceRequirements").is_some())
+            {
+                "This command's impact is not yet verified for the selected game version."
+            } else {
+                "Record a legal rank to show the verified command impact."
+            },
         ));
         panel.append(&body);
         return;

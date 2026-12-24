@@ -1343,6 +1343,12 @@ fn sniper_command_uses_the_minions_exact_rank_not_the_players_wrapper_damage() {
     );
     assert!(base_impact(id, &detail, 0).is_none());
     assert!(base_impact(id, &detail, 41).is_none());
+    let mut current = detail.clone();
+    current["sourceRequirements"] = json!({});
+    assert!(
+        base_impact(id, &current, 20).is_none(),
+        "historical command curve must not masquerade as current"
+    );
     assert!(base_impact("Metadata/Items/Gems/SkillGemSkeletalBrute", &detail, 20).is_none());
     let mut wrong = detail.clone();
     wrong["effects"][1]["id"] = json!("CommandSkeletalBrutesPlayer");
