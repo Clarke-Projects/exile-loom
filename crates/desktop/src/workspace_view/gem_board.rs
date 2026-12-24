@@ -16,7 +16,7 @@ enum Socket {
 #[derive(Default)]
 pub(crate) struct ViewState {
     selected: RefCell<Option<String>>,
-    compact: Cell<bool>,
+    compact: Rc<ui::SkillDisplayMode>,
 }
 
 pub fn gem_board(ctrl: Controller) -> gtk::Box {
@@ -124,31 +124,11 @@ fn summary(
     order_box.append(&order);
     left.append(&order_box);
     let view = ctrl.gem_view.clone();
-    let decks = Rc::new(RefCell::new(Vec::<gtk::glib::WeakRef<gtk::Stack>>::new()));
-    let collapse = gtk::Button::with_label(if view.compact.get() {
-        "Expand skills"
-    } else {
-        "Collapse skills"
-    });
+    let collapse = gtk::Button::new();
     collapse.set_halign(gtk::Align::Start);
     collapse.set_widget_name("skill-collapse");
     collapse.add_css_class("skill-browser-action");
-    collapse.connect_clicked({
-        let view = view.clone();
-        let decks = decks.clone();
-        move |button| {
-            let short = !view.compact.get();
-            view.compact.set(short);
-            button.set_label(if short {
-                "Expand skills"
-            } else {
-                "Collapse skills"
-            });
-            for deck in decks.borrow().iter().filter_map(|d| d.upgrade()) {
-                deck.set_visible_child_name(if short { "compact" } else { "expanded" });
-            }
-        }
-    });
+    view.compact.bind_toggle(&collapse);
     card_deck.append(&collapse);
     let selected = Selection::default();
     let groups = draft.loadout.groups();
@@ -346,12 +326,7 @@ fn summary(
         }
         socket_deck.add_named(&expanded, Some("expanded"));
         socket_deck.add_named(&icons, Some("compact"));
-        socket_deck.set_visible_child_name(if view.compact.get() {
-            "compact"
-        } else {
-            "expanded"
-        });
-        decks.borrow_mut().push(socket_deck.downgrade());
+        view.compact.bind_sockets(&socket_deck);
         card.append(&socket_deck);
         if let Some(role) = catalog.linked_skill_host(group.gem()) {
             let editable = slots.rows[i] == SlotState::Equipped;

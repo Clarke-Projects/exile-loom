@@ -1699,16 +1699,65 @@ impl CaptureEdit {
         &self.sets[usize::from(set == WeaponSet::II)]
     }
 }
+/// One presentation mode per build, shared by every mounted gem board.
+/// GTK widgets cannot have two parents, but their display mode must not be
+/// copied into an independent local widget state for each navigation surface.
+#[derive(Default)]
+pub(super) struct SkillDisplayMode {
+    compact: Cell<bool>,
+    buttons: RefCell<Vec<gtk::glib::WeakRef<gtk::Button>>>,
+    sockets: RefCell<Vec<gtk::glib::WeakRef<gtk::Stack>>>,
+}
+impl SkillDisplayMode {
+    fn label(&self) -> &'static str {
+        if self.compact.get() {
+            "Expand skills"
+        } else {
+            "Collapse skills"
+        }
+    }
+    fn child(&self) -> &'static str {
+        if self.compact.get() {
+            "compact"
+        } else {
+            "expanded"
+        }
+    }
+    pub(super) fn bind_toggle(self: &Rc<Self>, button: &gtk::Button) {
+        button.set_label(self.label());
+        self.buttons.borrow_mut().retain(|w| w.upgrade().is_some());
+        self.buttons.borrow_mut().push(button.downgrade());
+        let mode = self.clone();
+        button.connect_clicked(move |_| mode.toggle());
+    }
+    pub(super) fn bind_sockets(&self, stack: &gtk::Stack) {
+        stack.set_visible_child_name(self.child());
+        self.sockets.borrow_mut().retain(|w| w.upgrade().is_some());
+        self.sockets.borrow_mut().push(stack.downgrade());
+    }
+    fn toggle(&self) {
+        self.compact.set(!self.compact.get());
+        self.buttons.borrow_mut().retain(|w| {
+            let Some(b) = w.upgrade() else { return false };
+            b.set_label(self.label());
+            true
+        });
+        self.sockets.borrow_mut().retain(|w| {
+            let Some(s) = w.upgrade() else { return false };
+            s.set_visible_child_name(self.child());
+            true
+        });
+    }
+}
 #[derive(Default)]
 pub(super) struct ViewState {
     group: Rc<Cell<(usize, usize)>>,
     socket: Rc<Cell<Option<usize>>>,
-    compact: Rc<Cell<bool>>,
+    compact: Rc<SkillDisplayMode>,
 }
 
 #[derive(Clone)]
 pub(super) struct GemEdit {
-    pub(super) view: Rc<ViewState>,
     pub(super) save: Rc<SaveGem>,
     pub(super) capture: Option<CaptureEdit>,
 }
@@ -1997,6 +2046,7 @@ pub(super) fn page(
     req: Option<calc::requirements::Report>,
     nav: Option<&gtk::Stack>,
     gem_editor: Option<GemEdit>,
+    view: Rc<ViewState>,
 ) -> gtk::Box {
     let box_ = vertical(10);
     box_.add_css_class("skill-browser");
@@ -2142,38 +2192,12 @@ pub(super) fn page(
     order_box.append(&order);
     left.append(&order_box);
     box_.append(&grid_with_inspector(&left, &selection));
-    let view = gem_editor
-        .as_ref()
-        .map(|editor| editor.view.clone())
-        .unwrap_or_default();
     let (state, chosen_slot, compact) = (
         view.group.clone(),
         view.socket.clone(),
         view.compact.clone(),
     );
-    collapse.set_label(if compact.get() {
-        "Expand skills"
-    } else {
-        "Collapse skills"
-    });
-    let socket_decks: Rc<RefCell<Vec<gtk::glib::WeakRef<gtk::Stack>>>> =
-        Rc::new(RefCell::new(Vec::new()));
-    collapse.connect_clicked({
-        let compact = compact.clone();
-        let stack = socket_decks.clone();
-        move |b| {
-            let c = !compact.get();
-            compact.set(c);
-            b.set_label(if c {
-                "Expand skills"
-            } else {
-                "Collapse skills"
-            });
-            for w in stack.borrow().iter().filter_map(|s| s.upgrade()) {
-                w.set_visible_child_name(if c { "compact" } else { "expanded" });
-            }
-        }
-    });
+    compact.bind_toggle(&collapse);
     let update_inspector: Rc<dyn Fn()> = {
         let ranks = ranks.clone();
         let (selection, state, chosen_slot) =
@@ -2223,12 +2247,11 @@ pub(super) fn page(
             game.downgrade(),
             references.downgrade(),
         );
-        let (views, state, chosen_slot, compact, socket_decks, reports, update_inspector) = (
+        let (views, state, chosen_slot, compact, reports, update_inspector) = (
             views.clone(),
             state.clone(),
             chosen_slot.clone(),
             compact.clone(),
-            socket_decks.clone(),
             reports.clone(),
             update_inspector.clone(),
         );
@@ -2296,7 +2319,6 @@ pub(super) fn page(
             }
             list.clear();
             order.clear();
-            socket_decks.borrow_mut().clear();
             let action = gem_editor.as_ref().and_then(|e| e.action(v));
             let qualified = if v.kind == Source::Captured && action.is_some() {
                 Rc::new(captured_gems::picker_model(&v.groups))
@@ -2490,10 +2512,7 @@ pub(super) fn page(
                 }
                 sockets.add_named(&expanded, Some("expanded"));
                 sockets.add_named(&icons, Some("compact"));
-                if compact.get() {
-                    sockets.set_visible_child_name("compact");
-                }
-                socket_decks.borrow_mut().push(sockets.downgrade());
+                compact.bind_sockets(&sockets);
                 tile.append(&sockets);
                 list.add(&tile);
                 let jump = gtk::Button::new();
@@ -2576,19 +2595,8 @@ pub(super) fn page(
         .unwrap_or_else(|| state.get().0.min(views.len().saturating_sub(1)));
     reload(index);
     box_.connect_map({
-        let collapse = collapse.downgrade();
         let state = state.clone();
-        let compact = compact.clone();
-        move |_| {
-            if let Some(collapse) = collapse.upgrade() {
-                collapse.set_label(if compact.get() {
-                    "Expand skills"
-                } else {
-                    "Collapse skills"
-                });
-            }
-            reload(state.get().0);
-        }
+        move |_| reload(state.get().0)
     });
     box_.append(&damage_calculator(data, &reports));
     box_
@@ -2635,6 +2643,107 @@ mod socket_geometry_tests {
                     assert!(x0 > 0 && x1 < width * scale - 1);
                 }
             }
+        }
+    }
+
+    #[test]
+    #[ignore = "requires a GTK display and the pinned catalog"]
+    fn native_readonly_skill_mode_shares_mounted_and_hidden_boards() {
+        gtk::init().unwrap();
+        let display = gtk::gdk::Display::default().unwrap();
+        let css = gtk::CssProvider::new();
+        css.load_from_data(include_str!("theme.css"));
+        gtk::style_context_add_provider_for_display(
+            &display,
+            &css,
+            gtk::STYLE_PROVIDER_PRIORITY_APPLICATION,
+        );
+        let data = calc::planned();
+        let view = Rc::new(ViewState::default());
+        let overview = page(&data, None, None, None, view.clone());
+        let tab = page(&data, None, None, None, view.clone());
+        fn descendants(w: &gtk::Widget, out: &mut Vec<gtk::Widget>) {
+            out.push(w.clone());
+            let mut child = w.first_child();
+            while let Some(c) = child {
+                child = c.next_sibling();
+                descendants(&c, out);
+            }
+        }
+        let toggle = |board: &gtk::Box| {
+            let mut nodes = Vec::new();
+            descendants(board.upcast_ref(), &mut nodes);
+            nodes
+                .into_iter()
+                .find(|w| w.widget_name() == "skill-collapse")
+                .unwrap()
+                .downcast::<gtk::Button>()
+                .unwrap()
+        };
+        let check = |board: &gtk::Box, compact: bool| {
+            assert_eq!(
+                toggle(board).label().as_deref(),
+                Some(if compact {
+                    "Expand skills"
+                } else {
+                    "Collapse skills"
+                })
+            );
+            let mut nodes = Vec::new();
+            descendants(board.upcast_ref(), &mut nodes);
+            let stacks: Vec<_> = nodes
+                .into_iter()
+                .filter_map(|w| w.downcast::<gtk::Stack>().ok())
+                .filter(|s| {
+                    s.child_by_name("compact").is_some() && s.child_by_name("expanded").is_some()
+                })
+                .collect();
+            assert!(!stacks.is_empty(), "actual gem groups rendered");
+            for s in stacks {
+                assert_eq!(
+                    s.visible_child_name().as_deref(),
+                    Some(if compact { "compact" } else { "expanded" })
+                );
+            }
+        };
+        let nav = gtk::Stack::new();
+        // Match the real navigation hosts: skill reports can be taller than
+        // a screen, and a bare GtkWindow cannot allocate their full minimum.
+        nav.add_named(&crate::scrolled(&overview), Some("overview"));
+        nav.add_named(&crate::scrolled(&tab), Some("skills"));
+        let window = gtk::Window::builder()
+            .default_width(1180)
+            .default_height(800)
+            .build();
+        window.add_css_class("planner-app");
+        window.set_child(Some(&nav));
+        window.present();
+        let ctx = gtk::glib::MainContext::default();
+        for width in [1180, 900, 1280, 820] {
+            window.set_default_size(width, 800);
+            for (name, board, compact) in [("overview", &overview, true), ("skills", &tab, false)] {
+                nav.set_visible_child_name(name);
+                while ctx.pending() {
+                    ctx.iteration(false);
+                }
+                toggle(board).emit_clicked();
+                // Both instances update now; no map or workspace edit needed.
+                check(&overview, compact);
+                check(&tab, compact);
+                while ctx.pending() {
+                    ctx.iteration(false);
+                }
+            }
+        }
+        // Recreated read-only view adopts the same mode, but another build does not.
+        toggle(&overview).emit_clicked();
+        let recreated = page(&data, None, None, None, view);
+        check(&recreated, true);
+        let another = page(&data, None, None, None, Default::default());
+        check(&another, false);
+        window.close();
+        while ctx.pending() {
+            ctx.iteration(false);
         }
     }
 
@@ -2847,7 +2956,7 @@ mod shared_calculation_tests {
         let mut planned = calc::planned();
         planned["workspace_id"] = json!(0);
         let ranks = app_core::skills::snapshot_group_ranks(&planned, &catalog::default_release());
-        let view = page(&planned, None, None, None);
+        let view = page(&planned, None, None, None, Default::default());
         fn find(w: &gtk::Widget, name: &str) -> Option<gtk::Widget> {
             if w.widget_name() == name {
                 return Some(w.clone());
@@ -2928,7 +3037,7 @@ mod shared_calculation_tests {
             .repeatable
             .as_ref()
             .unwrap();
-        let view = page(&planned, None, None, None);
+        let view = page(&planned, None, None, None, Default::default());
         fn count(w: &gtk::Widget, label: &str, counts: &mut (usize, usize)) {
             if let Some(text) = w.downcast_ref::<gtk::Label>() {
                 if text.text() == label {
@@ -2986,7 +3095,7 @@ mod shared_calculation_tests {
         let mut planned = calc::planned();
         let id = "Metadata/Items/Gems/SkillGemSkeletalBrute";
         planned["gems"] = json!([{"id":id,"name":"Skeletal Brute","lv":20,"links":[]}]);
-        let view = page(&planned, None, None, None);
+        let view = page(&planned, None, None, None, Default::default());
         fn inspect(widget: &gtk::Widget, lines: &mut Vec<String>) {
             if let Some(label) = widget.downcast_ref::<gtk::Label>() {
                 lines.push(label.text().into());
@@ -3045,7 +3154,10 @@ mod shared_calculation_tests {
             }
         }
         let mut lines = Vec::new();
-        inspect(page(&planned, None, None, None).upcast_ref(), &mut lines);
+        inspect(
+            page(&planned, None, None, None, Default::default()).upcast_ref(),
+            &mut lines,
+        );
         assert!(
             lines
                 .iter()
@@ -3067,7 +3179,10 @@ mod shared_calculation_tests {
             .unwrap()
             .retain(|i| i["id"] != calc::item_grant::CLASPED_SCEPTRE);
         lines.clear();
-        inspect(page(&planned, None, None, None).upcast_ref(), &mut lines);
+        inspect(
+            page(&planned, None, None, None, Default::default()).upcast_ref(),
+            &mut lines,
+        );
         assert!(
             lines
                 .iter()

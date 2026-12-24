@@ -44,7 +44,7 @@ pub(crate) fn append(
         part.minimum, part.maximum, report.condition, report.hit.effective_level
     )));
     body.append(&minor(&format!(
-        "Player command: {} · {:.2} s listed cast time.",
+        "Player command: {} base Mana before links · {:.2} s listed cast time.",
         report.command_base_mana,
         report.command_action_ms / 1000.
     )));

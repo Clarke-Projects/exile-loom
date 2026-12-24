@@ -983,7 +983,7 @@ fn native_overview_character_sheet_evidence() {
         serde_json::from_str(include_str!("../../../assets/preview/planned-input.json")).unwrap();
     model["workspace_id"] = serde_json::json!(0);
     let nav = gtk::Stack::new();
-    let page = overview_campaign(&model, &nav, None, None, None);
+    let page = overview_campaign(&model, &nav, None, None, Default::default(), None);
     let comparison = find(page.upcast_ref(), "Character-sheet comparison").unwrap();
     comparison.set_expanded(true);
     let body = comparison.child().unwrap();
@@ -1076,7 +1076,7 @@ fn native_overview_character_sheet_evidence() {
     ghazzy.set_expanded(true);
     assert!(contains_label(&ghazzy.child().unwrap(), "637"));
     model["workspace_id"] = serde_json::json!(42);
-    let independent = overview_campaign(&model, &nav, None, None, None);
+    let independent = overview_campaign(&model, &nav, None, None, Default::default(), None);
     assert!(find(independent.upcast_ref(), "Character-sheet comparison").is_none());
     assert!(find(independent.upcast_ref(), "Ghazzy reference sheet").is_none());
 }
@@ -1108,7 +1108,7 @@ fn native_overview_one_page_navigation() {
     gtk::init().unwrap();
     let nav = gtk::Stack::new();
     let model = builds::Build::original().model(calc::planned());
-    let page = overview_campaign(&model, &nav, None, None, None);
+    let page = overview_campaign(&model, &nav, None, None, Default::default(), None);
     let win = gtk::Window::builder()
         .default_width(1220)
         .default_height(820)
@@ -1728,6 +1728,7 @@ pub fn overview_campaign(
     stack: &gtk::Stack,
     ledger: Option<&Value>,
     gem_action: Option<crate::skill_browser::GemEdit>,
+    skill_view: Rc<crate::skill_browser::ViewState>,
     access: Option<crate::passive_view::HubAccess>,
 ) -> gtk::Widget {
     let original_model = data;
@@ -2171,6 +2172,7 @@ pub fn overview_campaign(
         verified.ok(),
         Some(stack),
         gem_action,
+        skill_view,
     ));
     if is_magus && data["workspace_id"].as_i64() == Some(0) {
         let evidence = crate::evidence_view::overview_observations();
@@ -2306,6 +2308,7 @@ pub(super) fn gem(
 pub fn skills(
     data: &Value,
     gem_editor: Option<crate::skill_browser::GemEdit>,
+    skill_view: Rc<crate::skill_browser::ViewState>,
 ) -> gtk::ScrolledWindow {
     let b = content();
     let projection = match builds::socket_projection::evaluate(data) {
@@ -2326,6 +2329,7 @@ pub fn skills(
         checks,
         None,
         gem_editor,
+        skill_view,
     ));
     scrolled(&b)
 }

@@ -214,6 +214,7 @@ struct SnapshotCampaignUi {
     model: Rc<RefCell<serde_json::Value>>,
     ledger: Rc<RefCell<Option<serde_json::Value>>>,
     gems: Rc<RefCell<Option<skill_browser::GemEdit>>>,
+    skill_view: Rc<skill_browser::ViewState>,
     store: Rc<builds::Store>,
     build: builds::Build,
     persistent: bool,
@@ -243,6 +244,7 @@ impl SnapshotCampaignUi {
             &stack,
             self.ledger.borrow().as_ref(),
             self.gems.borrow().clone(),
+            self.skill_view.clone(),
             access,
         );
         if preserve_position && let Some(old) = host.first_child() {
@@ -1319,8 +1321,13 @@ fn render_window(
                             .map(|(_, v)| v),
                     ));
                     let live_model = Rc::new(RefCell::new(model.clone()));
+                    // Presentation state is independent of permission to edit a snapshot.
+                    let skill_view = snapshot_skill_views
+                        .borrow_mut()
+                        .entry(chosen.id)
+                        .or_default()
+                        .clone();
                     let gem_editor = {
-                        let snapshot_skill_views = snapshot_skill_views.clone();
                         let (store, dispatch) = (store.clone(), dispatch.clone());
                         let captured_resume = captured_resume.clone();
                         let selected_capture = captured_resume.take();
@@ -1381,11 +1388,6 @@ fn render_window(
                                 })
                             };
                             Some(skill_browser::GemEdit {
-                                view: snapshot_skill_views
-                                    .borrow_mut()
-                                    .entry(source.id)
-                                    .or_default()
-                                    .clone(),
                                 capture,
                                 save: Rc::new(move |target, id, level| {
                                     let change = dispatch
@@ -1409,6 +1411,7 @@ fn render_window(
                         model: live_model,
                         ledger: recorded,
                         gems: Rc::new(RefCell::new(gem_action.clone())),
+                        skill_view: skill_view.clone(),
                         store: store.clone(),
                         build: chosen.clone(),
                         persistent,
@@ -1416,7 +1419,10 @@ fn render_window(
                     campaign_ui.render(false);
                     campaign_target.replace(Some((chosen.id, campaign_ui.changed())));
                     let skill_host = vertical(0);
-                    replace_page(&skill_host, &build_view::skills(&model, gem_action.clone()));
+                    replace_page(
+                        &skill_host,
+                        &build_view::skills(&model, gem_action.clone(), skill_view),
+                    );
                     let progress_host = vertical(0);
                     let progress_catalog = Rc::new(
                         chosen
@@ -1478,7 +1484,14 @@ fn render_window(
                                     replace_page(&m, &minions_view::page_for_source(&v, &release));
                                 }
                                 if let Some(sk) = view.upgrade() {
-                                    replace_page(&sk, &build_view::skills(&v, gem_action));
+                                    replace_page(
+                                        &sk,
+                                        &build_view::skills(
+                                            &v,
+                                            gem_action,
+                                            campaign_ui.skill_view.clone(),
+                                        ),
+                                    );
                                 }
                                 if let Some(host) = progress.upgrade() {
                                     replace_page(
@@ -5408,6 +5421,27 @@ mod session_tests {
         button("draft-gem-order-2").emit_clicked();
         assert_eq!(chosen().as_deref(), Some("2"));
         button("skill-collapse").emit_clicked();
+        fn collect_toggles(w: &gtk::Widget, out: &mut Vec<gtk::Button>) {
+            if w.widget_name() == "skill-collapse"
+                && let Some(b) = w.downcast_ref::<gtk::Button>()
+            {
+                out.push(b.clone());
+            }
+            let mut child = w.first_child();
+            while let Some(w) = child {
+                child = w.next_sibling();
+                collect_toggles(&w, out);
+            }
+        }
+        let mut toggles = Vec::new();
+        collect_toggles(&root, &mut toggles);
+        assert_eq!(toggles.len(), 2, "both draft boards exist");
+        assert!(
+            toggles
+                .iter()
+                .all(|b| b.label().as_deref() == Some("Expand skills")),
+            "hidden board must update without navigation"
+        );
         select("skills");
         assert_eq!(chosen().as_deref(), Some("2"));
         assert_eq!(
