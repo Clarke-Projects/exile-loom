@@ -1448,7 +1448,14 @@ mod stats_layout_tests {
             "Passive effects not included",
             "Ailments and conditions",
         ];
-        assert_eq!(structure(&reference), expected);
+        // The reference has minions, so its optional scenario precedes the
+        // condition report. An empty custom build must not show those controls.
+        let mut reference_expected = expected.to_vec();
+        reference_expected.insert(
+            reference_expected.len() - 1,
+            "Minion condition scenario (optional)",
+        );
+        assert_eq!(structure(&reference), reference_expected);
         assert_eq!(structure(&custom), expected);
         fn value(panel: &gtk::Box, key: &str) -> String {
             let mut found = None;
