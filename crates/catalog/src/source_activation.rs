@@ -14,10 +14,12 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 pub const KIND: &str = "official-acquired-source-v1";
 const LEGACY_ENGINE: &str = "source-calculator-contract-v1";
-const ENGINE: &str = "source-calculator-contract-v2";
+const PREVIOUS_ENGINE: &str = "source-calculator-contract-v2";
+const ENGINE: &str = "source-calculator-contract-v3";
 fn engine_for(adapter: &Value) -> Option<&'static str> {
     match adapter.as_str()? {
         source_snapshot::LEGACY_ADAPTER_DIRECTORY => Some(LEGACY_ENGINE),
+        source_snapshot::PREVIOUS_ADAPTER_DIRECTORY => Some(PREVIOUS_ENGINE),
         source_snapshot::ADAPTER_DIRECTORY => Some(ENGINE),
         _ => None,
     }
@@ -159,10 +161,16 @@ fn derive(root: &Path, ident: &Value) -> Result<Derived> {
     };
     let count = match engine_for(&ident["adapter"]) {
         Some(LEGACY_ENGINE) => crate::source_actors::apply_basic_attacks(&mut gems, inputs)?,
-        Some(ENGINE) => crate::source_actors::apply_current_basic_actions(
+        Some(PREVIOUS_ENGINE) => crate::source_actors::apply_current_basic_actions(
             &mut gems,
             inputs,
             t("game_constants.min.json")?,
+        )?,
+        Some(ENGINE) => crate::source_actor_rules::apply_current_contract(
+            &mut gems,
+            inputs,
+            t("game_constants.min.json")?,
+            t("monsters.min.json")?,
         )?,
         _ => return Err("Unknown source actor engine contract.".into()),
     };
@@ -642,7 +650,7 @@ mod tests {
         let t = |key: &str| &acquired.tables[key];
         let mut gems =
             source_skills::normalize_gems(t("skill_gems.min.json"), t("skills.min.json")).unwrap();
-        crate::source_actors::apply_current_basic_actions(
+        crate::source_actor_rules::apply_current_contract(
             &mut gems,
             crate::source_actors::Inputs {
                 raw_skills: t("skills.min.json"),
@@ -653,6 +661,7 @@ mod tests {
                 default_monster_stats: t("default_monster_stats.min.json"),
             },
             t("game_constants.min.json"),
+            t("monsters.min.json"),
         )
         .unwrap();
         let mut items = source_items::normalize(source_items::Inputs {

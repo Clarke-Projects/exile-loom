@@ -81,6 +81,7 @@ pub fn evaluate(
     sources.push(format!("Exact bound actor {monster_id} · {action} · actor level {actor_level}. Pinned PoB2 v0.26.0 mode-3 spell interpolation and hidden Spectre scaling."));
     sources.extend(projection.sources);
     Ok(SkillReport {
+        minion_defences: None,
         group_id: BIND.into(),
         name: row["name"]
             .as_str()

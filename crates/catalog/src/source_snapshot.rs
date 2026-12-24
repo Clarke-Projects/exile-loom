@@ -11,7 +11,8 @@ use std::path::Path;
 /// Change this when the on-disk projection contract changes; raw source
 /// archives remain immutable across normalizer upgrades.
 pub const LEGACY_ADAPTER_DIRECTORY: &str = "native-catalog-projection-v8";
-pub const ADAPTER_DIRECTORY: &str = "native-catalog-projection-v9";
+pub const PREVIOUS_ADAPTER_DIRECTORY: &str = "native-catalog-projection-v9";
+pub const ADAPTER_DIRECTORY: &str = "native-catalog-projection-v10";
 
 fn item_kind(module: Module) -> Result<&'static str, Box<dyn std::error::Error>> {
     Ok(match module {

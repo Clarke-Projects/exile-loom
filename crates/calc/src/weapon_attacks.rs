@@ -450,6 +450,7 @@ pub(crate) fn evaluate_versioned(
         }
     }
     Ok(SkillReport {
+        minion_defences: None,
         group_id: skill_id.into(),
         name: action.name.clone(),
         actor: Actor::Player,
@@ -806,6 +807,7 @@ fn evaluate_with_rank_and_stage(
         ));
     }
     let mut r = SkillReport {
+        minion_defences: None,
         group_id: String::new(),
         name: name.into(),
         actor: Actor::Player,

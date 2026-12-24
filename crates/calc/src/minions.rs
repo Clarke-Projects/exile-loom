@@ -615,9 +615,8 @@ fn current_basic_support(
                 }
             }
             "base_deal_no_chaos_damage" if n == 1. => m.type_more[4] = 0.,
-            "supported_minion_skill_gem_level_+"
-            | "feeding_frenzy_minion_damage_taken_+%_final"
-            | "support_minion_defensive_stance_minion_damage_taken_+%_final" => continue,
+            "supported_minion_skill_gem_level_+" => continue,
+            _ if m.defence.current_support(id, n, link.name) => {}
             _ => continue,
         }
         applied = true;
@@ -700,8 +699,18 @@ fn hit(
 }
 pub(crate) struct BasicHitProjection {
     pub hit: Hit,
+    defences: defence::Modifiers,
     pub rate: Option<f64>,
     pub sources: Vec<String>,
+}
+
+impl BasicHitProjection {
+    pub(crate) fn current_defences(&self, detail: &Value, rank: u64) -> Option<Defences> {
+        self.defences.evaluate_current(detail, rank)
+    }
+    pub(crate) fn historical_defences(&self, id: &str, rank: u64) -> Defences {
+        self.defences.evaluate(id, rank)
+    }
 }
 
 pub(crate) fn basic_hit_with_inputs(
@@ -825,6 +834,7 @@ pub(crate) fn typed_basic_hit_with_inputs(
     Ok(BasicHitProjection {
         hit: h,
         rate,
+        defences: mods.defence,
         sources: mods.sources,
     })
 }

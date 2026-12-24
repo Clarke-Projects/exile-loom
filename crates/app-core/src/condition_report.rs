@@ -417,6 +417,12 @@ fn skill_actions(detail: &Value, rank: u64, group: &Effects, player: bool) -> Ve
 /// hit. Call after hit projection: a different action's stun/freeze rules
 /// never suppress or multiply that basic hit's condition reference.
 fn minion_special_actions(g: &GroupInput, rank: u64) -> Vec<Action> {
+    // Current-source gems may not consult historical actor action values.
+    // v8/v9 snapshots explicitly lack this projection; v10 carries exact
+    // owned current raw stat sets, including separately scoped commands.
+    if g.detail.get("sourceRequirements").is_some() {
+        return current_minion_special_actions(&g.detail, rank);
+    }
     let mut owned = calc::minion_conditions::summon_actions(&g.detail);
     if g.id == builds::drafts::BIND_SPECTRE
         && let Some(bound) = g.bound_spectre.as_deref()
@@ -467,6 +473,162 @@ fn minion_special_actions(g: &GroupInput, rank: u64) -> Vec<Action> {
         }
     }
     result
+}
+
+/// Current raw stat descriptions are only calculable when an exact actor
+/// level is present or every named stat is invariant. Never silently use
+/// the first tooltip row for a rank-dependent command.
+fn current_condition_component(set: &Value, actor_level: u64, source: &str) -> Effects {
+    let mut out = Effects::default();
+    let levels = &set["perLevel"];
+    let static_values = &set["static"]["stats"];
+    let exact = levels
+        .as_object()
+        .into_iter()
+        .flat_map(|m| m.values())
+        .find(|row| row["actor_level"].as_f64() == Some(actor_level as f64));
+    let static_text = &set["static"]["stat_text"];
+    let mut text = std::collections::BTreeMap::new();
+    if let Some(lines) = static_text.as_object() {
+        for (ids, line) in lines {
+            let invariant = ids.split('\n').all(|id| {
+                let Some((index, stat)) = static_values
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .enumerate()
+                    .find(|(_, row)| row["id"] == id)
+                else {
+                    return false;
+                };
+                if !matches!(stat["type"].as_str(), Some("constant" | "implicit")) {
+                    return false;
+                }
+                levels
+                    .as_object()
+                    .into_iter()
+                    .flat_map(|m| m.values())
+                    .all(|row| {
+                        let v = &row["stats"][index];
+                        v.is_null() || v["value"] == stat["value"]
+                    })
+            });
+            if invariant {
+                text.insert(ids.as_str(), line);
+            }
+        }
+    }
+    if let Some(lines) = exact.and_then(|row| row["stat_text"].as_object()) {
+        text.extend(lines.iter().map(|(id, line)| (id.as_str(), line)));
+    }
+    for (id, line) in text {
+        if let Some(line) = line.as_str().filter(|v| !v.is_empty()) {
+            let cleaned = crate::game_text::clean_game_text(line);
+            conditions::intrinsic(&mut out, &format!("{source} · {id}"), &cleaned);
+        }
+    }
+    out.finish();
+    out
+}
+fn current_minion_special_actions(detail: &Value, rank: u64) -> Vec<Action> {
+    let mut out = Vec::new();
+    for row in detail["sourceMinionActors"]["actors"]
+        .as_object()
+        .into_iter()
+        .flat_map(|v| v.values())
+    {
+        let actor = &row["source"];
+        let Some(lv) = actor["baseDefence"]["rankBases"][rank.to_string()]["actorLevel"].as_u64()
+        else {
+            continue;
+        };
+        for action in actor["actions"].as_array().into_iter().flatten() {
+            let Some(id) = action["id"].as_str() else {
+                continue;
+            };
+            let name = action["name"]
+                .as_str()
+                .filter(|n| !n.is_empty())
+                .or_else(|| action["exportedName"].as_str())
+                .unwrap_or(id);
+            let source = format!(
+                "Current official source · {} · {id}",
+                actor["nativeId"].as_str().unwrap_or("")
+            );
+            if let Some(line) = action["description"].as_str().filter(|v| !v.is_empty()) {
+                let mut e = Effects::default();
+                conditions::intrinsic(&mut e, &source, &crate::game_text::clean_game_text(line));
+                if !e.is_empty() {
+                    out.push(Action {
+                        id: id.into(),
+                        name: name.into(),
+                        component: "Innate action rule".into(),
+                        effects: e,
+                        merged: false,
+                        changes_hit_conditions: false,
+                        rank,
+                    });
+                }
+            }
+            for set in action["statSets"].as_array().into_iter().flatten() {
+                let e = current_condition_component(set, lv, &source);
+                if e.is_empty() {
+                    continue;
+                }
+                out.push(Action {
+                    id: id.into(),
+                    name: name.into(),
+                    component: set["label"]
+                        .as_str()
+                        .filter(|n| !n.is_empty())
+                        .unwrap_or("Always")
+                        .into(),
+                    effects: e,
+                    merged: false,
+                    changes_hit_conditions: true,
+                    rank,
+                });
+            }
+        }
+    }
+    out
+}
+/// Match the evaluated primary part by exact actor, action and derived
+/// source label, not a minion display-name alias or the summon wrapper.
+fn current_basic_action<'a>(
+    detail: &'a Value,
+    part: &str,
+) -> Option<(&'a Value, &'a Value, &'a Value)> {
+    let basic = &detail["sourceMinionBasic"];
+    if basic["name"] != part {
+        return None;
+    }
+    let actor = &detail["sourceMinionActors"]["actors"][basic["actor"].as_str()?]["source"];
+    let action = actor["actions"]
+        .as_array()?
+        .iter()
+        .find(|a| a["id"] == basic["action"])?;
+    let set = action["statSets"].as_array()?.first()?;
+    Some((actor, action, set))
+}
+fn current_basic_conditions(actor: &Value, action: &Value, set: &Value, rank: u64) -> Effects {
+    let mut out = Effects::default();
+    let source = format!(
+        "Current official source · {} · {}",
+        actor["nativeId"].as_str().unwrap_or(""),
+        action["id"].as_str().unwrap_or("")
+    );
+    if let Some(stun) = actor["objectStats"]["active_skill_hit_damage_stun_multiplier_+%_final"]
+        .as_f64()
+        .filter(|n| n.is_finite() && *n >= 0.)
+    {
+        conditions::intrinsic(&mut out, &source, &format!("{stun}% more Stun Buildup"));
+    }
+    if let Some(lv) = actor["baseDefence"]["rankBases"][rank.to_string()]["actorLevel"].as_u64() {
+        out.merge(&current_condition_component(set, lv, &source));
+    }
+    out.finish();
+    out
 }
 
 /// Exact checked actor/basic-action pair, not a summon wrapper or localized
@@ -572,10 +734,17 @@ fn assemble(
                     Actor::CatalogEffect => ("catalog effect", Effects::default()),
                 };
                 let mut notes = Vec::new();
-                let basic = (r.actor == Actor::Minion && r.parts.len() == 1)
+                let current_source = g.detail.get("sourceRequirements").is_some();
+                let basic = (!current_source && r.actor == Actor::Minion && r.parts.len() == 1)
                     .then(|| basic_minion_action(&g.id, &r.parts[0].name))
                     .flatten();
-                let spectre = (r.actor == Actor::Minion && g.id == builds::drafts::BIND_SPECTRE)
+                let current_basic =
+                    (current_source && r.actor == Actor::Minion && r.parts.len() == 1)
+                        .then(|| current_basic_action(&g.detail, &r.parts[0].name))
+                        .flatten();
+                let spectre = (!current_source
+                    && r.actor == Actor::Minion
+                    && g.id == builds::drafts::BIND_SPECTRE)
                     .then_some(g.bound_spectre.as_deref())
                     .flatten()
                     .and_then(|id| {
@@ -589,7 +758,19 @@ fn assemble(
                                 .map(|action| (id, action, false))
                         }
                     });
-                if let Some((actor, action, _, intrinsic)) = basic {
+                if let Some((actor, action, set)) = current_basic {
+                    effects.merge(&current_basic_conditions(
+                        actor,
+                        action,
+                        set,
+                        r.effective_level,
+                    ));
+                    notes.push(format!(
+                        "Exact owned current primary action: {} · {}.",
+                        actor["nativeId"].as_str().unwrap_or(""),
+                        action["id"].as_str().unwrap_or("")
+                    ));
+                } else if let Some((actor, action, _, intrinsic)) = basic {
                     if let Some(line) = intrinsic {
                         conditions::intrinsic(
                             &mut effects,
@@ -655,14 +836,49 @@ fn assemble(
                             let first = hit_actions.next()?;
                             hit_actions.next().is_none().then_some(first)
                         });
-                        let melee = basic.is_some_and(|(_, _, m, _)| m)
+                        // Exact current actor weapon category, not the broad
+                        // attack skill type union that includes bows and melee.
+                        let current_melee = current_basic.is_some_and(|(actor, _, _)| {
+                            matches!(
+                                actor["weaponType"].as_str(),
+                                Some(
+                                    "One Hand Mace"
+                                        | "Two Hand Mace"
+                                        | "One Hand Sword"
+                                        | "Two Hand Sword"
+                                        | "Quarterstaff"
+                                        | "Spear"
+                                        | "Claw"
+                                        | "Dagger"
+                                        | "One Hand Axe"
+                                        | "Two Hand Axe"
+                                )
+                            )
+                        });
+                        let melee = current_melee
+                            || basic.is_some_and(|(_, _, m, _)| m)
                             || spectre.is_some_and(|(_, _, m)| m)
                             || r.actor == Actor::Player
                                 && action.is_some_and(|a| a.has_type("Melee"));
                         let mut facts = Vec::new();
                         if minion_hit {
                             facts.push(Fact::MinionAction);
-                            if basic
+                            if let Some((_, action, _)) = current_basic {
+                                let types = &action["types"];
+                                let has = |kind: &str| {
+                                    types
+                                        .as_array()
+                                        .is_some_and(|a| a.iter().any(|v| v == kind))
+                                };
+                                if g.detail["sourceMinionBasic"]["attack"] == true {
+                                    facts.push(Fact::Attack);
+                                } else if has("Spell") {
+                                    facts.push(Fact::Spell);
+                                    if has("Projectile") {
+                                        facts.push(Fact::Projectile);
+                                    }
+                                }
+                            } else if basic
                                 .is_some_and(|(_, id, _, _)| id == "FrostBoltSkeletonMageMinion")
                             {
                                 facts.extend([Fact::Spell, Fact::Projectile]);
@@ -1118,6 +1334,109 @@ pub fn workspace(
 mod tests {
     use super::*;
     use calc::conditions::{Condition, Metric};
+    #[test]
+    fn current_actor_condition_uses_exact_invariant_or_exact_rank_not_first_tooltip() {
+        let set = json!({"static":{"stats":[
+          {"id":"freeze","type":"constant","value":70},
+          {"id":"stun","type":"additional","value":20}
+        ],"stat_text":{"freeze":"70% more Freeze Buildup","stun":"20% more Stun Buildup"}},
+        "perLevel":{"1":{"actor_level":1.0,"stats":[null,{"value":20}]},
+                    "2":{"actor_level":40.0,"stats":[null,{"value":90}],"stat_text":{"stun":"90% more Stun Buildup"}}}});
+        let at = current_condition_component(&set, 40, "exact source");
+        assert_eq!(
+            at.modifier(Condition::Freeze, Metric::Buildup)
+                .unwrap()
+                .multiplier(),
+            1.7
+        );
+        assert_eq!(
+            at.modifier(Condition::Stun, Metric::Buildup)
+                .unwrap()
+                .multiplier(),
+            1.9
+        );
+        let unknown = current_condition_component(&set, 41, "exact source");
+        assert!(unknown.modifier(Condition::Stun, Metric::Buildup).is_none());
+        assert_eq!(
+            unknown
+                .modifier(Condition::Freeze, Metric::Buildup)
+                .unwrap()
+                .multiplier(),
+            1.7
+        );
+    }
+
+    #[test]
+    #[ignore = "requires independently activated current actor-source v10 fixture"]
+    fn current_actor_conditions_apply_to_shared_saved_primary_hits() {
+        let release =
+            std::path::PathBuf::from(std::env::var_os("EXILE_QA_SOURCE_RELEASE").unwrap());
+        catalog::verify_rule_catalog(&release).unwrap();
+        let c = builds::drafts::Catalog::new(&release);
+        let mut w = builds::drafts::Workspace::default();
+        for (slot, id) in ["SkeletalBrute", "SkeletalFrostMage", "SkeletalStormMage"]
+            .iter()
+            .enumerate()
+        {
+            let id = format!("Metadata/Items/Gems/SkillGem{id}");
+            w.place_skill(slot, &id, &c).unwrap();
+            w.set_planned_gem_level(slot, Some(20), &c).unwrap();
+            w.record_reservation(1, &id, Some(2), &c).unwrap();
+        }
+        for support in ["SupportGemElementalArmy", "SupportGemFeedingFrenzyTwo"] {
+            let id = format!("Metadata/Items/Gems/{support}");
+            w.loadout = w.loadout.add_support(1, &id, &c).unwrap();
+        }
+        let skills =
+            crate::skills::evaluate_workspace_groups(&w, &release, "Witch", "Infernalist", None)
+                .unwrap();
+        let defence = |name| {
+            skills
+                .iter()
+                .find(|r| r.name == name)
+                .unwrap()
+                .minion_defences
+                .as_ref()
+                .unwrap()
+        };
+        let brute = defence("Skeletal Brute");
+        assert_eq!(brute.monster_level, Some(40));
+        assert_eq!(brute.max_life, Some(2988.));
+        assert_eq!(brute.armour, Some(293.));
+        assert_eq!(brute.damage_taken_multiplier, 1.);
+        let frost = defence("Skeletal Frost Mage");
+        assert_eq!(frost.max_life, Some(1121.));
+        assert_eq!(frost.energy_shield, Some(198.));
+        let cold = &frost.resistances.as_ref().unwrap()[1];
+        assert_eq!((cold.base, cold.uncapped, cold.effective), (50., 80., 75.));
+        assert_eq!(frost.damage_taken_multiplier, 1.3);
+        assert!(frost.life_regen_per_second.is_none());
+        let report = workspace(&w, &release, "Witch", "Infernalist", None).unwrap();
+        for (name, condition, metric, expected) in [
+            ("Skeletal Brute", Condition::Stun, Metric::Buildup, 1.5),
+            (
+                "Skeletal Frost Mage",
+                Condition::Freeze,
+                Metric::Buildup,
+                2.,
+            ),
+            ("Skeletal Storm Mage", Condition::Shock, Metric::Chance, 2.),
+        ] {
+            let g = report.groups.iter().find(|g| g.name == name).unwrap();
+            assert_eq!(
+                g.effects.modifier(condition, metric).unwrap().multiplier(),
+                expected,
+                "{name}"
+            );
+            assert!(
+                g.notes
+                    .iter()
+                    .any(|n| n.contains("Exact owned current primary action"))
+            );
+            assert!(!g.hits.is_empty());
+        }
+    }
+
     #[test]
     fn exact_catalog_cloud_necrotic_is_not_an_ordinary_hit_application() {
         let root = catalog::default_release();
