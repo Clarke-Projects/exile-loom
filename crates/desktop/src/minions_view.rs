@@ -237,6 +237,171 @@ fn render(
     }
 }
 
+/// Shared selected-build roster, using the same actor calculations and
+/// explicit counts as Skill Gems and MCP. No historical curve is used for
+/// an activated current source snapshot.
+pub(crate) type SharedMinionCompute = std::rc::Rc<
+    dyn Fn(calc::minions::MinionOptions) -> Result<Vec<calc::damage::SkillReport>, String>,
+>;
+
+pub(crate) fn shared_page(
+    compute: SharedMinionCompute,
+    register: impl FnOnce(&std::rc::Rc<dyn Fn()>),
+) -> gtk::Notebook {
+    use std::rc::Rc;
+    let body = content();
+    body.append(&heading("Minions"));
+    body.append(&note("Shared selected-build minion calculations. Only verified actions with explicit selected counts enter the roster DPS subtotal."));
+    let choices = vertical(3);
+    let recent = gtk::CheckButton::with_label("Player has hit recently");
+    let presence = gtk::CheckButton::with_label("Minions are in your Presence");
+    choices.append(&recent);
+    choices.append(&presence);
+    body.append(&choices);
+    let report = vertical(8);
+    body.append(&report);
+    let refresh: Rc<dyn Fn()> = {
+        let (report, recent, presence) =
+            (report.downgrade(), recent.downgrade(), presence.downgrade());
+        Rc::new(move || {
+            let (Some(b), Some(recent), Some(presence)) =
+                (report.upgrade(), recent.upgrade(), presence.upgrade())
+            else {
+                return;
+            };
+            if !b.is_mapped() {
+                return;
+            }
+            while let Some(w) = b.first_child() {
+                b.remove(&w);
+            }
+            let options = calc::minions::MinionOptions {
+                recent_player_hit: recent.is_active(),
+                minions_in_presence: presence.is_active(),
+            };
+            let reports = match compute(options) {
+                Ok(r) => r,
+                Err(e) => {
+                    b.append(&note(&format!("Minion calculations unavailable: {e}")));
+                    return;
+                }
+            };
+            let minions = reports
+                .iter()
+                .filter(|r| r.actor == calc::damage::Actor::Minion)
+                .collect::<Vec<_>>();
+            if minions.is_empty() {
+                b.append(&note(
+                    "No verified selected minion action is available for this build.",
+                ));
+            }
+            let totals = minions
+                .iter()
+                .filter_map(|r| r.minion_roster_dps())
+                .collect::<Vec<_>>();
+            if !totals.is_empty() {
+                let dps = totals.iter().map(|t| t.total).sum::<f64>();
+                let count = totals.iter().map(|t| t.count).sum::<u64>();
+                let summary = section(&format!(
+                    "{} known basic-action DPS · {count} minions",
+                    crate::build_view::number(dps)
+                ));
+                summary.set_widget_name("minions-known-roster-dps");
+                b.append(&summary);
+            }
+            for r in minions {
+                let c = card();
+                c.append(&section(&r.name));
+                c.append(&label(&format!(
+                    "Effective skill level {} · {}",
+                    r.effective_level,
+                    r.count
+                        .map_or_else(|| "count not recorded".into(), |n| format!("{n} selected"))
+                )));
+                for p in &r.parts {
+                    c.append(&label(&format!(
+                        "{} · {:.0}–{:.0} damage per hit",
+                        p.name, p.minimum, p.maximum
+                    )));
+                    if let Some(rate) = p.rate {
+                        c.append(&note(&format!("{rate:.2} actions/s")));
+                    }
+                    if let Some(dps) = p
+                        .dps
+                        .filter(|_| p.dps_kind == Some(calc::damage::DpsKind::PerMinionAction))
+                    {
+                        let headline = section(&format!("{dps:.2} modeled DPS / minion"));
+                        headline.add_css_class("plan-ice");
+                        c.append(&headline);
+                    }
+                    if let Some(n) = &p.note {
+                        c.append(&note(n));
+                    }
+                }
+                if let Some(total) = r.minion_roster_dps() {
+                    let line = label(&format!(
+                        "{} modeled basic-action DPS · {} minions",
+                        crate::build_view::number(total.total),
+                        total.count
+                    ));
+                    line.set_widget_name("minions-roster-dps");
+                    c.append(&line);
+                }
+                c.append(&source_list(&r.sources));
+                b.append(&c);
+            }
+            b.append(&note("Unverified actions, commands, defenses and encounter uptime are not included in this damage subtotal."));
+        })
+    };
+    register(&refresh);
+    report.connect_map({
+        let update = refresh.clone();
+        move |_| update()
+    });
+    recent.connect_toggled({
+        let update = refresh.clone();
+        move |_| update()
+    });
+    presence.connect_toggled({
+        let update = refresh.clone();
+        move |_| update()
+    });
+    let notebook = gtk::Notebook::new();
+    notebook.append_page(&scrolled(&body), Some(&gtk::Label::new(Some("Roster"))));
+    let spectres = vertical(0);
+    notebook.append_page(&spectres, Some(&gtk::Label::new(Some("Spectre catalog"))));
+    notebook.connect_switch_page(move |_, _, index| {
+        if index == 1 && spectres.first_child().is_none() {
+            spectres.append(&crate::spectre_view::page());
+        }
+        if index == 0 {
+            refresh();
+        }
+    });
+    notebook
+}
+
+pub fn page_for_source(model: &Value, release: &std::path::Path) -> gtk::Notebook {
+    if release
+        .file_name()
+        .and_then(|n| n.to_str())
+        .is_some_and(|n| n.starts_with("poe2-") && n.contains("-native-source-"))
+    {
+        let model = model.clone();
+        let release = release.to_owned();
+        shared_page(
+            std::rc::Rc::new(move |options| {
+                Ok(app_core::skills::evaluate_snapshot_groups(
+                    &model, &release, options,
+                ))
+            }),
+            |_| {},
+        )
+    } else {
+        page(model)
+    }
+}
+
 pub fn page(model: &Value) -> gtk::Notebook {
     use std::rc::Rc;
     let b = content();
@@ -306,6 +471,87 @@ mod tests {
         let mut result = Vec::new();
         walk(root.upcast_ref(), &mut result);
         result
+    }
+
+    #[test]
+    #[ignore = "requires a local GTK display and optional independently verified current release"]
+    fn native_draft_shared_minion_roster_uses_same_saved_build() {
+        use std::rc::Rc;
+        gtk::init().unwrap();
+        let release = std::env::var_os("EXILE_QA_SOURCE_RELEASE")
+            .map(std::path::PathBuf::from)
+            .unwrap_or_else(catalog::default_release);
+        catalog::verify_rule_catalog(&release).unwrap();
+        let store = Rc::new(builds::Store::memory().unwrap());
+        let build = store
+            .create("Shared minion roster test", "Witch", "Infernalist", false)
+            .unwrap();
+        let mut draft = builds::drafts::Workspace::default();
+        let catalog = builds::drafts::Catalog::new(&release);
+        let id = "Metadata/Items/Gems/SkillGemSkeletalBrute";
+        draft.level = Some(90);
+        draft.place_skill(0, id, &catalog).unwrap();
+        draft.set_planned_gem_level(0, Some(20), &catalog).unwrap();
+        draft.record_reservation(1, id, Some(3), &catalog).unwrap();
+        store.save_workspace(build.id, 0, &draft, &release).unwrap();
+        let expected = app_core::skills::evaluate_workspace_groups(
+            &draft,
+            &release,
+            "Witch",
+            "Infernalist",
+            None,
+        )
+        .unwrap();
+        let total = expected
+            .iter()
+            .find(|r| r.group_id == id)
+            .unwrap()
+            .minion_roster_dps()
+            .unwrap();
+        let ctrl =
+            crate::workspace_view::Controller::open(&build, &release, store, Rc::new(|_| {}))
+                .unwrap();
+        let notebook = crate::workspace_view::minions(ctrl.clone());
+        let window = gtk::Window::builder()
+            .default_width(1100)
+            .default_height(820)
+            .child(&notebook)
+            .build();
+        crate::build_view::install_theme(&window);
+        window.present();
+        let settle = || {
+            while gtk::glib::MainContext::default().pending() {
+                gtk::glib::MainContext::default().iteration(false);
+            }
+        };
+        settle();
+        let headline = widgets(&notebook)
+            .into_iter()
+            .find(|w| w.widget_name() == "minions-known-roster-dps")
+            .unwrap()
+            .downcast::<gtk::Label>()
+            .unwrap();
+        assert_eq!(
+            headline.text(),
+            format!(
+                "{} known basic-action DPS · 3 minions",
+                crate::build_view::number(total.total)
+            )
+        );
+        ctrl.edit(|w, c| w.record_reservation(1, id, Some(2), c))
+            .unwrap();
+        settle();
+        let changed = widgets(&notebook)
+            .into_iter()
+            .find(|w| w.widget_name() == "minions-known-roster-dps")
+            .unwrap()
+            .downcast::<gtk::Label>()
+            .unwrap();
+        assert!(changed.text().contains("2 minions"), "{}", changed.text());
+        window.close();
+        println!(
+            "Actual draft minion roster matches shared saved-build damage; live count refresh verified."
+        );
     }
 
     #[test]

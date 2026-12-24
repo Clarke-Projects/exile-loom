@@ -107,6 +107,179 @@ pub fn bundled_companion() -> Result<Option<Companion>, String> {
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
     companion_at(exe.parent().ok_or("Missing companion directory.")?)
 }
+// The upstream binary contains third-party compression sources with
+// separate restrictions. Do not redistribute it in Exile Loom packages:
+// acquire the exact upstream release directly into the user's private cache.
+const PACKAGE_SHA: &str = "a9e0e093a7b8ba3a63d2f78e69947fb9eda583056f3f29d432c273b24c9beb0c";
+const PACKAGE_URL: &str = "https://github.com/juddisjudd/ggpk-explorer/releases/download/v1.17.5/ggpk-explorer-v1.17.5-linux-x64.deb";
+const SCHEMA_ASSET: &[u8] =
+    include_bytes!("../../../assets/patch-provider/dat-schema/schema.min.json.gz");
+
+fn embedded_schema() -> Result<Vec<u8>, String> {
+    use std::io::Read;
+    let mut bytes = Vec::new();
+    flate2::read::GzDecoder::new(SCHEMA_ASSET)
+        .take(8 * 1024 * 1024 + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|e| e.to_string())?;
+    if bytes.len() > 8 * 1024 * 1024 || sha(&bytes) != SCHEMA_SHA {
+        return Err("The embedded DAT schema failed its reviewed source pin.".into());
+    }
+    Ok(bytes)
+}
+
+fn ar_data(package: &[u8]) -> Result<&[u8], String> {
+    let mut remaining = package
+        .strip_prefix(b"!<arch>\n")
+        .ok_or("Invalid upstream package signature.")?;
+    let mut data = None;
+    while !remaining.is_empty() {
+        let header = remaining
+            .get(..60)
+            .ok_or("Truncated upstream package header.")?;
+        if &header[58..60] != b"`\n" {
+            return Err("Invalid upstream package member header.".into());
+        }
+        let name = std::str::from_utf8(&header[..16])
+            .map_err(|e| e.to_string())?
+            .trim()
+            .trim_end_matches('/');
+        let size = std::str::from_utf8(&header[48..58])
+            .map_err(|e| e.to_string())?
+            .trim()
+            .parse::<usize>()
+            .map_err(|e| e.to_string())?;
+        let body = remaining
+            .get(60..)
+            .ok_or("Missing upstream package body.")?;
+        let bytes = body
+            .get(..size)
+            .ok_or("Truncated upstream package member.")?;
+        if name == "data.tar.xz" && data.replace(bytes).is_some() {
+            return Err("Duplicate upstream package data member.".into());
+        }
+        let padded = size
+            .checked_add(size % 2)
+            .ok_or("Upstream package member size overflow.")?;
+        remaining = body
+            .get(padded..)
+            .ok_or("Truncated upstream package padding.")?;
+    }
+    data.ok_or_else(|| "Exact upstream package data member missing.".into())
+}
+
+fn download_pinned(url: &str, path: &Path, digest: &str, limit: u64) -> Result<(), String> {
+    let status = Command::new("/usr/bin/curl")
+        .args([
+            "-q",
+            "--fail",
+            "--silent",
+            "--show-error",
+            "--location",
+            "--proto",
+            "=https",
+            "--proto-redir",
+            "=https",
+            "--max-redirs",
+            "4",
+            "--connect-timeout",
+            "10",
+            "--max-time",
+            "90",
+            "--max-filesize",
+        ])
+        .arg(limit.to_string())
+        .arg("--output")
+        .arg(path)
+        .arg("--url")
+        .arg(url)
+        .stdin(Stdio::null())
+        .status()
+        .map_err(|e| e.to_string())?;
+    if !status.success() || sha(&regular_read(path, limit)?) != digest {
+        return Err(
+            "The upstream direct-source companion download failed its exact SHA-256 pin.".into(),
+        );
+    }
+    Ok(())
+}
+
+pub fn private_companion(root: &Path, cancel: &AtomicBool) -> Result<Companion, String> {
+    use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+    if let Some(companion) = bundled_companion()? {
+        return Ok(companion);
+    }
+    if !cfg!(target_arch = "x86_64") {
+        return Err(
+            "The reviewed direct-source companion currently supports Linux x86_64 only.".into(),
+        );
+    }
+    let dir = root.join("direct-provider-v1.17.5");
+    if dir.exists() {
+        return companion_at(&dir)?.ok_or("The private companion cache is incomplete.".into());
+    }
+    if cancel.load(Ordering::Relaxed) {
+        return Err("Direct source acquisition cancelled.".into());
+    }
+    std::fs::create_dir_all(root).map_err(|e| e.to_string())?;
+    let tmp = root.join(format!(
+        ".direct-provider-{}-{}",
+        std::process::id(),
+        RUN_ID.fetch_add(1, Ordering::Relaxed)
+    ));
+    std::fs::DirBuilder::new()
+        .mode(0o700)
+        .create(&tmp)
+        .map_err(|e| e.to_string())?;
+    let result = (|| {
+        let package = tmp.join("upstream.deb");
+        download_pinned(PACKAGE_URL, &package, PACKAGE_SHA, 16 * 1024 * 1024)?;
+        if cancel.load(Ordering::Relaxed) {
+            return Err("Direct source acquisition cancelled.".into());
+        }
+        let schema = tmp.join("exile-loom-dat-schema.json");
+        std::fs::write(&schema, embedded_schema()?).map_err(|e| e.to_string())?;
+        let bytes = regular_read(&package, 16 * 1024 * 1024)?;
+        let payload = tmp.join("data.tar.xz");
+        std::fs::write(&payload, ar_data(&bytes)?).map_err(|e| e.to_string())?;
+        for (member, file, mode) in [
+            ("./usr/bin/ggpk-explorer", "ggpk-explorer", 0o700),
+            (
+                "./usr/share/doc/ggpk-explorer/copyright",
+                "UPSTREAM-COPYRIGHT",
+                0o600,
+            ),
+        ] {
+            let output = Command::new("/usr/bin/tar")
+                .arg("-xJOf")
+                .arg(&payload)
+                .arg(member)
+                .stdin(Stdio::null())
+                .output()
+                .map_err(|e| e.to_string())?;
+            if !output.status.success() || output.stdout.len() as u64 > MAX_FILE {
+                return Err("Exact upstream companion extraction failed.".into());
+            }
+            let target = tmp.join(file);
+            std::fs::write(&target, output.stdout).map_err(|e| e.to_string())?;
+            std::fs::set_permissions(&target, std::fs::Permissions::from_mode(mode))
+                .map_err(|e| e.to_string())?;
+        }
+        companion_at(&tmp)?.ok_or("Extracted companion missing.")?;
+        std::fs::remove_file(package).map_err(|e| e.to_string())?;
+        std::fs::remove_file(payload).map_err(|e| e.to_string())?;
+        if cancel.load(Ordering::Relaxed) {
+            return Err("Direct source acquisition cancelled.".into());
+        }
+        std::fs::rename(&tmp, &dir).map_err(|e| e.to_string())?;
+        companion_at(&dir)?.ok_or("Private companion missing after promotion.".into())
+    })();
+    if result.is_err() {
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+    result
+}
+
 fn collect(
     root: &Path,
     current: &Path,
@@ -208,6 +381,7 @@ fn package(
     version: &str,
     report: &Value,
     calculator_report: Option<&Value>,
+    index: Option<&Value>,
 ) -> Result<StagedSource, String> {
     let mut files = BTreeMap::new();
     collect(output, output, &mut files, 0)?;
@@ -234,7 +408,7 @@ fn package(
         all.push(json!({"min":{"path":name,"bytes":bytes.len(),"sha256":sha(&bytes)}}));
     }
     let archive = zip.finish().map_err(|e| e.to_string())?.into_inner();
-    let raw_manifest=serde_json::to_vec(&json!({"game":"poe2","gameVersion":version,"source":{"provider":"official_cdn","exporter":"ggpk-explorer-v1.17.5","binary_sha256":BINARY_SHA,"schema_sha256":SCHEMA_SHA,"report":report,"calculator_report":calculator_report},"archive":{"path":format!("poe2-{version}.zip"),"bytes":archive.len(),"sha256":sha(&archive)},"files":all})).map_err(|e|e.to_string())?;
+    let raw_manifest=serde_json::to_vec(&json!({"game":"poe2","gameVersion":version,"source":{"provider":"official_cdn","exporter":"ggpk-explorer-v1.17.5","binary_sha256":BINARY_SHA,"schema_sha256":SCHEMA_SHA,"report":report,"calculator_report":calculator_report,"index":index},"archive":{"path":format!("poe2-{version}.zip"),"bytes":archive.len(),"sha256":sha(&archive)},"files":all})).map_err(|e|e.to_string())?;
     let release = manifest(version, &raw_manifest)?;
     // Independently parse all member pins and the actual consumer inputs before publishing.
     let checked = crate::source_tables::read_verified(&release, &raw_manifest, &archive)?;
@@ -243,9 +417,24 @@ fn package(
     let path = dir.join(&release.archive);
     write_immutable(&path, &archive)?;
     write_immutable(&dir.join("manifest.json"), &raw_manifest)?;
-    Ok(StagedSource {
+    if let Some(index) = index {
+        let receipt = json!({"schema":1,"version":version,"archive_sha256":release.sha256,
+            "manifest_sha256":release.manifest_sha256,"archive_bytes":release.bytes,
+            "index_sha256":index["sha256"],"binary_sha256":BINARY_SHA,"schema_sha256":SCHEMA_SHA});
+        save_acquisition(root, version, &receipt)?;
+    }
+    Ok(staged(release, path, &checked, "Direct official CDN"))
+}
+
+fn staged(
+    release: crate::client_source::SourceRelease,
+    path: PathBuf,
+    checked: &crate::source_tables::VerifiedSourceTables,
+    provider: &'static str,
+) -> StagedSource {
+    StagedSource {
         release,
-        provider: "Direct official CDN",
+        provider,
         archive: path,
         verified_members: checked.verified_members,
         verified_tables: checked.tables.len(),
@@ -257,7 +446,8 @@ fn package(
         unique_templates: None,
         unique_base_identities: None,
         unique_reference_error: None,
-    })
+        activation_source: None,
+    }
 }
 fn run_export(
     companion: &Companion,
@@ -307,7 +497,7 @@ fn run_export(
         .stderr(Stdio::from(log))
         .spawn()
         .map_err(|e| e.to_string())?;
-    let deadline = Instant::now() + Duration::from_secs(360);
+    let deadline = Instant::now() + Duration::from_secs(720);
     loop {
         if cancel.load(Ordering::Relaxed) || Instant::now() >= deadline {
             let _ = child.kill();
@@ -324,12 +514,536 @@ fn run_export(
     }
     Ok(())
 }
+// The official compressed index is currently ~143 MB. Preload it in
+// bounded, independently checked HTTPS ranges instead of relying on the
+// upstream process's single whole-body transfer. All ranges must refer to
+// the same strong ETag and exact version; no partially downloaded index is
+// ever visible to the exporter.
+const INDEX_LIMIT: u64 = 512 * 1024 * 1024;
+
+fn index_headers(raw: &[u8], code: &str) -> Result<BTreeMap<String, String>, String> {
+    let text = std::str::from_utf8(raw).map_err(|e| e.to_string())?;
+    let final_block = text
+        .rfind("HTTP/")
+        .map(|i| &text[i..])
+        .ok_or("Missing official CDN HTTP status.")?;
+    let mut lines = final_block.lines();
+    let status = lines.next().ok_or("Missing official CDN HTTP status.")?;
+    if status.split_whitespace().nth(1) != Some(code) || !status.starts_with("HTTP/") {
+        return Err(format!("Unexpected official CDN status: {status}"));
+    }
+    let mut out = BTreeMap::new();
+    for line in lines {
+        if line.is_empty() {
+            break;
+        }
+        let (key, value) = line
+            .split_once(':')
+            .ok_or("Malformed CDN response header.")?;
+        let key = key.to_ascii_lowercase();
+        if matches!(key.as_str(), "etag" | "content-length" | "content-range")
+            && out.insert(key, value.trim().to_owned()).is_some()
+        {
+            return Err("Duplicate critical CDN index header.".into());
+        }
+    }
+    Ok(out)
+}
+
+fn index_command(url: &str, cancel: &AtomicBool, args: &[&str]) -> Result<(), String> {
+    let mut child = Command::new("/usr/bin/curl")
+        .args([
+            "-q",
+            "--fail",
+            "--silent",
+            "--show-error",
+            "--noproxy",
+            "*",
+            "--proto",
+            "=https",
+            "--no-location",
+            "--connect-timeout",
+            "20",
+            "--max-time",
+            "100",
+            "--retry",
+            "2",
+            "--retry-all-errors",
+            "--retry-delay",
+            "1",
+            "--retry-max-time",
+            "320",
+        ])
+        .args(args)
+        .arg("--url")
+        .arg(url)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .map_err(|e| e.to_string())?;
+    loop {
+        if cancel.load(Ordering::Relaxed) {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err("Official CDN index download cancelled.".into());
+        }
+        if let Some(status) = child.try_wait().map_err(|e| e.to_string())? {
+            return if status.success() {
+                Ok(())
+            } else {
+                Err("Official CDN index request failed.".into())
+            };
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+}
+
+fn prefetch_index(dir: &Path, version: &str, cancel: &AtomicBool) -> Result<Value, String> {
+    let url = format!("https://patch-poe2.poecdn.com/{version}/Bundles2/_.index.bin");
+    let headers = dir.join("official-index.head");
+    index_command(
+        &url,
+        cancel,
+        &[
+            "--head",
+            "--output",
+            headers.to_str().ok_or("Invalid index scratch path.")?,
+        ],
+    )?;
+    let head = index_headers(&regular_read(&headers, 65536)?, "200")?;
+    let length = head
+        .get("content-length")
+        .and_then(|s| s.parse::<u64>().ok())
+        .filter(|n| (1..=INDEX_LIMIT).contains(n))
+        .ok_or("Official CDN index size outside budget.")?;
+    let etag = head
+        .get("etag")
+        .filter(|s| {
+            (3..=128).contains(&s.len())
+                && s.starts_with('"')
+                && s.ends_with('"')
+                && !s.chars().any(char::is_control)
+                && !s[1..s.len() - 1].contains('"')
+        })
+        .ok_or("Official CDN index requires a strong ETag.")?
+        .clone();
+    // CDN connections can close after ~120 s even though the body is
+    // valid. Small ranges and bounded waves avoid restarting a large body.
+    let chunk = 4 * 1024 * 1024;
+    let spans = (0..length)
+        .step_by(chunk as usize)
+        .map(|start| (start, (start + chunk).min(length) - 1))
+        .collect::<Vec<_>>();
+    let mut files = Vec::new();
+    for (wave, batch) in spans.chunks(6).enumerate() {
+        let completed = std::thread::scope(|scope| {
+            let etag = &etag;
+            let url = &url;
+            let tasks = batch
+                .iter()
+                .enumerate()
+                .map(|(i, &(start, end))| {
+                    scope.spawn(move || {
+                        let i = wave * 6 + i;
+                        let part = dir.join(format!("index-part-{i}"));
+                        let hdr = dir.join(format!("index-headers-{i}"));
+                        let range = format!("{start}-{end}");
+                        let length_limit = (end - start + 1).to_string();
+                        let condition = format!("If-Match: {etag}");
+                        index_command(
+                            url,
+                            cancel,
+                            &[
+                                "--range",
+                                &range,
+                                "--header",
+                                &condition,
+                                "--max-filesize",
+                                &length_limit,
+                                "--dump-header",
+                                hdr.to_str().ok_or("Invalid index header path.")?,
+                                "--output",
+                                part.to_str().ok_or("Invalid index part path.")?,
+                            ],
+                        )?;
+                        let got = index_headers(&regular_read(&hdr, 65536)?, "206")?;
+                        if got.get("etag") != Some(etag)
+                            || got.get("content-range") != Some(&format!("bytes {range}/{length}"))
+                            || std::fs::metadata(&part).map_err(|e| e.to_string())?.len()
+                                != end - start + 1
+                        {
+                            return Err(
+                                "Official CDN index chunk identity or length mismatch.".into()
+                            );
+                        }
+                        Ok(part)
+                    })
+                })
+                .collect::<Vec<_>>();
+            tasks
+                .into_iter()
+                .map(|t| {
+                    t.join()
+                        .map_err(|_| "Official CDN range task failed.".to_owned())?
+                })
+                .collect::<Result<Vec<PathBuf>, String>>()
+        })?;
+        files.extend(completed);
+    }
+    if cancel.load(Ordering::Relaxed) {
+        return Err("Official CDN index download cancelled.".into());
+    }
+    let cache = dir.join("cache/Bundles2").join(version);
+    std::fs::create_dir_all(&cache).map_err(|e| e.to_string())?;
+    let temporary = cache.join(".index.partial");
+    let mut out = std::fs::OpenOptions::new()
+        .create_new(true)
+        .write(true)
+        .open(&temporary)
+        .map_err(|e| e.to_string())?;
+    let mut digest = Sha256::new();
+    let mut written = 0u64;
+    for part in &files {
+        let bytes = regular_read(part, INDEX_LIMIT)?;
+        digest.update(&bytes);
+        written += bytes.len() as u64;
+        out.write_all(&bytes).map_err(|e| e.to_string())?;
+    }
+    if written != length {
+        return Err("Official CDN index assembly length mismatch.".into());
+    }
+    out.sync_all().map_err(|e| e.to_string())?;
+    drop(out);
+    std::fs::rename(temporary, cache.join("_.index.bin")).map_err(|e| e.to_string())?;
+    for part in files {
+        std::fs::remove_file(part).map_err(|e| e.to_string())?;
+    }
+    Ok(
+        json!({"version":version,"bytes":length,"etag":etag,"sha256":format!("{:x}",digest.finalize())}),
+    )
+}
+
+fn index_identity<'a>(version: &str, pin: &'a Value) -> Result<(&'a str, u64), String> {
+    let digest = pin["sha256"]
+        .as_str()
+        .filter(|s| s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit()))
+        .ok_or("Missing exact CDN index hash.")?;
+    let size = pin["bytes"]
+        .as_u64()
+        .filter(|n| (1..=INDEX_LIMIT).contains(n))
+        .ok_or("Missing exact CDN index size.")?;
+    if pin["version"] != version
+        || version.is_empty()
+        || version.len() > 40
+        || !version.bytes().all(|b| b.is_ascii_digit() || b == b'.')
+        || version.split('.').any(str::is_empty)
+    {
+        return Err("Invalid exact CDN index version.".into());
+    }
+    Ok((digest, size))
+}
+
+fn checked_index(root: &Path, version: &str, pin: &Value) -> Result<PathBuf, String> {
+    let (digest, size) = index_identity(version, pin)?;
+    let path = root
+        .join("art-index-cache")
+        .join(version)
+        .join(format!("{digest}.bin"));
+    let bytes = regular_read(&path, INDEX_LIMIT)?;
+    if bytes.len() as u64 != size || sha(&bytes) != digest {
+        return Err(
+            "Cached official CDN index differs from the verified source archive pin.".into(),
+        );
+    }
+    Ok(path)
+}
+
+fn retain_index(root: &Path, work: &Path, version: &str, pin: &Value) -> Result<(), String> {
+    let (digest, size) = index_identity(version, pin)?;
+    let target = root
+        .join("art-index-cache")
+        .join(version)
+        .join(format!("{digest}.bin"));
+    if !target.exists() {
+        let path = work
+            .join("cache/Bundles2")
+            .join(version)
+            .join("_.index.bin");
+        let bytes = regular_read(&path, INDEX_LIMIT)?;
+        if bytes.len() as u64 != size || sha(&bytes) != digest {
+            return Err("Official CDN index changed during export.".into());
+        }
+        std::fs::create_dir_all(target.parent().ok_or("Missing index destination.")?)
+            .map_err(|e| e.to_string())?;
+        std::fs::hard_link(path, &target).map_err(|e| e.to_string())?;
+    }
+    checked_index(root, version, pin).map(|_| ())
+}
+
+fn art_output_path(dds: &str) -> Option<String> {
+    if !dds.starts_with("Art/")
+        || !dds.ends_with(".dds")
+        || dds.len() > 512
+        || dds.contains('\\')
+        || dds.chars().any(char::is_control)
+        || dds
+            .split('/')
+            .any(|p| p.is_empty() || p == "." || p == "..")
+    {
+        return None;
+    }
+    Some(format!(
+        "{}.webp",
+        dds.strip_suffix(".dds")?.to_ascii_lowercase()
+    ))
+}
+
+#[derive(Debug)]
+pub struct ExactArt {
+    pub dds: String,
+    pub result: Result<Vec<u8>, String>,
+}
+
+/// Extract only catalog-attested DDS image identities. One sealed index
+/// is reused across image requests; never extract audio or arbitrary files.
+pub fn exact_art_batch(
+    root: &Path,
+    version: &str,
+    index: &Value,
+    paths: &[String],
+    cancel: &dyn Fn() -> bool,
+) -> Result<Vec<ExactArt>, String> {
+    if paths.len() > 64 || paths.iter().any(|p| art_output_path(p).is_none()) {
+        return Err("Artwork request outside the exact DDS scope.".into());
+    }
+    if official_version()? != version {
+        return Err(
+            "Official client version changed; activate the newer source before retrieving artwork."
+                .into(),
+        );
+    }
+    let companion = private_companion(root, &AtomicBool::new(cancel()))?;
+    let cached = checked_index(root, version, index)?;
+    let work = root.join(format!(
+        ".direct-art-{}-{}",
+        std::process::id(),
+        RUN_ID.fetch_add(1, Ordering::Relaxed)
+    ));
+    std::fs::create_dir(&work).map_err(|e| e.to_string())?;
+    let result = (|| {
+        for name in ["home", "config", "cache", "data", "state", "out"] {
+            std::fs::create_dir(work.join(name)).map_err(|e| e.to_string())?;
+        }
+        let cache = work.join("cache/Bundles2").join(version);
+        std::fs::create_dir_all(&cache).map_err(|e| e.to_string())?;
+        std::fs::hard_link(cached, cache.join("_.index.bin")).map_err(|e| e.to_string())?;
+        let mut results = Vec::new();
+        let mut total_bytes = 0usize;
+        for dds in paths {
+            if cancel() {
+                return Err("Official artwork retrieval cancelled.".into());
+            }
+            let res = (|| {
+                let output = work
+                    .join("out")
+                    .join(art_output_path(dds).ok_or("Invalid DDS identity.")?);
+                let mut child = Command::new(&companion.binary)
+                    .env_clear()
+                    .env("HOME", work.join("home"))
+                    .env("XDG_CONFIG_HOME", work.join("config"))
+                    .env("XDG_CACHE_HOME", work.join("cache"))
+                    .env("XDG_DATA_HOME", work.join("data"))
+                    .env("XDG_STATE_HOME", work.join("state"))
+                    .env("PATH", "/usr/bin")
+                    .current_dir(&work)
+                    .args(["export", dds, "--poe2", "--cdn", version, "--schema"])
+                    .arg(&companion.schema)
+                    .args(["--textures", "webp", "-o"])
+                    .arg(work.join("out"))
+                    .stdin(Stdio::null())
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::null())
+                    .spawn()
+                    .map_err(|e| e.to_string())?;
+                let deadline = Instant::now() + Duration::from_secs(120);
+                loop {
+                    if cancel() || Instant::now() >= deadline {
+                        let _ = child.kill();
+                        let _ = child.wait();
+                        return Err("Exact DDS transfer cancelled or timed out.".into());
+                    }
+                    if let Some(status) = child.try_wait().map_err(|e| e.to_string())? {
+                        if !status.success() {
+                            return Err("Official DDS export did not complete.".into());
+                        }
+                        break;
+                    }
+                    std::thread::sleep(Duration::from_millis(100));
+                }
+                let bytes = regular_read(&output, 8 * 1024 * 1024)?;
+                total_bytes = total_bytes
+                    .checked_add(bytes.len())
+                    .filter(|n| *n <= 32 * 1024 * 1024)
+                    .ok_or("Official artwork size budget exceeded.")?;
+                if bytes.len() < 16
+                    || &bytes[..4] != b"RIFF"
+                    || &bytes[8..12] != b"WEBP"
+                    || u32::from_le_bytes(bytes[4..8].try_into().unwrap()) as usize + 8
+                        != bytes.len()
+                {
+                    return Err(
+                        "Exact extracted DDS does not contain a complete WebP image.".into(),
+                    );
+                }
+                Ok(bytes)
+            })();
+            results.push(ExactArt {
+                dds: dds.clone(),
+                result: res,
+            });
+        }
+        if official_version()? != version {
+            return Err("Official client changed during artwork extraction.".into());
+        }
+        Ok(results)
+    })();
+    let _ = std::fs::remove_dir_all(&work);
+    result
+}
+
+fn receipt_path(root: &Path, version: &str) -> PathBuf {
+    root.join("direct-acquisition-receipts")
+        .join(format!("{version}.json"))
+}
+
+fn save_acquisition(root: &Path, version: &str, receipt: &Value) -> Result<(), String> {
+    let target = receipt_path(root, version);
+    let parent = target
+        .parent()
+        .ok_or("Missing acquisition receipt parent.")?;
+    std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+    let temp = parent.join(format!(
+        ".{}-{}.tmp",
+        std::process::id(),
+        RUN_ID.fetch_add(1, Ordering::Relaxed)
+    ));
+    let mut f = std::fs::OpenOptions::new()
+        .create_new(true)
+        .write(true)
+        .open(&temp)
+        .map_err(|e| e.to_string())?;
+    let b = serde_json::to_vec(receipt).map_err(|e| e.to_string())?;
+    let result = f
+        .write_all(&b)
+        .and_then(|()| f.sync_all())
+        .and_then(|()| std::fs::rename(&temp, &target))
+        .and_then(|()| std::fs::File::open(parent)?.sync_all());
+    if result.is_err() {
+        let _ = std::fs::remove_file(temp);
+    }
+    result.map_err(|e| e.to_string())
+}
+
+/// Resume only a completed, independently recorded direct acquisition of
+/// precisely the current official version. Every manifest/ZIP member and
+/// the acquired index are rechecked. A changed CDN index triggers a new
+/// acquisition; a corrupt local receipt fails closed instead of being used.
+fn resume(root: &Path, version: &str, cancel: &AtomicBool) -> Result<Option<StagedSource>, String> {
+    let rpath = receipt_path(root, version);
+    if !rpath.exists() {
+        return Ok(None);
+    }
+    let raw = regular_read(&rpath, 8192)?;
+    let receipt: Value = serde_json::from_slice(&raw).map_err(|e| e.to_string())?;
+    if receipt["schema"] != 1
+        || receipt["version"] != version
+        || receipt["binary_sha256"] != BINARY_SHA
+        || receipt["schema_sha256"] != SCHEMA_SHA
+    {
+        return Err("Direct acquisition receipt does not match the reviewed provider.".into());
+    }
+    let digest = |key: &str| {
+        receipt[key]
+            .as_str()
+            .filter(|s| s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit()))
+            .map(str::to_owned)
+            .ok_or("Missing exact direct acquisition receipt hash.".to_owned())
+    };
+    let release = crate::client_source::SourceRelease {
+        version: version.into(),
+        archive: format!("poe2-{version}.zip"),
+        bytes: receipt["archive_bytes"]
+            .as_u64()
+            .filter(|n| (1..=128 * 1024 * 1024).contains(n))
+            .ok_or("Invalid acquisition archive size.")?,
+        sha256: digest("archive_sha256")?,
+        manifest_sha256: digest("manifest_sha256")?,
+    };
+    let dir = source_directory(root, &release)?;
+    let raw_manifest = regular_read(&dir.join("manifest.json"), 2 * 1024 * 1024)?;
+    if manifest(version, &raw_manifest)? != release {
+        return Err("Direct acquisition manifest pin differs.".into());
+    }
+    let m: Value = serde_json::from_slice(&raw_manifest).map_err(|e| e.to_string())?;
+    if m["source"]["provider"] != "official_cdn"
+        || m["source"]["binary_sha256"] != BINARY_SHA
+        || m["source"]["schema_sha256"] != SCHEMA_SHA
+        || m["source"]["index"]["sha256"] != digest("index_sha256")?
+    {
+        return Err("Direct acquisition source identity differs.".into());
+    }
+    checked_index(root, version, &m["source"]["index"])?;
+    let probe = dir.join(format!(
+        ".index-head-{}-{}",
+        std::process::id(),
+        RUN_ID.fetch_add(1, Ordering::Relaxed)
+    ));
+    let status = index_command(
+        &format!("https://patch-poe2.poecdn.com/{version}/Bundles2/_.index.bin"),
+        cancel,
+        &[
+            "--head",
+            "--output",
+            probe.to_str().ok_or("Invalid index HEAD path.")?,
+        ],
+    )
+    .and_then(|()| index_headers(&regular_read(&probe, 65536)?, "200"));
+    let _ = std::fs::remove_file(probe);
+    let current = status?;
+    if current.get("etag").map(String::as_str) != m["source"]["index"]["etag"].as_str()
+        || current
+            .get("content-length")
+            .and_then(|v| v.parse::<u64>().ok())
+            != m["source"]["index"]["bytes"].as_u64()
+    {
+        return Ok(None);
+    }
+    let path = dir.join(&release.archive);
+    let archive = regular_read(&path, 128 * 1024 * 1024)?;
+    let checked = crate::source_tables::read_verified(&release, &raw_manifest, &archive)?;
+    if official_version()? != version {
+        return Err("Official client changed during verified source resume.".into());
+    }
+    Ok(Some(staged(
+        release,
+        path,
+        &checked,
+        "Direct official CDN (reverified acquired source)",
+    )))
+}
+
 pub fn acquire(
     root: &Path,
     companion: &Companion,
     cancel: &AtomicBool,
 ) -> Result<StagedSource, String> {
     let version = official_version()?;
+    if let Some(source) =
+        resume(root, &version, cancel).map_err(|e| format!("GGG live client {version}: {e}"))?
+    {
+        return Ok(source);
+    }
     std::fs::create_dir_all(root).map_err(|e| e.to_string())?;
     let dir = root.join(format!(
         ".direct-export-{}-{}",
@@ -341,6 +1055,12 @@ pub fn acquire(
         for name in ["home", "config", "cache", "data", "state", "output"] {
             std::fs::create_dir(dir.join(name)).map_err(|e| e.to_string())?;
         }
+        let index = prefetch_index(&dir, &version, cancel)?;
+        std::fs::write(
+            dir.join("official-index-receipt.json"),
+            serde_json::to_vec(&index).map_err(|e| e.to_string())?,
+        )
+        .map_err(|e| e.to_string())?;
         let output = dir.join("output");
         run_export(
             companion,
@@ -370,17 +1090,93 @@ pub fn acquire(
                 "GGG client version changed during direct export. Pull the new version.".into(),
             );
         }
-        package(root, &output, &version, &report, Some(&calculator_report))
+        retain_index(root, &dir, &version, &index)?;
+        package(
+            root,
+            &output,
+            &version,
+            &report,
+            Some(&calculator_report),
+            Some(&index),
+        )
     })();
     if result.is_ok() || cancel.load(Ordering::Relaxed) {
         let _ = std::fs::remove_dir_all(&dir);
     }
-    result
+    result.map_err(|e| format!("GGG live client {version}: {e}"))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn exact_index_response_headers_refuse_wrong_status_and_duplicate_identity() {
+        let good = b"HTTP/2 206 \r\nETag: \"abc\"\r\nContent-Range: bytes 0-3/8\r\n\r\n";
+        assert_eq!(
+            index_headers(good, "206").unwrap()["content-range"],
+            "bytes 0-3/8"
+        );
+        assert!(index_headers(good, "200").is_err());
+        assert!(index_headers(b"HTTP/2 206\r\nETag: a\r\nETag: b\r\n\r\n", "206").is_err());
+    }
+
+    #[test]
+    #[ignore = "requires official live CDN index network transfer and independent receipt"]
+    fn actual_parallel_index_matches_independent_current_receipt() {
+        let version = official_version().unwrap();
+        let expected = std::env::var("EXILE_EXPECT_INDEX_SHA").unwrap();
+        let expected_version = std::env::var("EXILE_EXPECT_INDEX_VERSION").unwrap();
+        assert_eq!(version, expected_version);
+        let dir = std::env::temp_dir().join(format!("eloom-index-proof-{}", std::process::id()));
+        std::fs::create_dir(&dir).unwrap();
+        let start = Instant::now();
+        let pin = prefetch_index(&dir, &version, &AtomicBool::new(false)).unwrap();
+        assert_eq!(pin["sha256"], expected);
+        assert_eq!(official_version().unwrap(), version);
+        println!(
+            "Current independently checked exact index: {pin}, {:.2}s",
+            start.elapsed().as_secs_f64()
+        );
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn refuses_bad_debian_archive_members() {
+        assert!(ar_data(b"invalid").is_err());
+        assert!(ar_data(b"!<arch>\ntruncated").is_err());
+        assert!(ar_data(b"!<arch>\n").is_err());
+        assert_eq!(sha(&embedded_schema().unwrap()), SCHEMA_SHA);
+    }
+
+    #[test]
+    #[ignore = "requires live upstream pinned companion downloads"]
+    fn private_direct_companion_is_installed_and_verified_without_redistribution() {
+        let dir =
+            std::env::temp_dir().join(format!("eloom-private-provider-{}", std::process::id()));
+        std::fs::create_dir(&dir).unwrap();
+        let companion = private_companion(&dir, &AtomicBool::new(false)).unwrap();
+        assert_eq!(
+            companion.binary,
+            dir.join("direct-provider-v1.17.5/ggpk-explorer")
+        );
+        assert_eq!(
+            sha(&regular_read(&companion.binary, MAX_FILE).unwrap()),
+            BINARY_SHA
+        );
+        assert!(
+            Command::new(&companion.binary)
+                .arg("--help")
+                .output()
+                .unwrap()
+                .status
+                .success()
+        );
+        assert!(private_companion(&dir, &AtomicBool::new(false)).is_ok());
+        std::fs::write(&companion.schema, b"tampered").unwrap();
+        assert!(private_companion(&dir, &AtomicBool::new(false)).is_err());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
     #[test]
     fn direct_provider_refuses_missing_or_changed_companion_and_bad_reports() {
         let dir = std::env::temp_dir().join(format!(
@@ -403,7 +1199,7 @@ mod tests {
         bad["modules_failed"] = json!({"skills":"unsupported schema"});
         std::fs::write(&path, serde_json::to_vec(&bad).unwrap()).unwrap();
         assert!(export_report(&dir, "1.0.1.1.2").is_err());
-        assert!(package(&dir, &dir, "1.0.1.1.2", &bad, None).is_err());
+        assert!(package(&dir, &dir, "1.0.1.1.2", &bad, None, None).is_err());
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }

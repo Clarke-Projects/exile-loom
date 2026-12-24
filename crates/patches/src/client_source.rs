@@ -116,6 +116,14 @@ pub(crate) fn manifest(official: &str, raw: &[u8]) -> Result<SourceRelease, Stri
 }
 
 #[derive(Clone, Debug)]
+pub struct SourceCandidatePaths {
+    pub candidate: PathBuf,
+    pub archive_dir: PathBuf,
+    pub official_dir: PathBuf,
+    pub unique_dir: PathBuf,
+}
+
+#[derive(Clone, Debug)]
 pub struct StagedSource {
     pub release: SourceRelease,
     pub provider: &'static str,
@@ -132,6 +140,7 @@ pub struct StagedSource {
     pub unique_templates: Option<usize>,
     pub unique_base_identities: Option<usize>,
     pub unique_reference_error: Option<String>,
+    pub activation_source: Option<SourceCandidatePaths>,
 }
 
 /// User-triggered Pull acquires the exact package independently of installed
@@ -141,7 +150,8 @@ pub fn discover_and_stage(cancel: &std::sync::atomic::AtomicBool) -> Result<Stag
     let root = crate::store::path()
         .and_then(|p| p.parent().map(|d| d.join("patch-source-data")))
         .ok_or("No local patch source staging directory.")?;
-    if let Some(companion) = crate::direct_source::bundled_companion()? {
+    if cfg!(target_arch = "x86_64") {
+        let companion = crate::direct_source::private_companion(&root, cancel)?;
         return crate::direct_source::acquire(&root, &companion, cancel);
     }
     let release = discover()?;
@@ -195,6 +205,7 @@ pub fn discover_and_stage(cancel: &std::sync::atomic::AtomicBool) -> Result<Stag
         unique_templates: None,
         unique_base_identities: None,
         unique_reference_error: None,
+        activation_source: None,
     })
 }
 

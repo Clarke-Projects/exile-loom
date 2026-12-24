@@ -238,6 +238,39 @@ pub fn fetch_and_stage(
     root: &Path,
     variant_names: &std::collections::BTreeSet<String>,
 ) -> Result<UniqueReferences, String> {
+    // The caller's root is the exact current version/archive/manifest
+    // identity. Replay a complete previously acquired reference receipt for
+    // this same source, not a document from a different patch.
+    let cached = root.join("unique-references");
+    if cached.exists() {
+        let mut complete = Vec::new();
+        for entry in std::fs::read_dir(&cached)
+            .map_err(|e| e.to_string())?
+            .take(64)
+        {
+            let entry = entry.map_err(|e| e.to_string())?;
+            if !entry.file_type().map_err(|e| e.to_string())?.is_dir() {
+                continue;
+            }
+            if entry.path().join("receipt.json").is_file() {
+                let id = entry
+                    .file_name()
+                    .to_str()
+                    .filter(|n| n.len() == 64 && n.bytes().all(|b| b.is_ascii_hexdigit()))
+                    .ok_or("Malformed exact unique reference cache identity.")?
+                    .to_owned();
+                complete.push((entry.path(), id));
+            }
+        }
+        match complete.as_slice() {
+            [(dir, sha)] => return replay(dir, sha, variant_names),
+            [] => {}
+            _ => return Err(
+                "Multiple independently acquired reference revisions need an explicit selection."
+                    .into(),
+            ),
+        }
+    }
     let raw = super::fetch_fixed(URL, "text/html").map_err(|e| e.to_string())?;
     let mut cards = parse(&raw)?
         .as_array()
@@ -288,6 +321,102 @@ pub fn fetch_and_stage(
     store_doc(&dir, "receipt.json", &pin_bytes)?;
     Ok(UniqueReferences {
         sha256,
+        cards: json!(cards),
+    })
+}
+
+/// Reparse every exact acquired public reference document. The independently
+/// pinned composite hash, fixed origins, source-derived variants and file
+/// hashes must all agree; never rely on a staged list of calculated cards.
+pub fn replay(
+    dir: &Path,
+    expected_sha: &str,
+    variant_names: &std::collections::BTreeSet<String>,
+) -> Result<UniqueReferences, String> {
+    let read = |name: &str, max: u64| -> Result<Vec<u8>, String> {
+        if name.contains('/') || name.contains('\\') || name == "." || name == ".." {
+            return Err("Invalid unique reference path.".into());
+        }
+        let path = dir.join(name);
+        let meta = std::fs::symlink_metadata(&path).map_err(|e| e.to_string())?;
+        if !meta.is_file() || meta.len() > max {
+            return Err("Invalid unique reference file.".into());
+        }
+        let raw = std::fs::read(path).map_err(|e| e.to_string())?;
+        if raw.len() as u64 != meta.len() {
+            return Err("Unique reference file changed.".into());
+        }
+        Ok(raw)
+    };
+    let pins = read("receipt.json", 2 * 1024 * 1024)?;
+    if format!("{:x}", Sha256::digest(&pins)) != expected_sha {
+        return Err("Unique reference receipt identity mismatch.".into());
+    }
+    let v: Value = serde_json::from_slice(&pins).map_err(|e| e.to_string())?;
+    let list = v
+        .as_array()
+        .filter(|v| (2..=34).contains(&v.len()))
+        .ok_or("Invalid unique source inventory")?;
+    let mut docs = std::collections::BTreeMap::new();
+    for r in list {
+        let name = r["name"].as_str().ok_or("Missing source filename.")?;
+        let url = r["url"].as_str().ok_or("Missing source URL.")?;
+        let raw = read(name, 2 * 1024 * 1024)?;
+        if raw.len() as u64 != r["bytes"].as_u64().unwrap_or(0)
+            || format!("{:x}", Sha256::digest(&raw)) != r["sha256"].as_str().unwrap_or("")
+            || docs.insert(name, (url, raw)).is_some()
+        {
+            return Err("Exact unique reference document differs from its receipt.".into());
+        }
+    }
+    let take = |docs: &mut std::collections::BTreeMap<&str, (&str, Vec<u8>)>,
+                name: &str,
+                url: &str|
+     -> Result<Vec<u8>, String> {
+        let (got, raw) = docs.remove(name).ok_or("Unique source document missing.")?;
+        if got != url {
+            return Err("Unexpected unique source origin.".into());
+        }
+        Ok(raw)
+    };
+    let raw = take(&mut docs, "unique-items.html", URL)?;
+    let mut cards = parse(&raw)?
+        .as_array()
+        .cloned()
+        .ok_or("Missing unique cards.")?;
+    for c in &mut cards {
+        c["availability"] = json!("listed_reference");
+    }
+    add_unrevealed(
+        &mut cards,
+        &take(
+            &mut docs,
+            "unrevealed.html",
+            "https://poe2db.tw/us/Unrevealed",
+        )?,
+    )?;
+    let variants = cards
+        .iter()
+        .filter_map(|c| {
+            let name = c["name"].as_str()?;
+            variant_names
+                .contains(name)
+                .then(|| Some((name.to_owned(), c["source"].as_str()?.to_owned())))
+                .flatten()
+        })
+        .collect::<std::collections::BTreeMap<_, _>>();
+    for (name, url) in variants {
+        let slug = valid_page_path(&url).ok_or("Invalid exact variant source URL.")?;
+        let raw = take(&mut docs, &format!("variant-{slug}.html"), &url)?;
+        let v = parse_variants(&raw, &url, &name)?;
+        cards.retain(|c| c["name"] != name);
+        cards.extend(v);
+    }
+    if !docs.is_empty() {
+        return Err("Unexpected unique reference document.".into());
+    }
+    Ok(UniqueReferences {
+        sha256: expected_sha.into(),
         cards: json!(cards),
     })
 }

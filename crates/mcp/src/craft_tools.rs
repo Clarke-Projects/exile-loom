@@ -555,7 +555,8 @@ fn hazard(args: &Map<String, Value>, release: &Path) -> Result<Value> {
 }
 
 pub fn call(name: &str, args: &Map<String, Value>, release: &Path) -> Result<Value> {
-    match name {
+    let verified = checked(catalog::verify_rule_catalog(release))?;
+    let mut result = match name {
         "craft_base_pool" => base_pool(args, release),
         "craft_prepare_item" => prepare_item(args, release),
         "craft_preview" => preview(args, release),
@@ -563,5 +564,7 @@ pub fn call(name: &str, args: &Map<String, Value>, release: &Path) -> Result<Val
         "craft_replay" => replay(args, release),
         "craft_hazard" => hazard(args, release),
         _ => Err("Unknown crafting tool.".into()),
-    }
+    }?;
+    result["catalog_release"] = json!(verified.snapshot());
+    Ok(result)
 }

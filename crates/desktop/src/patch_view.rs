@@ -425,6 +425,11 @@ pub(crate) fn selection_recovery(
 
 /// Select an already verified local release without deleting snapshots. The
 /// worker re-verifies the target at selection time; discovery is not approval.
+enum ReadyPatch {
+    Legacy(crate::patch_recipe::PreparedPatch),
+    Versioned(catalog::source_activation::PreparedSource),
+}
+
 fn connect_snapshot_selection(
     container: &gtk::Box,
     baseline: &Path,
@@ -432,7 +437,7 @@ fn connect_snapshot_selection(
     pull: &gtk::Button,
     apply: &gtk::Button,
     full: &gtk::CheckButton,
-    ready: Rc<RefCell<Option<crate::patch_recipe::PreparedPatch>>>,
+    ready: Rc<RefCell<Option<ReadyPatch>>>,
 ) {
     use crate::patch_recipe::{
         SelectionTarget, active_selection_status, available_active_targets, select_active_snapshot,
@@ -718,7 +723,16 @@ impl PatchUpdate {
                 }
             }
         }
-        if active {
+        if active && let Some((cached, needed)) = crate::patch_artwork::source_art_counts(data) {
+            root.append(&note_label(&format!(
+                "Official current-source replacement artwork: {cached}/{needed} distinct missing player-facing images retrieved and verified. Pull checks remaining artwork."
+            )));
+            if let Ok(unresolved) = catalog::source_art::unresolved_unique_reference_art(data) {
+                for (name, path) in unresolved {
+                    root.append(&note_label(&format!("Reference-only unresolved unique: {name} has no verified current item template or artwork binding ({path}). No substitute image is used.")));
+                }
+            }
+        } else if active {
             let count = crate::patch_artwork::cached_count(data);
             root.append(&note_label(&format!(
                 "Replacement artwork: {count}/3 verified. {}",
@@ -760,6 +774,7 @@ impl PatchUpdate {
         let full = gtk::CheckButton::with_label("Include full Early Access history");
         inner.append(&full);
         inner.append(&note_label("Pull checks the current official feed by default, even on a fresh profile. Select full Early Access history only when you want to populate that archive; it can take a few minutes."));
+        inner.append(&note_label("On Linux x86-64, Pull also acquires the exact current client data. First use downloads the separately maintained, checksum-pinned GGPK Explorer from its upstream release into this application's private cache; no system package installation is required. The reviewed DAT schema is included. This may take a few minutes."));
         let report = editor();
         report.set_editable(false);
         report.update_property(&[gtk::accessible::Property::Label("Patch pull coverage")]);
@@ -794,7 +809,7 @@ impl PatchUpdate {
         artwork: ArtworkFn,
         refresh: Rc<dyn Fn()>,
     ) {
-        use crate::patch_recipe::{PreparedPatch, install, prepare_official};
+        use crate::patch_recipe::{install, install_source, prepare_official};
         let Self {
             root,
             pull,
@@ -831,7 +846,7 @@ impl PatchUpdate {
                 stop.store(true, Ordering::Relaxed);
             });
         }
-        let ready = Rc::new(RefCell::new(None::<PreparedPatch>));
+        let ready = Rc::new(RefCell::new(None::<ReadyPatch>));
         connect_snapshot_selection(
             &selection,
             &baseline,
@@ -890,14 +905,17 @@ impl PatchUpdate {
                             Err("The current official feed could not be verified.".to_owned())
                         } else if let Some(live) = &report.client_source {
                             match live {
-                                Ok(s) => Err(format!("Current source {} is staged; full activation requires the verified current engine contract and any unresolved catalog coverage. The older 1.0.0c note recipe is not applicable.",s.release.version)),
+                                Ok(s) => match &s.activation_source {
+                                    Some(p)=>catalog::source_activation::prepare(&p.candidate,&p.archive_dir,&p.official_dir,&p.unique_dir).map(ReadyPatch::Versioned).map_err(|e|e.to_string()),
+                                    None=>Err(format!("Current source {} is staged but the complete independently verified catalog and calculator source is not available. The older 1.0.0c note recipe is not applicable.",s.release.version)),
+                                },
                                 Err(e) => Err(format!("Current source acquisition incomplete: {e}")),
                             }
                         } else {
                             let current = report.notes.iter().filter(|row| matches!(
                                 row.note.source(), SourceTopic::PoE2Community { comment: None, .. }
                             )).cloned().collect::<Vec<_>>();
-                            prepare_official(&current).map_err(|e| e.to_string())
+                            prepare_official(&current).map(ReadyPatch::Legacy).map_err(|e| e.to_string())
                         };
                         // When this pull prepares a newer snapshot, fetch its
                         // artwork on Apply. Otherwise repair any missing art on
@@ -947,7 +965,7 @@ impl PatchUpdate {
                         t.buffer().set_text(&report_text);
                         let count = report.notes.len();
                         let client_source = report.client_source.as_ref().map(|source| match source {
-                            Ok(staged) => format!(" GGG live client {}: {} source archive staged ({} bytes, {} individually verified files, {} normalization tables; {} exact gem rows and {} item/modifier rows staged in native SQLite modules; {} physical passives normalized). Official planner tree: {}. Unique references: {}. Catalog and calculation migration must complete before applying that version.", staged.release.version, staged.provider, staged.release.bytes, staged.verified_members, staged.verified_tables, staged.normalized_gems.map_or_else(||"not yet".into(),|n|n.to_string()), staged.normalized_items.map_or_else(||"not yet".into(),|n|n.to_string()), staged.normalized_nodes.map_or_else(||"not yet".into(),|n|n.to_string()), staged.official_tree_nodes.map_or_else(||staged.official_tree_error.clone().unwrap_or_else(||"not yet".into()),|n|format!("{n} exact nodes with class variants")), staged.unique_templates.map_or_else(||staged.unique_reference_error.clone().unwrap_or_else(||"not yet".into()),|n|format!("{n} current reference templates, {} exact base identities",staged.unique_base_identities.unwrap_or(0)))),
+                            Ok(staged) => format!(" GGG live client {}: {} source archive staged ({} bytes, {} individually verified files, {} normalization tables; {} exact gem rows and {} item/modifier rows staged in native SQLite modules; {} physical passives normalized). Official planner tree: {}. Unique references: {}. Catalog and calculator inputs independently verified before Apply; only modeled mechanics are calculated.", staged.release.version, staged.provider, staged.release.bytes, staged.verified_members, staged.verified_tables, staged.normalized_gems.map_or_else(||"not yet".into(),|n|n.to_string()), staged.normalized_items.map_or_else(||"not yet".into(),|n|n.to_string()), staged.normalized_nodes.map_or_else(||"not yet".into(),|n|n.to_string()), staged.official_tree_nodes.map_or_else(||staged.official_tree_error.clone().unwrap_or_else(||"not yet".into()),|n|format!("{n} exact nodes with class variants")), staged.unique_templates.map_or_else(||staged.unique_reference_error.clone().unwrap_or_else(||"not yet".into()),|n|format!("{n} current reference templates, {} exact base identities",staged.unique_base_identities.unwrap_or(0)))),
                             Err(err) => format!(" Versioned game-data source unavailable: {err}"),
                         });
                         let verified_current=report.verified_current();
@@ -971,12 +989,15 @@ impl PatchUpdate {
                                 if historical_gap { summary.push_str(" Historical coverage has a gap; see details."); }
                                 if let Some(source) = client_source.as_ref() { summary.push_str(source); }
                                 match prepared {
-                                    Ok(_) if active_at_open => {
+                                    Ok(ReadyPatch::Legacy(_)) if active_at_open => {
                                         summary.push_str(" The supported update is already active. Nothing to apply.");
                                     }
                                     Ok(p) => {
                                         if let Some(panel) = receipt.upgrade() {
-                                            show_receipt(&panel, "Ready to apply (not yet applied)", p.receipt());
+                                            match &p {
+                                                ReadyPatch::Legacy(p)=>show_receipt(&panel,"Ready to apply (not yet applied)",p.receipt()),
+                                                ReadyPatch::Versioned(p)=>{while let Some(child)=panel.first_child(){panel.remove(&child);}panel.append(&note_label(&format!("Ready to apply {}: full verified current-source catalog and calculator input archive. Unmodeled combat mechanics remain explicit; saved builds and previous catalog snapshots are preserved.",p.version())));panel.set_visible(true);}
+                                            }
                                         }
                                         ready.replace(Some(p));
                                         a.set_sensitive(true);
@@ -1026,7 +1047,7 @@ impl PatchUpdate {
                 let (baseline, activated, artwork) = (baseline.clone(), activated.clone(), artwork.clone());
                 let (p, s, f) = (pull_button.downgrade(), s.downgrade(), f.downgrade());
                 work(
-                    move || install(prepared, &baseline).map(|outcome| {
+                    move || (match prepared { ReadyPatch::Legacy(p)=>install(p,&baseline), ReadyPatch::Versioned(p)=>install_source(p,&baseline) }).map(|outcome| {
                         let art = artwork(&outcome.path, &|| false);
                         (outcome, art)
                     }).map_err(|e| e.to_string()),
@@ -1093,10 +1114,15 @@ pub fn page(
                 pulled.client_source = Some(
                     patches::client_source::discover_and_stage(&stop).and_then(|mut source| {
                         let verified = patches::source_tables::load_staged(&source)?;
-                        let gems = catalog::source_skills::normalize_gems(
+                        let mut gems = catalog::source_skills::normalize_gems(
                             &verified.tables["skill_gems.min.json"],
                             &verified.tables["skills.min.json"],
                         )?;
+                        if verified.tables.contains_key("calculator/Minions.min.json") {
+                            catalog::source_actors::apply_current_basic_actions(&mut gems,catalog::source_actors::Inputs{
+                                raw_skills:&verified.tables["skills.min.json"],actors:&verified.tables["calculator/Minions.min.json"],actor_actions:&verified.tables["calculator/Skills/minion.min.json"],misc:&verified.tables["calculator/Misc.min.json"],level_scaling:&verified.tables["level_scaling.min.json"],default_monster_stats:&verified.tables["default_monster_stats.min.json"]
+                            },&verified.tables["game_constants.min.json"])?;
+                        }
                         let archive_dir = source
                             .archive
                             .parent()
@@ -1168,6 +1194,7 @@ pub fn page(
                             }
                             Err(e) => source.unique_reference_error = Some(e),
                         }
+                        catalog::source_art::bind_verified_paths(&mut gems,&mut items,table("base_items.min.json")?)?;
                         catalog::source_snapshot::stage_modules(
                             &dir.join("normalized-modules"),
                             &source.release.version,
@@ -1211,6 +1238,11 @@ pub fn page(
                                 },
                             )
                             .map_err(|e| e.to_string())?;
+                            if verified.tables.contains_key("calculator/Minions.min.json")
+                                && let Some(id)=combined["id"].as_str()
+                                && let Some(unique_sha)=combined["identity"]["module_source"]["unique_reference_sha256"].as_str() {
+                                source.activation_source=Some(patches::client_source::SourceCandidatePaths{candidate:dir.join("combined-candidates").join(id),archive_dir:archive_dir.to_path_buf(),official_dir:archive_dir.join("official-tree").join(&official.commit),unique_dir:archive_dir.join("unique-references").join(unique_sha)});
+                            }
                             let receipt = &combined["identity"]["official_tree"];
                             receipt["identity"]["official_nodes"]
                                 .as_u64()

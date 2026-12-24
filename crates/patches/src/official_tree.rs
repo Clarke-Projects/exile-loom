@@ -164,6 +164,35 @@ pub fn discover_and_stage(version: &str, root: &Path) -> Result<OfficialTree, St
     Ok(tree)
 }
 
+/// Reopen an acquired historical official tree from its immutable version
+/// receipt. The source composition identity pins the expected SHA-256; the
+/// recorded Git object must also match the actual bytes.
+pub fn replay(dir: &Path, version: &str, expected_sha: &str) -> Result<OfficialTree, String> {
+    let read = |name: &str, max: u64| -> Result<Vec<u8>, String> {
+        let p = dir.join(name);
+        let m = std::fs::symlink_metadata(&p).map_err(|e| e.to_string())?;
+        if !m.is_file() || m.len() > max {
+            return Err("Invalid acquired official tree artifact.".into());
+        }
+        let b = std::fs::read(p).map_err(|e| e.to_string())?;
+        if b.len() as u64 != m.len() {
+            return Err("Acquired official tree changed.".into());
+        }
+        Ok(b)
+    };
+    let receipt: Value =
+        serde_json::from_slice(&read("receipt.json", 8192)?).map_err(|e| e.to_string())?;
+    if receipt["version"] != version || receipt["sha256"] != expected_sha {
+        return Err("Acquired official tree source identity mismatch.".into());
+    }
+    let meta = json!({"sha":receipt["commit"],"commit":{"message":public_version(version)?},"files":[{"filename":"data.json","sha":receipt["blob"],"status":"modified"}]});
+    let tree = validate(version, &meta, &read("data.json", MAX_TREE as u64)?)?;
+    if tree.sha256 != expected_sha {
+        return Err("Acquired official tree SHA-256 changed.".into());
+    }
+    Ok(tree)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

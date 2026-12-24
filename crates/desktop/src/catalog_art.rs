@@ -22,27 +22,32 @@ pub(crate) fn asset_root() -> PathBuf {
         .unwrap_or_else(|| Path::new(catalog::ROOT).join("assets/catalog-art"))
 }
 
-/// Resolve an `assets/<sub>` directory for the running layout. The
-/// compile-time checkout root wins (development); when it is absent —
-/// staged prefix installs, Flatpak /app — walk up from the executable
-/// (up to four levels) for the same relative directory, mirroring
-/// catalog::default_release's dataset resolution. Returns None when
-/// neither layout provides it; callers keep their historic root
-/// fallback so behaviour degrades exactly as before.
+/// Resolve assets from the running executable's package first. A local
+/// source checkout is only the development layout, never preferred over
+/// an actual staged bundle, AppImage or Flatpak installation.
 pub(crate) fn assets_subdir(sub: &str) -> Option<PathBuf> {
-    let dev = Path::new(catalog::ROOT).join("assets").join(sub);
-    if dev.is_dir() {
-        return Some(dev);
-    }
-    let mut dir = std::env::current_exe().ok()?.parent()?.to_path_buf();
-    for _ in 0..4 {
-        let candidate = dir.join("assets").join(sub);
-        if candidate.is_dir() {
-            return Some(candidate);
+    if let Ok(exe) = std::env::current_exe() {
+        let mut dir = exe.parent().map(Path::to_path_buf);
+        for _ in 0..4 {
+            let Some(d) = dir else {
+                break;
+            };
+            for candidate in [
+                d.join("assets").join(sub),
+                d.join("share/demon-magus/assets").join(sub),
+            ] {
+                if candidate.is_dir() {
+                    return Some(candidate);
+                }
+            }
+            if d.join("BUNDLE-METADATA.json").is_file() {
+                return Some(d.join("share/demon-magus/assets").join(sub));
+            }
+            dir = d.parent().map(Path::to_path_buf);
         }
-        dir = dir.parent()?.to_path_buf();
     }
-    None
+    let dev = Path::new(catalog::ROOT).join("assets").join(sub);
+    dev.is_dir().then_some(dev)
 }
 pub fn relative_path(binding: &str) -> Option<&str> {
     let s = binding.strip_prefix("assets/")?;

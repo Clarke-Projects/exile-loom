@@ -1,6 +1,5 @@
 //! Additive MCP reads. Tool arguments are data, never filesystem paths.
 use serde_json::{Value, json};
-use std::io::Read;
 use std::path::Path;
 
 pub fn unavailable(code: &str, message: &str) -> Value {
@@ -8,24 +7,9 @@ pub fn unavailable(code: &str, message: &str) -> Value {
 }
 
 pub fn snapshot_id(verified_path: &Path) -> Option<String> {
-    let mut bytes = Vec::new();
-    std::fs::File::open(verified_path.join("manifest.json"))
-        .ok()?
-        .take(65_537)
-        .read_to_end(&mut bytes)
-        .ok()?;
-    if bytes.len() > 65_536 {
-        return None;
-    }
-    let manifest: Value = serde_json::from_slice(&bytes).ok()?;
-    let id = manifest["id"].as_str()?;
-    [
-        catalog::DATASET,
-        catalog::PATCH_100C_SNAPSHOT,
-        catalog::PATCH_100C_V3_SNAPSHOT,
-    ]
-    .contains(&id)
-    .then(|| id.to_owned())
+    catalog::verify_rule_catalog(verified_path)
+        .ok()
+        .map(|p| p.snapshot().to_owned())
 }
 
 pub fn patch_diff(
@@ -64,20 +48,13 @@ pub fn patch_diff(
             "activeSnapshot":active_id
         });
     }
-    let verified = match active_id.as_str() {
-        catalog::PATCH_100C_SNAPSHOT => catalog::verify_supported_100c(active),
-        catalog::PATCH_100C_V3_SNAPSHOT => catalog::verify_supported_100c_v3(active),
-        _ => {
-            return unavailable(
-                "patch_snapshot_identity_unavailable",
-                "The active catalog is not a supported patch snapshot.",
-            );
-        }
-    };
-    if verified.is_err() || catalog::verify_base(baseline).is_err() {
+    let verified = catalog::verify_rule_catalog(active);
+    if verified.ok().is_none_or(|p| p.snapshot() != active_id)
+        || catalog::verify_base(baseline).is_err()
+    {
         return unavailable(
             "patch_snapshot_verification_failed",
-            "One of the configured catalog snapshots did not pass its compiled integrity checks.",
+            "One of the configured catalog snapshots did not pass its independent source integrity checks.",
         );
     }
     let Ok(report) = catalog::candidate::compare(baseline, active) else {

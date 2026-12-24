@@ -393,11 +393,21 @@ pub const ACTIVE_LABEL: &str = "1.0.0c · 16 supported catalog changes";
 pub fn current_snapshot(path: &Path) -> bool {
     path.file_name().and_then(|p| p.to_str()) == Some(catalog::PATCH_100C_V3_SNAPSHOT)
 }
-pub fn active_label(path: &Path) -> &'static str {
-    if current_snapshot(path) {
-        ACTIVE_LABEL
+pub fn active_label(path: &Path) -> String {
+    if let Some(SelectionTarget::Versioned(id)) = path
+        .file_name()
+        .and_then(|p| p.to_str())
+        .and_then(SelectionTarget::parse_id)
+    {
+        let version = id
+            .strip_prefix("poe2-")
+            .and_then(|s| s.split_once("-native-source-"))
+            .map_or(id.as_str(), |(v, _)| v);
+        format!("{version} · independently verified current source catalog")
+    } else if current_snapshot(path) {
+        ACTIVE_LABEL.into()
     } else {
-        "1.0.0c · 9 supported catalog changes"
+        "1.0.0c · 9 supported catalog changes".into()
     }
 }
 pub struct PreparedPatch {
@@ -791,6 +801,38 @@ pub fn install(prepared: PreparedPatch, baseline: &Path) -> Result<InstallResult
     let parent = install_parent()?;
     install_and_select(prepared, baseline, &parent)
 }
+pub fn install_source(
+    prepared: catalog::source_activation::PreparedSource,
+    baseline: &Path,
+) -> Result<InstallResult> {
+    let parent = install_parent()?;
+    if patches::client_source::official_version()? != prepared.version() {
+        return Err("GGG client version changed since Pull. Pull the current source again.".into());
+    }
+    let old = resolve_active(baseline, &parent)?;
+    let previous = if old == baseline {
+        SelectionTarget::Baseline
+    } else {
+        old.file_name()
+            .and_then(|n| n.to_str())
+            .and_then(SelectionTarget::parse_id)
+            .ok_or("Current snapshot is not an exact selectable version.")?
+    };
+    if read_pointer(&parent)? != Some(previous.clone()) {
+        select_snapshot(baseline, &parent, previous.clone())?;
+    }
+    let path = catalog::source_activation::install(&prepared, &parent)?;
+    let chosen = SelectionTarget::parse_id(prepared.id())
+        .ok_or("Prepared source is not an exact selectable version.")?;
+    if chosen != previous {
+        select_snapshot(baseline, &parent, chosen.clone())?;
+    }
+    Ok(InstallResult {
+        path,
+        changed: chosen != previous,
+    })
+}
+
 fn install_and_select(
     prepared: PreparedPatch,
     baseline: &Path,

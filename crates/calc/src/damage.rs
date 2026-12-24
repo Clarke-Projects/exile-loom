@@ -480,6 +480,69 @@ pub(crate) fn checked_minion_basic(
     project_minion_basic(skill_id, input, rank, options)
 }
 
+/// Project a current source actor rather than selecting a historical minion
+/// curve. The catalog projection already proved the exact grant/action join.
+pub(crate) fn checked_versioned_minion_basic(
+    skill_id: &str,
+    input: &crate::skill_system::Input<'_>,
+    rank: &crate::skill_system::SkillRank,
+    options: minions::MinionOptions,
+) -> Option<SkillReport> {
+    if input.detail["state"] != "released" || input.links.is_none() {
+        return None;
+    }
+    let row = &input.detail["sourceMinionBasic"];
+    let grant = row["grant"].as_str()?;
+    if row["schema"] != 1
+        || !input.detail["effects"]
+            .as_array()?
+            .iter()
+            .any(|e| e["id"] == grant)
+    {
+        return None;
+    }
+    let name = row["name"].as_str()?;
+    let actor = row["actor"].as_str()?;
+    let action = row["action"].as_str()?;
+    let bounds = &row["levels"][rank.effective.to_string()];
+    let attack = row["attack"].as_bool()?;
+    let element = row["element"].as_str()?;
+    let projection = minions::typed_basic_hit_with_inputs(
+        bounds,
+        row["crit"].as_f64(),
+        attack,
+        row["seconds"].as_f64(),
+        element,
+        input,
+        options,
+    )
+    .ok()?;
+    let h = &projection.hit;
+    let mut p = hit(name.into(), h.minimum, h.maximum, h.average);
+    p.typed_damage = TypedDamage::minion(h);
+    p.crit_chance = h.crit_chance;
+    p.crit_bonus = h.crit_bonus;
+    p.rate = projection.rate;
+    p.rate_kind = p.rate.map(|_| RateKind::ActionsPerSecond);
+    p.dps = p.average.zip(p.rate).map(|(a, r)| a * r);
+    p.dps_kind = p.dps.map(|_| DpsKind::PerMinionAction);
+    p.kind = Basis::DraftSubtotal;
+    p.note=Some("Current source per-minion basic action. Known typed effects only; commands, roster and encounter uptime are not inferred.".into());
+    let mut sources = rank.sources.clone();
+    sources.extend(projection.sources);
+    sources.push(format!("Exact selected-version minion ownership {grant} → {actor} → {action}, current ally level/damage and actor timing."));
+    Some(SkillReport {
+        group_id: skill_id.into(),
+        name: name.into(),
+        actor: Actor::Minion,
+        effective_level: rank.effective,
+        repeatable: None,
+        count: None,
+        parts: vec![p],
+        sources,
+    })
+}
+
 /// For the exact checked class grant, never a socketable skill gem. The
 /// caller proves the allocation; this boundary also verifies the pinned rank.
 pub fn checked_infernal_hound_basic(

@@ -210,6 +210,34 @@ pub fn load_staged(
     read_verified(&staged.release, &raw, &archive)
 }
 
+/// Reopen an immutable acquired source independently of the desktop session.
+/// The trusted snapshot identity supplies both required digests.
+pub fn open_verified_source(
+    dir: &std::path::Path,
+    version: &str,
+    archive_sha: &str,
+    manifest_sha: &str,
+) -> Result<VerifiedSourceTables, String> {
+    let read = |path: &std::path::Path, max: u64| -> Result<Vec<u8>, String> {
+        let m = std::fs::symlink_metadata(path).map_err(|e| e.to_string())?;
+        if !m.is_file() || m.len() > max {
+            return Err("Invalid immutable source file.".into());
+        }
+        let b = std::fs::read(path).map_err(|e| e.to_string())?;
+        if b.len() as u64 != m.len() {
+            return Err("Immutable source file changed while reading.".into());
+        }
+        Ok(b)
+    };
+    let raw = read(&dir.join("manifest.json"), 2 * 1024 * 1024)?;
+    let release = manifest(version, &raw)?;
+    if release.sha256 != archive_sha || release.manifest_sha256 != manifest_sha {
+        return Err("Source archive identity differs from trusted snapshot.".into());
+    }
+    let archive = read(&dir.join(&release.archive), 128 * 1024 * 1024)?;
+    read_verified(&release, &raw, &archive)
+}
+
 pub fn read_verified(
     release: &SourceRelease,
     raw_manifest: &[u8],

@@ -34,10 +34,10 @@ const MODULES: [(&str, Module); 9] = [
     ("reference", Module::Other),
 ];
 
-struct Catalog(BTreeMap<&'static str, Connection>, PathBuf);
+struct Catalog(BTreeMap<&'static str, Connection>, PathBuf, String);
 impl Catalog {
     fn open(path: &Path) -> catalog::Result<Self> {
-        catalog::verify(path)?;
+        let identity = catalog::verify_rule_catalog(path)?;
         let mut out = BTreeMap::new();
         for (name, module) in MODULES {
             let db = Connection::open_with_flags(
@@ -49,7 +49,11 @@ impl Catalog {
             )?;
             out.insert(name, db);
         }
-        Ok(Self(out, path.to_path_buf()))
+        Ok(Self(
+            out,
+            path.to_path_buf(),
+            identity.snapshot().to_owned(),
+        ))
     }
     fn lookup(&self, module: &str, mode: &str, value: &str, limit: i64) -> Result<Value, ()> {
         let c = self.0.get(module).ok_or(())?;
@@ -94,7 +98,7 @@ impl Catalog {
             entries.push(item);
         }
         Ok(
-            json!({"module":module,"mode":mode,"dataset":catalog::DATASET,"entries":entries,"truncated":truncated}),
+            json!({"module":module,"mode":mode,"dataset":catalog::DATASET,"catalog_release":self.2,"entries":entries,"truncated":truncated}),
         )
     }
 }
@@ -855,8 +859,10 @@ impl Server {
                 active,
             )?);
         }
-        Ok(json!({"dataset": catalog::DATASET, "builds": out,
-            "note": "Read-only view. Build changes happen only through an owner-approved proposal (propose_build / propose_build_edits)."}))
+        Ok(
+            json!({"dataset": catalog::DATASET, "catalog_release": self.catalog.as_ref().map(|c| &c.2), "builds": out,
+            "note": "Read-only view. Build changes happen only through an owner-approved proposal (propose_build / propose_build_edits)."}),
+        )
     }
     fn get_build(&self, build_id: i64) -> Result<Value, String> {
         let store = if self.saved_reads_ready() {

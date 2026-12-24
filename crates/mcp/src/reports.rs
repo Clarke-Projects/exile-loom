@@ -37,6 +37,13 @@ pub fn calculations(
     target: Option<calc::target_hit::Defences>,
 ) -> R {
     let v = bundled_plan();
+    let selected = native_catalog
+        .map(catalog::verify_rule_catalog)
+        .transpose()
+        .map_err(|_| "Selected native catalog failed verification.")?;
+    let native_projection = matches!(section, "skill_damage" | "conditions") && selected.is_some();
+    // Legacy specialized reports use compiled baseline evidence. They are
+    // historically useful, but must never claim current-source calculations.
     let result = match section {
         "skill_damage" => skill_damage(&v, native_catalog, target),
         "conditions" => app_core::condition_report::snapshot(
@@ -135,7 +142,11 @@ pub fn calculations(
         _ => return Err("Unknown calculation section."),
     };
     Ok(
-        json!({"section":section,"profile":"bundled-planned","ruleset":v["catalog"],"values":result}),
+        json!({"section":section,"profile":"bundled-planned","ruleset":v["catalog"],
+            "catalog_release": if native_projection { selected.as_ref().map(|p| p.snapshot()).unwrap() } else { catalog::DATASET },
+            "selected_catalog_release": selected.as_ref().map(|p| p.snapshot()),
+            "calculation_scope": if native_projection { "selected native catalog; only verified modeled mechanics" } else { "historical bundled baseline calculation; not the selected active catalog" },
+            "values":result}),
     )
 }
 fn state(s: calc::requirements::State) -> &'static str {
@@ -235,8 +246,12 @@ pub fn serialize_skills(
                 "manaPerUse":p.mana_per_use,"criticalChancePercent":p.crit_chance,
                 "criticalDamageBonusPercent":p.crit_bonus,"typedDamage":(!typed.is_empty()).then_some(typed),"note":p.note})
         }).collect();
+        let repeatable = r.repeatable.as_ref().map(|d| json!({
+            "actionId":d.action_id,"averageHit":d.average,"actionsPerSecond":d.per_second,
+            "dps":d.dps,"attack":d.attack,"scope":d.scope,"source":d.source
+        }));
         json!({"skill":r.name,"skillId":r.group_id,"actor":actor,"effectiveLevel":r.effective_level,
-            "count":r.count,"parts":parts,"sources":r.sources})
+            "count":r.count,"parts":parts,"repeatableHitDps":repeatable,"sources":r.sources})
     }).collect();
     skills
 }

@@ -7,6 +7,15 @@ fn array(value: &Value) -> &[Value] {
     value.as_array().map(Vec::as_slice).unwrap_or_default()
 }
 
+// The independently verified source snapshot has a content-addressed
+// directory identity. Historical compiled actor reports cannot be reused
+// under this selected ruleset, even when a gem has the same stable ID.
+fn current_source(root: &std::path::Path) -> bool {
+    root.file_name()
+        .and_then(|n| n.to_str())
+        .is_some_and(|n| n.starts_with("poe2-") && n.contains("-native-source-"))
+}
+
 pub fn evaluate_snapshot_groups(
     data: &Value,
     root: &std::path::Path,
@@ -14,7 +23,11 @@ pub fn evaluate_snapshot_groups(
 ) -> Vec<SkillReport> {
     catalog_groups(
         data,
-        calc::damage::evaluate_actor_groups(data, options),
+        if current_source(root) {
+            Vec::new()
+        } else {
+            calc::damage::evaluate_actor_groups(data, options)
+        },
         root,
         options,
     )
@@ -108,6 +121,24 @@ pub fn evaluate_workspace_groups(
     ascendancy: &str,
     route: Option<&Value>,
 ) -> Result<Vec<SkillReport>, Box<dyn std::error::Error>> {
+    evaluate_workspace_groups_with_options(
+        workspace,
+        release,
+        class,
+        ascendancy,
+        route,
+        Default::default(),
+    )
+}
+
+pub fn evaluate_workspace_groups_with_options(
+    workspace: &builds::drafts::Workspace,
+    release: &std::path::Path,
+    class: &str,
+    ascendancy: &str,
+    route: Option<&Value>,
+    minion_options: calc::minions::MinionOptions,
+) -> Result<Vec<SkillReport>, Box<dyn std::error::Error>> {
     use builds::drafts::{Catalog, skill_slots::SlotState};
     use calc::skill_system::{self, ActiveWeaponSet};
     let catalog = Catalog::new(release);
@@ -181,19 +212,29 @@ pub fn evaluate_workspace_groups(
             links: verified.then_some(links.as_slice()),
             passives: &mods,
         };
-        let damage = if g.gem() == builds::drafts::BIND_SPECTRE {
+        let group_reports = if g.gem() == builds::drafts::BIND_SPECTRE {
             let summon = catalog.skill_detail(calc::spectre_projectile::SUMMON);
             bound_spectre_action(
                 g.gem(),
                 workspace.bound_spectre(),
                 summon.as_ref(),
                 &input,
-                Default::default(),
+                minion_options,
             )
+            .into_iter()
+            .collect::<Vec<_>>()
         } else {
-            skill_system::evaluate_group_with_options(g.gem(), input, Default::default()).damage
+            let Some(name) = catalog.gem_label(g.gem(), false) else {
+                continue;
+            };
+            project_group_reports(
+                g.gem(),
+                &name,
+                &detail,
+                skill_system::evaluate_group_with_options(g.gem(), input, minion_options),
+            )
         };
-        if let Ok(mut report) = damage {
+        for mut report in group_reports {
             if let Some(roster) = workspace_minion_count(workspace, set, &catalog, g.gem()) {
                 roster.attach(&mut report);
             }
@@ -771,7 +812,38 @@ fn snapshot_support_ids(
     slot.validate(catalog).ok()?.is_empty().then_some(ids)
 }
 
-fn snapshot_passive_modifiers(data: &Value) -> calc::skill_modifiers::HitModifiers {
+fn snapshot_passive_modifiers(
+    data: &Value,
+    root: &std::path::Path,
+) -> Option<calc::skill_modifiers::HitModifiers> {
+    if current_source(root) {
+        let class = data["character_class"].as_str()?;
+        let ascendancy = data["ascendancy"].as_str()?;
+        let resolved = catalog::tree_for(root, class, Some(ascendancy)).ok()?;
+        let by_id = resolved
+            .nodes
+            .iter()
+            .map(|n| (n.id.as_str(), n))
+            .collect::<std::collections::BTreeMap<_, _>>();
+        // Saved allocations remain authoritative identities, not old effect
+        // text. Do not silently drop deleted nodes or guess replacements.
+        let mut nodes = Vec::new();
+        for row in array(&data["tree"]) {
+            let node = by_id.get(row["id"].as_str()?)?;
+            let raw: Value = serde_json::from_str(&node.raw).ok()?;
+            let stats = array(&raw["stats"])
+                .iter()
+                .filter_map(Value::as_str)
+                .map(crate::game_text::clean_game_text)
+                .collect::<Vec<_>>();
+            nodes.push((node.id.as_str(), node.name.as_str(), stats));
+        }
+        return Some(calc::skill_modifiers::HitModifiers::from_allocated(
+            nodes
+                .iter()
+                .map(|(id, name, lines)| (*id, *name, lines.as_slice())),
+        ));
+    }
     let nodes = array(&data["tree"])
         .iter()
         .filter_map(|row| {
@@ -786,11 +858,11 @@ fn snapshot_passive_modifiers(data: &Value) -> calc::skill_modifiers::HitModifie
             ))
         })
         .collect::<Vec<_>>();
-    calc::skill_modifiers::HitModifiers::from_allocated(
+    Some(calc::skill_modifiers::HitModifiers::from_allocated(
         nodes
             .iter()
             .map(|(id, name, lines)| (id.as_str(), name.as_str(), lines.as_slice())),
-    )
+    ))
 }
 
 /// Rank projection for each verified ordinary planned gem, even when it has
@@ -806,7 +878,9 @@ pub fn snapshot_group_ranks(
     };
     let equipment = calc::skill_system::GearContext::from_recorded(&items);
     let catalog = builds::drafts::Catalog::new(root);
-    let passives = snapshot_passive_modifiers(data);
+    let Some(passives) = snapshot_passive_modifiers(data, root) else {
+        return Default::default();
+    };
     let groups = array(&data["gems"]);
     groups
         .iter()
@@ -951,6 +1025,153 @@ fn catalog_groups(
     )
 }
 
+/// Shared projection of the same intrinsic/action and repeatable result into
+/// the public native skill report. Both saved workspace and snapshot callers
+/// use this rather than silently dropping current-source spell actions.
+fn project_group_reports(
+    id: &str,
+    name: &str,
+    detail: &Value,
+    result: calc::skill_system::GroupReport,
+) -> Vec<SkillReport> {
+    use calc::catalog_skill::IntrinsicDamage;
+    use calc::damage::DpsKind;
+    let source_minion = detail.get("sourceMinionBasic").is_some();
+    let coverage = result.coverage();
+    let repeatable = result.catalog.repeatable.clone();
+    let mut group_reports = if !result.prefers_catalog() {
+        let Ok(report) = result.damage else {
+            return Vec::new();
+        };
+        vec![report]
+    } else {
+        let checked = result.catalog;
+        let mut sources = checked.rank.sources;
+        sources.extend(checked.subtotal_sources);
+        sources.push(coverage.caption().into());
+        let mut by_scope: Vec<SkillReport> = Vec::new();
+        for row in checked.parts {
+            let (minimum, maximum, note, dps, dps_kind, kind) = match row.amount {
+                IntrinsicDamage::Hit { element, low, high } => {
+                    if let Some([a, b]) = row.hit_subtotal {
+                        (
+                            a,
+                            b,
+                            format!(
+                                "Pinned {element:?} hit with verified unconditional modifiers (no assumed Area scope) ({low:.2}–{high:.2} base)."
+                            ),
+                            None,
+                            None,
+                            Basis::DraftSubtotal,
+                        )
+                    } else {
+                        (
+                            low,
+                            high,
+                            format!("Pinned {element:?} base hit. No inferred hit rate."),
+                            None,
+                            None,
+                            Basis::BaseReference,
+                        )
+                    }
+                }
+                IntrinsicDamage::DamageOverTime {
+                    element,
+                    per_second,
+                } => {
+                    let amount = row.dot_subtotal.unwrap_or(per_second);
+                    let modeled = row.dot_subtotal.is_some() || row.timed_dot.is_some();
+                    (
+                        amount,
+                        amount,
+                        if modeled {
+                            format!(
+                                "Verified {element:?} damage rate while applied ({per_second:.2} base); no target uptime inferred."
+                            )
+                        } else {
+                            format!(
+                                "Pinned intrinsic {element:?} damage over time; no target uptime inferred."
+                            )
+                        },
+                        Some(amount),
+                        Some(if modeled {
+                            DpsKind::ScopedDamageOverTime
+                        } else {
+                            DpsKind::BaseDamageOverTime
+                        }),
+                        if modeled {
+                            Basis::DraftSubtotal
+                        } else {
+                            Basis::BaseReference
+                        },
+                    )
+                }
+                IntrinsicDamage::BaseContribution { element, low, high } => (
+                    low,
+                    high,
+                    format!("Pinned {element:?} base contribution, not a complete hit."),
+                    None,
+                    None,
+                    Basis::BaseReference,
+                ),
+            };
+            let part = if row.component == row.action {
+                row.action
+            } else {
+                format!("{} · {}", row.action, row.component)
+            };
+            let result = PartReport {
+                name: part,
+                minimum,
+                maximum,
+                typed_damage: row.typed_damage,
+                hit_basis: row.hit_basis,
+                average: None,
+                dps,
+                dps_kind,
+                timed_dot: row.timed_dot,
+                scheduled_hit: row.scheduled_hit,
+                rate: None,
+                rate_kind: None,
+                mana_per_use: None,
+                crit_chance: None,
+                crit_bonus: None,
+                kind,
+                note: Some(note),
+            };
+            if let Some(existing) = by_scope.iter_mut().find(|r| r.actor == row.scope) {
+                existing.parts.push(result);
+            } else {
+                by_scope.push(SkillReport {
+                    group_id: id.into(),
+                    name: name.to_owned(),
+                    actor: row.scope,
+                    effective_level: checked.rank.effective,
+                    repeatable: None,
+                    count: None,
+                    parts: vec![result],
+                    sources: sources.clone(),
+                });
+            }
+        }
+        by_scope
+    };
+    if source_minion {
+        for report in &mut group_reports {
+            if report.actor == calc::damage::Actor::Minion {
+                report.name = name.to_owned();
+            }
+        }
+    }
+    if let Some(player) = group_reports
+        .iter_mut()
+        .find(|r| r.actor == calc::damage::Actor::Player)
+    {
+        player.repeatable = repeatable;
+    }
+    group_reports
+}
+
 /// One set's explicitly attested equipment; selected-set projections do not
 /// use legacy whole-fixture damage or copy reports from the other set.
 pub(crate) fn catalog_groups_projected(
@@ -960,10 +1181,13 @@ pub(crate) fn catalog_groups_projected(
     options: calc::minions::MinionOptions,
     equipment: calc::skill_system::GearContext<'_>,
 ) -> Vec<SkillReport> {
-    use calc::catalog_skill::IntrinsicDamage;
-    use calc::damage::DpsKind;
     let catalog = builds::drafts::Catalog::new(root);
-    let passives = snapshot_passive_modifiers(data);
+    if current_source(root) {
+        reports.clear();
+    }
+    let Some(passives) = snapshot_passive_modifiers(data, root) else {
+        return Vec::new();
+    };
     let groups = array(&data["gems"]);
     // Legacy actor reports were made before selecting an alternate equipment
     // set. Re-evaluate recorded grants through the same selected-source proof.
@@ -1036,128 +1260,19 @@ pub(crate) fn catalog_groups_projected(
             },
             options,
         );
-        let coverage = result.coverage();
-        let repeatable = result.catalog.repeatable.clone();
-        let mut group_reports = if !result.prefers_catalog() {
-            let Ok(report) = result.damage else { continue };
-            vec![report]
-        } else {
-            let checked = result.catalog;
-            let mut sources = checked.rank.sources;
-            sources.extend(checked.subtotal_sources);
-            sources.push(coverage.caption().into());
-            let mut by_scope: Vec<SkillReport> = Vec::new();
-            for row in checked.parts {
-                let (minimum, maximum, note, dps, dps_kind, kind) = match row.amount {
-                    IntrinsicDamage::Hit { element, low, high } => {
-                        if let Some([a, b]) = row.hit_subtotal {
-                            (
-                                a,
-                                b,
-                                format!(
-                                    "Pinned {element:?} hit with verified unconditional modifiers (no assumed Area scope) ({low:.2}–{high:.2} base)."
-                                ),
-                                None,
-                                None,
-                                Basis::DraftSubtotal,
-                            )
-                        } else {
-                            (
-                                low,
-                                high,
-                                format!("Pinned {element:?} base hit. No inferred hit rate."),
-                                None,
-                                None,
-                                Basis::BaseReference,
-                            )
-                        }
-                    }
-                    IntrinsicDamage::DamageOverTime {
-                        element,
-                        per_second,
-                    } => {
-                        let amount = row.dot_subtotal.unwrap_or(per_second);
-                        let modeled = row.dot_subtotal.is_some() || row.timed_dot.is_some();
-                        (
-                            amount,
-                            amount,
-                            if modeled {
-                                format!(
-                                    "Verified {element:?} damage rate while applied ({per_second:.2} base); no target uptime inferred."
-                                )
-                            } else {
-                                format!(
-                                    "Pinned intrinsic {element:?} damage over time; no target uptime inferred."
-                                )
-                            },
-                            Some(amount),
-                            Some(if modeled {
-                                DpsKind::ScopedDamageOverTime
-                            } else {
-                                DpsKind::BaseDamageOverTime
-                            }),
-                            if modeled {
-                                Basis::DraftSubtotal
-                            } else {
-                                Basis::BaseReference
-                            },
-                        )
-                    }
-                    IntrinsicDamage::BaseContribution { element, low, high } => (
-                        low,
-                        high,
-                        format!("Pinned {element:?} base contribution, not a complete hit."),
-                        None,
-                        None,
-                        Basis::BaseReference,
-                    ),
-                };
-                let part = if row.component == row.action {
-                    row.action
-                } else {
-                    format!("{} · {}", row.action, row.component)
-                };
-                let result = PartReport {
-                    name: part,
-                    minimum,
-                    maximum,
-                    typed_damage: row.typed_damage,
-                    hit_basis: row.hit_basis,
-                    average: None,
-                    dps,
-                    dps_kind,
-                    timed_dot: row.timed_dot,
-                    scheduled_hit: row.scheduled_hit,
-                    rate: None,
-                    rate_kind: None,
-                    mana_per_use: None,
-                    crit_chance: None,
-                    crit_bonus: None,
-                    kind,
-                    note: Some(note),
-                };
-                if let Some(existing) = by_scope.iter_mut().find(|r| r.actor == row.scope) {
-                    existing.parts.push(result);
-                } else {
-                    by_scope.push(SkillReport {
-                        group_id: id.into(),
-                        name: name.clone(),
-                        actor: row.scope,
-                        effective_level: checked.rank.effective,
-                        repeatable: None,
-                        count: None,
-                        parts: vec![result],
-                        sources: sources.clone(),
-                    });
+        let mut group_reports = project_group_reports(id, &name, &detail, result);
+        if let Some(count) = group["count"].as_u64() {
+            for report in &mut group_reports {
+                if report.actor == calc::damage::Actor::Minion
+                    && report.parts.len() == 1
+                    && report.parts[0].dps_kind == Some(calc::damage::DpsKind::PerMinionAction)
+                {
+                    report.count = Some(count);
+                    report.sources.push(format!(
+                        "Explicit selected minion count in this saved snapshot: {count}."
+                    ));
                 }
             }
-            by_scope
-        };
-        if let Some(player) = group_reports
-            .iter_mut()
-            .find(|r| r.actor == calc::damage::Actor::Player)
-        {
-            player.repeatable = repeatable;
         }
         if verified_links.is_none() && !array(&group["links"]).is_empty() {
             for report in &mut group_reports {
@@ -3332,6 +3447,145 @@ mod versioned_source_calculation_tests {
     };
     use serde_json::Value;
 
+    #[test]
+    #[ignore = "requires exact independently captured Hotfix 2 semantic and calculator source"]
+    fn actual_current_minion_engine_uses_resolved_actor_and_support_stats() {
+        let root =
+            std::path::PathBuf::from(std::env::var_os("EXILE_DIRECT_CURRENT_SOURCE").unwrap());
+        let read = |file: &str| {
+            serde_json::from_slice::<Value>(&std::fs::read(root.join(file)).unwrap()).unwrap()
+        };
+        let semantic = |file: &str| read(&format!("direct-semantic-export/{file}.min.json"));
+        let calc = |file: &str| read(&format!("direct-calculator-export/{file}.min.json"));
+        let skills = semantic("skills");
+        let mut data =
+            catalog::source_skills::normalize_gems(&semantic("skill_gems"), &skills).unwrap();
+        catalog::source_actors::apply_current_basic_actions(
+            &mut data,
+            catalog::source_actors::Inputs {
+                raw_skills: &skills,
+                actors: &calc("Minions"),
+                actor_actions: &calc("Skills/minion"),
+                misc: &calc("Misc"),
+                level_scaling: &semantic("level_scaling"),
+                default_monster_stats: &semantic("default_monster_stats"),
+            },
+            &semantic("game_constants"),
+        )
+        .unwrap();
+        let brute = &data["Metadata/Items/Gems/SkillGemSkeletalBrute"];
+        let passives = HitModifiers::default();
+        let run = |links: &[Support<'_>]| {
+            evaluate_group(
+                &brute.id,
+                Input {
+                    detail: &brute.detail,
+                    base: 20,
+                    equipment: GearContext::from_recorded(&[]),
+                    links: Some(links),
+                    passives: &passives,
+                },
+            )
+            .damage
+            .unwrap()
+        };
+        let base = run(&[]);
+        assert_eq!(base.actor, calc::damage::Actor::Minion);
+        let p = &base.parts[0];
+        assert_eq!([p.minimum, p.maximum], [342., 636.]);
+        assert_eq!(p.rate, Some(0.57));
+        let support = &data["Metadata/Items/Gems/SupportGemFeedingFrenzyTwo"];
+        let buffed = run(&[Support {
+            id: &support.id,
+            name: &support.name,
+            detail: Some(&support.detail),
+        }]);
+        let bp = &buffed.parts[0];
+        assert!(bp.minimum > p.minimum && bp.maximum > p.maximum);
+        assert!(bp.dps.unwrap() > p.dps.unwrap());
+        assert!(
+            buffed
+                .sources
+                .iter()
+                .any(|s| s.contains("feeding_frenzy_minion_damage_+%_final"))
+        );
+        let mastery = &data["Metadata/Items/Gems/SupportGemMinionMastery"];
+        let rank_21 = run(&[Support {
+            id: &mastery.id,
+            name: &mastery.name,
+            detail: Some(&mastery.detail),
+        }]);
+        assert_eq!(rank_21.effective_level, 21);
+        let mut updated = mastery.detail.clone();
+        updated["effects"][0]["levels"]["1"]["effects"][0]["sourceStats"]["supported_minion_skill_gem_level_+"] =
+            serde_json::json!(2);
+        let rank_22 = run(&[Support {
+            id: &mastery.id,
+            name: &mastery.name,
+            detail: Some(&updated),
+        }]);
+        assert_eq!(rank_22.effective_level, 22);
+        for (id, range) in [
+            (
+                "Metadata/Items/Gems/SkillGemSkeletalFrostMage",
+                [132., 198.],
+            ),
+            ("Metadata/Items/Gems/SkillGemSkeletalStormMage", [21., 408.]),
+        ] {
+            let caster = &data[id];
+            let eval = |links: &[Support<'_>]| {
+                evaluate_group(
+                    &caster.id,
+                    Input {
+                        detail: &caster.detail,
+                        base: 20,
+                        equipment: GearContext::from_recorded(&[]),
+                        links: Some(links),
+                        passives: &passives,
+                    },
+                )
+                .damage
+                .unwrap_or_else(|e| {
+                    panic!(
+                        "{id}: {e}; projected {:?}",
+                        caster.detail["sourceMinionBasic"]
+                    )
+                })
+            };
+            let basic = eval(&[]);
+            assert_eq!(basic.actor, calc::damage::Actor::Minion);
+            let p = &basic.parts[0];
+            assert_eq!([p.minimum, p.maximum], range, "{id}");
+            assert_eq!(p.rate, Some(0.8));
+            let rapid = data
+                .values()
+                .find(|g| g.name == "Rapid Casting II")
+                .unwrap();
+            let considered = data
+                .values()
+                .find(|g| g.name == "Considered Casting")
+                .unwrap();
+            let supported = eval(&[
+                Support {
+                    id: &rapid.id,
+                    name: &rapid.name,
+                    detail: Some(&rapid.detail),
+                },
+                Support {
+                    id: &considered.id,
+                    name: &considered.name,
+                    detail: Some(&considered.detail),
+                },
+            ]);
+            assert_eq!(supported.parts[0].rate, Some(0.82));
+            assert!(supported.parts[0].dps.unwrap() > p.dps.unwrap());
+        }
+        println!(
+            "Brute source-based damage {:?} → {:?}, exact Feeding Frenzy II and typed mastery ranks.",
+            [p.minimum, p.maximum],
+            [bp.minimum, bp.maximum]
+        );
+    }
     #[test]
     #[ignore = "requires independently SHA-verified versioned source fixture"]
     fn actual_patch_direct_spell_and_support_calculations() {

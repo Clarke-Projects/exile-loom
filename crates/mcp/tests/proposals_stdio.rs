@@ -28,8 +28,11 @@ impl Drop for Wire {
 
 impl Wire {
     fn launch(args: &[&str]) -> Self {
+        Self::launch_release(&catalog::default_release(), args)
+    }
+    fn launch_release(release: &std::path::Path, args: &[&str]) -> Self {
         let mut cmd = Command::new(env!("CARGO_BIN_EXE_demon-planner-mcp"));
-        cmd.arg("--release").arg(catalog::default_release());
+        cmd.arg("--release").arg(release);
         for a in args {
             cmd.arg(a);
         }
@@ -91,6 +94,143 @@ impl Wire {
         std::fs::create_dir_all(&dir).unwrap();
         dir.join("builds-v1.sqlite")
     }
+}
+
+#[test]
+#[ignore = "requires independently activated actual current source fixture"]
+fn actual_source_catalog_and_saved_skill_calculation_over_stdio() {
+    let release = std::path::PathBuf::from(std::env::var_os("EXILE_QA_SOURCE_RELEASE").unwrap());
+    assert!(release.starts_with(std::env::temp_dir()));
+    let verified = catalog::verify_rule_catalog(&release).unwrap();
+    let baseline = catalog::default_release();
+    let db = Wire::temp_db("current-source");
+    let store = builds::Store::open(&db).unwrap();
+    let build = store
+        .create("Current source QA", "Witch", "Infernalist", false)
+        .unwrap();
+    let mut w = builds::drafts::Workspace::default();
+    let c = builds::drafts::Catalog::new(&release);
+    w.level = Some(90);
+    let brute = "Metadata/Items/Gems/SkillGemSkeletalBrute";
+    w.place_skill(0, brute, &c).unwrap();
+    w.set_planned_gem_level(0, Some(20), &c).unwrap();
+    w.place_skill(1, "Metadata/Items/Gem/SkillGemEntangle", &c)
+        .unwrap();
+    w.set_planned_gem_level(1, Some(20), &c).unwrap();
+    let caster_ids = [
+        "Metadata/Items/Gems/SkillGemSkeletalFrostMage",
+        "Metadata/Items/Gems/SkillGemSkeletalStormMage",
+    ];
+    let mut casters = Vec::new();
+    for (slot, id) in caster_ids.iter().enumerate() {
+        if c.skill_detail(id)
+            .is_some_and(|d| d.get("sourceMinionBasic").is_some())
+        {
+            w.place_skill(slot + 2, id, &c).unwrap();
+            w.set_planned_gem_level(slot + 2, Some(20), &c).unwrap();
+            casters.push(*id);
+        }
+    }
+    store.save_workspace(build.id, 0, &w, &release).unwrap();
+    let before = store.export_backup(build.id).unwrap();
+    let mut wire = Wire::launch_release(
+        &release,
+        &[
+            "--patch-baseline",
+            baseline.to_str().unwrap(),
+            "--builds-db",
+            db.to_str().unwrap(),
+            "--with-saved-calculations",
+        ],
+    );
+    wire.session("actual-current-source");
+    let read = |response: Value| {
+        assert!(
+            response["error"].is_null() && response["result"]["isError"] != true,
+            "{response}"
+        );
+        response["result"]["structuredContent"].clone()
+    };
+    let lookup = read(wire.call(
+        2,
+        "catalog_lookup",
+        json!({"module":"skills","mode":"id","value":brute}),
+    ));
+    assert_eq!(lookup["catalog_release"], verified.snapshot());
+    assert_eq!(lookup["entries"][0]["id"], brute);
+    let new_support = read(wire.call(3, "catalog_lookup", json!({"module":"supports","mode":"id","value":"Metadata/Items/Gem/SupportGemToxicResidue"})));
+    assert_eq!(new_support["entries"].as_array().unwrap().len(), 1);
+    let diff = read(wire.call(
+        4,
+        "get_patch_diff",
+        json!({"from_snapshot":catalog::DATASET,"to_snapshot":verified.snapshot()}),
+    ));
+    assert_eq!(diff["status"], "available", "{diff}");
+    assert_eq!(diff["toSnapshot"], verified.snapshot());
+    assert!(
+        diff["tables"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|t| t["module"] == "item-pools.sqlite")
+    );
+    let meta = read(wire.call(
+        5,
+        "get_build_state",
+        json!({"build_id":build.id,"source":"planned","weapon_set":"I","section":"metadata"}),
+    ));
+    let pin = meta["expected"].clone();
+    assert_eq!(pin["catalog_release"], verified.snapshot());
+    let data = read(wire.call(6, "calculate_saved_build", json!({"build_id":build.id,"source":"planned","weapon_set":"I","section":"skill_damage","expected":pin})));
+    let rows = data["output"]["reports"]["rows"].as_array().unwrap();
+    let minion = rows
+        .iter()
+        .find(|r| r["skill"] == "Skeletal Brute")
+        .expect("current Brute damage");
+    assert_eq!(
+        minion["parts"][0]["hitRange"],
+        json!([342.0, 636.0]),
+        "{minion}"
+    );
+    assert_eq!(minion["parts"][0]["rate"], 0.57);
+    assert!(rows.iter().any(|r| {
+        r["skill"] == "Entangle"
+            && r["repeatableHitDps"]["dps"]
+                .as_f64()
+                .is_some_and(|d| d > 0.0)
+    }));
+    for id in casters {
+        let row = rows
+            .iter()
+            .find(|r| r["skillId"] == id)
+            .expect("current-sourced caster minion");
+        let range = if id.ends_with("FrostMage") {
+            json!([132.0, 198.0])
+        } else {
+            json!([21.0, 408.0])
+        };
+        assert_eq!(row["parts"][0]["hitRange"], range);
+        assert_eq!(row["parts"][0]["rate"], 0.8);
+    }
+    let planned = read(wire.call(7, "planned_calculations", json!({"section":"skill_damage"})));
+    assert_eq!(planned["catalog_release"], verified.snapshot());
+    let historic = read(wire.call(8, "planned_calculations", json!({"section":"entangle"})));
+    assert_eq!(historic["catalog_release"], catalog::DATASET);
+    assert_eq!(historic["selected_catalog_release"], verified.snapshot());
+    let pool = read(wire.call(
+        9,
+        "craft_base_pool",
+        json!({"base_id":WAND,"item_level":84,"limit":2}),
+    ));
+    assert_eq!(pool["catalog_release"], verified.snapshot());
+    assert_eq!(store.export_backup(build.id).unwrap(), before);
+    println!(
+        "Actual current source lookup, patch diff, saved skill damage, historical report labeling, current crafting pool and unchanged backup: {}",
+        verified.snapshot()
+    );
+    drop(wire);
+    drop(store);
+    std::fs::remove_dir_all(db.parent().unwrap()).unwrap();
 }
 
 const WAND: &str = "Metadata/Items/Weapons/OneHandWeapons/Wands/FourWand2";

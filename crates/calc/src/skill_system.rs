@@ -261,6 +261,54 @@ fn mastery(link: &Support<'_>, has: impl Fn(&str) -> bool) -> Option<String> {
     (exact && has(tag)).then(|| format!("{}: {line}", link.name))
 }
 
+/// Current-version support rank modifiers are typed raw stat IDs, not
+/// fixed mastery name strings. The editor has already validated the link.
+fn source_mastery(link: &Support<'_>, has: impl Fn(&str) -> bool) -> Option<(u64, String)> {
+    let detail = link
+        .detail
+        .filter(|d| d["state"] == "released" && d.get("sourceRequirements").is_some())?;
+    let mut matched = Vec::new();
+    for effect in detail["effects"].as_array()? {
+        if !effect["supportRules"].is_object() {
+            continue;
+        }
+        // Support gem cutting requirements can have twenty rows even
+        // when the actual linked stat set is fixed at one rank.
+        if effect["levels"].as_object()?.len() != 1 {
+            continue;
+        }
+        for set in effect["levels"]["1"]["effects"].as_array()? {
+            for (key, value) in set["sourceStats"].as_object()? {
+                let Some(tag) = key
+                    .strip_prefix("supported_")
+                    .and_then(|v| v.strip_suffix("_skill_gem_level_+"))
+                else {
+                    continue;
+                };
+                if !matches!(
+                    tag,
+                    "physical" | "minion" | "fire" | "cold" | "lightning" | "chaos"
+                ) || !has(tag)
+                {
+                    continue;
+                }
+                let levels = value.as_u64().filter(|v| (1..=20).contains(v))?;
+                matched.push((
+                    levels,
+                    format!(
+                        "{}: +{levels} supported {tag} skill levels (current exact stat {key})",
+                        link.name
+                    ),
+                ));
+            }
+        }
+    }
+    let [single] = matched.as_slice() else {
+        return None;
+    };
+    Some(single.clone())
+}
+
 pub fn rank(input: &Input<'_>) -> SkillRank {
     if input.equipment.recorded_item_rank {
         return SkillRank {
@@ -339,8 +387,13 @@ pub fn rank(input: &Input<'_>) -> SkillRank {
         .flatten()
         .filter(|l| seen.insert(l.id))
     {
-        if let Some(line) = mastery(link, has) {
-            ext = ext.saturating_add(1);
+        let bonus = if input.detail.get("sourceRequirements").is_some() {
+            source_mastery(link, has)
+        } else {
+            mastery(link, has).map(|line| (1, line))
+        };
+        if let Some((levels, line)) = bonus {
+            ext = ext.saturating_add(levels);
             applied_supports.push(link.id.to_owned());
             sources.push(line);
         }
@@ -468,7 +521,16 @@ pub fn evaluate_group_with_options(
     let mut damage = if input.detail.get("sourceRequirements").is_some() {
         // Selected-version weapon rows use exact source coefficients;
         // never silently consult an older compiled curve.
-        crate::damage::weapon_attacks::evaluate_versioned(skill_id, &input, &catalog.rank)
+        if let Some(minion) = crate::damage::checked_versioned_minion_basic(
+            skill_id,
+            &input,
+            &catalog.rank,
+            minion_options,
+        ) {
+            Ok(minion)
+        } else {
+            crate::damage::weapon_attacks::evaluate_versioned(skill_id, &input, &catalog.rank)
+        }
     } else if let Some(minion) =
         crate::damage::checked_minion_basic(skill_id, &input, &catalog.rank, minion_options)
     {

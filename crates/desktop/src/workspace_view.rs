@@ -952,6 +952,25 @@ pub fn gear(ctrl: Controller) -> gtk::Box {
     b
 }
 
+pub fn minions(ctrl: Controller) -> gtk::Notebook {
+    let source = ctrl.clone();
+    crate::minions_view::shared_page(
+        Rc::new(move |options| {
+            let route = source.ordinary().map_err(|e| e.to_string())?.to_json();
+            app_core::skills::evaluate_workspace_groups_with_options(
+                &source.snapshot(),
+                &source.release,
+                &source.class,
+                &source.ascendancy,
+                Some(&route),
+                options,
+            )
+            .map_err(|e| e.to_string())
+        }),
+        |refresh| ctrl.on_workspace_edit(refresh),
+    )
+}
+
 pub fn skills(ctrl: Controller) -> gtk::Box {
     let b = content();
     b.append(&heading("Skill Gems"));

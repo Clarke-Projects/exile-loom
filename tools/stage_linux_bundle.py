@@ -239,6 +239,9 @@ def stage(binary, release, images, bundle, mcp_binary=None, layouts=None, source
             raise ValueError(f"bundled reward art has changed: {relative}")
     copy(hub_art / "bonus/manifest.json", bundle / "hub-bonus-icons.json")
     copy(ROOT / "assets/passive-tree/HUB_ART.md", bundle / "PASSIVE-HUB-ART.md")
+    for filename in ("LICENSE", "README.md"):
+        copy(ROOT / "assets/patch-provider/dat-schema" / filename,
+             share / "assets/patch-provider/dat-schema" / filename)
     if layouts is not None:
         copy_layouts(layouts, share / "layouts")
     write(bundle / "BUNDLE-METADATA.json", json.dumps({

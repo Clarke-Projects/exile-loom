@@ -289,16 +289,37 @@ fn read_schema(db: &Connection, tables: &[Table]) -> Result<Schema> {
     Ok(ids)
 }
 
-fn validate_schema(base: &Connection, cand: &Connection, tables: &[Table]) -> Result<()> {
+// Source snapshots strengthen the historically unkeyed pool membership table.
+// Only the exact old and new DDL are accepted, and only for an independently
+// verified source snapshot. All other modules retain identical-schema checks.
+const BASELINE_POOL_DDL: &str = "CREATE TABLE base_pool(base_id TEXT PRIMARY KEY NOT NULL,pool_id TEXT NOT NULL); CREATE TABLE pool_mods( pool_id TEXT, mod_id TEXT, generation TEXT, family TEXT, required_level INT ); CREATE INDEX pool_items ON pool_mods(pool_id,generation,required_level,mod_id);";
+
+fn validate_schema(
+    base: &Connection,
+    cand: &Connection,
+    tables: &[Table],
+    verified_source_pool: bool,
+) -> Result<()> {
+    let before = read_schema(base, tables)?;
+    let after = read_schema(cand, tables)?;
+    let migrated = if verified_source_pool && before != after {
+        let old = Connection::open_in_memory()?;
+        old.execute_batch(BASELINE_POOL_DDL)?;
+        let new = Connection::open_in_memory()?;
+        new.execute_batch(crate::source_snapshot::SOURCE_POOL_DDL)?;
+        before == read_schema(&old, tables)? && after == read_schema(&new, tables)?
+    } else {
+        false
+    };
     // Refuse unreviewed candidate DDL, including expression indexes or hidden
     // constraints, before preparing any row queries or checking data pages.
-    if read_schema(base, tables)? != read_schema(cand, tables)? {
+    if before != after && !migrated {
         return Err("Candidate table or index definitions differ from the fixed schema.".into());
     }
     for t in tables {
         let orig = columns(base, t.name)?;
         let new = columns(cand, t.name)?;
-        if orig != new
+        if (!migrated && orig != new)
             || new.len() != t.cols.len()
             || new
                 .iter()
@@ -565,15 +586,29 @@ pub fn compare(baseline: &Path, candidate: &Path) -> Result<CandidateReport> {
     report.candidate_id = id.map(str::to_owned);
     let expected = files().map(|(f, _)| f).collect::<BTreeSet<_>>();
     let declared = manifest["files"].as_object();
-    if manifest["schema"] != 1
-        || id.is_none()
+    let source_versioned =
+        manifest["schema"] == 3 && manifest["source_kind"] == crate::source_activation::KIND;
+    if id.is_none()
         || declared
             .is_none_or(|m| m.keys().map(String::as_str).collect::<BTreeSet<_>>() != expected)
-        || ["catalog_sha256", "tree_content_sha256"]
-            .iter()
-            .any(|k| !manifest[*k].as_str().is_some_and(is_hash))
+        || (!source_versioned
+            && (manifest["schema"] != 1
+                || ["catalog_sha256", "tree_content_sha256"]
+                    .iter()
+                    .any(|k| !manifest[*k].as_str().is_some_and(is_hash))))
     {
-        report.note(Severity::Blocking,"Candidate manifest must name the fixed schema-1 module set and declare syntactically valid source hashes.");
+        report.note(
+            Severity::Blocking,
+            "Candidate must name the fixed module set with a supported exact source manifest.",
+        );
+        return Ok(report.finish());
+    }
+    if source_versioned
+        && crate::verify_rule_catalog(candidate)
+            .ok()
+            .is_none_or(|p| Some(p.snapshot()) != id)
+    {
+        report.note(Severity::Blocking,"Versioned source comparison requires an independently verified installed source identity.");
         return Ok(report.finish());
     }
     let module_entries = declared.unwrap();
@@ -607,7 +642,12 @@ pub fn compare(baseline: &Path, candidate: &Path) -> Result<CandidateReport> {
             }
             let bc = connect(&baseline_path)?;
             let cc = connect(&path)?;
-            validate_schema(&bc, &cc, tables)?;
+            validate_schema(
+                &bc,
+                &cc,
+                tables,
+                source_versioned && file == "item-pools.sqlite",
+            )?;
             let mut aliases0 = Aliases::default();
             let mut aliases1 = Aliases::default();
             let mut diffs = Vec::new();
@@ -785,6 +825,20 @@ mod tests {
         fn drop(&mut self) {
             let _ = fs::remove_dir_all(&self.0);
         }
+    }
+
+    #[test]
+    fn exact_source_pool_schema_migration_only() {
+        let old = Connection::open_in_memory().unwrap();
+        old.execute_batch(BASELINE_POOL_DDL).unwrap();
+        let new = Connection::open_in_memory().unwrap();
+        new.execute_batch(crate::source_snapshot::SOURCE_POOL_DDL)
+            .unwrap();
+        assert!(validate_schema(&old, &new, POOLS, false).is_err());
+        assert!(validate_schema(&old, &new, POOLS, true).is_ok());
+        new.execute_batch("CREATE INDEX unexpected ON pool_mods(family);")
+            .unwrap();
+        assert!(validate_schema(&old, &new, POOLS, true).is_err());
     }
 
     #[test]

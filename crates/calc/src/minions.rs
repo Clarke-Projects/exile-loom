@@ -245,6 +245,7 @@ struct Mods {
     if_hit: f64,
     attack: f64,
     cast: f64,
+    cast_more: f64,
     crit: f64,
     bonus: f64,
     more: f64,
@@ -267,6 +268,7 @@ impl Default for Mods {
             if_hit: 0.,
             attack: 0.,
             cast: 0.,
+            cast_more: 1.,
             crit: 0.,
             bonus: 0.,
             more: 1.,
@@ -551,6 +553,85 @@ fn apply_support(
     m.sources.push(format!("{n}: {effect}"));
     Ok(())
 }
+/// Current source support numbers are read from exact resolved stat IDs,
+/// not the legacy names/percentages table. Unknown effects remain omitted.
+fn current_basic_support(
+    m: &mut Mods,
+    link: &crate::skill_resources::Support<'_>,
+    attack: bool,
+) -> Result<(), &'static str> {
+    let effect = crate::skill_resources::support_effect(link)
+        .ok_or("Missing exact current support action.")?;
+    if link
+        .detail
+        .is_none_or(|d| d.get("sourceRequirements").is_none())
+    {
+        return Err("Missing versioned support data.");
+    }
+    let [component] = effect["levels"]["1"]["effects"]
+        .as_array()
+        .ok_or("Missing exact support rank.")?
+        .as_slice()
+    else {
+        return Err("Ambiguous current support statset.");
+    };
+    let stats = component["sourceStats"]
+        .as_object()
+        .ok_or("Missing resolved support stats.")?;
+    let mut applied = false;
+    for (id, v) in stats {
+        let n = v
+            .as_f64()
+            .filter(|n| n.is_finite() && (-1000. ..=10000.).contains(n))
+            .ok_or("Invalid current support value.")?;
+        let more = 1. + n / 100.;
+        match id.as_str() {
+            "feeding_frenzy_minion_damage_+%_final"
+            | "support_meat_shield_minion_damage_+%_final"
+            | "support_faster_attacks_damage_+%_final"
+                if more >= 0. =>
+            {
+                m.more *= more
+            }
+            "attack_speed_+%" if attack => m.attack += n,
+            "base_cast_speed_+%" if !attack => m.cast += n,
+            "support_slow_cast_cast_speed_+%_final" if !attack && more >= 0. => m.cast_more *= more,
+            "support_slow_cast_spell_damage_+%_final" if !attack && more >= 0. => m.more *= more,
+            "non_skill_base_all_damage_%_to_gain_as_cold" => m.gain[1] += n,
+            "non_skill_base_all_damage_%_to_gain_as_physical" => m.gain[0] += n,
+            "support_fire_and_lightning_damage_+%_final" if more >= 0. => {
+                m.type_more[2] *= more;
+                m.type_more[3] *= more;
+            }
+            "support_steel_infusion_elemental_damage_+%_final" if more >= 0. => {
+                for k in 1..=3 {
+                    m.type_more[k] *= more;
+                }
+            }
+            "support_brutality_physical_damage_+%_final" if more >= 0. => m.type_more[0] *= more,
+            "deal_no_elemental_damage" if n == 1. => {
+                for k in 1..=3 {
+                    m.type_more[k] = 0.;
+                }
+            }
+            "base_deal_no_chaos_damage" if n == 1. => m.type_more[4] = 0.,
+            "supported_minion_skill_gem_level_+"
+            | "feeding_frenzy_minion_damage_taken_+%_final"
+            | "support_minion_defensive_stance_minion_damage_taken_+%_final" => continue,
+            _ => continue,
+        }
+        applied = true;
+        m.sources.push(format!(
+            "{}: exact current support stat {id} {n:+}.",
+            link.name
+        ));
+    }
+    if !applied {
+        return Err("No checked current basic-hit support modifier.");
+    }
+    Ok(())
+}
+
 fn decimal(v: f64, places: i32) -> f64 {
     let f = 10_f64.powi(places);
     (v * f + 1e-8).round() / f
@@ -714,6 +795,15 @@ pub(crate) fn typed_basic_hit_with_inputs(
         if link.id == "Metadata/Items/Gems/SupportGemMinionMastery" {
             continue;
         }
+        if input.detail.get("sourceMinionBasic").is_some() {
+            if current_basic_support(&mut mods, link, attack).is_err() {
+                mods.sources.push(format!(
+                    "{}: no checked current modifier for this basic action.",
+                    link.name
+                ));
+            }
+            continue;
+        }
         let row = serde_json::json!({"id":link.id, "name":link.name});
         if crate::skill_resources::support_effect(link).is_none()
             || apply_support(&mut mods, &row, attack, false, false).is_err()
@@ -727,7 +817,10 @@ pub(crate) fn typed_basic_hit_with_inputs(
     let h = hit(curve, &mods, options, element, crit, attack)?;
     let rate = seconds.filter(|v| *v > 0.).map(|seconds| {
         let increase = if attack { mods.attack } else { mods.cast };
-        decimal((1. + increase / 100.).max(0.) / seconds, 2)
+        decimal(
+            (1. + increase / 100.).max(0.) * (if attack { 1. } else { mods.cast_more }) / seconds,
+            2,
+        )
     });
     Ok(BasicHitProjection {
         hit: h,

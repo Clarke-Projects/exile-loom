@@ -122,25 +122,28 @@ fn ro_uri(path: &Path) -> Result<String> {
     Ok(uri)
 }
 pub fn default_release() -> PathBuf {
+    // Packaged paths take precedence even on the developer's computer:
+    // release validation must never accidentally read the source checkout.
     let pinned = Path::new(ROOT).join("data").join(DATASET);
-    if pinned.is_dir() {
-        return pinned;
-    }
-    // Staged installs (prefix layouts, Flatpak /app) ship the dataset
-    // beside or above the executable. Walk up from the exe so an
-    // installed binary is not bound to the build machine's compile-time
-    // root; the pinned path stays the honest fallback for error reports.
     if let Ok(exe) = std::env::current_exe() {
         let mut dir = exe.parent().map(Path::to_path_buf);
         for _ in 0..4 {
             let Some(d) = dir else { break };
-            let candidate = d.join("data").join(DATASET);
-            if candidate.is_dir() {
-                return candidate;
+            for candidate in [
+                d.join("data").join(DATASET),
+                d.join("share/demon-magus/data").join(DATASET),
+            ] {
+                if candidate.is_dir() {
+                    return candidate;
+                }
+            }
+            if d.join("BUNDLE-METADATA.json").is_file() {
+                return d.join("share/demon-magus/data").join(DATASET);
             }
             dir = d.parent().map(Path::to_path_buf);
         }
     }
+    // Isolated Cargo targets used for development have no installed data.
     pinned
 }
 
@@ -367,6 +370,12 @@ fn read_release_manifest(release: &Path) -> Result<Value> {
 
 fn verify_snapshot(release: &Path, required: Option<&str>) -> Result<VerifiedRuleCatalog> {
     let m = read_release_manifest(release)?;
+    if m["schema"] == 3 && m["source_kind"] == source_activation::KIND {
+        if required.is_some_and(|id| m["id"].as_str() != Some(id)) {
+            return Err("Selected version has a different identity.".into());
+        }
+        return source_activation::verify(release, &m);
+    }
     let contract = snapshot_contract::for_manifest(&m, required)?;
     let tree_schema = contract.tree_schema(&m)?;
     let expected = Module::ALL
@@ -1241,6 +1250,9 @@ fn resolve_effect_nodes(
 /// Druid pairs, which the export itself leaves dead).
 pub fn tree_for(release: &Path, class: &str, ascendancy: Option<&str>) -> Result<Tree> {
     let manifest = read_release_manifest(release)?;
+    if manifest["schema"] == 3 && manifest["source_kind"] == source_activation::KIND {
+        return source_activation::tree_for(release, &manifest, class, ascendancy);
+    }
     let contract = snapshot_contract::for_manifest(&manifest, None)?;
     let overrides = class_effect_overrides(release)?;
     resolve_tree_for(
@@ -1762,6 +1774,9 @@ fn linked_sqlite_version_meets_portable_security_floor() {
     );
 }
 
+pub mod source_activation;
+pub mod source_actors;
+pub mod source_art;
 pub mod source_skills;
 
 pub mod source_items;

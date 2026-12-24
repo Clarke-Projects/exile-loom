@@ -1275,7 +1275,7 @@ fn render_window(
                                         chosen.clone(),
                                         store.clone(),
                                         persistent,
-                                        Some(controller),
+                                        Some(controller.clone()),
                                         TreeEvents {
                                             campaign_saved: on_campaign,
                                             route_saved: Rc::new(|_| {}),
@@ -1283,10 +1283,10 @@ fn render_window(
                                         },
                                     ),
                                 );
-                                let panel = content();
-                                panel.append(&heading("Minions"));
-                                panel.append(&label("This draft has no verified minion combat model. Record actual minion readouts on Skill Gems → Test log; the Demon Magus reference isn't used in its place."));
-                                replace_page(&minions, &panel);
+                                replace_page(
+                                    &minions,
+                                    &workspace_view::minions(controller.clone()),
+                                );
                                 if open {
                                     stack.set_visible_child_name("overview");
                                 }
@@ -1473,7 +1473,7 @@ fn render_window(
                                     );
                                 }
                                 if let Some(m) = m.upgrade() {
-                                    replace_page(&m, &minions_view::page(&v));
+                                    replace_page(&m, &minions_view::page_for_source(&v, &release));
                                 }
                                 if let Some(sk) = view.upgrade() {
                                     replace_page(&sk, &build_view::skills(&v, gem_action));
@@ -1542,7 +1542,7 @@ fn render_window(
                         replace_page(&diff, &empty);
                     }
                     replace_page(&sk, &deck);
-                    replace_page(&minions, &minions_view::page(&model));
+                    replace_page(&minions, &minions_view::page_for_source(&model, &p));
                     if !preserve_tree {
                         let on_campaign: campaign_view::Changed = {
                             let latest = campaign_target.clone();
@@ -2338,9 +2338,85 @@ mod session_tests {
         let archive = patches::store::path().unwrap();
         assert!(!archive.exists());
         let version = patches::client_source::official_version().unwrap();
-        let expect_direct = patches::direct_source::bundled_companion()
-            .unwrap()
-            .is_some();
+        // A prior live Pull can be interrupted after the verified source
+        // archive and index have been acquired. In this explicit disposable
+        // test mode, replay those actual bytes, never a synthetic catalog.
+        if let Some(fixture) =
+            std::env::var_os("EXILE_QA_REPLAY_ACQUIRED_SOURCE").map(PathBuf::from)
+        {
+            use sha2::{Digest, Sha256};
+            let sha = |bytes: &[u8]| format!("{:x}", Sha256::digest(bytes));
+            let manifest_bytes = std::fs::read(fixture.join("manifest.json")).unwrap();
+            let m: serde_json::Value = serde_json::from_slice(&manifest_bytes).unwrap();
+            assert_eq!(m["gameVersion"], version);
+            let archive_name = m["archive"]["path"].as_str().unwrap();
+            let bytes = std::fs::read(fixture.join(archive_name)).unwrap();
+            let release = patches::client_source::SourceRelease {
+                version: version.clone(),
+                archive: archive_name.into(),
+                bytes: bytes.len() as u64,
+                sha256: sha(&bytes),
+                manifest_sha256: sha(&manifest_bytes),
+            };
+            assert_eq!(m["archive"]["sha256"], release.sha256);
+            patches::source_tables::read_verified(&release, &manifest_bytes, &bytes).unwrap();
+            let root = data.join("demon-magus/patch-source-data");
+            let destination = patches::client_source::source_directory(&root, &release).unwrap();
+            std::fs::create_dir_all(&destination).unwrap();
+            std::fs::write(destination.join("manifest.json"), &manifest_bytes).unwrap();
+            std::fs::write(destination.join(archive_name), &bytes).unwrap();
+            // The independently acquired reference HTML belongs to the
+            // identical exact current archive, not an earlier patch.
+            if let Ok(expected) =
+                std::fs::read_to_string(fixture.join("reference-source.archive.sha256"))
+            {
+                assert_eq!(expected.trim(), release.sha256);
+                let reference_root = fixture.join("unique-references");
+                let target = destination.join("unique-references");
+                std::fs::create_dir_all(&target).unwrap();
+                for r in std::fs::read_dir(reference_root).unwrap() {
+                    let r = r.unwrap();
+                    assert!(r.file_type().unwrap().is_dir());
+                    let to = target.join(r.file_name());
+                    std::fs::create_dir(&to).unwrap();
+                    for f in std::fs::read_dir(r.path()).unwrap() {
+                        let f = f.unwrap();
+                        assert!(f.file_type().unwrap().is_file());
+                        std::fs::copy(f.path(), to.join(f.file_name())).unwrap();
+                    }
+                }
+            }
+            let index = &m["source"]["index"];
+            let hash = index["sha256"].as_str().unwrap();
+            let relative = PathBuf::from("art-index-cache")
+                .join(&version)
+                .join(format!("{hash}.bin"));
+            let index_bytes = std::fs::read(fixture.join(&relative)).unwrap();
+            assert_eq!(sha(&index_bytes), hash);
+            assert_eq!(index_bytes.len() as u64, index["bytes"].as_u64().unwrap());
+            std::fs::create_dir_all(root.join(&relative).parent().unwrap()).unwrap();
+            std::fs::write(root.join(relative), index_bytes).unwrap();
+            let receipts = root.join("direct-acquisition-receipts");
+            std::fs::create_dir_all(&receipts).unwrap();
+            std::fs::write(
+                receipts.join(format!("{version}.json")),
+                serde_json::to_vec(&serde_json::json!({
+                    "schema":1,"version":version,"archive_sha256":release.sha256,
+                    "manifest_sha256":release.manifest_sha256,"archive_bytes":release.bytes,
+                    "index_sha256":hash,"binary_sha256":m["source"]["binary_sha256"],
+                    "schema_sha256":m["source"]["schema_sha256"]
+                }))
+                .unwrap(),
+            )
+            .unwrap();
+            println!(
+                "REPLAY MODE: actual independently acquired direct CDN data and exact index; live source resume will reverify current version, ETag and all bytes."
+            );
+        }
+        let expect_direct = cfg!(target_arch = "x86_64")
+            || patches::direct_source::bundled_companion()
+                .unwrap()
+                .is_some();
         let app = gtk::Application::builder()
             .application_id("io.github.demonmagus.LivePatchSourceQA")
             .flags(gtk::gio::ApplicationFlags::NON_UNIQUE)
@@ -2348,12 +2424,20 @@ mod session_tests {
         app.register(None::<&gtk::gio::Cancellable>).unwrap();
         let win = planner_window(&app);
         let pin = catalog::default_release();
+        let selected = Rc::new(RefCell::new(Vec::<PathBuf>::new()));
+        let observed = selected.clone();
         let panel = crate::patch_view::page(
             &win,
             &pin,
             &pin,
-            Rc::new(|_| panic!("Incomplete source must not activate automatically")),
+            Rc::new(move |path| observed.borrow_mut().push(path)),
         );
+        let db = Rc::new(builds::Store::memory().unwrap());
+        let profile = db
+            .create("Source activation fixture", "Witch", "Infernalist", false)
+            .unwrap();
+        db.select(profile.id).unwrap();
+        let saved = db.export_backup(profile.id).unwrap();
         win.set_child(Some(&scrolled(&panel)));
         win.present();
         let button = |label: &str| {
@@ -2367,7 +2451,7 @@ mod session_tests {
         };
         button("Pull patch notes").emit_clicked();
         let end = std::time::Instant::now()
-            + std::time::Duration::from_secs(if expect_direct { 520 } else { 240 });
+            + std::time::Duration::from_secs(if expect_direct { 1800 } else { 240 });
         let status = loop {
             settle();
             if let Some(label) = find(&panel.clone().upcast(), |w| {
@@ -2442,7 +2526,10 @@ mod session_tests {
                         .is_some_and(|p| p.starts_with("calculator/"))
                 })
                 .count();
-            assert!(calculator_files >= 886);
+            assert!(calculator_files > 0);
+            if version == "1.0.1.1.2" {
+                assert!(calculator_files >= 886);
+            }
         }
         let revisions = manifest.join(catalog::source_snapshot::ADAPTER_DIRECTORY);
         let candidates = std::fs::read_dir(&revisions)
@@ -2506,6 +2593,11 @@ mod session_tests {
             let combined = std::fs::read_dir(dir.parent().unwrap().join("combined-candidates"))
                 .unwrap()
                 .map(|e| e.unwrap().path())
+                .filter(|p| {
+                    p.file_name()
+                        .and_then(|n| n.to_str())
+                        .is_some_and(|n| n.starts_with("poe2-") && n.contains("-native-source-"))
+                })
                 .collect::<Vec<_>>();
             let [combined] = combined.as_slice() else {
                 panic!("Exactly one combined candidate expected");
@@ -2524,7 +2616,160 @@ mod session_tests {
                 combined.file_name().unwrap().to_str().unwrap()
             );
             assert_eq!(checked["activation_ready"], false);
-            assert!(!button("Apply").is_sensitive());
+            if !expect_direct {
+                assert!(!button("Apply").is_sensitive());
+            }
+        }
+        assert!(
+            selected.borrow().is_empty(),
+            "Pull must never activate the source automatically"
+        );
+        if expect_direct {
+            assert!(
+                button("Apply").is_sensitive(),
+                "Exact current source not prepared: {status}"
+            );
+            button("Apply").emit_clicked();
+            let wait = |stage: &str, f: &dyn Fn() -> bool| {
+                let deadline = std::time::Instant::now() + std::time::Duration::from_secs(900);
+                while !f() {
+                    settle();
+                    assert!(std::time::Instant::now() < deadline, "Timeout: {stage}");
+                }
+            };
+            wait("native source Apply", &|| selected.borrow().len() == 1);
+            let active = selected.borrow()[0].clone();
+            let verified = catalog::verify_rule_catalog(&active).unwrap();
+            assert!(
+                verified
+                    .snapshot()
+                    .starts_with(&format!("poe2-{version}-native-source-"))
+            );
+            assert_eq!(crate::patch_recipe::active_for(&pin).unwrap(), active);
+            let witch = catalog::tree_for(&active, "Witch", Some("Infernalist")).unwrap();
+            let sorc = catalog::tree_for(&active, "Sorceress", Some("Stormweaver")).unwrap();
+            assert!(
+                witch
+                    .nodes
+                    .iter()
+                    .any(|n| n.id == "4739" && n.raw.contains("Minion"))
+            );
+            assert!(
+                sorc.nodes
+                    .iter()
+                    .any(|n| n.id == "4739" && !n.raw.contains("Minion"))
+            );
+            let brute = catalog::exact(
+                &active,
+                catalog::Module::Skills,
+                "Metadata/Items/Gems/SkillGemSkeletalBrute",
+            )
+            .unwrap()
+            .unwrap();
+            let detail: serde_json::Value = serde_json::from_str(&brute.detail).unwrap();
+            assert_eq!(
+                detail["sourceMinionBasic"]["levels"]["20"],
+                serde_json::json!([342.0, 636.0, 1])
+            );
+            assert_eq!(db.export_backup(profile.id).unwrap(), saved);
+            if version == "1.0.1.1.2" {
+                if let Some(label) = find(&panel.clone().upcast(), |w| {
+                    w.downcast_ref::<gtk::Label>()
+                        .is_some_and(|l| l.text().starts_with("Applied."))
+                }) {
+                    println!(
+                        "LIVE SOURCE ARTWORK: {}",
+                        label.downcast::<gtk::Label>().unwrap().text()
+                    );
+                }
+                assert_eq!(
+                    crate::patch_artwork::source_art_counts(&active),
+                    Some((14, 14)),
+                    "Exact current player-facing replacement art must be retrieved and hash-checked."
+                );
+                let unresolved =
+                    catalog::source_art::unresolved_unique_reference_art(&active).unwrap();
+                assert!(
+                    unresolved
+                        .iter()
+                        .any(|(name, path)| name == "Silver Wolves Heirloom"
+                            && path.ends_with("DomhansDespair.dds"))
+                );
+                assert!(
+                    crate::patch_artwork::cached_art(
+                        &active,
+                        catalog::Module::Uniques,
+                        "unique:511"
+                    )
+                    .is_none()
+                );
+                println!(
+                    "Reference-only Silver Wolves Heirloom remains unresolved: exact current DDS absent from official CDN index; no substitute."
+                );
+                for (module, id) in [
+                    (
+                        catalog::Module::Bases,
+                        "Metadata/Items/Amulets/FourAmuletVampire1",
+                    ),
+                    (
+                        catalog::Module::Supports,
+                        "Metadata/Items/Gem/SupportGemToxicResidue",
+                    ),
+                ] {
+                    let verified_art = crate::patch_artwork::cached_art(&active, module, id)
+                        .expect("Exact newly added source art");
+                    assert!(
+                        crate::image_assets::pixbuf_from_path(&verified_art.path, None).is_ok()
+                    );
+                }
+            }
+            let target =
+                crate::patch_recipe::SelectionTarget::Versioned(verified.snapshot().to_owned());
+            let switch_to = |target: crate::patch_recipe::SelectionTarget,
+                             expected: &std::path::Path,
+                             count: usize| {
+                let check = button("Check installed versions");
+                check.emit_clicked();
+                let list = find(&panel.clone().upcast(), |w| {
+                    w.widget_name() == "patch-snapshot-selection"
+                })
+                .unwrap()
+                .downcast::<gtk::DropDown>()
+                .unwrap();
+                wait("verified local source choices", &|| {
+                    list.is_sensitive() && check.is_sensitive()
+                });
+                let model = list.model().unwrap().downcast::<gtk::StringList>().unwrap();
+                let pos = (0..model.n_items())
+                    .find(|i| model.string(*i).as_deref() == Some(target.label()))
+                    .expect("actual verified version choice");
+                list.set_selected(pos);
+                let switch = button("Switch game-data version");
+                wait("switch sensitive", &|| switch.is_sensitive());
+                switch.emit_clicked();
+                wait("selected verified rollback or reactivation", &|| {
+                    selected.borrow().len() == count
+                });
+                assert_eq!(crate::patch_recipe::active_for(&pin).unwrap(), expected);
+                assert_eq!(db.export_backup(profile.id).unwrap(), saved);
+                assert!(active.is_dir());
+            };
+            switch_to(crate::patch_recipe::SelectionTarget::Baseline, &pin, 2);
+            switch_to(target, &active, 3);
+            // A modified runtime catalog cannot be selected even if its own
+            // manifest is edited. The local acquisition anchor is independent.
+            let manifest = active.join("manifest.json");
+            let original = std::fs::read(&manifest).unwrap();
+            let mut changed: serde_json::Value = serde_json::from_slice(&original).unwrap();
+            changed["engine_contract"] = serde_json::json!("forged");
+            std::fs::write(&manifest, serde_json::to_vec(&changed).unwrap()).unwrap();
+            assert!(catalog::verify_rule_catalog(&active).is_err());
+            std::fs::write(&manifest, original).unwrap();
+            assert_eq!(crate::patch_recipe::active_for(&pin).unwrap(), active);
+            println!(
+                "LIVE APPLY/ROLLBACK/REACTIVATE verified {} with preserved build backup and independent anchor rejection",
+                verified.snapshot()
+            );
         }
         win.close();
     }

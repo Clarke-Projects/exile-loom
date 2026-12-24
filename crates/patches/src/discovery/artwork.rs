@@ -44,6 +44,9 @@ impl SanguarArt {
             Self::Oil => "Art/2DItems/Currency/ConquerorsofWraeclast/SanguarOil",
         }
     }
+    pub fn source_dds_path(self) -> String {
+        format!("{}.dds", self.icon())
+    }
     fn cdn(self) -> String {
         format!("https://cdn.poe2db.tw/image/{}.webp", self.icon())
     }

@@ -10,7 +10,8 @@ use std::path::Path;
 
 /// Change this when the on-disk projection contract changes; raw source
 /// archives remain immutable across normalizer upgrades.
-pub const ADAPTER_DIRECTORY: &str = "native-catalog-projection-v5";
+pub const LEGACY_ADAPTER_DIRECTORY: &str = "native-catalog-projection-v8";
+pub const ADAPTER_DIRECTORY: &str = "native-catalog-projection-v9";
 
 fn item_kind(module: Module) -> Result<&'static str, Box<dyn std::error::Error>> {
     Ok(match module {
@@ -23,10 +24,12 @@ fn item_kind(module: Module) -> Result<&'static str, Box<dyn std::error::Error>>
     })
 }
 
+pub(crate) const SOURCE_POOL_DDL: &str = "CREATE TABLE base_pool(base_id TEXT PRIMARY KEY NOT NULL,pool_id TEXT NOT NULL); CREATE TABLE pool_mods(pool_id TEXT NOT NULL,mod_id TEXT NOT NULL,generation TEXT NOT NULL,family TEXT NOT NULL,required_level INTEGER NOT NULL,PRIMARY KEY(pool_id,mod_id,generation)); CREATE INDEX pool_items ON pool_mods(pool_id,generation,required_level,mod_id);";
+
 /// Authenticate the candidate contents against projections recomputed from
 /// the verified versioned source, not a candidate's own receipt. Every row,
 /// identity, kind, category, detail and pool membership must agree exactly.
-fn verify_content(
+pub(crate) fn verify_content(
     target: &Path,
     gems: &BTreeMap<String, SourceGem>,
     items: &SourceItems,
@@ -154,20 +157,12 @@ fn verify_content(
     Ok(counts)
 }
 
-pub fn stage_modules(
-    target: &Path,
+pub(crate) fn module_identity(
     version: &str,
     source_sha: &str,
     gems: &BTreeMap<String, SourceGem>,
     items: &SourceItems,
-) -> Result<Value, Box<dyn std::error::Error>> {
-    if source_sha.len() != 64
-        || !source_sha.bytes().all(|b| b.is_ascii_hexdigit())
-        || gems.is_empty()
-        || items.rows.is_empty()
-    {
-        return Err("Missing exact normalized source receipt.".into());
-    }
+) -> crate::Result<Value> {
     let unique_rows = items
         .rows
         .values()
@@ -182,6 +177,24 @@ pub fn stage_modules(
         return Err("Candidate combines inconsistent current unique reference revisions.".into());
     }
     let identity = json!({"schema":"normalized-source-candidate-v1","version":version,"source_sha256":source_sha,"gem_rows":gems.len(),"item_rows":items.rows.len(),"base_pool_links":items.base_pool.len(),"pool_members":items.pool_members.len(),"unique_identities":items.unique_identities,"unique_reference_templates":unique_rows,"unique_reference_sha256":unique_sources.iter().next(),"activation_ready":false,"remaining":["verified official tree composition","current engine compatibility","unresolved unique identities and exact roll semantics"]});
+    Ok(identity)
+}
+
+pub fn stage_modules(
+    target: &Path,
+    version: &str,
+    source_sha: &str,
+    gems: &BTreeMap<String, SourceGem>,
+    items: &SourceItems,
+) -> Result<Value, Box<dyn std::error::Error>> {
+    if source_sha.len() != 64
+        || !source_sha.bytes().all(|b| b.is_ascii_hexdigit())
+        || gems.is_empty()
+        || items.rows.is_empty()
+    {
+        return Err("Missing exact normalized source receipt.".into());
+    }
+    let identity = module_identity(version, source_sha, gems, items)?;
     if target.exists() {
         let meta = std::fs::read(target.join("source-candidate.json"))?;
         let r: Value = serde_json::from_slice(&meta)?;
@@ -256,7 +269,7 @@ pub fn stage_modules(
         let path = temp.join("item-pools.sqlite");
         let mut db = Connection::open(&path)?;
         let tx = db.transaction()?;
-        tx.execute_batch("CREATE TABLE base_pool(base_id TEXT PRIMARY KEY NOT NULL,pool_id TEXT NOT NULL); CREATE TABLE pool_mods(pool_id TEXT NOT NULL,mod_id TEXT NOT NULL,generation TEXT NOT NULL,family TEXT NOT NULL,required_level INTEGER NOT NULL,PRIMARY KEY(pool_id,mod_id,generation)); CREATE INDEX pool_items ON pool_mods(pool_id,generation,required_level,mod_id);")?;
+        tx.execute_batch(SOURCE_POOL_DDL)?;
         {
             let mut links = tx.prepare("INSERT INTO base_pool VALUES(?1,?2)")?;
             for (base, pool) in &items.base_pool {
