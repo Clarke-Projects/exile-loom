@@ -360,7 +360,13 @@ fn backup_export(win: &gtk::ApplicationWindow, s: Rc<Store>, build: &Build, stat
 /// Export a build to the official GGG Build Planner `.build` format. The
 /// slot mapping and node-id resolution are fail-closed (see build_export);
 /// the status line reports every gap the export encountered.
-fn ggg_export(win: &gtk::ApplicationWindow, build: &Build, release: &Path, status: gtk::Label) {
+fn ggg_export(
+    win: &gtk::ApplicationWindow,
+    s: Rc<Store>,
+    build: &Build,
+    release: &Path,
+    status: gtk::Label,
+) {
     let b = build.clone();
     let release = release.to_owned();
     let d = choose_file("GGG Build Planner build (*.build)", "build");
@@ -379,10 +385,18 @@ fn ggg_export(win: &gtk::ApplicationWindow, build: &Build, release: &Path, statu
                 let p = f
                     .path()
                     .ok_or("Select a local file; remote URIs aren't written.")?;
-                let model = b.model(calc::planned());
+                // HAL review item (1): export through the shared persisted
+                // projection (Store::actual_read — workspace + saved route,
+                // the same source the app/MCP planned views use), not
+                // Build::model alone, which is empty for non-snapshot drafts.
+                let read = s
+                    .actual_read(b.id, &release)
+                    .map_err(|e| e.to_string())?;
+                let (model, exported, omitted) = crate::build_export::planned_export_model(&read);
                 let report = crate::build_export::write_ggg_build(&p, &release, &model)?;
+                let gems = model["gems"].as_array().map_or(0, Vec::len);
                 status.set_text(&format!(
-                    "GGG .build saved. {} tree passives unresolved; {} equipment slots skipped (no verified official id){}.",
+                    "GGG .build saved — weapon set {exported} exported, set {omitted} omitted (official schema has no weapon-set dimension); {gems} gems/skills; {} tree passives unresolved; {} equipment slots skipped (no verified official id){}.",
                     report.unresolved_passives.len(),
                     report.skipped_unmapped_slots,
                     if report.ascendancy_unverified {
@@ -893,11 +907,16 @@ pub(super) fn page_with_refresh(
                         }));
                     }
                     {
-                        let (br, w, status, rel) =
-                            (x.clone(), win.downgrade(), status.clone(), release.clone());
+                        let (s, br, w, status, rel) = (
+                            store.clone(),
+                            x.clone(),
+                            win.downgrade(),
+                            status.clone(),
+                            release.clone(),
+                        );
                         line.append(&button("Export .build", move || {
                             if let Some(w) = w.upgrade() {
-                                ggg_export(&w, &br, &rel, status.clone());
+                                ggg_export(&w, s.clone(), &br, &rel, status.clone());
                             }
                         }));
                     }
