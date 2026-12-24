@@ -1,0 +1,116 @@
+# How to use Exile Loom
+
+A practical, page-by-page guide to Exile Loom 0.4 — the unofficial Linux workbench for planning, comparing, and refining Path of Exile 2 builds. For installation, see the [README](../README.md#getting-started); this guide assumes the app is installed and launches.
+
+Everything in Exile Loom runs and stays on your machine: builds, edits, filters, and imported data live in a local store, and the app shows which data and assumptions sit behind every result.
+
+## The pages at a glance
+
+The navigation bar at the top switches between ten pages:
+
+| Page | What it is for |
+| --- | --- |
+| **Builds** | Your plan library: create, import, export, duplicate, and share builds with the local MCP server. |
+| **Overview** | Modeled damage per gem, recovery rates, and the spirit budget for the active build. |
+| **Equipment** | Edit the planned loadout slot by slot, per weapon set, with sockets. |
+| **Gear Diff** | Compare two equipment states side by side. |
+| **Skill Gems** | Gem groups with their linked supports; inspect effective level, damage components, and costs. |
+| **Minions** | Plan and inspect minion skills. |
+| **Passive Tree** | Draft and compare routes on the official pinned tree graph. |
+| **Codex** | Browse game records with source references; the *Patch archive* and *Catalog audit* tabs live here. |
+| **Crafting** | The *Currency workbench* and *Raw affix pool* tabs. |
+| **Loot Filters** | Edit, check, and export local loot filters. |
+
+Navigation works with the mouse, the keyboard, and a gamepad.
+
+## Your builds library (Builds page)
+
+- **New build** starts an empty plan; **Copy Demon Magus** and **Restore Demon Magus example** give you the bundled reference plans to explore.
+- **Import** accepts three formats:
+  - *Import backup* — a native Exile Loom backup (JSON) made by this app.
+  - *Import .build reference* — a GGG Build Planner `.build` file. Imports are fail-closed: anything that cannot be resolved against the pinned catalog stays visibly unresolved instead of being guessed.
+  - *Import PoB 2* — a supported Path of Building 2 export.
+- **Export .build** writes the official GGG Build Planner format (see [GGG Build Planner interoperability](#ggg-build-planner-build-interoperability)). **Export backup** writes the native JSON backup.
+- **Delete permanently** removes a build after confirmation.
+- The MCP controls (*Grant MCP copy*, *Load MCP copy*, *Revoke MCP copy*) decide which builds the local MCP server may read — see [Local MCP](#local-mcp-optional).
+
+## Planning equipment and skills
+
+- **Equipment** edits the planned loadout. Gear is tracked per weapon set (I/II), and captured (observed in game) gear is kept distinct from planned gear, so a result always shows what it was computed from.
+- **Gear Diff** compares two equipment states — for example your two weapon sets, or a plan before and after an edit.
+- **Skill Gems** shows each gem group with its linked supports. Selecting a gem reveals its effective level, hit range, cast rate, and resource cost, and which gear, passives, or supports contributed.
+- **Overview** aggregates the plan: modeled damage per gem and hit ranges on one tab, recovery rates and the spirit budget on another. Every figure links to its calculation sources.
+- **Minions** covers minion skills and their planning data.
+
+The calculator is honest about its limits: it distinguishes verified hit, resource, and minion figures from cases it cannot model, and it reports what it cannot compute instead of inventing a number.
+
+## Passive tree
+
+Draft routes on the official pinned tree graph: allocate passives, mark planned points, and search the graph. Campaign reward points are recorded separately from passive points so your route stays truthful to the campaign state.
+
+- **Export route…** saves the current allocation as a route file.
+- **Import route…** loads one; imports are parsed fail-closed — malformed or unverifiable routes are rejected, never partially applied.
+
+## Loot filters
+
+The Loot Filters page treats rules as a tab, not dialogs:
+
+- **Create filter** starts a new local filter; existing filters can be reordered, duplicated, or deleted.
+- The **Rule tools** tab edits show/hide rules and appearance settings (light beam, minimap, font size).
+- **Check rules** and **Check coverage** validate a filter against the known rule set and report gaps.
+- **Review build bases** drives the build-based workflow: Exile Loom proposes filter changes derived from your builds, and you review them before anything is applied.
+- **Import pasted code** or **Import XML / code file** loads existing filters (including GGG-style filter code).
+- **Export copy** writes a filter file without ever overwriting your original.
+
+Note: the in-game filter workflow (Flatpak/Proton integration) is still incomplete — see [Project status](../README.md#project-status).
+
+## Codex and patches
+
+The Codex page lets you browse game records with their source references:
+
+- **Patch archive** tab: **Fetch official post** and **Pull patch notes** retrieve official notes; **Inspect historical posts** and **Import local note** cover the rest. Supported changes can be reviewed and applied in order; unsupported or unverifiable changes stay visible rather than being guessed. **Compare with baseline**, **Revert edits**, and **Select verified packaged baseline** keep patch application transparent and reversible.
+- **Catalog audit** tab: audit the local game-data catalog itself — what is pinned, what changed, and what the evidence is.
+
+A game-data patch does not automatically guarantee that every older build calculates under its original rules; the app reports per-build compatibility instead of assuming it.
+
+## Crafting workbench
+
+The Crafting page has two tabs:
+
+- **Currency workbench**: try supported item operations on scratch copies, inspect sourced modifiers, and replay supported recipes — the saved item is never edited by an experiment.
+- **Raw affix pool**: browse the raw affix pool the workbench draws from.
+
+Crafting odds and some provider-specific behaviors remain incomplete or unverified; see [Project status](../README.md#project-status).
+
+## GGG Build Planner (.build) interoperability
+
+Exile Loom speaks the official GGG Build Planner `.build` format in both directions:
+
+- **Import**: a `.build` file imports as a reference build. Node and gem identifiers are resolved against the pinned catalog; unresolved entries stay flagged.
+- **Export**: **Export .build** writes the official format for the build you are viewing. The official format has no weapon-set dimension, so exactly one weapon set — the one currently viewed — is exported, and the status line tells you which set was exported and which was omitted. The same status line reports any tree passives that could not be resolved and any equipment slots that were skipped because they have no verified official identifier. Nothing is silently dropped.
+- **Placement**: copy the exported file into your Path of Exile 2 Build Planner folder. GGG's Build Planner documentation covers the Windows and SteamOS locations; other platforms are not documented by GGG.
+
+## Local MCP (optional)
+
+Exile Loom ships a separate local MCP server binary (`demon-planner-mcp`) that exposes the same native evaluators as read-only tools, plus a reviewable proposal flow:
+
+- `install.sh` builds and stages the MCP server together with the app. Without it, the app reports "MCP executable missing" and the MCP controls stay disabled.
+- You configure your MCP client yourself (stdio, absolute path to the binary) — the app never installs or registers a client automatically. The full tool list and configuration example live in [docs/MCP_STDIO.md](MCP_STDIO.md).
+- In the app, **Grant MCP copy** / **Load MCP copy** / **Revoke MCP copy** control which builds the server can read, and the **Proposals** view (**Approve** / **Reject**) keeps every agent-proposed change under your explicit approval. MCP reads never mutate your builds.
+
+## Your data
+
+Builds and edits are stored in a local SQLite database in your user data directory. For portable copies use **Export backup** (native JSON). There is no cloud sync and no account; the only network features are the explicitly user-triggered ones (fetching official patch posts).
+
+## What Exile Loom is not
+
+- **Not a complete game simulator.** It is a native Linux planning workbench; the calculator distinguishes verified figures from cases it cannot model.
+- **Not affiliated with Grinding Gear Games.** Exile Loom is an unofficial fan project. Path of Exile and its game materials belong to their respective rights holders.
+- **Incomplete or unverified areas** (current status): crafting odds, provider-specific imports, full controller navigation, and the Flatpak/Proton in-game filter workflow.
+
+## Learn more
+
+- [Imports and patch handling](INTEGRATIONS.md) · [local MCP setup](MCP_STDIO.md)
+- [Loot filter rule coverage](LOOT_FILTER_RULE_COVERAGE.md) · [crafting workbench](CRAFTING_WORKBENCH.md)
+- [Passive tree view](PASSIVE_VIEW.md) · [equipment loadouts](EQUIPMENT_LOADOUTS.md) · [saved build comparison](SAVED_BUILD_COMPARISON.md)
+- [Data contracts](DATA_CONTRACTS.md) · [architecture](ARCHITECTURE.md) · [roadmap](ROADMAP.md) · [developer checks](PROJECT_AUDIT.md)
