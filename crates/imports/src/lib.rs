@@ -521,6 +521,7 @@ pub use ggg_export::{ModelExportReport, model_to_ggg};
 mod pob;
 pub use pob::{MAX_POB_XML_BYTES, PobBuild, parse_pob};
 
+pub mod jewel_schema;
 pub mod maxroll;
 pub mod origin;
 pub mod pobcodes;
