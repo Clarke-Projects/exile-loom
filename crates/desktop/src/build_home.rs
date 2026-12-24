@@ -392,12 +392,13 @@ fn ggg_export(
                 let read = s
                     .actual_read(b.id, &release)
                     .map_err(|e| e.to_string())?;
-                let (model, exported, omitted) = crate::build_export::planned_export_model(&read);
+                let (model, exported, omitted) = crate::build_export::planned_export_model(&read, &release)?;
                 let report = crate::build_export::write_ggg_build(&p, &release, &model)?;
                 let gems = model["gems"].as_array().map_or(0, Vec::len);
                 status.set_text(&format!(
-                    "GGG .build saved — weapon set {exported} exported, set {omitted} omitted (official schema has no weapon-set dimension); {gems} gems/skills; {} tree passives unresolved; {} equipment slots skipped (no verified official id){}.",
-                    report.unresolved_passives.len(),
+                    "GGG .build saved — weapon set {exported} exported, set {omitted} omitted (official schema has no weapon-set dimension); {gems} gems/skills; {} unsupported or malformed gem/link rows omitted; {} tree passives unresolved; {} equipment slots skipped (no verified official id){}. The official format does not preserve item rolls or ranks.",
+                    report.skipped_links + report.malformed_gem_rows,
+                    report.unresolved_passives.len() + report.malformed_tree_rows,
                     report.skipped_unmapped_slots,
                     if report.ascendancy_unverified {
                         "; ascendancy omitted (unverified)"

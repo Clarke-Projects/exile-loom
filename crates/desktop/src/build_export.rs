@@ -224,9 +224,60 @@ mod tests {
 /// 1-based) — and the other is reported as omitted, never silently dropped.
 ///
 /// Returns (export model, exported set 1-based, omitted set).
-pub fn planned_export_model(read: &ActualRead) -> (Value, u8, u8) {
-    let set_idx = usize::from(read.workspace.weapon_view >= 2);
+pub fn planned_export_model(read: &ActualRead, release: &Path) -> Result<(Value, u8, u8), String> {
+    let set_idx = match read.workspace.weapon_view {
+        1 => 0,
+        2 => 1,
+        _ => return Err("Invalid viewed weapon set.".into()),
+    };
     let mut model = read.model.clone();
+    // Ordinary planned groups live in the persisted workspace, not Build::model.
+    // The snapshot model already carries its own actual saved gem rows.
+    if !read.build.snapshot {
+        model["gems"] =
+            json!(
+                read.workspace
+                    .loadout
+                    .groups()
+                    .iter()
+                    .map(|g| {
+                        let links =
+                            g.supports()
+                                .iter()
+                                .map(|id| json!({"id":id,"kind":"support"}))
+                                .chain(g.linked_skills().iter().map(
+                                    |link| json!({"id":link.gem,"kind":"skill","lv":link.level}),
+                                ))
+                                .collect::<Vec<_>>();
+                        json!({"id":g.gem(),"lv":g.level(),"links":links})
+                    })
+                    .collect::<Vec<_>>()
+            );
+        model["level"] = json!(read.workspace.level);
+    }
+    // A scoped route has a separate validated allocation for each weapon set.
+    // Use the same active-set projection as calculations, not the union of both.
+    if read.workspace.weapon_scope.is_some() {
+        let tree = catalog::tree_for(release, &read.build.class, Some(&read.build.ascendancy))
+            .map_err(|e| e.to_string())?;
+        let graph = builds::drafts::scoped_weapon_graph(
+            release,
+            &tree,
+            &read.build.class,
+            read.workspace.jewels.as_ref(),
+        )
+        .map_err(|e| e.to_string())?;
+        let route = read
+            .route
+            .as_ref()
+            .map(passives::RouteState::from_json)
+            .transpose()?
+            .unwrap_or_default();
+        let active =
+            app_core::saved_calculation::active_passives(&read.workspace, &route, Some(&graph))
+                .map_err(|e| e.to_string())?;
+        model["tree"] = json!(active.iter().map(|id| json!({"id":id})).collect::<Vec<_>>());
+    }
     // Persisted per-set gear (slot-keyed) -> items array with slot stamps.
     model["items"] = slot_keyed_items(&read.planned[set_idx]);
     // Internal projection key — never part of an export.
@@ -235,7 +286,7 @@ pub fn planned_export_model(read: &ActualRead) -> (Value, u8, u8) {
     }
     let exported = set_idx as u8 + 1;
     let omitted = if set_idx == 0 { 2 } else { 1 };
-    (model, exported, omitted)
+    Ok((model, exported, omitted))
 }
 
 /// Slot-keyed gear view -> items-array rows stamped with their slot key.
@@ -301,7 +352,8 @@ mod planned_export_tests {
     #[test]
     fn viewed_set_one_exports_persisted_gear_with_slot_stamps() {
         let read = actual(1, gear_model(), planned_sets());
-        let (model, exported, omitted) = planned_export_model(&read);
+        let (model, exported, omitted) =
+            planned_export_model(&read, &catalog::default_release()).unwrap();
         assert_eq!((exported, omitted), (1, 2));
         let items = model["items"].as_array().unwrap();
         assert_eq!(items.len(), 2);
@@ -322,7 +374,8 @@ mod planned_export_tests {
     #[test]
     fn viewed_set_two_exports_the_secondary_set() {
         let read = actual(2, gear_model(), planned_sets());
-        let (model, exported, omitted) = planned_export_model(&read);
+        let (model, exported, omitted) =
+            planned_export_model(&read, &catalog::default_release()).unwrap();
         assert_eq!((exported, omitted), (2, 1));
         let items = model["items"].as_array().unwrap();
         assert_eq!(items.len(), 2);
@@ -341,7 +394,8 @@ mod planned_export_tests {
     #[test]
     fn empty_planned_set_exports_empty_items_without_failing() {
         let read = actual(1, gear_model(), [json!({}), json!({})]);
-        let (model, exported, omitted) = planned_export_model(&read);
+        let (model, exported, omitted) =
+            planned_export_model(&read, &catalog::default_release()).unwrap();
         assert_eq!((exported, omitted), (1, 2));
         assert_eq!(model["items"], json!([]));
     }
@@ -385,7 +439,7 @@ mod planned_export_tests {
             "create(copy=false) must yield a non-snapshot draft"
         );
         let read = store.actual_read(b.id, &release).unwrap();
-        let (model, exported, omitted) = planned_export_model(&read);
+        let (model, exported, omitted) = planned_export_model(&read, &release).unwrap();
         assert_eq!((exported, omitted), (1, 2));
         let out = dir.join("probe.build");
         let report = write_ggg_build(&out, &release, &model).unwrap();
@@ -394,5 +448,171 @@ mod planned_export_tests {
         assert_eq!(doc["name"], "ActualRead Probe");
         assert_eq!(report.unresolved_passives.len(), 0);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+    #[test]
+    fn populated_persisted_draft_exports_skills_route_and_viewed_gear() {
+        let release = std::env::var_os("EXILE_QA_SOURCE_RELEASE")
+            .map(std::path::PathBuf::from)
+            .unwrap_or_else(catalog::default_release);
+        let catalog = builds::drafts::Catalog::new(&release);
+        let store = builds::Store::memory().unwrap();
+        let build = store
+            .create("Populated export QA", "Witch", "Infernalist", false)
+            .unwrap();
+        let tree = catalog::tree_for(&release, "Witch", Some("Infernalist")).unwrap();
+        let graph = passives::RouteGraph::with_ascendancy(&tree, "Witch", "Infernalist").unwrap();
+        let budget = graph
+            .set_budget(&passives::RouteState::default(), 10)
+            .unwrap();
+        let route = tree
+            .nodes
+            .iter()
+            .find_map(|node| {
+                graph
+                    .toggle(&budget, &node.id)
+                    .ok()
+                    .filter(|r| !r.allocated.is_empty() && r.attributes.is_empty())
+            })
+            .unwrap();
+        store
+            .save_route_at(build.id, 0, &route.to_json(), &release)
+            .unwrap();
+        let expected_passive = route.allocated.iter().next().unwrap();
+        let passive_slug = tree
+            .nodes
+            .iter()
+            .find(|n| &n.id == expected_passive)
+            .and_then(|n| serde_json::from_str::<Value>(&n.raw).ok())
+            .unwrap()["id"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        let mut draft = Workspace::default();
+        draft.level = Some(90);
+        const GEM: &str = "Metadata/Items/Gems/SkillGemSkeletalBrute";
+        const SUPPORT: &str = "Metadata/Items/Gems/SupportGemElementalArmy";
+        const WAND_I: &str = "Metadata/Items/Weapons/OneHandWeapons/Wands/FourWand1";
+        const WAND_II: &str = "Metadata/Items/Weapons/OneHandWeapons/Wands/FourWand2";
+        draft.place_skill(0, GEM, &catalog).unwrap();
+        draft.set_planned_gem_level(0, Some(20), &catalog).unwrap();
+        draft.loadout = draft.loadout.add_support(0, SUPPORT, &catalog).unwrap();
+        draft
+            .equip_base(loadout::Slot::MainHand, Some(WAND_I), &catalog)
+            .unwrap();
+        draft
+            .equip_base(loadout::Slot::Boots, Some("unique:110"), &catalog)
+            .unwrap();
+        draft.weapon_view = 2;
+        draft
+            .equip_base(loadout::Slot::MainHand, Some(WAND_II), &catalog)
+            .unwrap();
+        draft.weapon_view = 1;
+        let mut revision = 0;
+        for (set, wand) in [(1, WAND_I), (2, WAND_II)] {
+            draft.weapon_view = set;
+            revision = store
+                .save_workspace(build.id, revision, &draft, &release)
+                .unwrap();
+            let backup = store.export_backup(build.id).unwrap();
+            let read = store.actual_read(build.id, &release).unwrap();
+            let (model, exported, omitted) = planned_export_model(&read, &release).unwrap();
+            assert_eq!((exported, omitted), (set, 3 - set));
+            assert_eq!(model["gems"][0]["id"], GEM);
+            assert_eq!(model["gems"][0]["lv"], 20);
+            assert_eq!(model["gems"][0]["links"][0]["id"], SUPPORT);
+            assert!(
+                model["items"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|r| r["slot"] == "main" && r["id"] == wand),
+                "{model}"
+            );
+            let (official, report) = super::export_model(&release, &model).unwrap();
+            assert_eq!(official["skills"][0]["id"], GEM);
+            assert_eq!(official["skills"][0]["support_skills"], json!([SUPPORT]));
+            assert!(
+                official["passives"]
+                    .as_array()
+                    .unwrap()
+                    .contains(&json!(passive_slug))
+            );
+            assert!(
+                official["inventory_slots"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|r| r["inventory_id"] == "Boots1" && r["unique_name"] == "Bones of Ullr"),
+                "{official}"
+            );
+            assert!(report.unresolved_passives.is_empty());
+            assert_eq!(report.malformed_gem_rows, 0);
+            let bytes = serde_json::to_vec(&official).unwrap();
+            assert_eq!(imports::parse_ggg(&bytes, &()).unwrap().name, build.name);
+            assert_eq!(store.export_backup(build.id).unwrap(), backup);
+        }
+        // Distinct per-weapon allocations are stored on the workspace, not
+        // ordinary route_draft. Export exactly the selected scope, not both.
+        use passives::weapon_sets::{Budget, Scope, WeaponRoutes};
+        let scoped = store
+            .create("Scoped export QA", "Witch", "Infernalist", false)
+            .unwrap();
+        let weapon_graph =
+            builds::drafts::scoped_weapon_graph(&release, &tree, "Witch", None).unwrap();
+        let empty = WeaponRoutes::new(
+            &weapon_graph,
+            Budget {
+                shared_pool: 10,
+                per_set_cap: 10,
+            },
+        )
+        .unwrap();
+        let (first, routes) = tree
+            .nodes
+            .iter()
+            .find_map(|n| {
+                empty
+                    .toggle(&n.id, Scope::Set1, &weapon_graph)
+                    .ok()
+                    .filter(|r| r.allocated(Scope::Set1).contains(&n.id))
+                    .map(|r| (n.id.clone(), r))
+            })
+            .unwrap();
+        let (second, routes) = tree
+            .nodes
+            .iter()
+            .filter(|n| n.id != first)
+            .find_map(|n| {
+                routes
+                    .toggle(&n.id, Scope::Set2, &weapon_graph)
+                    .ok()
+                    .filter(|r| r.allocated(Scope::Set2).contains(&n.id))
+                    .map(|r| (n.id.clone(), r))
+            })
+            .unwrap();
+        let mut w = Workspace::default();
+        w.weapon_scope = Some(routes.to_json());
+        let mut rev = 0;
+        for (set, active, inactive) in [(1, &first, &second), (2, &second, &first)] {
+            w.weapon_view = set;
+            rev = store.save_workspace(scoped.id, rev, &w, &release).unwrap();
+            let read = store.actual_read(scoped.id, &release).unwrap();
+            let (model, exported, _) = planned_export_model(&read, &release).unwrap();
+            assert_eq!(exported, set);
+            assert!(
+                model["tree"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|r| r["id"] == *active)
+            );
+            assert!(
+                !model["tree"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|r| r["id"] == *inactive)
+            );
+        }
     }
 }
