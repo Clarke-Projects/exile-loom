@@ -2,9 +2,9 @@
 
 ![Illustration: Exile Loom connects imported builds, a versioned catalog, and the native Linux editor.](docs/illustrations/exile-loom.svg)
 
-**Plan, compare, and refine Path of Exile 2 builds on Linux.** Exile Loom is an unofficial desktop workbench built in Rust and GTK4. It keeps your workspaces local and shows which data and assumptions sit behind a result.
+**Plan, compare, and refine Path of Exile 2 builds on Linux.** Exile Loom is an unofficial desktop workbench built in Rust and GTK4. It keeps your workspaces local and shows which data and assumptions sit behind a result. New here? The [how-to guide](docs/HOWTO.md) walks through every page, from your first build to GGG Build Planner interoperability.
 
-[Features](#features) · [Screenshots](#screenshots) · [Getting started](#getting-started) · [Project status](#project-status) · [License](#license)
+[Features](#features) · [Screenshots](#screenshots) · [Getting started](#getting-started) · [How to use](docs/HOWTO.md) · [Project status](#project-status) · [License](#license)
 
 ## Features
 
@@ -15,8 +15,8 @@
 | **Passive tree** | Explore the tree, draft routes, compare allocations, and record campaign rewards separately from passive points. |
 | **Codex & patches** | Browse game records with source references. Pull official notes, review supported changes, and apply them in order; unsupported changes stay visible rather than being guessed. |
 | **Crafting workbench** | Try supported item operations on scratch copies, inspect sourced modifiers, and replay supported recipes without editing the saved item. |
-| **Loot filters** | Edit a local filter, check rules, review build-based changes, and export a copy without overwriting the original. |
-| **Imports & local MCP** | Open native backups, GGG-compatible exports, and supported Path of Building 2 exports. Optionally connect a local MCP client for supported reads and reviewable proposals. |
+| **Loot filters** | Edit a local filter, check rules, review and generate build-based changes, and export a copy without overwriting the original. |
+| **Imports & local MCP** | Open native backups and supported Path of Building 2 exports, and exchange official GGG Build Planner `.build` files (import and export). Optionally connect a local MCP client for supported reads and reviewable proposals. |
 
 ## Screenshots
 
@@ -69,13 +69,13 @@ chmod +x ExileLoom-x86_64.AppImage
 
 Shelly users can install it via *AppImage → Lokale installieren* so it is managed and uninstalled like any other package. To build it yourself **from source**: `./tools/make-appimage.sh` — on a clean clone it builds the app itself (via `tools/install.sh`) whenever the staged install is missing or older than the checkout, fetches linuxdeploy and appimagetool on first use (verified against the pinned `tools/appimage-tools.sha256`), and prints `dist/ExileLoom-x86_64.AppImage` with its SHA-256.
 
-**Flatpak — sandboxed, manager-friendly install.** Download `ExileLoom-0.4.0-x86_64.flatpak` from the [releases page](https://github.com/Clarke-Projects/exile-loom/releases) and install the bundle file:
+**Flatpak — sandboxed, manager-friendly install.** Download the release’s `ExileLoom-<version>-x86_64.flatpak` bundle from the [releases page](https://github.com/Clarke-Projects/exile-loom/releases) and install the bundle file (replace the filename if you downloaded a different version):
 
 ```sh
-flatpak install --user ExileLoom-0.4.0-x86_64.flatpak
+flatpak install --user ./ExileLoom-0.4.0-x86_64.flatpak
 ```
 
-Shelly users can install it via *Flatpak → Lokale installieren* (pick the bundle file), so it is managed and uninstalled like any other package. The app runs on the GNOME runtime (`org.gnome.Platform 50`), which standard Flatpak remotes provide. To build the bundle yourself **from source**: `./tools/make-flatpak-bundle.sh` (requires `flatpak-builder` and the `org.gnome.Sdk`) — it builds the app from source when needed (same shared freshness check as the AppImage script), then stages, builds, installs to your user prefix, and prints `dist/ExileLoom-0.4.0-x86_64.flatpak` with its SHA-256.
+Shelly users can install it via *Flatpak → Lokale installieren* (pick the bundle file), so it is managed and uninstalled like any other package. The app runs on the GNOME runtime (`org.gnome.Platform 50`), which standard Flatpak remotes provide. To build the bundle yourself **from source**: `./tools/make-flatpak-bundle.sh` (requires `flatpak-builder` and the `org.gnome.Sdk`) — it builds the app from source when needed (same shared freshness check as the AppImage script), then stages, builds, installs to your user prefix, and prints `dist/ExileLoom-<version>-x86_64.flatpak` with its SHA-256.
 
 **Development runs** (instead of an install):
 
