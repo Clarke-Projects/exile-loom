@@ -357,6 +357,48 @@ fn backup_export(win: &gtk::ApplicationWindow, s: Rc<Store>, build: &Build, stat
     );
 }
 
+/// Export a build to the official GGG Build Planner `.build` format. The
+/// slot mapping and node-id resolution are fail-closed (see build_export);
+/// the status line reports every gap the export encountered.
+fn ggg_export(win: &gtk::ApplicationWindow, build: &Build, release: &Path, status: gtk::Label) {
+    let b = build.clone();
+    let release = release.to_owned();
+    let d = choose_file("GGG Build Planner build (*.build)", "build");
+    d.set_title("Export GGG Build Planner build");
+    let title = b
+        .name
+        .chars()
+        .map(|c| if c.is_alphanumeric() { c } else { '-' })
+        .collect::<String>();
+    d.set_initial_name(Some(&format!("{title}.build")));
+    d.save(
+        Some(win),
+        None::<&gtk::gio::Cancellable>,
+        move |result| match result {
+            Ok(f) => action(&status, || {
+                let p = f
+                    .path()
+                    .ok_or("Select a local file; remote URIs aren't written.")?;
+                let model = b.model(calc::planned());
+                let report = crate::build_export::write_ggg_build(&p, &release, &model)?;
+                status.set_text(&format!(
+                    "GGG .build saved. {} tree passives unresolved; {} equipment slots skipped (no verified official id){}.",
+                    report.unresolved_passives.len(),
+                    report.skipped_unmapped_slots,
+                    if report.ascendancy_unverified {
+                        "; ascendancy omitted (unverified)"
+                    } else {
+                        ""
+                    },
+                ));
+                Ok(())
+            }),
+            Err(e) if e.matches(gtk::DialogError::Dismissed) => {}
+            Err(e) => status.set_text(&format!("Could not open .build picker: {e}")),
+        },
+    );
+}
+
 fn sync_asc(drop: &gtk::DropDown, class: &str, selected: &str) {
     let labels = ["No ascendancy selected"]
         .into_iter()
@@ -847,6 +889,15 @@ pub(super) fn page_with_refresh(
                         line.append(&button("Export backup", move || {
                             if let Some(w) = w.upgrade() {
                                 backup_export(&w, s.clone(), &br, status.clone());
+                            }
+                        }));
+                    }
+                    {
+                        let (br, w, status, rel) =
+                            (x.clone(), win.downgrade(), status.clone(), release.clone());
+                        line.append(&button("Export .build", move || {
+                            if let Some(w) = w.upgrade() {
+                                ggg_export(&w, &br, &rel, status.clone());
                             }
                         }));
                     }

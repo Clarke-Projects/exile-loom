@@ -87,6 +87,8 @@ pub struct Passive {
     pub node_id: Resolution<u32>,
     pub level_interval: Option<LevelInterval>,
     pub additional_text: Option<String>,
+    /// Official BuildPassive.weapon_set (0-2 inclusive); None = not recorded.
+    pub weapon_set: Option<u8>,
 }
 
 #[derive(Debug)]
@@ -342,14 +344,35 @@ pub fn parse_ggg(bytes: &[u8], resolver: &impl Resolver) -> Result<ReferenceBuil
         })
     })?;
     let passives = list(o, "passives", "$", 4096, |v, p| {
-        let v = object(v, p)?;
-        let source_id = required(v, "id", p, MAX_ID)?;
+        // Official spec: a passive entry is a PassiveSkills id string OR a
+        // BuildPassive object (developer docs, Build->passives).
+        let (source_id, level_interval, additional_text, weapon_set) = if v.is_string() {
+            let id = bounded(v, p, MAX_ID)?;
+            if id.trim().is_empty() {
+                return Err(fail(p, "missing nonempty passive ID"));
+            }
+            (id, None, None, None)
+        } else {
+            let o = object(v, p)?;
+            // Official spec: weapon_set is a uint between 0 and 2 inclusive.
+            let weapon_set = match o.get("weapon_set").filter(|w| !w.is_null()) {
+                Some(w) => Some(number(w, &format!("{p}.weapon_set"), 2)? as u8),
+                None => None,
+            };
+            (
+                required(o, "id", p, MAX_ID)?,
+                interval(o, p)?,
+                opt_str(o, "additional_text", p, MAX_STRING)?,
+                weapon_set,
+            )
+        };
         let node_id = resolved(resolver.passive_ids(&source_id));
         Ok(Passive {
             source_id,
             node_id,
-            level_interval: interval(v, p)?,
-            additional_text: opt_str(v, "additional_text", p, MAX_STRING)?,
+            level_interval,
+            additional_text,
+            weapon_set,
         })
     })?;
     Ok(ReferenceBuild {
@@ -436,6 +459,7 @@ impl ReferenceBuild {
             "source_id": r.source_id, "node_id": r.node_id.exact_json(),
             "resolution": r.node_id.status(), "candidate_ids": r.node_id.candidates_json(),
             "additional_text": r.additional_text, "level_interval": interval_json(r.level_interval),
+            "weapon_set": r.weapon_set,
         })).collect::<Vec<_>>()
         });
         let unresolved_gems = self
@@ -492,6 +516,8 @@ impl ReferenceBuild {
     }
 }
 
+mod ggg_export;
+pub use ggg_export::{ModelExportReport, model_to_ggg};
 mod pob;
 pub use pob::{MAX_POB_XML_BYTES, PobBuild, parse_pob};
 

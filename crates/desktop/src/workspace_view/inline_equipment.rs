@@ -2018,8 +2018,11 @@ mod tests {
         let search = wait::<gtk::SearchEntry>(&page, "inline-item-search");
         search.set_text("Bone Wand");
         search.emit_by_name::<()>("activate", &[]);
-        wait::<gtk::Button>(&page, "inline-use-item").emit_clicked();
-        for _ in 0..250 {
+        let use_item = wait::<gtk::Button>(&page, "inline-use-item");
+        assert!(use_item.is_sensitive(), "selected item must be available");
+        let started = std::time::Instant::now();
+        use_item.emit_clicked();
+        loop {
             while glib::MainContext::default().pending() {
                 glib::MainContext::default().iteration(false);
             }
@@ -2034,8 +2037,18 @@ mod tests {
             {
                 break;
             }
+            let status = wait::<gtk::Label>(&page, "inline-item-action-status").text();
+            assert!(!status.starts_with("Item not equipped"), "{status}");
+            assert!(
+                started.elapsed() < Duration::from_secs(30),
+                "Item action timed out: {status}"
+            );
             std::thread::sleep(Duration::from_millis(10));
         }
+        println!(
+            "Actual verified equipment save latency {:?}",
+            started.elapsed()
+        );
         let reopened = Controller::open(&build, &path, db, Rc::new(|_| {})).unwrap();
         let (model, _) = reference_model(&reopened, &refs());
         assert_eq!(model["_equipment_plan_set_ii"]["main"]["name"], "Bone Wand");

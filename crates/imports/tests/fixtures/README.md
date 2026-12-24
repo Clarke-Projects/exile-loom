@@ -32,3 +32,20 @@ Coverage of `pob-export-synthetic-legacy-spec-v0.26.0.xml`: root-level `<Spec>`
 legacy layout without a `<Tree>` section; `has_legacy_url` with explicit nodes
 present (warning must not fire); the legacy URL never leaving the document;
 absent sections staying null (no invented tree or active spec).
+
+## GGG Build Planner fixture — OFFICIAL, not synthetic
+
+`ggg-official-titan-warrior-v1.build` is the OFFICIAL "Titan Warrior" example
+from the GGG developer docs (Build Planner file format, "Version 1
+(Experimental)"; pathofexile.com/developer/docs/game#buildplanner), taken from
+the owner-provided docs printout (updated 18/12/2026; source pinned at
+`coordination/next-workstreams-20261224/ggg-devdocs-integration/PLAN_SOURCE_game-docs.odt`,
+SHA-256 `c926bb62f22b058af54c21cce763bc5ed8fd1b4877768334e97545a7107e339d`)
+and extracted programmatically from `content.xml` — NOT synthetic, no player
+data. SHA-256 `fa8bb4eb1be8d996ec6b211965cc5fb9734783273e552e8dd82509f1d13d59e0`.
+Exercised by `tests/ggg_bridge.rs`: official-shape parse (34 passives = 25
+bare ids + 9 objects, 4 skills, 8 supports, 9 inventory slots), seed-backed
+id resolution, and the parse→export→parse round-trip. The test's 34-entry
+PassiveSkills-id→node-hash map was extracted from the pinned seed
+`tree-graph.sqlite` (poe2-1.0.0.4-native-seed-v1) on 2026-12-24 — update it
+only by re-extraction from the pinned seed, never by hand.
