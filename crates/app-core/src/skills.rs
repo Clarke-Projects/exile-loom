@@ -517,6 +517,45 @@ mod roster_tests {
         );
         assert_eq!(r.minion_defences.as_ref().unwrap().monster_level, Some(38));
         assert_eq!(w.skill_slots(&c).used, 0);
+        let rows = route
+            .all_allocated()
+            .iter()
+            .map(|id| serde_json::json!({"id":id,"allocation":"asc"}))
+            .collect::<Vec<_>>();
+        let mut snapshot = serde_json::json!({"character_class":"Witch",
+            "ascendancy":"Infernalist","level":84,"tree":rows,
+            "gems":[{"id":id,"origin":"ascendancy","links":[],"count":1}]});
+        let project = |s: &Value| {
+            catalog_groups_projected(
+                s,
+                Vec::new(),
+                &root,
+                Default::default(),
+                GearContext::from_recorded(&[]),
+            )
+        };
+        let snapshot_reports = project(&snapshot);
+        let sr = snapshot_reports.iter().find(|r| r.group_id == id).unwrap();
+        assert_eq!(sr.effective_level, r.effective_level);
+        assert_eq!(sr.count, r.count);
+        assert_eq!([sr.parts[0].minimum, sr.parts[0].maximum], [157., 292.]);
+        assert_eq!(sr.minion_defences.as_ref().unwrap().monster_level, Some(38));
+        if let Some(expected) = &r.minion_command {
+            let actual = sr.minion_command.as_ref().unwrap();
+            assert_eq!(actual.effective_rank, expected.effective_rank);
+            assert_eq!(actual.parts[0].hit_range, expected.parts[0].hit_range);
+        }
+        snapshot["gems"] = serde_json::json!([]);
+        let sr = project(&snapshot);
+        assert!(
+            sr.iter()
+                .find(|r| r.group_id == id)
+                .unwrap()
+                .count
+                .is_none()
+        );
+        snapshot["tree"] = serde_json::json!([{"id":"17754","allocation":"asc"}]);
+        assert!(!project(&snapshot).iter().any(|r| r.group_id == id));
         let detail = c.skill_detail(id).unwrap();
         assert_eq!(
             calc::minions::infernal_hound_grant_roster_for(&detail),
@@ -1273,6 +1312,82 @@ fn project_group_reports(
     group_reports
 }
 
+/// Current snapshots must prove the same allocated class grant as a draft.
+fn snapshot_current_hound(
+    data: &Value,
+    root: &std::path::Path,
+    catalog: &builds::drafts::Catalog<'_>,
+    equipment: calc::skill_system::GearContext<'_>,
+    passives: &calc::skill_modifiers::HitModifiers,
+    options: calc::minions::MinionOptions,
+) -> Option<SkillReport> {
+    use builds::drafts::hound_grant::{HOUND_GEM, HoundGrant, is_hound};
+    let class = data["character_class"].as_str()?;
+    let ascendancy = data["ascendancy"].as_str()?;
+    if class != "Witch" || ascendancy != "Infernalist" {
+        return None;
+    }
+    let tree = catalog::tree_for(root, class, Some(ascendancy)).ok()?;
+    let graph = passives::RouteGraph::with_ascendancy(&tree, class, ascendancy).ok()?;
+    let route = graph.seed_snapshot(&data["tree"]).ok()?;
+    let proof = HoundGrant::checked(&tree, class, ascendancy, &route, catalog)?;
+    let mut groups = array(&data["gems"])
+        .iter()
+        .filter(|g| g["id"].as_str().is_some_and(is_hound));
+    let group = groups.next();
+    if groups.next().is_some() || group.is_some_and(|g| g["origin"] == "item_granted") {
+        return None;
+    }
+    let detail = catalog.skill_detail(HOUND_GEM)?;
+    let character_level = data["level"].as_u64()?;
+    let base = calc::minions::infernal_hound_grant_level_for(&detail, character_level)?;
+    let ids = match group {
+        Some(g) => snapshot_support_ids(g, HOUND_GEM, catalog)?,
+        None => Vec::new(),
+    };
+    let exact = ids
+        .iter()
+        .map(|id| {
+            (
+                id,
+                catalog.gem_label(id, true).unwrap_or_else(|| id.clone()),
+                catalog.support_detail(id),
+            )
+        })
+        .collect::<Vec<_>>();
+    let links = exact
+        .iter()
+        .map(|(id, name, detail)| calc::skill_resources::Support {
+            id,
+            name,
+            detail: detail.as_ref(),
+        })
+        .collect::<Vec<_>>();
+    let mut report = calc::damage::checked_infernal_hound_basic(
+        character_level,
+        &calc::skill_system::Input {
+            detail: &detail,
+            base,
+            equipment,
+            links: Some(&links),
+            passives,
+        },
+        options,
+    )?;
+    report.sources.push(format!(
+        "Verified snapshot class grant capacity {}; not an active count.",
+        proof.capacity()
+    ));
+    if let Some(count) = group.and_then(|g| g.get("count")).filter(|v| !v.is_null()) {
+        let count = count.as_u64().filter(|n| *n <= proof.capacity())?;
+        report.count = Some(count);
+        report.sources.push(format!(
+            "Explicit selected Hound count in this saved snapshot: {count}."
+        ));
+    }
+    Some(report)
+}
+
 /// One set's explicitly attested equipment; selected-set projections do not
 /// use legacy whole-fixture damage or copy reports from the other set.
 pub(crate) fn catalog_groups_projected(
@@ -1311,6 +1426,10 @@ pub(crate) fn catalog_groups_projected(
         let Some(id) = group["id"].as_str() else {
             continue;
         };
+        if current_source(root) && builds::drafts::hound_grant::is_hound(id) {
+            // The grant is handled separately from ordinary socketable gems.
+            continue;
+        }
         if reports.iter().any(|r| r.group_id == id)
             || groups
                 .iter()
@@ -1383,6 +1502,12 @@ pub(crate) fn catalog_groups_projected(
             }
         }
         reports.extend(group_reports);
+    }
+    if current_source(root)
+        && let Some(hound) =
+            snapshot_current_hound(data, root, &catalog, equipment, &passives, options)
+    {
+        reports.push(hound);
     }
     reports
 }
