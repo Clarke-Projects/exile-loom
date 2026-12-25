@@ -27,7 +27,6 @@ def checkout(tmp_path: Path) -> tuple[Path, dict[str, str]]:
     shutil.copyfile(SCRIPT.with_name("data-allowlist.txt"), root / "tools/data-allowlist.txt")
     stub = "#!/bin/sh\nexit 0\n"
     for name in (
-        "bin/cargo",
         "bin/kbuildsycoca6",
         "bin/update-desktop-database",
         "target/debug/demon-planner-mcp",
@@ -35,6 +34,25 @@ def checkout(tmp_path: Path) -> tuple[Path, dict[str, str]]:
         path = root / name
         path.write_text(stub)
         path.chmod(0o755)
+    # Exercise the actual CLI contract, not an unconditional success stub.
+    # Cargo has no --debug argument, and explicit paths must agree with the
+    # binaries the installer consumes.
+    cargo = root / "bin/cargo"
+    cargo.write_text(
+        '#!/bin/sh\n'
+        '[ "$1" = build ] && [ "$2" = --locked ] || exit 64\n'
+        'shift 2\n'
+        'profile=debug\n'
+        'if [ "$1" = --release ]; then profile=release; shift; fi\n'
+        '[ "$1" = --target-dir ] && [ "$2" = "$LOOM_BUILD_TARGET" ] || exit 65\n'
+        'target=$2; shift 2\n'
+        '[ "$*" = "-p desktop -p demon-planner-mcp" ] || exit 66\n'
+        'mkdir -p "$target/$profile"\n'
+        'if [ "$target/$profile" != "$PWD/target/debug" ]; then\n'
+        '  cp "$PWD/target/debug/desktop" "$PWD/target/debug/demon-planner-mcp" "$target/$profile/"\n'
+        'fi\n'
+    )
+    cargo.chmod(0o755)
     launcher = root / "target/debug/desktop"
     launcher.write_text(
         '#!/bin/sh\n[ "$1" = --verify-data ] && exit "${LOOM_VERIFY_STATUS:-0}"\nprintf "%s\\n" "$0" >"$LOOM_MARKER"\n'
@@ -45,6 +63,8 @@ def checkout(tmp_path: Path) -> tuple[Path, dict[str, str]]:
         "XDG_DATA_HOME": str(root / "xdg"),
         "XDG_CACHE_HOME": str(root / "cache"),
         "LOOM_MARKER": str(root / "marker"),
+        "LOOM_BUILD_TARGET": str(root / "target"),
+        "CARGO_TARGET_DIR": str(root / "target"),
     }
     return root, env
 
@@ -146,3 +166,22 @@ def test_successful_update_keeps_previous_catalog_outside_active_data(
         "layouts-73854d1d-v1", "poe2-1.0.0.4-native-seed-v1",
     ]
     assert (root / "data/.pre-private/old.sqlite").read_bytes() == b"local-only backup"
+
+
+@pytest.mark.parametrize("debug", [True, False])
+def test_installer_uses_custom_cargo_target_and_correct_profile(
+    checkout: tuple[Path, dict[str, str]], debug: bool,
+) -> None:
+    root, env = checkout
+    target = root / "custom cargo cache"
+    env["CARGO_TARGET_DIR"] = env["LOOM_BUILD_TARGET"] = str(target)
+    prefix = root / "installation"
+    profile = "debug" if debug else "release"
+    args = ["bash", root / "tools/install.sh", "--no-fetch", "--no-desktop", "--prefix", prefix]
+    if debug:
+        args.append("--debug")
+    subprocess.run(args, env=env, check=True, timeout=15)
+    for binary in ("desktop", "demon-planner-mcp"):
+        assert (prefix / "target" / profile / binary).read_bytes() == (
+            target / profile / binary
+        ).read_bytes()

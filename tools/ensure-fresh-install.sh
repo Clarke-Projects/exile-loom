@@ -19,15 +19,33 @@ PROFILE=release
 BIN="$PREFIX/target/$PROFILE/desktop"
 MCP="$PREFIX/target/$PROFILE/demon-planner-mcp"
 
+# Compare every runtime input against BOTH binaries, not just desktop. A
+# fresh desktop paired with a stale MCP binary creates a split release.
+# Limit the data walk to the pinned allowlist, never personal patch archives.
 need=0
-if [ ! -x "$BIN" ] || [ ! -x "$MCP" ]; then
-  echo "No current staged install at $PREFIX — building from source ..."
-  need=1
-elif [ -n "$(find crates Cargo.lock -type f -newer "$BIN" -print -quit 2>/dev/null)" ]; then
-  echo "Staged binaries predate the source tree — rebuilding from source ..."
+inputs=(crates Cargo.toml Cargo.lock .cargo assets tools/install.sh tools/data-allowlist.txt)
+while IFS= read -r entry || [[ -n "$entry" ]]; do
+  case "$entry" in ''|'#'*) continue ;; esac
+  if [[ ! "$entry" =~ ^[[:alnum:]][[:alnum:]._-]*$ ]]; then
+    echo "Invalid runtime data allowlist entry: $entry" >&2
+    exit 1
+  fi
+  if [[ ! -d "$ROOT/data/$entry" || ! -d "$PREFIX/data/$entry" ]]; then
+    need=1
+  else
+    inputs+=("data/$entry")
+  fi
+done < "$ROOT/tools/data-allowlist.txt"
+if [[ ! -x "$BIN" || ! -x "$MCP" || ! -d "$PREFIX/assets" ]]; then
   need=1
 fi
+if [[ "$need" -eq 0 ]]; then
+  newer=$(find "${inputs[@]}" -type f \( -newer "$BIN" -o -newer "$MCP" \) -print -quit)
+  if [[ -n "$newer" ]]; then need=1; fi
+fi
 
-if [ "$need" -eq 1 ]; then
-  ./tools/install.sh --prefix "$PREFIX"
+if [[ "$need" -eq 1 ]]; then
+  echo "Staged runtime is missing or stale — building from source ..."
+  # Staging a package is not installing a new application menu entry.
+  ./tools/install.sh --prefix "$PREFIX" --no-desktop
 fi

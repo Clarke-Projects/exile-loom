@@ -87,9 +87,15 @@ fi
 #    sibling; building only -p desktop is the classic "MCP executable
 #    missing" trap.
 echo "Building ($PROFILE) desktop + demon-planner-mcp ..."
-cargo build --locked --"$PROFILE" -p desktop -p demon-planner-mcp
+# Cargo uses the dev profile by default; `cargo build --debug` is not a
+# supported flag. Pin the build output directory explicitly so the binaries
+# we stage are exactly those returned by Cargo, including a custom cache.
+BUILD_TARGET_DIR="$(realpath -ms -- "${CARGO_TARGET_DIR:-$ROOT/target}")"
+profile_flags=()
+if [[ "$PROFILE" == release ]]; then profile_flags=(--release); fi
+cargo build --locked "${profile_flags[@]}" --target-dir "$BUILD_TARGET_DIR" -p desktop -p demon-planner-mcp
 
-BIN_DIR="$ROOT/target/$PROFILE"
+BIN_DIR="$BUILD_TARGET_DIR/$PROFILE"
 [ -x "$BIN_DIR/desktop" ] || { echo "build produced no desktop binary" >&2; exit 1; }
 [ -x "$BIN_DIR/demon-planner-mcp" ] || { echo "build produced no demon-planner-mcp binary" >&2; exit 1; }
 

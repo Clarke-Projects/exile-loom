@@ -23,7 +23,7 @@ set -euo pipefail
 cd -- "$(dirname -- "$(readlink -f -- "$0")")/.."
 ROOT="$PWD"
 PREFIX="${1:-${XDG_DATA_HOME:-$HOME/.local/share}/exile-loom}"
-OUT="${2:-$ROOT/dist/ExileLoom-x86_64.AppImage}"
+OUT="$(realpath -ms -- "${2:-$ROOT/dist/ExileLoom-x86_64.AppImage}")"
 TOOLS="${APPIMAGE_TOOLS:-$HOME/.cache/exile-appimage-tools}"
 
 # One command from source: build/install when the staged prefix is missing
@@ -39,58 +39,73 @@ bash "$ROOT/tools/ensure-fresh-install.sh" "$PREFIX"
 ICON="$ROOT/assets/branding/io.github.demonmagus.Planner.svg"
 [ -f "$ICON" ] || ICON="$ROOT/assets/branding/planner.svg"
 
+# Every build extracts only the checksum-verified AppImages into a fresh
+# directory. Cached extracted runtimes can be stale or modified independently
+# of their original, and a fresh download must be checked before execution.
+TOOLS="$(realpath -ms -- "$TOOLS")"
 mkdir -p "$TOOLS" "$ROOT/dist"
-fetch() { # $1 filename, $2 url
-  local f="$TOOLS/$1"
-  [ -x "$f" ] && return 0
-  echo "Fetching $1 ..."
-  curl -sL --fail -o "$f.tmp" "$2" && chmod +x "$f.tmp" && mv "$f.tmp" "$f"
+WORK="$(mktemp -d "$ROOT/dist/.appimage-work.XXXXXX")"
+OUTPUT_STAGE=""
+cleanup() {
+  rm -rf -- "$WORK"
+  if [[ -n "$OUTPUT_STAGE" ]]; then rm -rf -- "$OUTPUT_STAGE"; fi
 }
-
-# Verify the tool binaries against the repo pin file — cached or freshly
-# fetched. A mismatch means upstream "latest" moved (or the cache was
-# altered): fail loudly, review, then update the pin deliberately.
+trap cleanup EXIT
 PIN="$ROOT/tools/appimage-tools.sha256"
-verify_tool() { # $1 = tool filename under $TOOLS
-  local f="$TOOLS/$1" want got
-  { [ -f "$f" ] && [ -f "$PIN" ]; } || return 0
-  want=$(awk -v k="$1" '$2 == k { print $1 }' "$PIN")
-  [ -n "$want" ] || return 0
-  got=$(sha256sum "$f" | cut -d' ' -f1)
-  if [ "$got" = "$want" ]; then
-    echo "  $1: pinned checksum OK"
-    return 0
+[ -f "$PIN" ] || { echo "Missing packaging-tool checksum pin file: $PIN" >&2; exit 1; }
+verify_tool() {
+  local name="$1" file="$2" want got
+  want=$(awk -v k="$name" '$2 == k { print $1 }' "$PIN")
+  if [[ ! "$want" =~ ^[0-9a-f]{64}$ ]]; then
+    echo "Missing, malformed or duplicate checksum pin for $name" >&2
+    return 1
   fi
-  echo "Checksum mismatch for $1:" >&2
-  echo "  pinned: $want" >&2
-  echo "  found:  $got" >&2
-  echo "Upstream 'latest' moved or the cache was altered. Review the upstream" >&2
-  echo "release, then update tools/appimage-tools.sha256 deliberately." >&2
-  exit 1
+  if [[ ! -f "$file" || -L "$file" ]]; then
+    echo "Packaging tool must be a regular file: $file" >&2
+    return 1
+  fi
+  got=$(sha256sum < "$file" | cut -d' ' -f1)
+  if [[ "$got" != "$want" ]]; then
+    printf 'Checksum mismatch for %s:\n  pinned: %s\n  found:  %s\n' "$name" "$want" "$got" >&2
+    return 1
+  fi
+  printf '  %s: pinned checksum OK\n' "$name"
 }
-verify_tool linuxdeploy.AppImage
-verify_tool appimagetool.AppImage
-if [ ! -x "$TOOLS/linuxdeploy-sq/AppRun" ]; then
-  fetch linuxdeploy.AppImage \
-    https://github.com/linuxdeploy/linuxdeploy/releases/latest/download/linuxdeploy-x86_64.AppImage
-  (cd "$TOOLS" && ./linuxdeploy.AppImage --appimage-extract >/dev/null \
-    && mv -f squashfs-root linuxdeploy-sq)
-fi
-if [ ! -x "$TOOLS/appimagetool-sq/AppRun" ]; then
-  fetch appimagetool.AppImage \
-    https://github.com/AppImage/appimagetool/releases/latest/download/appimagetool-x86_64.AppImage
-  (cd "$TOOLS" && ./appimagetool.AppImage --appimage-extract >/dev/null \
-    && mv -f squashfs-root appimagetool-sq)
-fi
+prepare_tool() {
+  local name="$1" url="$2" extracted="$3" file="$TOOLS/$1" download
+  if [[ ! -e "$file" && ! -L "$file" ]]; then
+    echo "Fetching $name ..."
+    download="$WORK/$name.download"
+    curl -sL --fail -o "$download" "$url"
+    verify_tool "$name" "$download"
+    chmod 0755 "$download"
+    # The cache contains only verified downloads; a later independent build
+    # will verify even a previously cached file before extracting it.
+    mv -T -- "$download" "$file"
+  fi
+  verify_tool "$name" "$file"
+  [ -x "$file" ] || chmod 0755 "$file"
+  mkdir "$extracted"
+  (cd "$extracted" && "$file" --appimage-extract >/dev/null)
+  test -x "$extracted/squashfs-root/AppRun"
+}
+prepare_tool linuxdeploy.AppImage \
+  https://github.com/linuxdeploy/linuxdeploy/releases/latest/download/linuxdeploy-x86_64.AppImage \
+  "$WORK/linuxdeploy"
+prepare_tool appimagetool.AppImage \
+  https://github.com/AppImage/appimagetool/releases/latest/download/appimagetool-x86_64.AppImage \
+  "$WORK/appimagetool"
+LINUXDEPLOY="$WORK/linuxdeploy/squashfs-root"
+APPIMAGETOOL="$WORK/appimagetool/squashfs-root"
 
 # linuxdeploy bundles binutils 2.35, which cannot parse .relr.dyn sections
 # (type 0x13) in current distro libraries and aborts the deploy. Prefer the
 # host strip when present (idempotent).
-if command -v strip >/dev/null 2>&1 && [ -e "$TOOLS/linuxdeploy-sq/usr/bin/strip" ]; then
-  ln -sf "$(command -v strip)" "$TOOLS/linuxdeploy-sq/usr/bin/strip"
+if command -v strip >/dev/null 2>&1 && [ -e "$LINUXDEPLOY/usr/bin/strip" ]; then
+  ln -sf "$(command -v strip)" "$LINUXDEPLOY/usr/bin/strip"
 fi
 
-APPDIR="$ROOT/dist/appdir"
+APPDIR="$WORK/appdir"
 mkdir -p "$APPDIR/usr/bin"
 install -m 0755 "$PREFIX/target/release/desktop" "$APPDIR/usr/bin/exile-loom"
 install -m 0755 "$PREFIX/target/release/demon-planner-mcp" "$APPDIR/usr/bin/demon-planner-mcp"
@@ -144,7 +159,7 @@ EOF
 chmod 0755 "$APPDIR/AppRun"
 
 echo "Deploying GTK runtime libraries (linuxdeploy) ..."
-"$TOOLS/linuxdeploy-sq/AppRun" --appdir "$APPDIR" 2>&1 | tail -2
+"$LINUXDEPLOY/AppRun" --appdir "$APPDIR" 2>&1 | tail -2
 
 # linuxdeploy's strip pass yields libraries that segfault this app at GTK
 # startup (verified 2026-12-18: stripped bundle crashes inside the dynamic
@@ -161,8 +176,16 @@ done
 echo "  restored $restored of $(ls "$APPDIR"/usr/lib/*.so* 2>/dev/null | wc -l) libraries"
 
 echo "Packing AppImage (appimagetool) ..."
-ARCH=x86_64 "$TOOLS/appimagetool-sq/AppRun" "$APPDIR" "$OUT" 2>&1 | tail -2
-chmod 0755 "$OUT"
+# Do not truncate an existing release artifact if packing fails or is
+# interrupted. Only a complete, executable image is promoted on the same
+# destination filesystem.
+mkdir -p "$(dirname -- "$OUT")"
+OUTPUT_STAGE="$(mktemp -d "$(dirname -- "$OUT")/.appimage-output.XXXXXX")"
+STAGED_OUT="$OUTPUT_STAGE/$(basename -- "$OUT")"
+ARCH=x86_64 "$APPIMAGETOOL/AppRun" "$APPDIR" "$STAGED_OUT" 2>&1 | tail -2
+[[ -s "$STAGED_OUT" && -f "$STAGED_OUT" && ! -L "$STAGED_OUT" ]]
+chmod 0755 "$STAGED_OUT"
+mv -T -- "$STAGED_OUT" "$OUT"
 
 echo
 echo "AppImage: $OUT"
