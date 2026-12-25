@@ -17,7 +17,7 @@ set -euo pipefail
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 APP_ID="io.github.demonmagus.Planner"
-VERSION="0.4.0" # keep in sync with the metainfo <release version="...">
+VERSION="0.4.1" # keep in sync with the metainfo <release version="...">
 ARCH="$(uname -m)"
 OUT_DIR="${HERE}/dist"
 BUNDLE="${OUT_DIR}/ExileLoom-${VERSION}-${ARCH}.flatpak"

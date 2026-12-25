@@ -84,7 +84,7 @@ Shelly users can install it via *AppImage → Lokale installieren* so it is mana
 **Flatpak — sandboxed, manager-friendly install.** Download the release’s `ExileLoom-<version>-x86_64.flatpak` bundle from the [releases page](https://github.com/Clarke-Projects/exile-loom/releases) and install the bundle file (replace the filename if you downloaded a different version):
 
 ```sh
-flatpak install --user ./ExileLoom-0.4.0-x86_64.flatpak
+flatpak install --user ./ExileLoom-0.4.1-x86_64.flatpak
 ```
 
 Shelly users can install it via *Flatpak → Lokale installieren* (pick the bundle file), so it is managed and uninstalled like any other package. The app runs on the GNOME runtime (`org.gnome.Platform 50`), which standard Flatpak remotes provide. To build the bundle yourself **from source**: `./tools/make-flatpak-bundle.sh` (requires `flatpak-builder` and the `org.gnome.Sdk`) — it builds the app from source when needed (same shared freshness check as the AppImage script), then stages, builds, installs to your user prefix, and prints `dist/ExileLoom-<version>-x86_64.flatpak` with its SHA-256.

@@ -147,11 +147,31 @@ fn skill_extension() -> Vec<(
 }
 const PREVIOUS_ROWS: usize = 1 + CHANGES.len() + RUNES.len();
 const REVIEWED_ROWS: usize = PREVIOUS_ROWS + 1 + QUALITY.len() + CASCADE.len();
-pub const REQUIRED: [(u64, &str, u16, &str); 4] = [
-    (683, "1.0.0", 0, "2026-12-08"),
-    (2941, "1.0.0", 5, "2026-12-12"),
-    (8442, "1.0.0b", 0, "2026-12-14"),
-    (12865, "1.0.0c", 0, "2026-12-17"),
+/// Only the historical, independently reviewed recipe uses these steps.
+/// A new step must define its metadata, evidence and replay edits in exhaustive
+/// matches; an unhandled numeric post ID cannot reach an `unreachable!()`.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum ReviewedStep {
+    Launch,
+    HotfixFive,
+    PatchB,
+    PatchC,
+}
+impl ReviewedStep {
+    const fn metadata(self) -> (u64, &'static str, u16, &'static str) {
+        match self {
+            Self::Launch => (683, "1.0.0", 0, "2026-12-08"),
+            Self::HotfixFive => (2941, "1.0.0", 5, "2026-12-12"),
+            Self::PatchB => (8442, "1.0.0b", 0, "2026-12-14"),
+            Self::PatchC => (12865, "1.0.0c", 0, "2026-12-17"),
+        }
+    }
+}
+const REQUIRED: [ReviewedStep; 4] = [
+    ReviewedStep::Launch,
+    ReviewedStep::HotfixFive,
+    ReviewedStep::PatchB,
+    ReviewedStep::PatchC,
 ];
 fn version(v: &str, hotfix: u16) -> Point {
     Point {
@@ -162,18 +182,20 @@ fn version(v: &str, hotfix: u16) -> Point {
 fn gain(life: u16, regen_tenths: u16) -> Value {
     json!({"life":life,"regen_per_second_tenths":regen_tenths,"interval_seconds":4})
 }
-fn exact_claims(note: &Note, id: u64) -> bool {
+fn exact_claims(note: &Note, step: ReviewedStep) -> bool {
     let text = note.body().to_lowercase();
     let has = |s: &str| text.contains(s);
-    match id {
-        683 => {
+    match step {
+        ReviewedStep::Launch => {
             has("vision runes can no longer be obtained")
                 && has("legacy of kingsguard rune has been disabled")
                 && has("existing items are unaffected")
         }
-        2941 => has("igniferis") && has("1 life for every 0.2") && has("4 life every 0.2"),
-        8442 => has("crimson amulets") && has("forge hammer") && has("atsak"),
-        12865 => {
+        ReviewedStep::HotfixFive => {
+            has("igniferis") && has("1 life for every 0.2") && has("4 life every 0.2")
+        }
+        ReviewedStep::PatchB => has("crimson amulets") && has("forge hammer") && has("atsak"),
+        ReviewedStep::PatchC => {
             has("igniferis")
                 && has("4 life for every 0.5")
                 && has("1 life for every 0.2")
@@ -191,7 +213,6 @@ fn exact_claims(note: &Note, id: u64) -> bool {
                     .iter()
                     .all(|(_, old, new)| has(&old.to_lowercase()) && has(&new.to_lowercase()))
         }
-        _ => false,
     }
 }
 fn preview(archive: &Archive) -> Result<(Vec<PatchRow>, Value)> {
@@ -215,7 +236,8 @@ fn preview(archive: &Archive) -> Result<(Vec<PatchRow>, Value)> {
     let mut batches = Vec::new();
     let mut trace = Vec::new();
     let mut old = anchor;
-    for (id, v, h, d) in REQUIRED {
+    for step in REQUIRED {
+        let (id, v, h, d) = step.metadata();
         let p = version(v, h);
         let source = SourceTopic::PoE2Community {
             post: id,
@@ -230,12 +252,12 @@ fn preview(archive: &Archive) -> Result<(Vec<PatchRow>, Value)> {
                         .is_some_and(|r| r.decision == patches::Decision::Accept)
             })
             .ok_or_else(|| format!("Accept the official review for {p} (post {id}) first."))?;
-        if entry.note.date().to_string() != d || !exact_claims(&entry.note, id) {
+        if entry.note.date().to_string() != d || !exact_claims(&entry.note, step) {
             return Err(format!("Reviewed {p} no longer matches the official evidence used by this recipe. Recheck it before applying.").into());
         }
         let mut edits = Vec::new();
-        let coverage = match id {
-            683 => {
+        let coverage = match step {
+            ReviewedStep::Launch => {
                 for (id, _, _) in RUNES {
                     edits.push(Edit::Remove {
                         key: Key(Domain::Runes, id.into()),
@@ -256,7 +278,7 @@ fn preview(archive: &Archive) -> Result<(Vec<PatchRow>, Value)> {
                 }
                 "Tombstoned acquisition for the four Vision Rune IDs and disabled Legacy of Kingsguard for new use; existing item records are preserved."
             }
-            2941 => {
+            ReviewedStep::HotfixFive => {
                 edits.push(Edit::Replace {
                     key: ign.clone(),
                     before: gain(4, 2),
@@ -264,10 +286,10 @@ fn preview(archive: &Archive) -> Result<(Vec<PatchRow>, Value)> {
                 });
                 "Applied temporary Igniferis recovery: 1 per 0.2; interval 4 seconds."
             }
-            8442 => {
+            ReviewedStep::PatchB => {
                 "Order checkpoint only. Its skill, item and gameplay fixes are not mapped by this recipe."
             }
-            12865 => {
+            ReviewedStep::PatchC => {
                 edits.push(Edit::Replace {
                     key: ign.clone(),
                     before: gain(1, 2),
@@ -294,7 +316,6 @@ fn preview(archive: &Archive) -> Result<(Vec<PatchRow>, Value)> {
                 }
                 "Applied final Igniferis recovery, the current Atsak’s Sight modifier, three currency renames and six exact skill effect records. Artwork is verified separately."
             }
-            _ => unreachable!(),
         };
         plan.push((p, source));
         batches.push(Batch {
@@ -585,7 +606,8 @@ pub fn applied_receipt(baseline: &Path, active: &Path) -> Result<Receipt> {
 pub fn prepare_official(notes: &[PulledNote]) -> Result<PreparedPatch> {
     let mut verified = Archive::default();
     let mut last_time = None;
-    for (post, version, hotfix, date) in REQUIRED {
+    for step in REQUIRED {
+        let (post, version, hotfix, date) = step.metadata();
         let source = SourceTopic::PoE2Community {
             post,
             comment: None,
@@ -599,7 +621,7 @@ pub fn prepare_official(notes: &[PulledNote]) -> Result<PreparedPatch> {
             || entry.note.date().to_string() != date
             || entry.hotfix_number != (hotfix != 0).then_some(hotfix)
             || last_time.is_some_and(|t: &str| t >= entry.published_at.as_str())
-            || !exact_claims(&entry.note, post)
+            || !exact_claims(&entry.note, step)
         {
             return Err(format!("Official {version} evidence (post {post}) conflicts with the supported update. Game data was not changed.").into());
         }
@@ -612,7 +634,7 @@ pub fn prepare_official(notes: &[PulledNote]) -> Result<PreparedPatch> {
             reviewed_on: entry.note.date(),
         })?;
     }
-    let endpoint = last_time.expect("nonempty recipe");
+    let endpoint = last_time.ok_or("The reviewed patch recipe is empty.")?;
     for newer in notes.iter().filter(|n| n.published_at.as_str() > endpoint) {
         let SourceTopic::PoE2Community { post, .. } = newer.note.source() else {
             continue;
@@ -746,10 +768,11 @@ fn carried_patch(legacy: &Path) -> Result<PreparedPatch> {
     }
     let proven = REQUIRED
         .iter()
-        .map(|(post, v, h, date)| {
-            let point = version(v, *h);
+        .map(|step| {
+            let (post, v, h, date) = step.metadata();
+            let point = version(v, h);
             let source = SourceTopic::PoE2Community {
-                post: *post,
+                post,
                 comment: None,
             };
             json!({"point":point.to_string(),"published_date_utc":date,"source":source.to_string()})
@@ -1261,16 +1284,19 @@ pub(crate) mod tests {
     use super::*;
     pub(crate) fn archive() -> Archive {
         let mut a = Archive::default();
-        for (id, v, _, date) in REQUIRED.into_iter().rev() {
-            let body = match id {
-                683 => {
+        for step in REQUIRED.into_iter().rev() {
+            let (id, v, _, date) = step.metadata();
+            let body = match step {
+                ReviewedStep::Launch => {
                     "Vision Runes can no longer be obtained. Legacy of Kingsguard Rune has been disabled; existing items are unaffected."
                 }
-                2941 => {
+                ReviewedStep::HotfixFive => {
                     "Igniferis: temporary 1 Life for every 0.2; launched with 4 Life every 0.2."
                 }
-                8442 => "Crimson Amulets, Forge Hammer, Atsak: reviewed separately.",
-                _ => {
+                ReviewedStep::PatchB => {
+                    "Crimson Amulets, Forge Hammer, Atsak: reviewed separately."
+                }
+                ReviewedStep::PatchC => {
                     "Igniferis: 4 Life for every 0.5 replaces 1 Life for every 0.2. Crimson Copper to Sanguar Resin; Crimson Leather to Sanguar Thread; Crimson Silver to Sanguar Oil. Ambushing Hits inflict Poison instead of Critical Hits Poison the enemy. Living Bomb, The Master's Reach Untether Skill, and Disciple of Varashta's Ruzhan's Brand Command Skill can all now be supported by Spell Cascade. 0-10% increased speed of Recoup Effects instead of +0-0.03 Life Regeneration. 0-20% more Reload Speed instead of 0-30% more Ignite Magnitude. 0-20% increased Cooldown Recovery Rate (previously had nothing)."
                 }
             };
@@ -1306,6 +1332,7 @@ pub(crate) mod tests {
                 let post = entry.note.source();
                 let hotfix = REQUIRED
                     .iter()
+                    .map(|step| step.metadata())
                     .find(|(id, ..)| {
                         post == SourceTopic::PoE2Community {
                             post: *id,
@@ -1322,6 +1349,35 @@ pub(crate) mod tests {
                 }
             })
             .collect()
+    }
+    #[test]
+    fn every_reviewed_step_has_unique_evidence_and_is_required_for_prepare() {
+        let fixtures = pulled_fixture();
+        let mut ids = std::collections::BTreeSet::new();
+        assert_eq!(fixtures.len(), REQUIRED.len());
+        for step in REQUIRED {
+            let (post, _, _, _) = step.metadata();
+            assert!(ids.insert(post), "Duplicate recipe post {post}");
+            let source = SourceTopic::PoE2Community {
+                post,
+                comment: None,
+            };
+            let note = fixtures.iter().find(|n| n.note.source() == source).unwrap();
+            assert!(exact_claims(&note.note, step));
+            let incomplete = fixtures
+                .iter()
+                .filter(|n| n.note.source() != source)
+                .cloned()
+                .collect::<Vec<_>>();
+            let err = prepare_official(&incomplete)
+                .err()
+                .expect("Every reviewed step must be required");
+            assert!(err.to_string().contains(&format!("post {post}")), "{err}");
+        }
+        assert_eq!(
+            prepare_official(&fixtures).unwrap().rows.len(),
+            REVIEWED_ROWS
+        );
     }
     #[test]
     fn automatic_extract_refuses_missing_historical_checkpoint_wrong_hotfix_and_newer_overlap() {
@@ -1805,11 +1861,12 @@ pub(crate) mod tests {
     #[ignore = "requires anonymous live HTTPS to GGG; uses only in-memory evidence"]
     fn real_ggg_notes_replay_end_to_end() {
         let db = patches::store::Store::memory().unwrap();
-        for (id, _, _, date) in REQUIRED.into_iter().rev() {
+        for step in REQUIRED.into_iter().rev() {
+            let (id, _, _, date) = step.metadata();
             let note =
                 patches::current::fetch(id).unwrap_or_else(|e| panic!("Official post {id}: {e}"));
             assert!(
-                exact_claims(&note, id),
+                exact_claims(&note, step),
                 "official evidence changed for {id}"
             );
             let hash = note.canonical_hash();
