@@ -47,6 +47,17 @@ fn task<T: Send + 'static, E: std::fmt::Display>(
         }
     });
 }
+// Cancellation is authoritative even when the worker sent its report just
+// before the UI processed the Cancel click (the channel is polled).
+fn accepted_history(
+    result: Result<HistoryPull, String>,
+    stop: &AtomicBool,
+) -> Result<Option<HistoryPull>, String> {
+    if stop.load(Ordering::Relaxed) {
+        return Ok(None);
+    }
+    result.map(|report| (!report.cancelled).then_some(report))
+}
 fn stage_message(s: Stage) -> &'static str {
     match s {
         Stage::Staged(_) => "Staged for local review. Catalogue unchanged.",
@@ -367,15 +378,16 @@ pub(crate) fn open_history(
             p.buffer().set_text("");
             s.set_text(if scope == HistoryScope::All { "Reading both official archives… This can take a few minutes." } else { "Reading the current official patch feed…" });
             let request_stop = stop.clone();
+            let finish_stop = stop.clone();
             let (w, s, p, a) = (w.clone(), s.clone(), p.clone(), a.clone());
             task(move || Ok::<_, String>(pull_history(scope, || request_stop.load(Ordering::Relaxed))), move |result| {
                 if w.upgrade().is_none() { return; }
                 c.set_sensitive(true);
                 f.set_sensitive(true);
                 x.set_sensitive(false);
-                match result {
-                    Ok(report) if report.cancelled => s.set_text("Pull canceled. No notes were staged."),
-                    Ok(report) => {
+                match accepted_history(result, &finish_stop) {
+                    Ok(None) => s.set_text("Pull canceled. No notes were staged."),
+                    Ok(Some(report)) => {
                         let description = format!(
                             "{} verified notes · {} current and {} historical page(s) · {} reported gap(s). {}",
                             report.notes.len(), report.current_pages, report.legacy_pages, report.gaps.len(),
@@ -412,6 +424,37 @@ pub(crate) fn open_history(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn historical_pull_cancel_wins_even_after_worker_completes() {
+        let stop = AtomicBool::new(false);
+        assert!(
+            accepted_history(Ok(HistoryPull::default()), &stop)
+                .unwrap()
+                .is_some()
+        );
+        // Worker finished before Cancel, its pending result must not become a preview.
+        let completed = Ok(HistoryPull::default());
+        stop.store(true, Ordering::Relaxed);
+        assert!(accepted_history(completed, &stop).unwrap().is_none());
+        assert!(
+            accepted_history(Err("late error".into()), &stop)
+                .unwrap()
+                .is_none()
+        );
+        stop.store(false, Ordering::Relaxed);
+        assert!(
+            accepted_history(
+                Ok(HistoryPull {
+                    cancelled: true,
+                    ..HistoryPull::default()
+                }),
+                &stop
+            )
+            .unwrap()
+            .is_none()
+        );
+        assert!(accepted_history(Err("genuine failure".into()), &stop).is_err());
+    }
     #[test]
     fn history_preview_explicit_gap_and_no_application_claim() {
         let pulled = HistoryPull {

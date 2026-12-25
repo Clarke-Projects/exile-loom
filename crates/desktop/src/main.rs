@@ -969,6 +969,12 @@ fn render_window(
                     i64,
                     Rc<workspace_view::inline_equipment::ViewState>,
                 >::new());
+                // Keep the draft Overview's selected slot across rebuilds without
+                // replaying an edit click (which would navigate to Equipment).
+                let overview_slots = RefCell::new(std::collections::BTreeMap::<
+                    i64,
+                    Rc<Cell<Option<&'static str>>>,
+                >::new());
                 let draft_skill_views = RefCell::new(std::collections::BTreeMap::<
                     i64,
                     Rc<workspace_view::SkillViewState>,
@@ -1244,6 +1250,11 @@ fn render_window(
                                             changed: on_campaign.clone(),
                                         },
                                         &campaign_refresh,
+                                        overview_slots
+                                            .borrow_mut()
+                                            .entry(chosen.id)
+                                            .or_default()
+                                            .clone(),
                                     ),
                                 );
                                 replace_page(
@@ -2231,6 +2242,42 @@ mod session_tests {
             "Live ordinary-draft refresh: {} ms",
             start.elapsed().as_millis()
         );
+
+        // Draft Overview selection is persistent UI state, not an edit request.
+        // Clicking legitimately opens Equipment, but restoring after MCP must not.
+        stack.set_visible_child_name("overview");
+        wait("overview-slot-head")
+            .downcast::<gtk::ToggleButton>()
+            .unwrap()
+            .emit_clicked();
+        assert_eq!(stack.visible_child_name().as_deref(), Some("equipment"));
+        stack.set_visible_child_name("overview");
+        let before = wait("overview-slot-head")
+            .downcast::<gtk::ToggleButton>()
+            .unwrap();
+        assert!(before.is_active());
+        agent.edit(inactive.id, json!([{"op":"set_level","level":20}]));
+        let until = Instant::now() + Duration::from_secs(8);
+        loop {
+            settle();
+            assert_eq!(
+                stack.visible_child_name().as_deref(),
+                Some("overview"),
+                "Restoring the Overview selection must never navigate"
+            );
+            if let Some(after) =
+                mapped_named(&root, "overview-slot-head").and_downcast::<gtk::ToggleButton>()
+                && after != before
+            {
+                assert!(after.is_active());
+                assert!(contains(&root, "Saved character level: 20"));
+                break;
+            }
+            assert!(
+                Instant::now() < until,
+                "Overview did not refresh after the MCP commit"
+            );
+        }
 
         drop(agent);
         win.close();

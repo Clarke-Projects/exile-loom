@@ -2073,6 +2073,7 @@ mod gtk_tests {
                 changed: Rc::new(|_| {}),
             },
             &OnceCell::new(),
+            Rc::default(),
         );
         win.set_child(Some(&page));
         win.present();
@@ -2197,6 +2198,7 @@ mod gtk_tests {
                 changed: Rc::new(|_| {}),
             },
             &OnceCell::new(),
+            Rc::default(),
         );
         assert!(
             find::<gtk::Label>(page2.upcast_ref(), |l| l
@@ -2316,6 +2318,7 @@ mod gtk_tests {
                 changed: Rc::new(|_| {}),
             },
             &OnceCell::new(),
+            Rc::default(),
         );
         let win = gtk::Window::builder()
             .default_width(1350)

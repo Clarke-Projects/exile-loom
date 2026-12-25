@@ -2950,6 +2950,7 @@ mod tests {
                 changed: Rc::new(|_| {}),
             },
             &std::cell::OnceCell::new(),
+            Rc::default(),
         );
         let skills: gtk::Widget = super::super::skills(ctrl.clone()).upcast();
         let views = gtk::Stack::new();
@@ -3343,6 +3344,7 @@ mod tests {
                 changed: Rc::new(|_| {}),
             },
             &std::cell::OnceCell::new(),
+            Rc::default(),
         );
         let spells = super::super::skills(ctrl);
         for view in [overview.upcast(), spells.upcast()] {
@@ -3404,6 +3406,7 @@ mod tests {
                 changed: Rc::new(|_| {}),
             },
             &std::cell::OnceCell::new(),
+            Rc::default(),
         );
         let spells = super::super::skills(ctrl.clone());
         fn text(w: &gtk::Widget) -> String {
@@ -4022,6 +4025,7 @@ mod tests {
                 changed: Rc::new(|_| {}),
             },
             &std::cell::OnceCell::new(),
+            Rc::default(),
         );
         let spells = super::super::skills(ctrl.clone());
         let views: [gtk::Widget; 2] = [overview.upcast(), spells.upcast()];

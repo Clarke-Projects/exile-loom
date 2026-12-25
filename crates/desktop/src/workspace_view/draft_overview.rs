@@ -478,6 +478,7 @@ pub fn overview(
     edit_slot: crate::armory::SlotPick,
     access: crate::passive_view::HubAccess,
     campaign_refresh: &std::cell::OnceCell<std::rc::Weak<dyn Fn()>>,
+    selected: Rc<std::cell::Cell<Option<&'static str>>>,
 ) -> gtk::Widget {
     let [open_equipment, open_skills, open_tree, open_diff] = links;
     let out = vertical(14);
@@ -710,7 +711,6 @@ pub fn overview(
         move |_| refresh()
     });
 
-    let selected = Rc::new(std::cell::Cell::new(None::<&'static str>));
     let refresh: Rc<dyn Fn()> = {
         let (
             board,
